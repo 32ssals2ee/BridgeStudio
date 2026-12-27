@@ -116,3 +116,39 @@ test('tagging resizes large images as PNG and keeps the chat preview separate',a
   assert.deepEqual(calls,[['image/png',2048,1024],['image/png',1536,768],['image/jpeg',1536,768]]);
   assert.equal(closed,2);
 });
+const replies=require('../plugins/creative_studio/static/replies.js');
+test('JSON draft parser respects quotes, escaped strings and markdown wrappers',()=>{
+  const rows=[{index:0,text:'sky "}" [rain]'}];
+  const raw='以下是改稿\n\x60\x60\x60json\n'+JSON.stringify(rows)+'\n\x60\x60\x60\n结束';
+  assert.deepEqual(replies.json(raw),rows);
+  assert.deepEqual(replies.json('<draft>'+raw+'</draft>'),rows);
+  assert.deepEqual(replies.json('前言 [注] '+JSON.stringify(rows)+' 后记'),rows);
+  for(const bad of ['plain','<draft>[1]', '[1,2'])assert.throws(()=>replies.json(bad));
+});
+test('section review filters locked and unselected changes',()=>{
+  const base=[{id:'a',locked:true},{id:'b'},{id:'c'}];
+  const raw=JSON.stringify({edits:base.map((x,index)=>({index,text:x.id}))});
+  assert.deepEqual(replies.edits(raw,base,['a','c']),[{x:base[2],text:'c'}]);
+  assert.throws(()=>replies.edits('[{"index":3,"text":"bad"}]',base));
+});
+test('last complete options only, bounded choices and groups',()=>{
+  const parse=replies.options;
+  assert.equal(parse('前言<options>海边'),null);
+  assert.equal(parse('<options>a</options><options multi>b'),null);
+  const items=Array.from({length:30},(_,i)=>'- 镜头'+i).join('\n');
+  const single=parse('选一个<options>'+items+'</options>尾声');
+  assert.equal(single.prose,'选一个尾声');
+  assert.equal(single.groups[0].items.length,7);
+  assert.equal(single.groups[0].items.at(-1),'让 AI 决定');
+  assert.equal(parse('<options>1. 你定</options>').groups[0].items.length,1);
+  assert.equal(parse('<options multi>'+items+'</options>').groups[0].items.length,12);
+  assert.equal(parse('<options sections>fake</options>').mode,'sections');
+  const form=parse('<options form>\n'+('# 光影\n'+items+'\n').repeat(10)+'</options>');
+  assert.equal(form.groups.length,6);
+  assert.equal(form.groups[0].items.length,5);
+});
+test('character aliases match whole English words and at most three cards',()=>{
+  const actors=[{title:'Ann'},{title:'Emma',alias:'艾玛，Emilia'},{title:'星空'},{title:'旅人'},{title:'万物'}];
+  assert.deepEqual(replies.actors(actors,'annual 艾玛 星空 旅人 万物'),actors.slice(1,4));
+  assert.deepEqual(replies.actors(actors,'EMILIA'),[actors[1]]);
+});
