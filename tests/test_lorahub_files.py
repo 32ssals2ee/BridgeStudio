@@ -49,6 +49,38 @@ class LoraHubFilesTests(unittest.TestCase):
         self.assertEqual(result["size"], len(self.data))
         self.assertEqual(result["adapter_tensors"], 1)
 
+    def test_inspect_accepts_diffusers_and_ai_toolkit_adapter_names(self):
+        cases = (
+            "diffusion_model.blocks.0.0.attn.wq.lora_A.weight",
+            "diffusion_model.blocks.0.0.attn.wq.lora_B.weight",
+            "ffn_down.lora_down.weight",
+            "ffn_down.lora_up.weight",
+            "0.ffn_down.lora_a.default.weight",
+            "proj.ffn_down.lokr_w1",
+        )
+        for i, key in enumerate(cases):
+            path = self.root / f"adapter-{i}.safetensors"
+            path.write_bytes(safetensors(key=key))
+            result = inspect_file(path, lambda: None)
+            self.assertEqual(result["adapter_tensors"], 1, key)
+
+    def test_short_names_must_be_paired_in_the_same_module(self):
+        for key in ("linear.b", "embedding.a_scale", "other.not_lora_update.weight",
+                    "37.k_norm.diff", "layer.lora_a.unrelated"):
+            with self.subTest(key=key), self.assertRaises(CliError):
+                self.source.write_bytes(safetensors(key=key))
+                inspect_file(self.source, lambda: None)
+        for second in ("other.b", "0.ffn_down.b"):
+            keys = ["0.ffn_down.a", second, "0.ffn_down.a_scale", "37.k_norm.diff"]
+            header = {k: dict(dtype="F32", shape=[1], data_offsets=[i*4, i*4+4]) for i, k in enumerate(keys)}
+            raw = json.dumps(header).encode()
+            self.source.write_bytes(struct.pack("<Q", len(raw)) + raw + bytes(16))
+            if second == "other.b":
+                with self.assertRaises(CliError):
+                    inspect_file(self.source, lambda: None)
+            else:
+                self.assertEqual(inspect_file(self.source, lambda: None)["adapter_tensors"], 3)
+
     def test_inspect_rejects_invalid_tensor_and_extension(self):
         bad = self.root / "bad.safetensors"
         bad.write_bytes(safetensors(shape=(1, 2)))
