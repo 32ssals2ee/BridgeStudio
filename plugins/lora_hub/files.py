@@ -204,13 +204,9 @@ def _adapter_key(key: str) -> bool:
     lower = key.lower()
     if lower.startswith(_ADAPTER_PREFIXES) and lower.endswith(_ADAPTER_SUFFIXES):
         return True
-    # diffusers / ai-toolkit 等命名不带 lora_ 前缀（如 diffusion_model...lora_A.weight），按片段识别
-    markers = ("lora_a.", "lora_b.", "lora_down", "lora_up", "lokr_w1", "lokr_w2",
-               "hada_w1_", "hada_w2_", "dora_scale", ".ia3")
-    if any(marker in lower for marker in markers):
-        return True
-    # ai-toolkit fp8 LoRA 的 .a/.b/.a_scale/.b_scale，以及 .diff 补丁张量
-    return lower.endswith((".a", ".b", ".a_scale", ".b_scale", ".diff"))
+    # Match complete adapter components instead of fragments of unrelated names.
+    return bool(re.search(r"(?:^|\.)(?:lora_(?:a|b|down|up)(?:\.[^.]+)?\.weight|"
+                          r"lokr_w[12](?:_[ab])?|hada_w[12]_[ab]|dora_scale|ia3(?:\.weight)?)\Z", lower))
 
 
 def _shape_bytes(shape, dtype: str) -> int:
@@ -266,7 +262,11 @@ def _validate_header(raw: bytes, total_size: int) -> dict:
         if end - start != expected:
             _fail("bad_param", "tensor 大小与 shape/dtype 不一致")
         ranges.append((start, end, key))
-        if _adapter_key(key):
+        # Short fp8 names require an A/B pair for the same module. Scale and
+        # diff tensors alone do not establish that a file contains a LoRA.
+        prefix, _, suffix = key.rpartition(".")
+        if _adapter_key(key) or (prefix and suffix in ("a", "b", "a_scale", "b_scale")
+                                 and prefix + ".a" in header and prefix + ".b" in header):
             adapter_keys.append(key)
 
     if not adapter_keys:
