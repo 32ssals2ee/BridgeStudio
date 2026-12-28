@@ -96,3 +96,12 @@ footer{gap:12px;padding-inline:18px}
 }
 @media(max-width:410px){#modes .glyph,#commands button:not(.iconOnly) .glyph{display:none}#sceneDesk .hint{display:none}}
 .spatialPreview{max-height:8em;overflow:auto;line-height:1.6;font-size:13px;overflow-wrap:anywhere}
+.aiTrace {color:var(--muted);font-size:12px;margin:4px 0}
+.aiTrace pre {max-height:170px;overflow:auto;font:inherit}
+.optionCard {display:grid;gap:7px;margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--desk)}
+.optionCard:disabled {opacity:.65}
+.optionCard .pick {display:flex;align-items:flex-start;gap:6px}
+.optionCard button.line {white-space:normal;text-align:left;margin:0}
+.optionCard label select {display:block;width:100%;margin-top:4px}
+.optionCard label:has(input:disabled) {color:var(--muted)}
+#assistant .messages>.message {flex:none}

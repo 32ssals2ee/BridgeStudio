@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello image intake lora lora_hub meta models preset prompt '
            'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow viewer web workflow').split()
 GROUPS = {
-    'plugins/creative_studio': 'README.md workspace.py assistant.py jobs.py vision.py',
-    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js library.js',
+    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py',
+    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js',
     '.github/workflows': 'offline.yml',
     '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
     'bin': 'agent.cmd comfyctl.cmd comfyctl-web.cmd galleryctl.cmd promptctl.cmd upgrade.cmd 允许手机访问.cmd',

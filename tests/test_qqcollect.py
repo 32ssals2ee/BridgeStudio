@@ -463,10 +463,10 @@ class Isolated(unittest.TestCase):
         self.http.images[origin] = png
         return md5
 
-    def run_simple_collect(self, days=0.1, **cfg_overrides):
+    def run_simple_collect(self, days=0.1, *, job_timeout=8.0, **cfg_overrides):
         self.config(**cfg_overrides)
         self.invoke("start", {"mode": "days", "days": days})
-        return self.wait_job()
+        return self.wait_job(timeout=job_timeout)
 
 
 class HostContractTests(Isolated):
@@ -1502,7 +1502,9 @@ class RegressionTests(Isolated):
             self.http.images[origin] = data
             msgs.append(message("cap%d" % i, now - 5000 + i, [pic_element(md5, len(data), origin=origin)]))
         self.http.messages[GROUP] = msgs
-        job = self.run_simple_collect()
+        # This case checks capacity, not throughput. Slow CI disks can take
+        # more than the single-image deadline to persist all 25 fixtures.
+        job = self.run_simple_collect(job_timeout=30.0)
         self.assertEqual(job["state"], "done", job)
         self.assertEqual(job["prefix_passed"], 25, job)
         self.assertEqual(job["downloaded"], 25, job)
