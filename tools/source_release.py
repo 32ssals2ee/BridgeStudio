@@ -91,7 +91,7 @@ GROUPS['plugins/creative_studio/static'] += ' studio-tools.js studio-ui.css icon
 GROUPS['plugins/creative_studio'] += ' LUCIDE-LICENSE.txt'
 GROUPS['plugins/creative_studio/skills/prompt-craft'] = 'SKILL.md LICENSE'
 GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
-    'aesthetic-craft.md anime-ip-pack.md cinematic-lighting.md critique-and-rules.md '
+    'aesthetic-craft.md anime-ip-pack.md bridge-previz.md cinematic-lighting.md critique-and-rules.md '
     'directing-tensions.md director-core.md east-asian-poster.md genre-playbooks.md '
     'kinetic-type-poster.md manga-and-storyboard.md micro-anatomy.md moss-layout.md '
     'moss_pitfalls.json multi-engine-guide.md onboarding-aesthetic.md personal_profile.json '

@@ -192,6 +192,8 @@ class Creative(unittest.TestCase):
         self.assertTrue(craft.available())
         self.assertIn('prompt-craft v11.0', craft.core())
         self.assertIn('director-core.md', craft.reference_names())
+        self.assertIn('bridge-previz.md', craft.reference_names())
+        self.assertIn('构图预演', craft.block())
         a = ai.Assistant(self.store)
         mid = a.configure(dict(url='http://localhost:8178/v1', model='abc'))['models'][0]['id']
         req = dict(models=[mid], confirm=True, prompt='sample', instruction='润色并补充视觉细节')
@@ -210,6 +212,9 @@ class Creative(unittest.TestCase):
         self.assertEqual(len(craft.requests(
             '<prompt-craft-ref>director-core.md moss-layout.md genre-playbooks.md</prompt-craft-ref>')), 2)
         self.assertIn('text', craft.load('director-core.md'))
+        bridge = craft.load('bridge-previz.md')
+        self.assertIn('comfyctl previz render', bridge['text'])
+        self.assertIn('bridge-studio-previz/1.0.0', bridge['text'])
         for name in ('../SKILL.md', 'nope.md', 'SKILL.md'):
             self.assertIn('error', craft.load(name))
         self.assertNotIn('<prompt-craft-ref>', craft.core())

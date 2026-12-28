@@ -59,6 +59,7 @@
 - 随包内置 [prompt-craft](https://github.com/Luxvanyu/prompt-craft) v11.0（MIT）的 `SKILL.md` 与参考卡，位于 `plugins/creative_studio/skills/prompt-craft/`。AI 对话、改稿、润色、翻译、先提问、反推、区域与分镜的模型请求默认附带该技能；「AI 排障」不加载。可在 AI 对话取消勾选「提示词技能」关闭。
 - 默认发送 `SKILL.md` 全文，让模型按技能规则按需读取参考卡：模型整条回复只写一个或多个 `<prompt-craft-ref>文件名</prompt-craft-ref>` 时，后台从 `references/` 白名单读取（单文件上限 128 KiB，每轮最多 2 张，合计仍受 4 轮请求上限约束）；其他回复即使夹带该标签也按普通回复处理。读取记录显示在回复下的查询记录中。
 - 随包未附带技能脚本、网页预览与测试，按技能中的无脚本降级规则执行。参考卡与 `SKILL.md` 随普通请求发给所选模型，不额外联网；来源与许可见根目录 `THIRD_PARTY.md`。
+- 3D 视锥与构图预演联动：内置参考卡 `references/bridge-previz.md` 说明用本框架「构图预演（previz）」承接技能的 Frustum 3D——27 个投影 ID 与 `perspectives-27.md` 一一对应，可在「创作中心 → 构图」或 `/plugin/previz/` 摆机位并导出 `layout.json` 与 `3d.png`（`comfyctl previz render --spec ... --out ... --out-json ...`）。导出的 `moss_draft_skeleton` 可回「区域」导入，布局 JSON 含与技能视锥证明同口径的 `verification` 字段；上游 `scripts/frustum_preview.py` 与 `assets/frustum_3d_moss.html` 不随包分发。
 
 ## 区域与分镜
 

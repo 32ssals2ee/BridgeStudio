@@ -6,7 +6,7 @@
 
 ## 内置提示词技能 prompt-craft
 
-创作中心的 AI 提示词辅助内置 [prompt-craft](https://github.com/Luxvanyu/prompt-craft) v11.0（MIT License，版权 © 2026 Luxvanyu）。随包原样分发 `SKILL.md`、`LICENSE` 与 `references/` 下的参考卡，位于 `plugins/creative_studio/skills/prompt-craft/`；未分发其脚本、测试、网页预览及后续更新。该技能仅作为提示词创作与改稿的默认方法论发送给用户已确认的模型，不自行联网或执行脚本。该组件继续适用其 MIT 许可，不因与本项目打包而改为 CC BY-NC 4.0。
+创作中心的 AI 提示词辅助内置 [prompt-craft](https://github.com/Luxvanyu/prompt-craft) v11.0（MIT License，版权 © 2026 Luxvanyu）。随包原样分发 `SKILL.md`、`LICENSE` 与 `references/` 下的上游参考卡，位于 `plugins/creative_studio/skills/prompt-craft/`；未分发其脚本、测试、网页预览及后续更新。同目录的 `references/bridge-previz.md` 为本项目自行编写的构图预演联动说明，按仓库 CC BY-NC 4.0 许可，不属于上游 prompt-craft。该技能仅作为提示词创作与改稿的默认方法论发送给用户已确认的模型，不自行联网或执行脚本。该组件继续适用其 MIT 许可，不因与本项目打包而改为 CC BY-NC 4.0。
 
 随仓库分发的伴随组件 `companions/ComfyUI-Image-Meta-Inspector`（ComfyUI 节点）与 `companions/astrbot_plugin_studio_inbox`（AstrBot 适配器）由本项目原创实现，遵循仓库根目录的 CC BY-NC 4.0 许可；独立转发或分发时须保留署名 LeafOwO、来源仓库链接、许可链接与修改说明。两份组件早期 README 中的 “MIT” 字样为 0.14.0 时期的历史表述，现已更正，并不构成独立 MIT 授权。
 
