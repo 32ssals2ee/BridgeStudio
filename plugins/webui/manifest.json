@@ -1,0 +1,14 @@
+{
+  "id": "webui",
+  "name": "ComfyUI 原生界面",
+  "version": "1.0.0",
+  "api": 2,
+  "min_framework_version": "0.21.8",
+  "entry": "plugin.py",
+  "description": "在桌面页签打开本机 ComfyUI，支持就绪等待、启动日志与外部浏览器",
+  "author": "agent-bridge",
+  "group": "extension",
+  "permissions": {
+    "system": true
+  }
+}

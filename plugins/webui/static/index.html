@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; object-src 'none'">
+<title>ComfyUI 原生界面</title>
+<link rel="stylesheet" href="app.css">
+</head><body>
+<main class="wrap">
+  <h1>ComfyUI 原生界面</h1>
+  <p class="hint">桌面版可在独立页签打开本机实例。切回工作台保留画布，关闭页签不会停止 ComfyUI。远程实例请用浏览器打开。</p>
+  <section class="card">
+    <div class="row"><span>实例</span><strong id="inst">—</strong></div>
+    <div class="row"><span>地址</span><code id="url">—</code></div>
+    <div class="row"><span>状态</span><strong id="state">检测中…</strong></div>
+    <p class="hint" id="msg" role="status"></p>
+    <div class="row">
+      <button id="retry" type="button">重新检测</button>
+      <button id="native" type="button" class="primary" hidden>在桌面页签打开</button>
+      <button id="open" type="button" disabled>用浏览器打开</button>
+      <button id="copy" type="button" disabled>复制地址</button>
+    </div>
+  </section>
+  <section class="card">
+    <div class="row"><h2>ComfyUI 启动日志</h2><button id="logRefresh" type="button">刷新日志</button></div>
+    <select id="logName" aria-label="日志批次"></select>
+    <pre id="logText" tabindex="0">（暂无日志）</pre>
+  </section>
+</main>
+<script src="app.js"></script>
+</body></html>

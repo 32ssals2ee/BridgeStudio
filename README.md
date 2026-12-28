@@ -8,8 +8,8 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Version 0.21.8 B+ UI3.3-RC](https://img.shields.io/badge/version-0.21.8%20UI3.3--RC-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-orange?style=flat-square&logo=creativecommons&logoColor=white)](LICENSE)
-[![tests: 819 Python · 217 JS](https://img.shields.io/badge/tests-819%20Python%20%C2%B7%20217%20JS-6f42c1?style=flat-square)](tests/run_release.py)
-[![30 plugins](https://img.shields.io/badge/plugins-30-8b5cf6?style=flat-square)](docs/features.md)
+[![tests: 955 Python · 236 JS](https://img.shields.io/badge/tests-955%20Python%20%C2%B7%20236%20JS-6f42c1?style=flat-square)](tests/run_release.py)
+[![35 plugins](https://img.shields.io/badge/plugins-35-8b5cf6?style=flat-square)](docs/features.md)
 [![Windows portable | Web UI](https://img.shields.io/badge/Windows-portable%20%7C%20Web%20UI-0078D6?style=flat-square&logo=windows&logoColor=white)](docs/quickstart.md)
 [![Prerelease UI3.3-RC](https://img.shields.io/badge/download-UI3.3--RC%20Prerelease-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.21.8-ui3.3-rc)
 
@@ -28,7 +28,7 @@
 <a id="why"></a>
 ## 💡 为什么是 Bridge Studio
 
-Bridge Studio 是一个**本地优先（local-first）**的工作台：浏览器或 WebView2 桌面壳连接本机 `127.0.0.1:8196` 上的轻量 Python 服务（Web 面板基于标准库 `http.server`，不依赖 aiohttp、Flask 等框架），30 个插件通过 Plugin Bus 注册命令、Web 路由、面板、静态资源、能力与持久化存储。它把「生成前的文稿与画面设计」和「生成后的素材与复用」串在一起，不打包模型或账号。
+Bridge Studio 是一个**本地优先（local-first）**的工作台：浏览器或 WebView2 桌面壳连接本机 `127.0.0.1:8196` 上的轻量 Python 服务（Web 面板基于标准库 `http.server`，不依赖 aiohttp、Flask 等框架），35 个插件通过 Plugin Bus 注册命令、Web 路由、面板、静态资源、能力与持久化存储。它把「生成前的文稿与画面设计」和「生成后的素材与复用」串在一起，不打包模型或账号。
 
 | 环节 | Studio 负责 | ComfyUI 负责 |
 |---|---|---|
@@ -40,7 +40,7 @@ Bridge Studio 是一个**本地优先（local-first）**的工作台：浏览器
 
 - ✍️ **从文稿到画面的创作中心**：系列/角色/设定库、分段提示词与锁定保护、逐条确认的 AI 修订、版本分支、Frustum 3D 构图预演与多格分镜排版，可整页或逐格出图。
 - 🧠 **一条完整创作链**：查看器解析 → 图片入库 → 提示词/画风/LoRA → 工作流导入 → 字段映射/预检 → 队列 → 图库归档 → 对比/重抽。
-- 🔌 **真正的插件化**：30 个顶层插件（13 核心 + 17 扩展）各自带 `manifest.json`，统一注册接口；删除示例插件不影响框架运行。
+- 🔌 **真正的插件化**：35 个顶层插件（15 核心 + 20 扩展）各自带 `manifest.json`，统一注册接口；删除示例插件不影响框架运行。
 - 🛡️ **本地优先与严格边界**：默认只监听回环地址；会话、Host/Origin、路径包含、插件路由与 Agent 能力白名单均有显式校验。
 - 🤖 **为 AI 助手而设计**：`bin/agent.cmd` 提供 JSON/JSONL 标准流（写操作需 `confirm`），创作中心也支持外部 AI 助手提交待审修订建议。
 - 🪟 **Windows 桌面与 Web 双入口**：便携包含 WebView2 桌面壳与离线手册（需 .NET Framework 4.8 与 WebView2），点 X 收入托盘、维护页可退出；也可用系统浏览器访问。
@@ -125,7 +125,7 @@ flowchart LR
 
     subgraph Instance["Bridge Studio 本机实例"]
         Web["Web 服务<br/>127.0.0.1:8196 · Python stdlib"]
-        Bus["Plugin Bus<br/>30 plugins · registry<br/>capability · workflow_store"]
+        Bus["Plugin Bus<br/>35 plugins · registry<br/>capability · workflow_store"]
         Local["本地数据<br/>.state · 图库索引 · 提示词/画风库<br/>工作流 · 配置"]
     end
 
@@ -211,11 +211,11 @@ python -m venv .venv
 - **第三方节点工作流**：含第三方自定义节点或 Subgraph 的图需要对应节点已安装、参数类型可识别；复杂工作流的节点替换、字段规范与验证清单见 [工作流适配指南](docs/workflow-adaptation.md)。
 
 <a id="plugins"></a>
-## 🔌 插件生态（30 个顶层插件）
+## 🔌 插件生态（35 个顶层插件）
 
-随包提供 **13 个核心底座模块**（`group: core`）与 **17 个扩展工作台**；每个插件各自带 `manifest.json`，统一通过 Plugin Bus 注册命令、Web 路由、面板、静态资源与能力，可在「设置 → 插件管理」单独启停（详见 [插件管理文档](docs/plugin-management.md) 与 [30 插件速查](docs/features.md)）。
+随包提供 **15 个核心底座模块**（`group: core`）与 **20 个扩展工作台**；每个插件各自带 `manifest.json`，统一通过 Plugin Bus 注册命令、Web 路由、面板、静态资源与能力，可在「设置 → 插件管理」单独启停（详见 [插件管理文档](docs/plugin-management.md) 与 [35 插件速查](docs/features.md)）。
 
-### 核心底座模块（13）
+### 核心底座模块（15）
 
 | 插件目录 | 名称 | 版本 | 职责简介 |
 |---|---|---|---|
@@ -231,9 +231,11 @@ python -m venv .venv
 | [`studio`](plugins/studio/manifest.json) | 创作工作台 | 1.0.0 | 工作流字段、预检、队列、历史与参考图 |
 | [`style`](plugins/style/README.md) | 工作流配方 | 1.2.0 | 工作流配方（参数快照）：LoRA 栈 + 提示词/参数一键切换，支持继承、局部覆盖、撤销与从画风档案生成 |
 | [`toolflow`](plugins/toolflow/README.md) | 工作流工具台 | 0.7.0 | 工作流导入/分析/字段编辑/运行/插件能力联动 |
-| [`workflow`](plugins/workflow/manifest.json) | 工作流 | 1.1.0 | 列工作流、看参数表、导入 UI 格式 json |
+| [`workflow`](plugins/workflow/manifest.json) | 工作流 | 1.1.0 | 列工作流、看参数表、导入 UI 格式 json、整理元数据与依赖清单 |
+| [`env_manager`](plugins/env_manager/manifest.json) | 环境管理 | 1.0.0 | 环境体检、依赖安装、加速组件候选、环境快照回滚与可复现配方 |
+| [`node_manager`](plugins/node_manager/manifest.json) | 节点管理 | 1.0.0 | 自定义节点扫描/安装/启停/更新/回滚、启动日志诊断与依赖冲突扫描 |
 
-### 扩展工作台（17，含新创作中心）
+### 扩展工作台（20）
 
 | 插件目录 | 名称 | 版本 | 职责简介 |
 |---|---|---|---|
@@ -254,8 +256,11 @@ python -m venv .venv
 | [`tag_library`](plugins/tag_library/README.md) | 画师与图鉴 | 1.0.0 | 画师与图鉴：标签库浏览、五类取数、校对状态、本地导入与 Anima 社区标签按需下载，支持抽取器联动 |
 | [`viewer`](plugins/viewer/README.md) | 图库查看器 | 1.5.0 | 内置网页图库查看器：拖图解析元数据/快捷入库（可选目标库）/原图/元数据六分类/一键复制/推送节点/导入导出 |
 | [`web`](plugins/web/manifest.json) | Web 界面 | 1.1.0 | 启动手机可访问的单页界面 |
+| [`model_hub`](plugins/model_hub/manifest.json) | 模型库 | 1.0.0 | 统一模型库、只读共享目录、哈希去重、回收站、Civitai/HuggingFace 与下载队列 |
+| [`console`](plugins/console/manifest.json) | 文件与终端 | 1.0.0 | 本机管理员文件浏览、纯文本编辑（乐观锁/备份）与系统终端入口 |
+| [`webui`](plugins/webui/manifest.json) | ComfyUI 原生界面 | 1.0.0 | 桌面本机页签、就绪重试、启动日志与浏览器入口 |
 
-> 另有 3 个可选伴随组件（Windows 桌面壳 [companions/desktop](companions/desktop/README.md)、ComfyUI 节点 [Image-Meta-Inspector](companions/ComfyUI-Image-Meta-Inspector/README.md)、AstrBot 采集适配器 [astrbot_plugin_studio_inbox](companions/astrbot_plugin_studio_inbox/README.md)），不计入上述 30 个顶层插件；解压主包不会自动把它们安装到外部软件。
+> 另有 3 个可选伴随组件（Windows 桌面壳 [companions/desktop](companions/desktop/README.md)、ComfyUI 节点 [Image-Meta-Inspector](companions/ComfyUI-Image-Meta-Inspector/README.md)、AstrBot 采集适配器 [astrbot_plugin_studio_inbox](companions/astrbot_plugin_studio_inbox/README.md)），不计入上述 35 个顶层插件；解压主包不会自动把它们安装到外部软件。
 
 <a id="security"></a>
 ## 🔐 安全与隐私
@@ -322,7 +327,8 @@ Bridge Studio 自带 `agent_gateway` 插件，给本地 AI 助手提供稳定的
 | [docs/README.md](docs/README.md) | 文档索引与组件入口 |
 | [docs/quickstart.md](docs/quickstart.md) | 安装、登录设置、便携包与源码启动、卸载流程 |
 | [docs/user.md](docs/user.md) | 用户手册：从一张图到一次可核对的生成 |
-| [docs/features.md](docs/features.md) | 30 个顶层插件速查表（13 核心 + 17 扩展） |
+| [docs/features.md](docs/features.md) | 35 个顶层插件速查表（15 核心 + 20 扩展） |
+| [docs/kano-absorption.md](docs/kano-absorption.md) | Kano 吸收功能一览（K-01..K-23）与安全边界 |
 | [plugins/creative_studio/README.md](plugins/creative_studio/README.md) | 创作中心详细说明（写词、构图、区域、分镜、AI 修订） |
 | [docs/workflow-adaptation.md](docs/workflow-adaptation.md) | 第三方节点工作流适配与字段规范 |
 | [docs/plugin-management.md](docs/plugin-management.md) | 设置页插件启停、重试与卸载归档 |
@@ -350,7 +356,7 @@ Bridge Studio 自带 `agent_gateway` 插件，给本地 AI 助手提供稳定的
 ```text
 py/agentbridge/      核心：入口、配置、插件加载、registry、workflow_store、能力与内置服务
 web/                 标准库 HTTP 服务与静态单页界面（web/static）
-plugins/             30 个顶层插件，各自含 manifest.json、plugin.py、静态资源与测试
+plugins/             35 个顶层插件，各自含 manifest.json、plugin.py、静态资源与测试
 companions/          Windows 桌面壳、ComfyUI Image-Meta-Inspector 节点、AstrBot 适配器
 tools/               source_release、build_manual、portable、upgrade、plugin_package、ui2api 等
 tests/               Python unittest 套件、Node.js UI 测试（*.test.cjs）、发布回归与维护夹具
@@ -374,7 +380,7 @@ python -I -B -X utf8 tools/build_manual.py
 python -I -B -X utf8 tools/build_manual.py --out "$env:TEMP\bridge-manual-review"
 ```
 
-- 当前发布回归基线：**819 Python tests · 217 JS tests · 63 JS syntax checks**（当前 `main` 基线；RC 原包提交 `6ad4535` 为 817 Python，多出的 2 项为新增元数据兼容测试），无跳过；`tests/run_release.py` 会在独立临时目录复制公开源码，清空 `AGENT_BRIDGE_*` 等环境变量后逐套件执行。
+- 当前发布回归基线：**955 Python tests · 236 JS tests · 73 JS syntax checks**（`feat/kano-absorption-20261228` 实测基线；`main` 基线为 819 Python · 217 JS · 63 JS syntax checks），无跳过；`tests/run_release.py` 会在独立临时目录复制公开源码，清空 `AGENT_BRIDGE_*` 等环境变量后逐套件执行。
 - 完整回归需要 Node.js 与已安装 `requirements.txt` 的 Python；Windows 桌面 `windows-full` 还需匹配的桌面构建与测试环境，未配置桌面构建条件时 `run_release.py` 报告 `standard` profile（本 RC 与本提交实测均为 `standard` profile 全量通过、0 跳过；`windows-full` 桌面实机回归未在本次重跑）。便携运行时为固定 CPython 3.14.7 x64（详见 [docs/release.md](docs/release.md)）。
 - 单插件开发与约束见 [docs/plugin-dev.md](docs/plugin-dev.md)；新插件必须登记到 `tools/source_release.py` 的公开白名单，并补充正常、拒绝、恢复与回滚测试。
 - 修改行为或文档后，按需同步 `docs/` Markdown、根目录离线手册（`tools/build_manual.py`）与 `tools/source_release.py` 白名单；不要在真实使用中的实例目录里运行构建或测试。
