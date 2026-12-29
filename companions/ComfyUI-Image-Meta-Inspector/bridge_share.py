@@ -113,18 +113,30 @@ _PRIVATE_TEXT = re.compile(
     r'(?:api[_ -]?key|password|token|secret)\s*[=:]\s*\S+|BEGIN [A-Z ]*PRIVATE KEY)')
 
 
-def _review(value):
+def _review(value, layers=0):
     if isinstance(value, dict):
         for key, item in value.items():
             if _PRIVATE_KEY.search(key) and item:
                 raise ValueError('BridgeShare: sensitive field; review source')
-            _review(key)
-            _review(item)
+            _review(key, layers)
+            _review(item, layers)
     elif isinstance(value, list):
         for item in value:
-            _review(item)
-    elif isinstance(value, str) and _PRIVATE_TEXT.search(value):
-        raise ValueError('BridgeShare: possible private path, URL or credential')
+            _review(item, layers)
+    elif isinstance(value, str):
+        if _PRIVATE_TEXT.search(value):
+            raise ValueError('BridgeShare: possible private path, URL or credential')
+        # Widgets can serialize configuration as JSON inside a string. Inspect it
+        # without rewriting the original prompt or interpreting ordinary [tags].
+        text = value.strip()
+        if len(text) >= 2 and text[0] in '{["' and text[-1] in '}]"':
+            try:
+                nested = json.loads(text, object_pairs_hook=_unique)
+            except json.JSONDecodeError:
+                return
+            if layers >= 8:
+                raise ValueError('BridgeShare: nested JSON too deep; review source')
+            _review(nested, layers + 1)
 
 
 def _image(raw, shared):

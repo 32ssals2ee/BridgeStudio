@@ -53,6 +53,25 @@ class CommunityPNG(unittest.TestCase):
                 bs.decode(replace(out, b'iTXt', lambda _: bs._chunk(b'iTXt', bs._PREFIX + text.encode())))
         self.assertEqual(bs.version(bs.encode(original(), '[soft light]')), 'BS03')
 
+    def test_review_serialized_widget_settings_and_public_json(self):
+        config = json.dumps([{'settings': json.dumps({'api_key': 'synthetic'})}])
+        for text in (config, json.dumps(config), r'{"pass\u0077ord":"synthetic"}',
+                     '{"token":"synthetic","token":""}'):
+            with self.subTest(text=text):
+                for data, public in ((original(workflow=dict(UI, extra=text)), TEXT),
+                                     (original(graph={'1': {'class_type': 'Widget', 'inputs': {'data': text}}}), TEXT),
+                                     (original(), text)):
+                    with self.assertRaises(ValueError):
+                        bs.encode(data, public)
+        safe = json.dumps({'caption': '[soft light]', 'api_key': '', 'items': []})
+        raw = bs.encode(original(workflow=dict(UI, extra=safe)), safe)
+        self.assertEqual(bs.decode(raw)['workflow']['extra'], safe)
+        self.assertEqual(bs.as_tags(raw, {})['Positive Prompt'], safe)
+        for _ in range(9):
+            safe = json.dumps(safe)
+        with self.assertRaises(ValueError):
+            bs.encode(original(workflow=dict(UI, extra=safe)), TEXT)
+
     def test_roundtrip_and_public_fields(self):
         for mode in ('RGB', 'RGBA'):
             for workflow in (None, UI):
