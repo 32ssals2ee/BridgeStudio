@@ -99,6 +99,13 @@
   </footer>
 </div>
 
+<dialog id="nativeEditor" aria-labelledby="nativeTitle">
+  <div class="rowline"><h2 id="nativeTitle">原生词库</h2><button id="nativeCancel" type="button" class="btn">取消</button></div>
+  <nav class="mix-tools" id="nativeTabs" aria-label="词库分类"></nav>
+  <div id="nativeBody"></div>
+  <div class="rowline"><span role="status" id="nativeMessage" class="hint"></span>
+    <button type="button" id="nativeSave" class="btn btn-primary">保存并使用</button></div>
+</dialog>
 <dialog id="mixBox" aria-labelledby="mixTitle">
   <form method="dialog" class="rowline"><h2 id="mixTitle">智能搭配</h2><button class="btn">关闭</button></form>
   <div class="mix-workbench">
@@ -106,27 +113,41 @@
       <h3>搭配设置</h3>
       <label>提示词来源<select id="mixProvider">
         <option value="index">统一资源库</option>
-        <option value="pool">本地提示词池</option>
-        <option value="wardrobe">Anima 衣橱 V6</option>
       </select></label>
       <div id="mixIndex">
         <label>提示词库<select id="mixPrompt"></select></label>
         <label>提示词标签<input id="mixPt" placeholder="不限"></label>
       </div>
       <label id="mixPoolRow" hidden>本地池<select id="mixPool"></select></label>
+      <div id="nativeControls" hidden>
+        <label>模板配方<select id="nativeRecipe"><option value="">内置搭配 · 9 个字段</option></select></label>
+        <div id="nativePicks"></div>
+        <button id="nativeOpen" class="btn" type="button">管理词库与配方</button>
+        <p class="hint" id="nativeStatus" role="status"></p>
+      </div>
       <div id="wardSelectors" hidden>
         <div><button id="ward-characters" class="btn" type="button">选择角色</button><button id="clear-characters" class="btn" type="button" hidden>清除角色</button></div>
         <div><button id="ward-scenes" class="btn" type="button">选择场景</button><button id="clear-scenes" class="btn" type="button" hidden>清除场景</button></div>
         <button id="ward-outfits" class="btn" type="button">浏览服装 · 只读</button>
+      </div>
+      <div id="mixTuning" hidden>
         <label><input id="wardTune" type="checkbox"> 单抽后显示字段锁定与权重</label>
         <section id="wardTuning" hidden>
           <p class="hint">勾选保留本次值，右侧调整抽取权重。锁定和调权各限 16 项，同样用于批量。</p>
+          <div class="mix-tools" id="wardTools">
+            <button type="button" class="btn" data-lock="all">全锁</button>
+            <button type="button" class="btn" data-lock="none">解锁</button>
+            <button type="button" class="btn" data-lock="invert">反选锁</button>
+            <button type="button" class="btn" data-lock="weights">重置权重</button>
+          </div>
           <div id="wardFields"></div>
+          <button class="btn" id="wardPartial" type="button">只重抽勾选字段</button>
           <button class="btn" id="wardReroll" type="button">换种子重抽未锁字段</button>
           <button class="btn" id="wardReset" type="button">清除锁定与权重</button>
         </section>
       </div>
       <p class="hint" id="mixHelp"></p>
+      <button type="button" class="btn" id="mixProbe" hidden>检查衣橱连接和版本</button>
       <label>组合种子<input id="mixSeed" placeholder="留空自动生成"></label>
       <button id="mixSingle" type="button" class="btn" hidden>仅抽一条提示词</button>
       <h3 class="mix-section">批量跑图</h3>
@@ -145,10 +166,14 @@
         <button id="mixSubmit" type="button" class="btn btn-primary" disabled>确认提交</button>
       </div>
       <p id="mixStatus" role="status"></p>
+      <div id="mixEdit" class="mix-tools" hidden></div>
       <div id="mixJobs"></div>
     </section>
     <section class="mix-history" aria-labelledby="mixHistoryTitle">
-      <div class="rowline">
+      <div class="rowline"><h3>批次草稿</h3><button type="button" class="btn" id="draftRefresh">刷新草稿</button></div>
+      <p class="hint">在创作中心 → 资料库 → 素材 → 批次草稿中，可将多条结果分段或分页导入。恢复只生成预览。</p>
+      <div id="mixDrafts"></div>
+      <div class="rowline mix-section">
         <h3 id="mixHistoryTitle">批次历史</h3>
         <button type="button" class="btn" id="mixRefresh">刷新</button>
       </div>
@@ -293,6 +318,7 @@
 <script src="app-import.js"></script>
 <script src="app-pick.js"></script>
 <script src="app-wardrobe.js"></script>
+<script src="app-native.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 """Delete this directory and the command disappears; the rest of the framework is unaffected."""
 
 from agentbridge.output import CliError
-from agentbridge.services import prompt as svc, prompt_sources
+from agentbridge.services import prompt as svc, prompt_library, prompt_sources
 
 
 def setup(ctx):
@@ -17,8 +17,9 @@ def setup(ctx):
         handle.no_store = True
         ctx.register_route("POST", "/api/prompt/v1/" + name, handle)
 
-    register("sources", lambda body: prompt_sources.catalog())
+    register("sources", prompt_sources.catalog)
     register("preview", prompt_sources.preview)
+    register("native-library", prompt_library.library)
     register("directory", prompt_sources.directory)
     register("thumbnails", prompt_sources.thumbnails)
 

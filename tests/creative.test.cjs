@@ -1,6 +1,32 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const m=require('../plugins/creative_studio/static/model.js');
 const {directory}=require('../web/static/workspaces.js');
+test('draft import appends selected sections or independent pages without changing locked content',()=>{
+  const s=m.series('demo'),doc={series:[s]},pg=s.pages[0];
+  pg.sections[0].text='original';pg.sections[0].locked=true;
+  const rows=[{position:1,text:'line one'},{position:3,text:'line three'}];
+  assert.equal(m.importPrompts(doc,s,pg,rows,false),pg);
+  assert.deepEqual(pg.sections.slice(-2).map(x=>x.text),['line one','line three']);
+  const destination=m.importPrompts(doc,s,pg,rows,true);
+  assert.equal(destination,s.pages[1]);assert.equal(s.pages.length,3);
+  assert.equal(m.positive(s,s.pages[2]),'line three');
+  assert.notEqual(destination.sections[0].id,pg.sections.at(-2).id);
+  assert.equal(pg.sections[0].text,'original');assert.equal(pg.sections[0].locked,true);
+});
+test('draft import rejects a stale page, oversized rows and overflow atomically',()=>{
+  const s=m.series('demo'),doc={series:[s]},pg=s.pages[0];
+  const rows=[{position:1,text:'ok'},{position:2,text:'x'.repeat(32001)}];
+  assert.throws(()=>m.importPrompts(doc,s,pg,rows,true));
+  assert.equal(s.pages.length,1);
+  rows[1].text='ok';
+  assert.throws(()=>m.importPrompts(doc,s,m.page(),rows,false));
+  pg.sections.length=249;
+  assert.throws(()=>m.importPrompts(doc,s,pg,rows,false));
+  assert.equal(pg.sections.length,249);
+  doc.extra='x'.repeat(8*1024*1024);
+  assert.throws(()=>m.importPrompts(doc,s,pg,rows,true));
+  assert.equal(s.pages.length,1);
+});
 test('bounded scene fields',()=>{
   for(const key of ['text','shot','dialogue']){
     for(const v of ['x'.repeat(32001),'a\0b',{}])assert.throws(()=>m.sceneText({[key]:v}));
@@ -302,7 +328,7 @@ function previewHarness(){
   const ctx={S:{p:{sections:[]}},modal,window:{addEventListener(){}},
     BridgeSDK:{api:async(path,options)=>{
       calls.push([path,JSON.parse(options.body)]);
-      if(path.endsWith('/sources'))return {pools:[{id:'local',label:'Local'}]};
+      if(path.endsWith('/sources'))return ctx.catalog||{pools:[{id:'local',label:'Local'}]};
       return ctx.reply();
     }},
     btn:(label,click)=>buttons[label]={click,isConnected:true},hint:()=>({setAttribute(){}}),
@@ -357,4 +383,17 @@ test('preview rejects unsafe seeds, recovers on error and ignores late replies',
   assert.equal(insert.disabled,true);
   insert.click();
   assert.deepEqual(added,[]);
+});
+
+test('creative preview uses declared single-draw sources without an installed wardrobe',async()=>{
+  const {ctx,buttons,calls,added}=previewHarness();
+  ctx.catalog={pools:[],sources:[{id:'index',capabilities:{single:false}},
+    {id:'native',label:'原生搭配',hint:'本机',capabilities:{single:true}}]};
+  await ctx.promptPreview();
+  assert.equal(ctx.source.value,'native');
+  ctx.reply=()=>({source:'native',seed:1,text:'a traveler'});
+  await buttons['抽取预览'].click();
+  assert.deepEqual(calls[1][1],{source:'native'});
+  buttons['追加到本页'].click();
+  assert.deepEqual(added,['a traveler']);
 });

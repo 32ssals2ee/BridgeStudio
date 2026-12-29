@@ -27,7 +27,7 @@ def fields(contract, options):
             or not isinstance(sections, list) or not isinstance(available, list)):
         raise CliError(E_COMFY_HTTP, "该版本衣橱不支持微调，请关闭微调后重试")
     safe = {s["id"] for s in available if _safe_section(s)}
-    labels = {}
+    labels, groups = {}, {}
     for section in sections:
         if not _safe_section(section) or section["id"] not in safe:
             continue
@@ -42,12 +42,14 @@ def fields(contract, options):
                     or key in ("role", "count", "n_canon") or not isinstance(label, str)):
                 continue
             labels[key] = label[:48] or key
+            title = section.get("lab") or section.get("name") or section["id"]
+            groups[key] = str(title)[:48]
     if not 1 <= len(labels) <= 256:
         raise CliError(E_COMFY_HTTP, "没有兼容的 0 级微调字段，请关闭微调")
-    return labels
+    return labels, groups
 
 
-def capture(target, labels, state):
+def capture(target, labels, state, groups):
     if not isinstance(state, dict):
         raise CliError(E_COMFY_HTTP, "衣橱没有返回字段状态，请关闭微调")
     values = {key: value for key in labels if isinstance(value := state.get(key), str)
@@ -60,11 +62,21 @@ def capture(target, labels, state):
                 del _snapshots[k]
         if len(_snapshots) >= 64:
             del _snapshots[next(iter(_snapshots))]
-        _snapshots[token] = (now + 900, target, values)
-    return dict(id=token, fields=[dict(key=k, label=v, value=values.get(k, "")) for k, v in labels.items()])
+        # 区分未抽到与不可安全回填的字段；局部重抽不能悄悄丢掉后者。
+        empty = {k for k in labels if state.get(k) in (None, "")}
+        _snapshots[token] = (now + 900, target, values, empty, dict(labels), dict(groups))
+    return dict(id=token, groups=groups, fields=[dict(key=k, label=v, value=values.get(k, "")) for k, v in labels.items()])
 
 
-def prepare(target, labels, options):
+def _saved(target, token):
+    with _guard:
+        saved = _snapshots.get(token)
+    if not saved or saved[0] <= time.monotonic() or saved[1] != target:
+        raise CliError(E_BAD_PARAM, "锁定快照已过期或实例已变化，请清除锁定后重新单抽")
+    return saved
+
+
+def prepare(target, labels, options, groups=None):
     weights = options.get("weights", {})
     if (not isinstance(weights, dict) or len(weights) > 16
             or any(k not in labels or type(v) not in (float, int) or not 0 <= v <= 3
@@ -79,13 +91,29 @@ def prepare(target, labels, options):
                 or any(not isinstance(k, str) or k not in labels or k in weights for k in keys)
                 or len(set(keys)) != len(keys)):
             raise CliError(E_BAD_PARAM, "最多锁定 16 个有值的字段，锁定时请移除同字段的权重")
-        with _guard:
-            saved = _snapshots.get(locks["id"])
-            if not saved or saved[0] <= time.monotonic() or saved[1] != target:
-                raise CliError(E_BAD_PARAM, "锁定快照已过期或实例已变化，请清除锁定后重新单抽")
-            if any(k not in saved[2] for k in keys):
-                raise CliError(E_BAD_PARAM, "锁定的字段没有可复用值")
-            pinned = {k: saved[2][k] for k in keys}
+        saved = _saved(target, locks["id"])
+        if any(k not in saved[2] for k in keys):
+            raise CliError(E_BAD_PARAM, "锁定的字段没有可复用值")
+        pinned = {k: saved[2][k] for k in keys}
+    if "reroll" in options:
+        req = options["reroll"]
+        if (not isinstance(req, dict) or set(req) != {"id", "fields"} or not isinstance(req["id"], str)
+                or not options.get("tune") or not isinstance(req["fields"], list)
+                or not 1 <= len(req["fields"]) <= len(labels)
+                or any(not isinstance(k, str) or k not in labels or k in pinned for k in req["fields"])
+                or len(set(req["fields"])) != len(req["fields"])
+                or ("locks" in options and options["locks"]["id"] != req["id"])):
+            raise CliError(E_BAD_PARAM, "请选择同一次单抽中的未锁字段")
+        _, _, values, empty, old_labels, old_groups = _saved(target, req["id"])
+        if labels != old_labels or groups != old_groups:
+            raise CliError(E_BAD_PARAM, "字段定义已变化，请重新单抽")
+        keep = labels.keys() - set(req["fields"])
+        if keep - values.keys() - empty:
+            raise CliError(E_BAD_PARAM, "部分字段无法验证，已取消局部重抽")
+        pinned = {k: values.get(k, "") for k in labels if k in keep}
+        weights = {k: v for k, v in weights.items() if k not in keep}
+        if target[0] != "native" and len(pinned) > 16:
+            raise CliError(E_BAD_PARAM, "衣橱局部重抽最多保留 16 个字段，请扩大重抽范围")
     # V6 的 lock_fields 只跳过抽取，不能回填旧值。使用选项权重并核验实际结果。
-    knobs = dict(fields=weights, options={k: {v: 3} for k, v in pinned.items()})
+    knobs = dict(fields=weights, options={k: {v: 3} for k, v in pinned.items() if v})
     return json.dumps(knobs, ensure_ascii=False, allow_nan=False), pinned
