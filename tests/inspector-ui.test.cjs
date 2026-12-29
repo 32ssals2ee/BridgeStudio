@@ -294,7 +294,7 @@ test('mounted download row respects report format, keeps recipes read-only and r
   assert.equal(runtime.version, '3.7');
   assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
   assert.equal(recipe.hidden, false);
-  assert.match(label.textContent, /普通读图只见正向词.*米米桥可读完整配方/);
+  assert.equal(label.textContent, '正向词可见 · BridgeStudio 解密');
   assert.equal(original.disabled, false);
   await original.onclick();
   assert.deepEqual(calls, [['/image_meta_inspector/share', 'POST', {image: node.widget.value, action: 'original'}]]);
@@ -302,7 +302,7 @@ test('mounted download row respects report format, keeps recipes read-only and r
   for (format of ['BS03', 'BS01', 'BS02']) {
     node.widget.value = format + '.png';
     runtime.onWidgetChanged(node, 'image');
-    assert.match(label.textContent, /普通读图只见正向词/);
+    assert.equal(label.textContent, '正向词可见 · BridgeStudio 解密');
     await read();
     assert.equal(label.textContent, format === 'BS03' ? '已解密 · 完整配方已读取' : `旧版 · ${format}`);
     assert.equal(original.disabled, true);

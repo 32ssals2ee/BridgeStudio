@@ -222,7 +222,7 @@ function createRuntime() {
     if (!controls) return;
     const st = stateOf(node), image = currentImage(node);
     const shared = image && st.sharedImage === image;
-    controls.label.textContent = shared ? st.shareNote : '加密图：普通读图只见正向词 · 米米桥可读完整配方';
+    controls.label.textContent = shared ? st.shareNote : '正向词可见 · BridgeStudio 解密';
     controls.recipe.hidden = !image;
     controls.recipe.textContent = shared ? '查看只读配方' : '预览配方';
     controls.recipe.disabled = !!st.sharing;
