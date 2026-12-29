@@ -2,19 +2,13 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import json
-import math
-import os
 import re
-import shutil
-import tempfile
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
-from .errors import CliError, resolve_within
+from .errors import CliError
 
 from .lib_io import _as_float, _atomic_write_text, _json_text, _read_text, _sanitize, _sha1_file
 from .lib_md import _structure_text

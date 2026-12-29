@@ -458,10 +458,6 @@ def _webp_user_comment(data: bytes) -> str:
 # 图遍历工具
 # --------------------------------------------------------------------------- #
 
-def _link_of(node: dict, key: str, nodes: dict):
-    return _link((node.get("inputs") or {}).get(key), nodes)
-
-
 def _stack_entries(inputs):
     """Read structured loader slots only. Never infer an enabled Zml item from its name."""
     def unwrap(v):

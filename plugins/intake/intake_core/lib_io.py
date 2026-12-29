@@ -5,7 +5,6 @@ import contextlib
 import functools
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -15,6 +14,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from .errors import CliError, resolve_within
+from .metadata import _as_float
 
 
 RETRY_DELAYS = (0.05, 0.2, 0.5)
@@ -224,16 +224,6 @@ def _backup(target: Path) -> Path | None:
     dst = backups / f"{target.name}.bak-{_stamp()}"
     shutil.copy2(target, dst)
     return dst
-
-def _as_float(value, default=None):
-    if isinstance(value, bool) or value is None:
-        return default
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        return default
 
 def _as_bool(value, default: bool = True) -> bool:
     if isinstance(value, bool):

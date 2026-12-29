@@ -1,20 +1,7 @@
 """画风 Markdown 结构解析公共层：围栏/header/备注区判定与结构文本清洗。"""
 from __future__ import annotations
 
-import contextlib
-import functools
-import hashlib
-import json
-import math
-import os
 import re
-import shutil
-import tempfile
-import threading
-import time
-from datetime import datetime
-from pathlib import Path
-from .errors import CliError, resolve_within
 
 
 def _structure_text(text: str, *, header_only: bool = False) -> str:

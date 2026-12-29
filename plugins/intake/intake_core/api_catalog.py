@@ -1,65 +1,25 @@
 """intake 目录域：多库管理、画风/提示词/去重、md 编辑、图库列举与文件读取。"""
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import json
 import os
 import re
-import socket
 import stat
-import subprocess
-import tempfile
-import threading
-import time
 from pathlib import Path
 from urllib.parse import quote
-from . import availability
-from . import importer
-from . import libraries as libs
-from . import metadata, thumbs
-from .errors import CliError, resolve_within
-from . import resources
 
 from . import api as _api
-
-from . import resources
+from . import availability, importer, libraries as libs, resources, thumbs
+from .api import (
+    IMAGE_TYPES, _BOM, _NOTE_LINE_RE, _PIN_LINE_RE, _SHA1_RE, _STYLE_IMAGE,
+    _TITLE_LINE_RE, _TRIGGER_LINE_RE, int_value, load_settings, registry_path,
+    resolve_allowed_path, state_dir, truthy, vault_of, vault_or_none,
+)
 from .api_export import _read_limited
 from .api_ingest import collect_styles
+from .errors import CliError, resolve_within
 
-IMAGE_TYPES = _api.IMAGE_TYPES
-_BOM = _api._BOM
-_NOTE_LINE_RE = _api._NOTE_LINE_RE
-_PIN_LINE_RE = _api._PIN_LINE_RE
-_SHA1_RE = _api._SHA1_RE
-_STYLE_IMAGE = _api._STYLE_IMAGE
-_TITLE_LINE_RE = _api._TITLE_LINE_RE
-_TRIGGER_LINE_RE = _api._TRIGGER_LINE_RE
-
-def int_value(*args, **kwargs):
-    return getattr(_api, "int_value")(*args, **kwargs)
-
-def load_settings(*args, **kwargs):
-    return getattr(_api, "load_settings")(*args, **kwargs)
-
-def registry_path(*args, **kwargs):
-    return getattr(_api, "registry_path")(*args, **kwargs)
-
-def resolve_allowed_path(*args, **kwargs):
-    return getattr(_api, "resolve_allowed_path")(*args, **kwargs)
-
-def state_dir(*args, **kwargs):
-    return getattr(_api, "state_dir")(*args, **kwargs)
-
-def truthy(*args, **kwargs):
-    return getattr(_api, "truthy")(*args, **kwargs)
-
-def vault_of(*args, **kwargs):
-    return getattr(_api, "vault_of")(*args, **kwargs)
-
-def vault_or_none(*args, **kwargs):
-    return getattr(_api, "vault_or_none")(*args, **kwargs)
 
 def _libraries_defaults(items: list[dict]) -> dict:
     return {

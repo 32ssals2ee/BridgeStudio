@@ -4,61 +4,23 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import json
 import os
-import re
 import socket
-import stat
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote
-from . import availability
-from . import importer
-from . import libraries as libs
-from . import metadata, thumbs
-from .errors import CliError, resolve_within
-from . import resources
 
 from . import api as _api
-
-IMPORT_TARGETS = _api.IMPORT_TARGETS
-MAX_UPLOAD_BYTES = _api.MAX_UPLOAD_BYTES
-UPLOAD_EXTS = _api.UPLOAD_EXTS
-VIEWER_CREATE_NO_WINDOW = _api.VIEWER_CREATE_NO_WINDOW
-VIEWER_POLL_SECONDS = _api.VIEWER_POLL_SECONDS
-VIEWER_PORT = _api.VIEWER_PORT
-VIEWER_URL = _api.VIEWER_URL
-VIEWER_WAIT_SECONDS = _api.VIEWER_WAIT_SECONDS
-
-def _as_path(*args, **kwargs):
-    return getattr(_api, "_as_path")(*args, **kwargs)
-
-def _atomic_write_bytes(*args, **kwargs):
-    return getattr(_api, "_atomic_write_bytes")(*args, **kwargs)
-
-def load_settings(*args, **kwargs):
-    return getattr(_api, "load_settings")(*args, **kwargs)
-
-def registry_path(*args, **kwargs):
-    return getattr(_api, "registry_path")(*args, **kwargs)
-
-def resolve_allowed_path(*args, **kwargs):
-    return getattr(_api, "resolve_allowed_path")(*args, **kwargs)
-
-def state_dir(*args, **kwargs):
-    return getattr(_api, "state_dir")(*args, **kwargs)
-
-def truthy(*args, **kwargs):
-    return getattr(_api, "truthy")(*args, **kwargs)
-
-def vault_of(*args, **kwargs):
-    return getattr(_api, "vault_of")(*args, **kwargs)
-
-def vault_or_none(*args, **kwargs):
-    return getattr(_api, "vault_or_none")(*args, **kwargs)
+from . import importer, libraries as libs, metadata, thumbs
+from .api import (
+    IMPORT_TARGETS, MAX_UPLOAD_BYTES, UPLOAD_EXTS, VIEWER_CREATE_NO_WINDOW,
+    VIEWER_POLL_SECONDS, VIEWER_PORT, VIEWER_URL, VIEWER_WAIT_SECONDS,
+    _as_path, _atomic_write_bytes, load_settings, registry_path, resolve_allowed_path,
+    state_dir, truthy, vault_of, vault_or_none,
+)
+from .errors import CliError
 
 _VIEWER_LOCK = threading.Lock()
 

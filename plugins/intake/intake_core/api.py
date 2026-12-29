@@ -490,25 +490,16 @@ def ensure_state() -> Path:
     机器保持原样（只在 registry 缺失时种库）。vault 仍可作为外部库根使用。
     """
     state = state_dir()
-    Path(state).mkdir(parents=True, exist_ok=True)
-    (Path(state) / "thumbs").mkdir(parents=True, exist_ok=True)
-    (Path(state) / "uploads").mkdir(parents=True, exist_ok=True)
-    for key, rel in (
-        ("original_image_dir", ("originals",)),
-        ("prompt_library_dir", ("libraries", "prompts")),
-        ("style_library_dir", ("libraries", "styles")),
-    ):
-        (Path(state) / Path(*rel)).mkdir(parents=True, exist_ok=True)
+    for folder in ("thumbs", "uploads", "originals", "libraries/prompts", "libraries/styles"):
+        (state / folder).mkdir(parents=True, exist_ok=True)
 
-    imports = Path(state) / "imports.jsonl"
+    imports = state / "imports.jsonl"
     if not imports.exists():
         _atomic_write_bytes(imports, b"")
 
     settings_file = settings_path(state)
     if not settings_file.is_file():
         _write_json(settings_file, dict(DEFAULT_SETTINGS))
-    settings, _settings_file = load_settings(state)
-
     registry = registry_path(state)
     if not registry.is_file():
         libs.seed_state_libraries(registry, state)
@@ -579,8 +570,6 @@ from .api_catalog import (
     styles,
     thumb,
 )
-
-from . import resources
 
 HANDLERS = {
     'settings': settings_data,

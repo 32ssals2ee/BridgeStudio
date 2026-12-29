@@ -15,10 +15,8 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -42,15 +40,6 @@ LEGACY_TIMEOUT = 180
 # 基础工具
 # --------------------------------------------------------------------------- #
 
-def _resolve_within(root: Path, raw) -> Path | None:
-    """`raw` 解析成绝对路径；落点不在 `root` 内返回 None（不抛）。
-
-    统一走 `.errors.resolve_within`：框架模式是 `agentbridge.pathsafe`，
-    独立模式是逐字同语义的本地实现。
-    """
-    return resolve_within(root, raw)
-
-
 def _error_text(error: BaseException) -> str:
     """results.error 的唯一形状：`code: message`（无 code 时退回异常文本）。"""
     code = str(getattr(error, "code", "") or "")
@@ -58,14 +47,6 @@ def _error_text(error: BaseException) -> str:
     if code and message and message != code:
         return f"{code}: {message}"
     return code or message or type(error).__name__
-
-
-def _truthy(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return False
-    return str(value).strip().lower() not in ("", "0", "false", "no", "off", "否")
 
 
 def _opt_path(opts: dict, key: str) -> Path | None:
@@ -122,7 +103,7 @@ def resolve_source(path: Path | None, upload: str | None, state: Path) -> Path:
 
     name = str(upload or "").strip()
     if name:
-        resolved = _resolve_within(uploads, name)
+        resolved = resolve_within(uploads, name)
         if resolved is None:
             raise CliError(
                 "bad_param",
@@ -151,38 +132,8 @@ def resolve_source(path: Path | None, upload: str | None, state: Path) -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# 配置解析（settings / registry 路径）
+# 入库目标与导入记录
 # --------------------------------------------------------------------------- #
-
-def _settings(opts: dict, state: Path) -> dict:
-    """settings 来源：opts['settings']（dict 或路径）→ INTAKE_SETTINGS → <state>/settings.json。"""
-    raw = (opts or {}).get("settings")
-    if isinstance(raw, dict):
-        return raw
-    if raw is not None and str(raw).strip():
-        path = Path(raw)
-    else:
-        env = os.environ.get("INTAKE_SETTINGS", "").strip()
-        path = Path(env) if env else Path(state) / "settings.json"
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _registry_path(opts: dict, state: Path) -> Path:
-    """注册表来源：opts['registry'] → INTAKE_REGISTRY → <state>/library-registry.json。"""
-    raw = (opts or {}).get("registry")
-    if raw is not None and str(raw).strip():
-        return Path(raw)
-    env = os.environ.get("INTAKE_REGISTRY", "").strip()
-    if env:
-        return Path(env)
-    return Path(state) / "library-registry.json"
-
 
 def _pick_library(registry: list[dict], lib_type: str) -> dict | None:
     enabled = []
@@ -300,40 +251,6 @@ def last_import_targets(state: Path | None, valid_ids: set[str] | None = None,
     return [], ""
 
 
-def _make_thumb_safe(src: Path, state: Path) -> dict:
-    """缩略图失败不阻断导入：任何异常都折成 ok=False 的结果字典。"""
-    try:
-        made = thumbs.make_thumb(src, Path(state))
-    except Exception as error:  # noqa: BLE001 - 契约要求这里绝不外抛
-        return {
-            "ok": False,
-            "sha1": "",
-            "path": "",
-            "bytes": 0,
-            "reason": "thumb_failed:%s" % type(error).__name__,
-        }
-    if not isinstance(made, dict):
-        return {"ok": False, "sha1": "", "path": "", "bytes": 0, "reason": "thumb_failed:shape"}
-    return made
-
-
-def _thumb_source(src: Path, state: Path, thumb: dict) -> str:
-    """style-md 的样图来源：优先 uploads 里的副本，没有就用 src 本身。"""
-    digest = str((thumb or {}).get("sha1") or "")
-    if not digest:
-        try:
-            digest = thumbs.sha1_file(src)
-        except ValueError:
-            digest = ""
-    if digest:
-        uploads = Path(state) / UPLOAD_DIRNAME
-        for ext in UPLOAD_EXTS:
-            candidate = uploads / f"{digest}.{ext}"
-            if candidate.is_file():
-                return str(candidate)
-    return str(src)
-
-
 # --------------------------------------------------------------------------- #
 # 单目标导入
 # --------------------------------------------------------------------------- #
@@ -354,127 +271,43 @@ def _ok_result(target: str, made: dict) -> dict:
     }
 
 
-def _import_prompt_lib(target: str, lib: dict, src: Path, positive: str,
-                       image_src: str = "", slug: str = "", opts: dict | None = None) -> dict:
-    opts = opts or {}
-    try:
-        made = libraries.import_prompt(
-            lib,
-            {"name": src.name, "text": positive},
-            image_src=image_src or None,
-            slug=slug or src.stem,
-            cross_libs=opts.get("cross_libs"),
-            allow_cross=bool(opts.get("allow_cross")),
-        )
-    except Exception as error:  # noqa: BLE001 - 单目标失败只进 results
-        return {"target": target, "ok": False, "error": _error_text(error)}
-    return _ok_result(target, made)
-
-
-def _import_style_lib(target: str, lib: dict, src: Path, meta: dict, opts: dict,
-                      state: Path, thumb: dict) -> dict:
-    model = meta.get("model") if isinstance(meta.get("model"), dict) else {}
-    source = str(meta.get("source") or "")
-    payload = {
-        # slug 缺省用文件名去掉扩展名；library 侧还会再做一次 sanitize
-        "slug": str(opts.get("slug") or "").strip() or src.stem,
-        "model": str(model.get("unet") or ""),
-        "source": "" if source == "none" else source,
-        "positive": str(meta.get("positive") or ""),
-        "negative": str(meta.get("negative") or ""),
-        "groups": meta.get("groups") or [],
-        "sampler": meta.get("sampler") if isinstance(meta.get("sampler"), dict) else {},
-        "asset_sha256": opts.get("asset_sha256"),
-        "thumb_src": "" if opts.get("indexed") else _thumb_source(src, state, thumb),
-    }
-    try:
-        made = libraries.import_style(
-            lib, payload,
-            cross_libs=opts.get("cross_libs"),
-            allow_cross=bool(opts.get("allow_cross")),
-        )
-    except Exception as error:  # noqa: BLE001
-        return {"target": target, "ok": False, "error": _error_text(error)}
-    return _ok_result(target, made)
-
-
-# --------------------------------------------------------------------------- #
-# 编排入口
-# --------------------------------------------------------------------------- #
-
-def _dispatch(registry: list[dict], target: str, src: Path, meta: dict, opts: dict,
-              state: Path, thumb: dict) -> dict:
-    """单个 target：`prompt` / `style` 走默认库，其余按注册表库 id 的 type 分派。"""
+def _export_legacy(target: str, lib: dict, src: Path, meta: dict, opts: dict, digest: str) -> dict:
+    """统一库写入成功后，向同一个已选定的兼容库导出。样图由资源索引提供。"""
     slug = str(opts.get("slug") or "").strip() or src.stem
-    prompt_image = "" if opts.get("indexed") else _thumb_source(src, state, thumb)
-    if target == "prompt":
-        lib = _pick_library(registry, PROMPT_LIB_TYPE)
-        if lib is None:
-            return {"target": target, "ok": False, "error": "library_not_found"}
-        return _import_prompt_lib(target, lib, src, str(meta.get("positive") or ""),
-                                  prompt_image, slug, opts)
-    if target == "style":
-        lib = _pick_library(registry, STYLE_LIB_TYPE)
-        if lib is None:
-            return {"target": target, "ok": False, "error": "library_not_found"}
-        return _import_style_lib(target, lib, src, meta, opts, state, thumb)
-
-    lib = _library_by_id(registry, target)
-    if lib is None:
-        return {"target": target, "ok": False, "error": "unknown_target"}
-    if lib.get("enabled") is False:
-        return {"target": target, "ok": False, "error": "library_disabled"}
-    lib_type = str(lib.get("type") or "")
-    if lib_type == PROMPT_LIB_TYPE:
-        return _import_prompt_lib(target, lib, src, str(meta.get("positive") or ""),
-                                  prompt_image, slug, opts)
-    if lib_type == STYLE_LIB_TYPE:
-        return _import_style_lib(target, lib, src, meta, opts, state, thumb)
-    return {"target": target, "ok": False, "error": f"unsupported_library_type: {lib_type or 'unknown'}"}
-
-
-
-def _original_dir(settings: dict, state: Path) -> Path:
-    raw = str((settings or {}).get("original_image_dir") or "").strip()
-    if raw:
-        path = Path(os.path.expandvars(os.path.expanduser(raw)))
-        if not path.is_absolute():
-            path = Path(state) / path
-        return path
-    return Path(state) / "originals"
-
-
-def _save_original(src: Path, state: Path, settings: dict) -> dict:
-    """Copy the source image into the configured original-image directory."""
+    positive = str(meta.get("positive") or "")
+    cross_libs = opts.get("cross_libs")
+    allow_cross = bool(opts.get("allow_cross"))
     try:
-        digest = thumbs.sha1_file(src)
-        ext = src.suffix.lower() or ".png"
-        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem).strip("._")[:60] or "image"
-        target_dir = _original_dir(settings, state)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / f"{stem}-{digest[:8]}{ext}"
-        if dest.is_file() and dest.stat().st_size == src.stat().st_size:
-            return {"ok": True, "path": str(dest), "skipped": True}
-        fd, tmp = tempfile.mkstemp(prefix=dest.name + ".", suffix=".tmp", dir=str(target_dir))
-        os.close(fd)
-        try:
-            shutil.copyfile(str(src), tmp)
-            os.replace(tmp, dest)
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-        return {"ok": True, "path": str(dest), "skipped": False}
-    except Exception as error:  # noqa: BLE001 - archive failure must not block library writes
-        return {"ok": False, "error": _error_text(error)}
+        if lib["type"] == PROMPT_LIB_TYPE:
+            made = libraries.import_prompt(
+                lib, {"name": src.name, "text": positive}, slug=slug,
+                cross_libs=cross_libs, allow_cross=allow_cross,
+            )
+        else:
+            model = meta.get("model") if isinstance(meta.get("model"), dict) else {}
+            source = str(meta.get("source") or "")
+            payload = {
+                "slug": slug,
+                "model": str(model.get("unet") or ""),
+                "source": "" if source == "none" else source,
+                "positive": positive,
+                "negative": str(meta.get("negative") or ""),
+                "groups": meta.get("groups") or [],
+                "sampler": meta.get("sampler") if isinstance(meta.get("sampler"), dict) else {},
+                "asset_sha256": digest,
+                "thumb_src": "",
+            }
+            made = libraries.import_style(lib, payload, cross_libs=cross_libs, allow_cross=allow_cross)
+    except Exception as error:  # 单个兼容库失败不影响其他目标
+        return {"target": target, "ok": False, "error": _error_text(error)}
+    return _ok_result(target, made)
+
 
 def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
     if not wanted:
         return {"results": [{"target": "*", "ok": False, "error": "no_target"}]}
 
-    from . import inspect_media
+    from . import api, inspect_media
     try:
         clean = inspect_media.validate_image_file(src)
     except Exception:  # noqa: BLE001 - 坏文件/超限统一按无元数据拒绝
@@ -484,14 +317,13 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
         return {"results": [{"target": "*", "ok": False, "error": "no_metadata"}]}
 
     state = libraries.state_root(opts.get("state"))
-    thumb = {}
-
-    # vault / 注册表是配置类错误，交给 plugin.py 转 4xx（不做 per-target 降级）
-    vault = libraries.vault_root(_opt_path(opts, "vault"), _settings(opts, state))
-    registry = libraries.load_registry(_registry_path(opts, state), vault)
+    settings = opts.get("settings")
+    if not isinstance(settings, dict):
+        settings, _ = api.load_settings(state, settings)
+    vault = libraries.vault_root(_opt_path(opts, "vault"), settings)
+    registry = libraries.load_registry(api.registry_path(state, opts.get("registry")), vault)
 
     from .resources import archive
-    settings = opts.get('settings') if isinstance(opts.get('settings'), dict) else _settings(opts, state)
     kinds = {'prompt': PROMPT_LIB_TYPE, 'style': STYLE_LIB_TYPE}
     selected = {}
     for target in wanted:
@@ -509,7 +341,7 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
         else:
             # 保留旧客户端的 ok/error 语义；统一库已提交，不因后续兼容写入失败回滚。
             if settings.get('legacy_write', True):
-                entry = _dispatch(registry, target, src, meta, dict(opts, indexed=True, asset_sha256=asset['sha256']), state, thumb)
+                entry = _export_legacy(target, selected[target], src, meta, opts, asset['sha256'])
                 status = 'failed' if not entry['ok'] else ('skipped' if entry.get('skipped') else 'written')
             else:
                 entry = {'target': target, 'ok': True}
@@ -517,7 +349,7 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
             results.append(dict(entry, indexed=True, asset_id=asset['id'],
                                 library_id=selected[target]['id'], legacy_status=status))
 
-    if _truthy(opts.get("register_legacy")):
+    if api.truthy(opts.get("register_legacy")):
         results.append(_run_legacy(vault))
     # 直接从图库入库也能复用本次解析的引用，清单核对留给框架。
     return {"results": results, "original": original, "asset": asset,
@@ -525,7 +357,7 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
 
 
 def import_image(src: Path, targets: list[str], opts: dict) -> dict:
-    """解析 → 缩略图 → 逐目标导入；返回 `{'results': [...]}`。
+    """解析 → 写入统一资源库 → 逐目标兼容导出；返回 `{'results': [...]}`。
 
     - 解析失败（`metadata.ok=False`）只有一个 `target="*"` 的 `no_metadata` 结果，
       因为后续写入没有可用正文。
@@ -695,7 +527,7 @@ def _style_dirs(vault: Path) -> list[Path]:
 def _resolve_image(lib_dir: Path, relative: str, style_dirs: list[Path]) -> Path | None:
     """`image` 字段解析成真实文件：先在所属库目录内找，再退到其它样式库目录。"""
     for base in (Path(lib_dir), *style_dirs):
-        candidate = _resolve_within(base, relative)
+        candidate = resolve_within(base, relative)
         if candidate is not None and candidate.is_file():
             return candidate
     return None

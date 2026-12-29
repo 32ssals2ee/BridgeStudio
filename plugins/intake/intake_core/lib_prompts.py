@@ -1,20 +1,8 @@
 """提示词 JSON 库层：追加导入与源图引用记录。"""
 from __future__ import annotations
 
-import contextlib
-import functools
-import hashlib
-import json
-import math
-import os
-import re
-import shutil
-import tempfile
-import threading
-import time
-from datetime import datetime
 from pathlib import Path
-from .errors import CliError, resolve_within
+from .errors import CliError
 
 from .lib_io import _CROSS_LOCK, _atomic_write_text, _backup, _json_text, _lib_lock, _library_path, _newline_of, _sanitize, _write_style_image
 from .lib_dedupe import _find_image_duplicate, _find_prompt_source, _free_image_stem, _image_digest, _normalize_prompt, _prompt_key, _read_prompt_list, _record_source_image, _stored_image_sha1

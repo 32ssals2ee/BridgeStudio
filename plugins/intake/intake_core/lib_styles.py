@@ -1,24 +1,17 @@
 """画风 Markdown 层：解析、渲染、导入、置顶/编辑、资源检查与列表缓存。"""
 from __future__ import annotations
 
-import contextlib
-import functools
 import hashlib
 import json
-import math
-import os
 import re
-import shutil
-import tempfile
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from .errors import CliError, resolve_within
 
 from . import lib_io as _io
 
-from .lib_io import SKIP_MD, _CROSS_LOCK, _active_vault, _as_bool, _as_float, _atomic_write_bytes, _atomic_write_text, _backup, _bind_vault, _fmt_w, _json_text, _lib_lock, _library_path, _read_text, _real, _resolve_lib, _sanitize, _sha1_file, _write_style_image, state_root
+from .lib_io import SKIP_MD, _CROSS_LOCK, _active_vault, _as_bool, _atomic_write_bytes, _atomic_write_text, _backup, _bind_vault, _fmt_w, _json_text, _lib_lock, _library_path, _read_text, _real, _resolve_lib, _sanitize, _sha1_file, _write_style_image, state_root
 from .lib_md import _BOM, _H2_RE, _NOTE_LINE_RE, _PIN_LINE_RE, _fence_flags, _header_end, _md_image, _note_section, _structure_text
 from .lib_dedupe import _IMAGE_LINE_RE, _IMAGE_SHA1_RE, _SRC_SHA1_RE, _cache_fetch, _cache_store, _canonical_lora_list, _file_cache_key, _find_image_duplicate, _free_image_stem, _image_digest, _index_prompt_library, _load_source_index, _lora_key, _prompt_key, _record_source_image, _stored_image_sha1, _style_core_key, _style_hash_pair, _valid_source_hit
 
