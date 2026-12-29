@@ -19,7 +19,6 @@
     {"provider": "studio", "operation": "预检工作流、保存草稿和填入参考图"},
     {"provider": "intake", "operation": "扫描和导入图库素材"},
     {"provider": "annotations", "operation": "在图库显示收藏和标记控件"},
-    {"provider": "viewer", "operation": "用内置查看器打开作品"},
     {"provider": "creative_studio", "operation": "打开创作中心并回填创作台"},
     {"provider": "toolflow", "operation": "在工作流工具台编辑工作流"},
     {"provider": "lora_hub", "operation": "从 LoRA 中心填入模型栈"},

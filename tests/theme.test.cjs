@@ -170,11 +170,13 @@ test('all three palettes cover the shared tokens with at least 4.5:1 text contra
   }
 });
 
-test('motion respects accessibility settings; no continuous animations, blur or polling', () => {
+test('motion respects accessibility settings; glass surfaces, no continuous animations or polling', () => {
   const css = ['theme.css','theme-panel.css','studio.css','panel.css','desk.css'].map(read).join('\n');
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
   assert.match(css, /animation:none!important/);
-  assert.doesNotMatch(css, /\bblur\(|\binfinite\b/);
+  assert.match(css, /backdrop-filter:\s*blur\(/);
+  assert.match(css, /prefers-reduced-transparency/);
+  assert.doesNotMatch(css, /\binfinite\b/);
   assert.doesNotMatch(read('theme.js'), /setInterval|requestAnimationFrame|postMessage/);
   assert.doesNotMatch(read('theme-panel.css'), /--tap\s*:/);
 });

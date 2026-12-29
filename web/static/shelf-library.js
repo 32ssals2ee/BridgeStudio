@@ -82,6 +82,17 @@
       if (request === generation) { say(error.message); toast(error.message); }
     }
   }
+  window.openShelfNote = async jump => {
+    if (!visible() || !['vault','upload'].includes(jump.type) || jump.parts?.length !== 2) return;
+    const [scope,path] = jump.parts, request = ++generation;
+    try {
+      const q = new URLSearchParams({type:jump.type,library:scope,key:path});
+      const row = toShelf(await api('/api/intake/locate?'+q));
+      if (request !== generation || !visible()) return;
+      if (row.scope !== scope || row.relative !== path || row.source !== jump.type) throw Error('库内图片已变更');
+      await readItem(row);
+    } catch (e) { if (request === generation && visible()) toast(e.message); }
+  };
   const more = action('加载更多', () => fetchPage(false));
   function render() {
     const term = query.value.trim().toLowerCase();
@@ -221,7 +232,7 @@
     el.append(action('导出 TXT',()=>save(item,false)),action('导出 JSON',()=>save(item,true)),
       action('推送到参数节点',async()=>{
         const d=dataFor(item);
-        await post('/api/intake/push-node',{source:'viewer',title:item.name,fields:{positive:d.positive,negative:d.negative,
+        await post('/api/intake/push-node',{source:'gallery',title:item.name,fields:{positive:d.positive,negative:d.negative,
           settings:JSON.stringify(d.settings),extra_metadata:JSON.stringify(d)}});
         toast('已推送到 Image Meta Inspector');
       }));

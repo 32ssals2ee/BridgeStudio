@@ -97,10 +97,6 @@ progress { width:100%; height:9px; accent-color:var(--accent); }
 .gal figcaption { display:flex; flex-wrap:wrap; gap:4px; align-items:center; padding:6px 0 2px; }
 .gal figcaption span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
 .gal figcaption button { font-size:13px; padding:6px 8px; color:var(--accent); }
-#viewer { z-index:20; background:#080b10; color:#fff; }
-#viewer img { display:block; height:100%; width:100%; max-width:none; object-fit:contain; transition:transform var(--motion-fast); }
-#viewer .bar { position:fixed; inset:0 0 auto; z-index:1; display:flex; gap:10px; align-items:center; padding:12px; background:linear-gradient(#040812dc,transparent); }
-#vname { flex:1; font-size:14px; overflow-wrap:anywhere; }
 @media (min-width:1020px) {
   #tab-gen.active { grid-template-columns:minmax(360px,.93fr) minmax(0,1.07fr); }
   #tab-gen > :is(.workstrip,.flowCard) { grid-column:1/-1; }

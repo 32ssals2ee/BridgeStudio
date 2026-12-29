@@ -9,6 +9,8 @@ function bindMix() {
   const open=$('#mixOpen'), dialog=$('#mixBox'), form=$('#mixForm');
   if (!open || !dialog || S.mode!=='plugin' || !S.canWrite) return;
   open.hidden=false;
+  const library=$('#drawLibrary'), shortcuts=$('#drawSources');
+  if(library){library.hidden=false;library.onclick=()=>openMix('native');}
   const msg=$('#mixStatus'), jobs=$('#mixJobs'), submit=$('#mixSubmit'), preview=$('#mixPreview');
   let ticket=null, generation=0, sending=false;
   const history=$('#mixHistory'), historyStatus=$('#mixHistoryStatus'), refresh=$('#mixRefresh');
@@ -134,6 +136,10 @@ function bindMix() {
     wardrobe.sync(drawing||sending||loading);
     native.sync(drawing||sending||loading);
     $('#nativeControls').hidden=provider.value!=='native';
+    if(shortcuts)for(const b of shortcuts.children){
+      b.disabled=drawing||sending||loading;
+      b.setAttribute('aria-pressed',String(b.value===provider.value));
+    }
     const generated=provider.value!=='index', local=provider.value==='pool';
     if(generated&&!defaultStyle.parentNode){style.prepend(defaultStyle);style.selectedIndex=0;}
     if(!generated&&defaultStyle.parentNode)defaultStyle.remove();
@@ -190,9 +196,11 @@ function bindMix() {
     finally{if(current===session)busy(false);}
   };
 
-  open.onclick=async()=>{
+  open.onclick=()=>openMix();
+  async function openMix(preferred){
     if(sending){dialog.showModal();return;}
     const current=++session;
+    $('#mixTitle').textContent=preferred?'随机词库':'智能搭配';
     forget();dialog.showModal();loadBatches();
     wf.replaceChildren();style.replaceChildren();pool.replaceChildren();$('#mixPrompt').replaceChildren();
     for(const w of S.workflows)wf.add(new Option(w.name||w.id,w.id,false,w.id===S.wfId));
@@ -214,7 +222,18 @@ function bindMix() {
     promptError=local.status==='rejected'?'提示词插件不可用，请检查是否已启用及本机权限。':'';
     provider.replaceChildren(new Option('统一资源库','index'));
     for(const desc of providers.values())if(desc.id!=='index')provider.add(new Option(desc.label,desc.id));
-    if(providers.has(previous))provider.value=previous;
+    if(providers.has(preferred))provider.value=preferred;
+    else if(providers.has(previous))provider.value=previous;
+    if(shortcuts){
+      shortcuts.replaceChildren();
+      for(const [id,label] of [['native','原生词库'],['wardrobe','Anima 衣橱 V6'],['pool','本地池']]){
+        if(!providers.has(id))continue;
+        shortcuts.appendChild(el('button',{type:'button',value:id,class:'btn',text:label,onclick:()=>{
+          if(provider.disabled||provider.value===id)return;
+          provider.value=id;provider.dispatchEvent(new Event('change',{bubbles:true}));
+        }}));
+      }
+    }
     if(providers.get('native')?.capabilities.recipes)await native.load();
     if(current!==session)return;
     loading=false;sync();

@@ -13,7 +13,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 @media(max-width:850px){body{display:flex;flex-direction:column}nav{position:static;max-height:none;order:2;columns:2}main{padding:10px}.cards{grid-template-columns:1fr}header a[href="#contents"]{display:inline-block}}
 @media print{body{display:block;background:white;color:black}nav,.cards,.back,.toc{display:none}section,header{border:none;break-before:page;background:white!important;color:black!important;padding:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}p,a,code,header p,header small,h3,pre,.lang{color:black!important;background:white!important}}
 </style></head>
-<body id="home"><nav id="contents" aria-label="章节目录"><a href="#home"><strong>Bridge Studio</strong> · 首页</a><b>使用</b><a href="#start">安装与首次登录</a><a href="#use">从看图到生成</a><a href="#features">功能与插件速查</a><a href="#creative-studio">创作工坊 B+</a><a href="#previz-guide">构图预演（试验版）</a><b>维护</b><a href="#care">停机、备份与迁移</a><a href="#fix">按症状排障</a><a href="#restore">更新、卸载与恢复</a><a href="#security">隐私与登录安全</a><b>AI 助手</b><a href="#ai">交给 AI 的操作指南</a><a href="#workflow-adapt">工作流适配与优化</a><a href="#protocol">标准流协议与错误</a><b>扩展</b><a href="#view">查看器</a><a href="#intake">入库与去重</a><a href="#style">画风与覆盖</a><a href="#workflow">工作流工具台</a><a href="#lora">LoRA 中心</a><a href="#tag-library">画师与图鉴</a><a href="#previz">构图预演插件</a><a href="#civitai">Civitai 中心</a><a href="#qqcollect">群聊采集器（独立版，试验版）</a><a href="#inbox">群聊采集箱（AstrBot 版）</a><a href="#inspector">ComfyUI 保存与读图</a><a href="#bridge-share">加密 PNG 分享与接收</a><a href="#bot">AstrBot 适配器</a><b>开发</b><a href="#desktop">桌面端与维护工具</a><a href="#plugins">插件开发</a><a href="#plugin-manage">插件管理</a><a href="#workers">独立进程</a><a href="#ai-upgrade">给 AI 的版本升级</a><a href="#build">构建与回归</a><a href="#licenses">许可与再分发</a><a href="#changes">版本变更</a></nav><main>
+<body id="home"><nav id="contents" aria-label="章节目录"><a href="#home"><strong>Bridge Studio</strong> · 首页</a><b>使用</b><a href="#start">安装与首次登录</a><a href="#use">从看图到生成</a><a href="#features">功能与插件速查</a><a href="#creative-studio">创作工坊 B+</a><a href="#previz-guide">构图预演（试验版）</a><b>维护</b><a href="#care">停机、备份与迁移</a><a href="#fix">按症状排障</a><a href="#restore">更新、卸载与恢复</a><a href="#security">隐私与登录安全</a><b>AI 助手</b><a href="#ai">交给 AI 的操作指南</a><a href="#workflow-adapt">工作流适配与优化</a><a href="#protocol">标准流协议与错误</a><b>扩展</b><a href="#intake">入库与去重</a><a href="#style">画风与覆盖</a><a href="#workflow">工作流工具台</a><a href="#lora">LoRA 中心</a><a href="#tag-library">画师与图鉴</a><a href="#previz">构图预演插件</a><a href="#civitai">Civitai 中心</a><a href="#qqcollect">群聊采集器（独立版，试验版）</a><a href="#inbox">群聊采集箱（AstrBot 版）</a><a href="#inspector">ComfyUI 保存与读图</a><a href="#bridge-share">加密 PNG 分享与接收</a><a href="#bot">AstrBot 适配器</a><b>开发</b><a href="#desktop">桌面端与维护工具</a><a href="#plugins">插件开发</a><a href="#plugin-manage">插件管理</a><a href="#workers">独立进程</a><a href="#ai-upgrade">给 AI 的版本升级</a><a href="#build">构建与回归</a><a href="#licenses">许可与再分发</a><a href="#changes">版本变更</a></nav><main>
 <header><small>BRIDGE STUDIO　/　0.31.1　·　离线文档</small><h1>使用与维护手册</h1>
 <p>本地整理素材、保存配方、检查工作流，再按需连接 ComfyUI。阅读本页无需启动程序或登录。按 Ctrl + F 搜索症状或命令。</p>
 <div class="cards">
@@ -80,7 +80,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 &amp; $py -I -B -X utf8 py/main.py --version
 &amp; $py -I -B -X utf8 py/main.py web --host 127.0.0.1 --open</code></pre>
 <p>源码声明 Python 3.10+；基础依赖（<code>requests</code>、<code>Pillow</code> 与 <code>cryptography</code>）见 <code>requirements.txt</code> / <code>pyproject.toml</code>；完整回归需要 Node.js 和 Windows x64 桌面构建环境。</p>
-<p>首次使用建议保持离线，先用一张自备测试图完成扫描、取消和确认入库，再配置外部服务。查看<a href="#use">用户手册</a>了解图库、工作流和任务操作。</p></section><section id="use"><a class="back" href="#home">回到首页 ↑</a><h2>用户手册：从一张图到一次可核对的生成</h2><div class="toc"><a href="#use-1">我应该下载哪个包？</a><a href="#use-2">第一次使用：先验证一张测试图</a><a href="#use-3">选对入口：查看器、图库、入库有何不同？</a><a href="#use-4">整理图库与找回误操作</a><a href="#use-5">接入自己的 ComfyUI</a><a href="#use-6">多张参考图与独立种子</a><a href="#use-7">只比较一个 LoRA 的模型权重</a><a href="#use-8">在出图参数里编辑多段提示词</a><a href="#use-9">提示词、画风与 LoRA 怎么配合</a><a href="#use-10">让 LoRA 触发词随模型启停</a><a href="#use-11">工作流草稿和模型组件</a><a href="#use-12">重抽、批量任务和重复提交</a><a href="#use-13">哪些功能会联网或写入外部系统？</a><a href="#use-14">下次打开之前</a></div><p>Bridge Studio 是在自己电脑上运行的素材管理和创作工作台。它把图片查看、提示词与画风归档、图库检索、工作流参数、队列和任务结果连在一起。<strong>Studio 负责组织和提交，ComfyUI 负责运行生成图。</strong> 安装 Studio 不等于装好了 ComfyUI、模型、节点或第三方账号。</p>
+<p>首次使用建议保持离线，先用一张自备测试图完成扫描、取消和确认入库，再配置外部服务。查看<a href="#use">用户手册</a>了解图库、工作流和任务操作。</p></section><section id="use"><a class="back" href="#home">回到首页 ↑</a><h2>用户手册：从一张图到一次可核对的生成</h2><div class="toc"><a href="#use-1">我应该下载哪个包？</a><a href="#use-2">第一次使用：先验证一张测试图</a><a href="#use-3">选对入口：图库预览与入库有何不同？</a><a href="#use-4">整理图库与找回误操作</a><a href="#use-5">接入自己的 ComfyUI</a><a href="#use-6">多张参考图与独立种子</a><a href="#use-7">只比较一个 LoRA 的模型权重</a><a href="#use-8">在出图参数里编辑多段提示词</a><a href="#use-9">提示词、画风与 LoRA 怎么配合</a><a href="#use-10">让 LoRA 触发词随模型启停</a><a href="#use-11">工作流草稿和模型组件</a><a href="#use-12">重抽、批量任务和重复提交</a><a href="#use-13">哪些功能会联网或写入外部系统？</a><a href="#use-14">下次打开之前</a></div><p>Bridge Studio 是在自己电脑上运行的素材管理和创作工作台。它把图片查看、提示词与画风归档、图库检索、工作流参数、队列和任务结果连在一起。<strong>Studio 负责组织和提交，ComfyUI 负责运行生成图。</strong> 安装 Studio 不等于装好了 ComfyUI、模型、节点或第三方账号。</p>
 <h3 id="use-1">我应该下载哪个包？</h3>
 <ul>
 <li>Windows x64 用户选文件名以 <code>-win64.zip</code> 结尾的便携包。完整解压，在 <code>BridgeStudio</code> 文件夹中双击 <code>Bridge Studio.exe</code>。浏览器入口是 <code>启动面板.cmd</code>；二者先选一个，不要重复启动。</li>
@@ -91,23 +91,24 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <ol>
 <li>先核对下载包摘要并解压到新的可写目录。共享电脑或代理环境必须在首次启动前按<a href="#start">登录设置</a>关闭自动登录。个人电脑本机直连、回环来源和 Host 端口匹配时默认免输令牌。</li>
 <li>启动后用 <code>Bridge Studio.exe --status</code>、实例 <code>config.json</code> 或启动终端输出的实际地址与端口，确认打开的是这份副本（桌面窗口本身不显示端口）。第一次设置若提示连接 ComfyUI，只做资料管理时先不要提交生成任务。没有可用的生成服务不等于图库损坏。</li>
-<li>准备一张可以公开的测试图副本，最好保留原始生成参数。在查看器拖入图片，查看原图、提示词、模型、尺寸和种子。先取消一次，确认没有把临时预览当作归档。</li>
+<li>准备一张可以公开的测试图副本，最好保留原始生成参数。在图库拖入图片，查看原图、提示词、模型、尺寸和种子。先取消一次，确认没有把临时预览当作归档。</li>
 <li>再次扫描，进入画风档案库，选择自己的测试库和保存内容。核对预览、提示词和目标后确认。用文件名或关键词重新检索，打开结果核对图片和参数。能找回才算这次入库完成。</li>
 <li>如果图片能看、参数却为空，先换生成器直接保存的原图。聊天软件、截图和重新编码可能丢失元数据。不要把识别不到的种子或模型填成猜测值。</li>
 </ol>
-<h3 id="use-3">选对入口：查看器、图库、入库有何不同？</h3>
+<h3 id="use-3">选对入口：图库预览与入库有何不同？</h3>
 <ul>
-<li><strong>查看器</strong>：临时打开图片、复制参数、比较内容或把选择发送到其他面板。换图后重新核对当前图片；仍在等待的旧扫描结果不能当作新图参数。</li>
+<li><strong>图库 → 更多 → 临时查看</strong>：临时打开图片、复制参数、比较内容或把选择发送到其他面板。换图后重新核对当前图片；仍在等待的旧扫描结果不能当作新图参数。</li>
 <li><strong>图库</strong>：管理已选目录里的图片和视频，按文件名、子目录、提示词、标签和媒体类型筛选。新增目录时在本机填写实际媒体文件夹路径，确认添加后切换媒体目录。切换目录不会替你备份文件。Windows 上以后台方式运行 Studio 时，通知区域的 Bridge Studio 托盘图标可单击重新打开面板，右键可退出后台服务。</li>
 <li><strong>画风档案库</strong>：把确认过的内容写入选定资料库。原图按内容摘要识别，集合引用、索引、缩略图和兼容导出是不同结果。提示重复时先查既有记录是否在目标集合里，不要连续点击保存。</li>
 </ul>
-<p>例如同一张图既是“构图参考”又是“材质参考”，先确认已有资源记录，再核对两处集合引用。兼容导出失败时先检查统一库，别把整张图重交一遍。细节见<a href="#intake">画风档案库</a>与<a href="#view">查看器</a>。</p>
+<p>例如同一张图既是“构图参考”又是“材质参考”，先确认已有资源记录，再核对两处集合引用。兼容导出失败时先检查统一库，别把整张图重交一遍。细节见<a href="#intake">画风档案库</a>。</p>
 <h3 id="use-4">整理图库与找回误操作</h3>
 <p>图片区独立滚动，顶部操作栏始终可用。点缩略图在大窗口预览，点「全屏」进入沉浸模式，Esc 先退出全屏，再按一次关闭。可在「设置 → 界面动效」选择关闭或跟随系统。</p>
 <p>点「选择」或「双图对比」进入选择模式，点整张缩略图勾选或取消。按住鼠标左键拉框可追加选择，靠近图片区上下边缘可滚动。每批最多 100 项。按住 Alt 可拖出文件。点「退出选择」清空勾选并恢复预览。</p>
 <p>选两张图片后点「双图对比」。默认擦除线跟随鼠标，可点「锁定位置」后拖动分割线。「叠化」通过滑杆调节 B 图不透明度，初始为 50%。「并排」允许两边独立缩放和平移。还可闪切、单看 A 或 B、交换图片或展开参数差异。</p>
 <p>点「移动所选」可把勾选的文件移到已登记的媒体目录。先选目标库，再点子目录或输入新路径，留空表示根目录。点「转移整个目录」会用当前目录快照，包含子目录及未加载的图片和视频，忽略筛选。移动子目录时保留该级目录名，移动根目录时保留内部层级。确认前核对数量和目标。若快照过期，请刷新重试。同名文件和已变化的文件会跳过，工作流 JSON、其他文件及空目录留在原处。按路径关联的收藏、标签和补录不会迁移。</p>
-<p>角标「工作流」来自图片记录的工作流标题。「匹配」表示节点和连线与内置模板一致，或工作流 ID、节点编号及类型与本机 ComfyUI 的 user/default/workflows 下唯一一份工作流相符。匹配不保证参数或连线完全相同。没有足够信息时显示 ComfyUI 来源和可识别的模型。旧索引可点「继续构建索引」逐批更新。</p>
+<p>缩略图优先显示底模。MOSS → K2 表示两个采样阶段，按任一底模均可筛选。Anima、NAI 5 和 NAI 4.5 依赖模型名或版本标记，版本不明时显示 NAI。工作流标题和本机工作流匹配保留在详情中。提示词中的权重、画师、角色、质量标记和 LoRA 以不同颜色显示，复制时保留原文。</p>
+<p>「•••」里可以调整缩略图大小、查看快捷键、管理目录和打开回收站。放大后直接拖动平移，按住 Alt 可拖出文件。创作中心的 AI 对话在输入框下方选择模型和思考强度，点击「选项」调整查词和技能。提示词工作台顶部「随机词库」可切换原生词库、本地池与 Anima 衣橱 V6。</p>
 <p>先选目录，再加筛选条件。没有结果时先清空搜索、标签和媒体类型，再检查文件是否被移入回收站。补录参数前先看原始值：勾选字段再保存是手工覆盖，勾选后留空可能清空该值；取消勾选并保存可恢复自动值。</p>
 <p>批量标签有追加、移除和替换三种模式。只加一个标签时用追加，替换会改变原有集合。先选两张副本看结果，再扩大选择。误回收时进入“回收站”，确认原位置和选中数量，选择“恢复所选”。如果原路径已占用，先留好两份文件，按提示解决冲突。回收站不是备份，程序卸载器也不负责恢复媒体。</p>
 <p>在图库打开作品详情后可使用快捷键：默认小键盘 ←/→ 切换上一张/下一张，小键盘 ↑/↓ 放大/缩小，Delete 将当前作品移入回收站（会先在弹层内二次确认，按回车确认、Esc 取消）。收藏/取消收藏、适应窗口和关闭查看器默认不绑定按键，可点右上角齿轮进入「设置 → 图库快捷键」录制或清除，也可恢复默认；没有小键盘的笔记本可把翻页/缩放录制到方向键、<code>+</code>/<code>-</code>/<code>0</code> 等未占用按键（浏览器/系统保留键会被拒绝）。快捷键只保存在当前浏览器。扩展坞或输入框获得焦点时不会触发图库快捷键。</p>
@@ -195,7 +196,6 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td>创作中心</td><td><code>creative_studio</code> 1.0.0</td><td>本地管理员面板，支持多页文稿、AI 修订、角色、反推、区域控制和漫画分镜；AI 提示词辅助默认内置 prompt-craft 技能。详见<a href="#creative-studio">使用说明</a>。</td></tr>
 <tr><td>图片素材</td><td><code>image</code> 1.1.0</td><td>上传参考图至目标服务前核对文件和接收位置。</td></tr>
 <tr><td>图库</td><td><code>gallery</code> 2.1.0</td><td>添加媒体目录、筛选图片视频、补录、回收或重抽；首页优先复用带文件树变更签名的快照。</td></tr>
-<tr><td>图库查看器</td><td><code>viewer</code> 1.5.0</td><td>临时查看、复制、回填；需要留存请转入库。</td></tr>
 <tr><td>画风档案库</td><td><code>intake</code> 1.9.0</td><td>先扫描，再选库确认；区分保存内容和集合引用，支持多库与跨库去重，可从档案生成工作流配方；元数据解析支持 ComfyUI/A1111 与 NovelAI V4–V5（含 stealth）。</td></tr>
 <tr><td>提示词工作台（原抽取器）</td><td><code>extractor</code> 3.0.0</td><td>多库检索、收藏、从图鉴添加标签。进入「智能搭配」可抽词、组合画风、预览并确认批量跑图。</td></tr>
 <tr><td>画师与图鉴</td><td><code>tag_library</code> 1.0.0</td><td><a href="#tag-library">按需下载或离线合并 Anima 社区标签</a>，按类别检索和复制。衣橱预设另行导入。两种数据均不随包。</td></tr>
@@ -739,8 +739,7 @@ print(sum(row[&#x27;exposed&#x27;] is True for row in rows))</code></pre>
 <li>失败时读取 <code>error.code</code> 和 <code>error.hint</code>。<code>invalid_json</code> 检查 UTF-8、重复键与结构；<code>duplicate_id</code> 为同批 ID 重复；<code>bad_param</code> 回查 <code>inputs</code>；<code>output_too_large</code> 用更小的只读分页。写入类调用出现结果不明时先对账。</li>
 <li>需要联系 ComfyUI 的能力仅接受本机回环目标；外发翻译另有确认要求。<code>read</code> 描述操作类型，不保证完全离线。不要把原始响应直接写入公开日志。</li>
 <li>画师与图鉴插件（<code>tag_library</code>）虽注册 <code>tag_library.search</code> / <code>tag_library.stats</code> / <code>tag_library.structure</code> 只读能力，但未加入网关 POLICY 与子字段白名单；网关调用会返回 <code>capability_not_exposed</code>，请通过 Web 面板或 <code>comfyctl tag_library</code> 使用。</li>
-</ul></section><section id="view"><a class="back" href="#home">回到首页 ↑</a><h2>内置查看器</h2><p>拖入自备图片，查看原图和分组元数据。需要编辑时把可识别的字段发送到工作台，并在那里确认覆盖范围；关页、换图后重新发起，不依赖旧页面返回的结果。复制字段、回填草稿和正式入库是三件事。</p>
-<p>需要留存时，使用<a href="#intake">入库</a>选择目标。图像缺少生成信息时，不会仅凭像素恢复出原始工作流。</p></section><section id="intake"><a class="back" href="#home">回到首页 ↑</a><h2>画风档案库与内容去重</h2><p>元数据解析支持 ComfyUI、A1111 与 NovelAI V4/V5：PNG <code>Comment</code>/iTXt 元数据与 <code>stealth_pnginfo</code> / <code>stealth_pngcomp</code>（alpha 或 RGB 最低位，gzip/zlib 解压）均可识别，输出正向/负向提示词（含 NAI 角色提示词）、模型名、步数/CFG/采样器/调度器/种子、尺寸与 LoRA 权重，可像其他来源一样扫描、入库与导出。</p>
+</ul></section><section id="intake"><a class="back" href="#home">回到首页 ↑</a><h2>画风档案库与内容去重</h2><p>元数据解析支持 ComfyUI、A1111 与 NovelAI V4/V5：PNG <code>Comment</code>/iTXt 元数据与 <code>stealth_pnginfo</code> / <code>stealth_pngcomp</code>（alpha 或 RGB 最低位，gzip/zlib 解压）均可识别，输出正向/负向提示词（含 NAI 角色提示词）、模型名、步数/CFG/采样器/调度器/种子、尺寸与 LoRA 权重，可像其他来源一样扫描、入库与导出。</p>
 <p>先扫描，再写入。核对图片身份、正负词、画风、模型和目标库。临时扫描返回的上传标识只用于后续确认；切换输入后重新扫描。可以只存提示词、只存画风或同时保存；画风档案卡片支持一键生成工作流配方（<code>style</code> 插件）。未选择目标时不要把扫描视为归档完成。</p>
 <p>统一资源用内容 SHA-256 识别原图，分别管理集合引用、索引与小尺寸预览。兼容 JSON 或 Markdown 导出是额外结果；某个导出失败时，先查统一记录再决定补哪一步。首次使用可在插件数据目录建立默认库，不依赖既有资料。变更存储位置不会自动迁移外部文件。</p>
 <p>查看器和节点通过公开接口对接。开发时用 <code>intake</code> 作为明确提供方，避免名称相同的能力被错误路由。独立服务 <code>standalone.py</code> 默认只监听回环并要求同源 JSON 请求；如显式加 <code>--allow-remote</code> 绑定非回环地址，该服务没有内置账号认证，需自行加网络访问控制。详见<a href="#use">操作手册</a>。</p></section><section id="style"><a class="back" href="#home">回到首页 ↑</a><h2>工作流配方（参数快照）与覆盖</h2><p>工作流配方把提示词、LoRA 栈和参数组合成一条可切换的参数快照。选择已有配方时先查看继承内容与本次覆盖值，检查是否已在工作流中设置相同模型，避免重复叠加。确认前分开核对模型权重和 CLIP 权重，零值不是缺失。</p>
@@ -1147,7 +1146,7 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <div class="lang">json</div><pre><code>{
   &quot;uses&quot;: [
     {&quot;provider&quot;: &quot;intake&quot;, &quot;capability&quot;: &quot;asset.source&quot;, &quot;operation&quot;: &quot;读取画风&quot;},
-    {&quot;provider&quot;: &quot;intake&quot;, &quot;operation&quot;: &quot;通过图库查看器导入图片&quot;}
+    {&quot;provider&quot;: &quot;intake&quot;, &quot;operation&quot;: &quot;从图库导入图片&quot;}
   ]
 }</code></pre>
 <ul>

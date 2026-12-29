@@ -90,13 +90,15 @@ class MergedHost(unittest.TestCase):
         self.assertEqual(code, 200)
         data = json.loads(raw)['data']
         self.assertIs(data['local_admin'], True)
-        self.assertTrue({'civitai_hub', 'viewer'} <= {p['id'] for p in data['panels']})
+        self.assertTrue({'civitai_hub', 'intake'} <= {p['id'] for p in data['panels']})
+        self.assertNotIn('viewer', {p['id'] for p in data['plugins']})
+        self.assertEqual(self.request('/plugin/viewer/')[0], 404)
         versions = {p['id']: p['version'] for p in data['plugins']}
         self.assertEqual((versions['gallery'], versions['civitai_hub']), ('2.1.0', '1.0.0'))
         html = (ROOT / 'web/static/index.html').read_text(encoding='utf8')
         for anchor in ('id="civitaiAccountCard"', 'id="openCivitaiAccount"', '/static/shelf-reroll.js'):
             self.assertEqual(html.count(anchor), 1)
-        for path in ('/plugin/civitai_hub/', '/plugin/viewer/', '/static/shelf-reroll.js'):
+        for path in ('/plugin/civitai_hub/', '/static/media-shelf.js', '/static/shelf-reroll.js'):
             self.assertEqual(self.request(path)[0], 200, path)
 
     def _data(self, path, body=None):

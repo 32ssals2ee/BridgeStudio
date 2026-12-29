@@ -83,3 +83,41 @@
 #settingsGroups {order:-2}
 
 #experience #motionMode {width:auto;max-width:60%;font-size:13px;min-height:34px;padding:5px 9px}
+
+/* The desktop client and browser share the same toolbar. */
+#app>header,#app>nav,#app .workstrip,#app #settingsGroups {
+  background:var(--glass);border-color:var(--rim);backdrop-filter:blur(22px) saturate(150%)
+}
+#app>header{padding-block:6px;min-height:50px}
+#app>main{background:transparent}
+#app>nav{padding:14px 12px}
+#app>nav .toolEntry{border-radius:10px;margin-block:1px}
+#app>nav .toolHeading{letter-spacing:.02em}
+#app>nav .toolEntry.chosen{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 11%,transparent);background:color-mix(in srgb,var(--accent) 13%,transparent)}
+#app :is(.toolSearch,button.hbtn,.themeControl,.workstrip button,#toolbarTheme) {border-radius:10px}
+#app>main>section:not(#tab-gen)>.card,#app #tab-gen .card{
+  background:var(--glass);border:1px solid var(--rim);border-radius:16px;box-shadow:0 3px 14px #132b4610;
+  padding:16px
+}
+#app #tab-set>.card:first-child{padding-top:16px}
+#app :is(button,input,textarea,select):focus-visible {outline-offset:2px}
+#app :is(button:not(.link,.toolHeading,.toolEntry),input:not([type=checkbox],[type=radio],[type=range]),select,textarea) {border-radius:10px}
+#app :is(button.primary,.primary:not(input):not(select)):not(:disabled){box-shadow:0 2px 7px color-mix(in srgb,var(--accent) 13%,transparent)}
+:root[data-motion=on] #app nav .toolEntry:hover{translate:2px 0}
+:root[data-motion=on] #app nav .toolEntry{transition:translate .18s var(--ease),background .18s,color .18s}
+:root[data-motion=on] #app>main>section.active{animation:workspace-in .24s var(--ease)}
+@keyframes workspace-in{from{opacity:.45;translate:0 5px}}
+:root body>dialog:not(#shelfLightbox),:root :is(.share-box,.setup-box,#machinePanel) {
+  border:1px solid var(--rim);border-radius:19px;background:var(--frost);box-shadow:var(--elevation);backdrop-filter:blur(28px) saturate(154%)
+}
+:root body>dialog::backdrop{background:#09172752;backdrop-filter:blur(9px)}
+:root[data-desktop] #app>header {app-region:drag;-webkit-app-region:drag;user-select:none;padding-right:6px}
+:root[data-desktop] #app>header :is(button,select,input,a,label,#studioWindow,#titlebarSlots){app-region:no-drag;-webkit-app-region:no-drag}
+#studioWindow:not([hidden]){display:flex;gap:2px;padding-left:6px;border-left:1px solid var(--rim);flex:none}
+#app #studioWindow button{width:36px;height:33px;min-height:0;display:grid;place-items:center;border:0;background:transparent;color:var(--dim);padding:0}
+#app #studioWindow button:hover{background:var(--panel2);color:var(--fg)}
+#app #studioWindow button[data-caption=close]:hover{color:white;background:#cd3a50}
+#studioWindow svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.35}
+@media(max-width:1210px){:root[data-desktop] #app header .hbtn:not(#comfyAction) span{display:none}}
+@media(max-width:1030px){:root[data-desktop] #app>header{flex-wrap:wrap}:root[data-desktop] #studioWindow{margin-left:auto}}
+@media(max-width:760px){#app>nav{padding:5px}#app>main>section:not(#tab-gen)>.card{padding:11px}}

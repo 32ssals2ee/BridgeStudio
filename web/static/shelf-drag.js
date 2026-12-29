@@ -135,6 +135,8 @@
       reset();
       if (!trusted() || !element.isConnected || !e.isTrusted || !e.isPrimary || e.pointerType !== 'mouse' ||
           e.button !== 0 || e.buttons !== 1 || blockedControl(element, e.target)) return;
+      // In the viewer, normal drag pans. In selection mode it draws the marquee.
+      if (!e.altKey && element.closest?.('#shelfLightboxStage, .ms-selecting')) return;
       let rows;
       try {
         rows = selection(item, getSelected);

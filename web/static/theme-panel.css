@@ -21,8 +21,7 @@
 [data-bridge-panel] :is(#mixBox,#toast) { background:var(--card); color:var(--fg); border-color:var(--line); }
 [data-bridge-panel] :is(.btn-primary,button.primary,.btn.primary),
 [data-bridge-panel="extractor"] .libbtn.active,
-[data-bridge-panel="intake"] .tab.active,
-[data-bridge-panel="viewer"] #sendStudio { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+[data-bridge-panel="intake"] .tab.active { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
 [data-bridge-panel] :is(.btn-primary,button.primary,.btn.primary):hover:not(:disabled) { background:var(--accent2); border-color:var(--accent2); color:var(--on-accent); }
 [data-bridge-panel] :is(.notice,.auth-banner,.banner,.tag.warn,button.warn) { background:var(--panel2); color:var(--warn); border-color:var(--warn); }
 [data-bridge-panel] :is(.blockers,.status.bad,.btn-danger,.btn-danger:hover,#toast.bad) { background:var(--panel2); color:var(--err); border-color:var(--err); }
@@ -38,10 +37,8 @@
 [data-bridge-panel="style"] .card .meta b { color:var(--fg); }
 [data-bridge-panel="style"] .card.cur { border-color:var(--ok); }
 [data-bridge-panel="extractor"] :is(.composer,.entry:not([aria-current=true]),.block,.hitem),
-[data-bridge-panel="intake"] :is(.dropzone,.dedupe-block),
-[data-bridge-panel="viewer"] :is(.dropbox,#metaText,#findImage) { background:var(--card); border-color:var(--line); }
+[data-bridge-panel="intake"] :is(.dropzone,.dedupe-block) { background:var(--card); border-color:var(--line); }
 [data-bridge-panel="intake"] .dropzone.over { background:var(--accent-soft); border-color:var(--accent); }
-[data-bridge-panel="viewer"] .stage { color:#f5f7ff; }
 
 [data-bridge-panel="tag_library"] { --panel-2:var(--panel2); --danger:var(--err); }
 [data-bridge-panel="tag_library"] :is(.col-sub,.preview,.dialog-body .panel,.cat-badge,.btn:not(.btn-primary)) { background:var(--panel2);color:var(--fg);border-color:var(--line); }
@@ -98,3 +95,19 @@
 :root[data-panel-preparing], :root[data-panel-preparing] *, :root[data-panel-preparing] *::before, :root[data-panel-preparing] *::after {
   transition:none!important;animation:none!important;
 }
+
+:root[data-bridge-panel] body{background:var(--aura)}
+:root[data-bridge-panel] :is(body>header,.topbar,.tabs,.tabbar,.libbar){
+ background:var(--glass);backdrop-filter:blur(20px) saturate(145%);border-color:var(--rim)
+}
+:root[data-bridge-panel] :is(.panel,.card,.style-card,.entry,.block,.modalbox,dialog){border-radius:14px;border-color:var(--rim)}
+:root[data-bridge-panel] :is(.modalbox,dialog,.modal-card,.toast,#toast){background:var(--frost);backdrop-filter:blur(24px) saturate(150%);box-shadow:var(--elevation);border-radius:17px}
+:root[data-bridge-panel] dialog::backdrop{background:#09162c66;backdrop-filter:blur(10px)}
+:root[data-bridge-panel] :is(button,.btn,input:not([type=checkbox],[type=radio],[type=range]),select,textarea){border-radius:10px}
+:root[data-bridge-panel][data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img{transition:filter .2s,scale .23s var(--ease)}
+:root[data-bridge-panel][data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img:hover{scale:1.025}
+[data-bridge-panel=extractor] :is(#mixBox,#nativeBox) :is(label,.hint,#mixStatus,#nativeStatus,.muted) {color:var(--dim)}
+[data-bridge-panel=extractor] #mixBox #drawSources .btn{width:auto;flex:1 0 auto;min-height:32px}
+[data-bridge-panel=extractor] #mixBox #mixSingle:not(:disabled){background:var(--accent);color:var(--on-accent)}
+[data-bridge-panel=creative_studio] #assistant .chatSettings>.chatEffort{flex-basis:121px}
+[data-bridge-panel=creative_studio] #assistant .chatPopover :is(input[type=checkbox],input[type=checkbox]:before){transition:background .18s,translate .18s var(--ease)}

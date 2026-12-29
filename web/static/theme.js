@@ -28,6 +28,7 @@
         doc.documentElement.dataset.panelPreparing = 'true';
       }
       doc.documentElement.dataset.bridgePanel = match[1];
+      window.StudioImages?.install(doc);
       doc.documentElement.dataset.theme = theme;
       if (root.dataset.expert) doc.documentElement.dataset.expert = root.dataset.expert;
       if (root.dataset.motion) doc.documentElement.dataset.motion = root.dataset.motion;

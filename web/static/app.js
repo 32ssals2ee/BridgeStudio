@@ -41,9 +41,8 @@ $('#workflowSearch').oninput = e=>{
   $('#wfHint').textContent = chips.every(c=>c.hidden) ? '没有匹配项，试试其他名称。' : '';
 };
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape' && $('#viewer').classList.contains('on')) $('#vclose').click();
   if(e.key==='Enter' && (e.ctrlKey||e.metaKey) && !e.isComposing && !e.repeat &&
-     $('#tab-gen').classList.contains('active') && !document.querySelector('.setup-mask.on,.share-mask.on,#viewer.on,body.panel-open,dialog[open]')){
+     $('#tab-gen').classList.contains('active') && !document.querySelector('.setup-mask.on,.share-mask.on,body.panel-open,dialog[open]')){
     e.preventDefault(); $('#go').click();
   }
 });

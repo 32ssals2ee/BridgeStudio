@@ -22,7 +22,6 @@ PAGES = [
     ('AI 助手', 'ai', '交给 AI 的操作指南', 'FOR_AI.md'),
     ('AI 助手', 'workflow-adapt', '工作流适配与优化', 'docs/workflow-adaptation.md'),
     ('AI 助手', 'protocol', '标准流协议与错误', 'docs/agent-gateway.md'),
-    ('扩展', 'view', '查看器', 'plugins/viewer/README.md'),
     ('扩展', 'intake', '入库与去重', 'plugins/intake/README.md'),
     ('扩展', 'style', '画风与覆盖', 'plugins/style/README.md'),
     ('扩展', 'workflow', '工作流工具台', 'plugins/toolflow/README.md'),

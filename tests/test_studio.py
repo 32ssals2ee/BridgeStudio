@@ -67,7 +67,8 @@ class StudioTests(unittest.TestCase):
     def test_overview(self):
         data = studio.overview({})
         self.assertIn('studio', data['plugins'])
-        self.assertIn('viewer', data['panels'])
+        self.assertIn('gallery', data['plugins'])
+        self.assertNotIn('viewer', data['panels'])
         self.assertEqual(data['plugin_errors'], 0)
         for op in ('overview', 'history', 'schema', 'check', 'reference'):
             self.assertEqual(len(plugins.capability_providers('studio.' + op)), 1)

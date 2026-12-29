@@ -139,6 +139,36 @@ class GalleryShelfTests(unittest.TestCase):
             path.write_text(json.dumps(graph))
             self.assertFalse(self.first()['workflow_match'])
 
+    def test_active_model_chain_switch_and_filters(self):
+        graph = {}
+        def add(key, kind, **inputs):
+            graph[key] = dict(class_type=kind, inputs=inputs)
+            return [key, 0]
+        first = add('a', 'UNETLoader', unet_name='moss_v2.safetensors')
+        other = add('b', 'UNETLoader', unet_name='anima-v3.safetensors')
+        final = add('c', 'UNETLoader', unet_name='RedCraft2-Krea2RedMix2.1-Int8.safetensors')
+        first_pass = add('d', 'KSampler', model=first, seed=1, latent_image=['empty', 0])
+        index = add('e', 'Any Switch (rgthree)', any_01=add('f', 'ImpactInt', value=1))
+        model = add('g', 'easy anythingIndexSwitch', index=index, value0=other, value1=final)
+        output = add('h', 'KSamplerAdvanced', model=model, noise_seed=2, latent_image=first_pass)
+        add('x', 'SaveImage', images=add('block', 'easy blocker', **{'continue':False, 'in':first_pass}))
+        add('y', 'SaveImage', images=add('decode', 'VAEDecode', samples=output))
+        tags = PngImagePlugin.PngInfo()
+        tags.add_text('prompt', json.dumps(graph))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+        self.assertEqual(self.first()['families'], ['MOSS', 'K2'])
+        self.assertEqual(self.get('list', family='MOSS')['count'], 1)
+        self.assertEqual(self.get('list', family='Anima')['count'], 0)
+
+    def test_nai_version_requires_explicit_evidence(self):
+        for model, want in [('nai-diffusion-4-5-full', 'NAI 4.5'), ('NAI5', 'NAI 5'), ('', 'NAI')]:
+            tags = PngImagePlugin.PngInfo()
+            tags.add_text('Software', 'NovelAI')
+            tags.add_text('Comment', json.dumps(dict(model=model, prompt='sky')))
+            Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+            self.assertEqual(self.first()['family'], want)
+            self.assertEqual(self.get('list', family='NAI')['count'], 1)
+
     def test_workflow_name_is_independent_of_model_and_prompt(self):
         tags = PngImagePlugin.PngInfo()
         tags.add_text('prompt', json.dumps({'1': {'class_type': 'KSampler', 'inputs': {'seed': 123}}}))

@@ -22,7 +22,8 @@
       <span id="modeBadge" class="badge" title="运行模式">连接中</span>
       <span id="comfyBadge" class="badge badge-quiet" title="ComfyUI 状态">ComfyUI ?</span>
       <button type="button" class="btn" data-act="toggle-compose" id="btnCompose">新增</button>
-      <button type="button" class="btn btn-primary" hidden id="mixOpen">智能搭配</button>
+      <button type="button" class="btn btn-primary" hidden id="drawLibrary">随机词库</button>
+      <button type="button" class="btn" hidden id="mixOpen">智能搭配</button>
       <button type="button" class="btn" data-act="open-history">历史</button>
       <button type="button" class="btn" data-act="open-settings">设置</button>
     </div>
@@ -110,7 +111,8 @@
   <form method="dialog" class="rowline"><h2 id="mixTitle">智能搭配</h2><button class="btn">关闭</button></form>
   <div class="mix-workbench">
     <form id="mixForm">
-      <h3>搭配设置</h3>
+      <h3>提示词抽取</h3>
+      <div id="drawSources" aria-label="随机词库来源"></div>
       <label>提示词来源<select id="mixProvider">
         <option value="index">统一资源库</option>
       </select></label>

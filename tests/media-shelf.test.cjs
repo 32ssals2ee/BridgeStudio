@@ -211,10 +211,10 @@ test('hover, drag selection, full resolution, zoom, navigation and lifecycle dis
   assert.equal(h.frame(0).firstElementChild.src,'/preview'); await h.frame(0).click();
   const stage = $('shelfLightboxStage'), image = stage.firstElementChild;
   assert.equal(image.src,h.items[0].url); assert.equal(log.drag.at(-1).element,image);
-  h.key('Numpad8'); assert.equal(image.style.width,'125%');
-  h.key('Numpad2'); assert.equal(image.style.width,'100%');
-  h.key('Numpad2'); assert.equal(image.style.width,'75%');
-  $('shelfZoomReset').click(); assert.equal(image.style.width,'100%');
+  h.key('Numpad8'); assert.equal(image.style.transform.split('scale(').pop(),'1.25)');
+  h.key('Numpad2'); assert.equal(image.style.transform.split('scale(').pop(),'1)');
+  h.key('Numpad2'); assert.equal(image.style.transform.split('scale(').pop(),'0.75)');
+  $('shelfZoomReset').click(); assert.equal(image.style.transform.split('scale(').pop(),'1)');
   await $('shelfNext').click(); const playing = stage.firstElementChild;
   assert.equal(playing.playCount,1); assert.ok(playing.controls); assert.equal(log.drag.at(-1).getItems().length,0);
   h.doc.hidden = true; h.events.visibilitychange(); assert.equal(playing.released,1); assert.equal(stage.firstElementChild,null);
@@ -439,24 +439,24 @@ test('comparison follows pointer until locked and resets independent panes',()=>
   assert.equal(right.style.clipPath,'inset(0 0 0 25%)');
   layout.click();
   stage.onwheel({target:right.firstElementChild,deltaY:-100,preventDefault(){}});
-  assert.notEqual(right.firstElementChild.style.width,'100%');
-  assert.equal(left.firstElementChild.style.width,'100%');
+  assert.notEqual(right.firstElementChild.style.transform.split('scale(').pop(),'1)');
+  assert.equal(left.firstElementChild.style.transform.split('scale(').pop(),'1)');
   stage.onwheel({target:left.firstElementChild,deltaY:50,preventDefault(){}});
-  assert.notEqual(left.firstElementChild.style.width,right.firstElementChild.style.width);
+  assert.notEqual(left.firstElementChild.style.transform,right.firstElementChild.style.transform);
   b.click();assert.ok(left.hidden&&!right.hidden&&slider.hidden);
   a.click();assert.ok(!left.hidden&&right.hidden);
-  swap.click();assert.equal(left.firstElementChild.style.width,'100%');
+  swap.click();assert.equal(left.firstElementChild.style.transform.split('scale(').pop(),'1)');
   h.shelf.close();
   h.shelf.compareImages([row('a.png'),row('b.png')]);
   assert.equal(+stage.children[3].children[8].value,50);
 });
 
 test('selection keeps comparison and the current page in sync, workflow titles are independent of model family', async()=>{
-  const h = harness({items:[row('a.png',{workflow_name:'双采样'}),row('b.png')]});
+  const h = harness({items:[row('a.png',{workflow_name:'双采样',families:['MOSS','K2']}),row('b.png')]});
   const {$} = h;
   await h.load(true);
-  assert.equal(h.frame(0).children[1].textContent,'工作流 · 双采样');
-  assert.equal(h.frame(1).children[1].textContent,'ComfyUI 工作流');
+  assert.equal(h.frame(0).children[1].textContent,'MOSS → K2');
+  assert.equal(h.frame(1).children[1].textContent,'ComfyUI');
   $('shelfCompare').click();
   h.frame(0).click();h.frame(1).click();
   assert.equal($('shelfCompare').textContent,'双图对比 · 2');
@@ -526,4 +526,29 @@ test('move dialog distinguishes selected refs from confirmed unfiltered folder s
   await $('shelfMoveForm').onsubmit({preventDefault(){}});
   assert.deepEqual(payloads[1],{action:'move',confirm:true,target_scope:'B',target_rel:'',
     scope:'A',folder:'',snapshot:'page',count:135});
+});
+test('zoomed photo follows full pointer distance and stops on release',async()=>{
+  const h=harness(),{$}=h;
+  await h.load(true);await h.frame(0).click();
+  const stage=$('shelfLightboxStage'),img=stage.firstElementChild;
+  stage.setPointerCapture=()=>{};
+  $('shelfZoomIn').click();
+  const event={pointerId:3,button:0,pointerType:'mouse',clientX:200,clientY:150,
+    target:{closest:()=>null},preventDefault(){}};
+  stage.onpointerdown(event);
+  stage.onpointermove({...event,clientX:330,clientY:220});
+  assert.match(img.style.transform,/translate3d\(130px,70px,0\) scale\(1.25\)/);
+  assert.equal(img.style.transition,'none');
+  stage.onpointerup(event);
+  stage.onpointermove(event);
+  assert.match(img.style.transform,/translate3d\(130px,70px,0\)/);
+});
+test('image preview from another workspace never gets library actions',async()=>{
+  const h=harness(),{$,log}=h;
+  await h.context.StudioImages.open('/media/photo.png','photo.png');
+  assert.ok($('shelfLightbox').classList.contains('ms-preview-only'));
+  assert.equal(log.drag.length+log.notes.length+log.reads.length+log.writes.length,0);
+  assert.ok($('shelfDetailPanel').hidden);
+  h.key('Escape');
+  assert.ok(!$('shelfLightbox').classList.contains('ms-preview-only'));
 });

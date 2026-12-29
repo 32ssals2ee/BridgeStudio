@@ -13,7 +13,6 @@
     {"provider": "queue", "operation": "查看任务进度和预览"},
     {"provider": "gallery", "operation": "选择图库作品和查看出图结果"},
     {"provider": "style", "operation": "将画风档案转为工作流配方"},
-    {"provider": "annotations", "operation": "收藏和标记档案"},
-    {"provider": "viewer", "operation": "打开内置图库查看器"}
+    {"provider": "annotations", "operation": "收藏和标记档案"}
   ]
 }

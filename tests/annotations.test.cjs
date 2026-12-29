@@ -39,7 +39,7 @@ function client(){
 }
 
 test('all public entrypoints load optional, syntactically valid JS and CSS',()=>{
-  for (const plugin of ['style','intake','extractor','viewer','annotations']) {
+  for (const plugin of ['style','intake','extractor','annotations']) {
     const html=read(plugin+'/static/index.html');
     for (const ext of ['js','css']) assert.ok(html.includes('annotations.'+ext));
     for (const match of html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/gi)) new vm.Script(match[1]);
@@ -284,7 +284,7 @@ test('gallery index routes images and videos to the shelf, keeping old library i
     context.location.hash='#'+fragment;
     assert.equal(A.target().id,id);
   }
-  assert.ok(A.destination({type:'vault',id:A.key('scope-A','x.mov')}).startsWith('/plugin/viewer/'));
+  assert.ok(A.destination({type:'vault',id:A.key('scope-A','x.mov')}).startsWith('/?tab=gal#annotation='));
 });
 
 function videoPage(){

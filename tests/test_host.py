@@ -144,7 +144,7 @@ class HostTests(unittest.TestCase):
         # 插件页按路由下发 CSP（禁止内联脚本）且不受 mimetypes 注册表污染影响
         for path in ('/plugin/annotations/', '/plugin/style/', '/plugin/intake/',
                      '/plugin/extractor/', '/plugin/qqinbox/', '/plugin/toolflow/',
-                     '/plugin/viewer/', '/plugin/tag_library/'):
+                     '/plugin/creative_studio/', '/plugin/tag_library/'):
             with self.subTest(path=path):
                 status, h, _ = self._local_request(path, {'Cookie': 'ab_token=' + token})
                 self.assertEqual(status, 200)

@@ -101,7 +101,9 @@ def _novelai(fields):
     positive = _text(obj.get('prompt')) or _text(fields.get('description'))
     negative = _text(obj.get('uc')) or _text(obj.get('negative_prompt'))
     # 即使 Comment 损坏，也只保留明确标识的来源和可用的回退字段。
-    return _result('novelai', positive, negative, settings)
+    model = next((_text(v, 160) for v in (obj.get('model'), obj.get('model_name'), fields.get('source'))
+                  if re.search(r'(?i)(?:nai|novelai|stable diffusion).*\d', _text(v, 160))), '')
+    return _result('novelai', positive, negative, settings, _basename(model))
 
 
 def _basename(value):
@@ -225,13 +227,31 @@ def _nodes(obj):
     return nodes
 
 
+def _selected(nodes, value, depth=0):
+    """Follow only deterministic switch choices. Never guess among multiple connected inputs."""
+    if depth > 20:
+        return None
+    kind, inputs = nodes.get(_link(value), ('', {}))
+    if kind == 'easy anythingindexswitch':
+        index = _selected(nodes, inputs.get('index'), depth + 1)
+        if type(index) is int and 0 <= index < 256:
+            return _selected(nodes, inputs.get('value' + str(index)), depth + 1)
+        return None
+    if kind == 'any switch (rgthree)':
+        connected = [v for k, v in inputs.items() if k.startswith('any_') and v is not None]
+        return _selected(nodes, connected[0], depth + 1) if len(connected) == 1 else None
+    if kind in ('impactint', 'primitiveint', 'primitiveboolean', 'primitivefloat'):
+        return inputs.get('value')
+    return value
+
+
 def _sampler(nodes):
     # 从实际保存节点逆向找最近采样段；缺保存节点时使用图中首个采样器。
     candidates, pending = [], deque()
     for nid, (kind, _) in nodes.items():
         if ('ksampler' in kind and 'select' not in kind) or 'samplercustom' in kind:
             candidates.append(nid)
-        if kind.startswith('save') or 'videocombine' in kind:
+        if kind.startswith('save') or 'videocombine' in kind or kind == 'bridgestudiosaveimage':
             pending.append(nid)
     known, seen = set(candidates), set()
     while pending:
@@ -240,7 +260,10 @@ def _sampler(nodes):
             return nodes[nid][1]
         if nid not in seen and nid in nodes:
             seen.add(nid)
-            pending.extend(_link(v) for v in nodes[nid][1].values() if _link(v))
+            kind, inputs = nodes[nid]
+            if kind == 'easy blocker' and _selected(nodes, inputs.get('continue')) is False:
+                continue
+            pending.extend(_link(v) for v in inputs.values() if _link(v))
     return nodes[candidates[0]][1] if candidates else {}
 
 
@@ -359,12 +382,13 @@ def _stack(inputs):
 
 def _model(nodes, ref):
     model, loras, seen = '', [], set()
-    nid = _link(ref)
+    nid = _link(_selected(nodes, ref))
     while nid in nodes and nid not in seen and len(seen) < 64:
         seen.add(nid)
         kind, inputs = nodes[nid]
         if 'loader' in kind:
-            model = _basename(inputs.get('ckpt_name') or inputs.get('unet_name')) or model
+            model = _basename(_selected(nodes, inputs.get('ckpt_name') or inputs.get('unet_name')
+                                        or inputs.get('model_name') or inputs.get('diffusion_model'))) or model
             name = _basename(inputs.get('lora_name') or inputs.get('lora_名称'))
             if name and 'lora' in kind and len(loras) < 32:
                 item = {'name': name}
@@ -377,8 +401,27 @@ def _model(nodes, ref):
                         item[key] = weight
                 loras.append(item)
         loras.extend(reversed(list(_stack(inputs))[:max(0, 32 - len(loras))]))
-        nid = _link(inputs.get('model')) or _link(inputs.get('模型'))
+        nid = _link(_selected(nodes, inputs.get('model') or inputs.get('模型')))
     return model, loras[::-1]
+
+
+def _model_chain(nodes, sampler):
+    # Walk the selected output's latent/image path, ignoring unrelated loaders and preview branches.
+    models, seen = [], set()
+    for _ in range(64):
+        guider = nodes.get(_link(sampler.get('guider')), ('', {}))[1]
+        if 'latent_image' in sampler or 'guider' in sampler:
+            model, _ = _model(nodes, sampler.get('model', guider.get('model')))
+            if model and model not in models:
+                models.append(model)
+        ref = next((sampler[k] for k in ('latent_image', 'samples', 'pixels', 'images', 'image', 'in')
+                    if _link(sampler.get(k))), None)
+        key = _link(_selected(nodes, ref))
+        if not key or key not in nodes or key in seen:
+            break
+        seen.add(key)
+        sampler = nodes[key][1]
+    return models[::-1]
 
 
 def _topology(nodes):
@@ -463,6 +506,9 @@ def _comfy(obj, *, details=False):
     if pos or neg or settings or loras:
         result = _result('comfyui', pos, neg, settings, model, loras)
         if not details:
+            chain = _model_chain(nodes, sampler)
+            if len(chain) > 1:
+                result['model_chain'] = chain
             match = _builtin_templates().get(_topology(nodes))
             if match:
                 result['workflow_match'] = match

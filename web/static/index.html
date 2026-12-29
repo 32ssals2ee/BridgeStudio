@@ -107,6 +107,11 @@ try{
     <button id="shareBtn" class="hbtn" title="在手机上打开（一次性二维码）" aria-label="配对"><svg class="ico" aria-hidden="true"><use href="#bi-share"/></svg><span>配对</span></button>
     <button id="logoutBtn" class="hbtn" title="退出登录" aria-label="退出登录"><svg class="ico" aria-hidden="true"><use href="#bi-logout"/></svg><span>退出</span></button>
     <button id="headerSettings" class="hbtn" type="button" title="设置" aria-label="打开设置"><svg class="ico" aria-hidden="true"><use href="#bi-gear"/></svg><span>设置</span></button>
+    <div id="studioWindow" hidden>
+      <button data-caption="min" aria-label="最小化" title="最小化"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
+      <button data-caption="max" aria-label="最大化或还原" title="最大化或还原"><svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/></svg></button>
+      <button data-caption="close" aria-label="收起到托盘" title="收起到托盘"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M3 13 13 3"/></svg></button>
+    </div>
   </header>
   <div id="mobilePanels" role="navigation" aria-label="插件面板"></div>
 
@@ -258,12 +263,23 @@ try{
         <div class="ms-line ms-heading">
           <h2><svg class="ico" aria-hidden="true"><use href="#bi-gal"/></svg>图库</h2>
           <span id="galMeta" role="status"></span>
-          <label class="ms-only ms-density">大小<input id="shelfDensity" type="range" min="132" max="320" step="4" value="196" aria-label="缩略图大小"></label>
+          <select class="ms-only" id="shelfSource" aria-label="媒体目录"></select>
+          <input type="search" id="galQuery" placeholder="搜索作品或提示词" aria-label="搜索作品">
           <button id="galRefresh" type="button">刷新</button>
-          <button id="shelfToolsToggle" class="ms-only" type="button" aria-expanded="true" aria-controls="shelfTools">目录与筛选</button>
+          <button id="shelfToolsToggle" class="ms-only" type="button" aria-expanded="false" aria-controls="shelfTools">筛选</button>
           <button id="shelfSelectMode" class="ms-only" type="button" aria-pressed="false">选择</button>
           <button id="shelfCompare" class="ms-only" type="button">双图对比</button>
-          <button id="shelfMoveFolder" class="ms-only" type="button">转移整个目录</button>
+          <button id="shelfMoreTools" class="ms-only" type="button" popovertarget="shelfMenu" title="视图与目录操作" aria-label="更多图库工具">•••</button>
+          <div id="shelfMenu" popover="auto">
+            <label class="ms-only ms-density">缩略图大小<input id="shelfDensity" type="range" min="132" max="320" step="4" value="196" aria-label="缩略图大小"></label>
+            <button id="shelfMoveFolder" class="ms-only" type="button">转移整个目录</button>
+            <button id="shelfKeysOpen" type="button" title="方向键选择，回车打开，Delete 确认回收">快捷键</button>
+            <button id="shelfRename" type="button">目录别名</button>
+            <button id="shelfSourceAdd" aria-controls="shelfFolderForm">添加目录</button>
+            <button id="shelfSourceRemove" title="仅移除登记，不删除文件" disabled>移除登记</button>
+            <button id="shelfTrash" type="button" class="ms-only" aria-pressed="false">回收站</button>
+            <div id="shelfLibraryTools"></div>
+          </div>
         </div>
         <div class="ms-line ms-only" id="shelfSelection" hidden>
           <strong id="shelfSelectedCount" role="status"></strong>
@@ -274,30 +290,21 @@ try{
           <span class="hint" id="shelfSelectHelp">点图或拖框选择 · Alt 拖出文件</span>
         </div>
         <div class="ms-only" id="shelfNotice" role="status"></div>
+        <div id="shelfFolders" class="ms-line ms-only" aria-label="文件夹"></div>
         <div id="shelfTools">
           <fieldset id="shelfFilters" aria-label="作品筛选">
-            <div class="ms-line ms-only">
-              <select id="shelfSource" aria-label="媒体目录"></select>
-              <button id="shelfRename" type="button">目录别名</button>
-              <button id="shelfSourceAdd" aria-controls="shelfFolderForm">添加目录</button>
-              <button id="shelfSourceRemove" title="仅移除登记，不删除文件" disabled>移除登记</button>
-              <button id="shelfKeysOpen" type="button" title="方向键选择，回车打开，Delete 确认回收">快捷键</button>
-              <button id="shelfTrash" type="button" class="ms-only" aria-pressed="false">回收站</button>
-            </div>
             <form class="ms-line ms-only" id="shelfFolderForm" hidden autocomplete="off">
               <input id="shelfPath" required placeholder="输入本机媒体文件夹完整路径" aria-label="媒体文件夹完整路径">
               <button class="primary" type="submit">确认添加</button>
             </form>
             <div class="ms-line" id="shelfSearch">
-              <input type="search" id="galQuery" placeholder="搜索文件名、子目录或提示词" aria-label="搜索作品">
               <input type="search" id="shelfTag" class="ms-only" placeholder="按标签筛选" aria-label="标签筛选">
               <select id="galKind" aria-label="媒体类型"><option value="">全部媒体</option><option value="image">图片</option><option value="video">视频</option><option value="json">工作流 JSON</option></select>
               <button id="shelfMeta" class="ms-only" aria-pressed="false">带元数据</button>
-              <select id="shelfFamily" class="ms-only" aria-label="模型家族"><option value="">全部模型</option><option>MOSS</option><option>K2</option><option>NAI</option></select>
+              <select id="shelfFamily" class="ms-only" aria-label="模型家族"><option value="">全部模型</option><option>MOSS</option><option>K2</option><option>Anima</option><option>NAI</option><option>NAI 4.5</option><option>NAI 5</option></select>
               <button id="onlyFavorites" aria-pressed="false">☆ 收藏</button>
             </div>
           </fieldset>
-          <div id="shelfFolders" class="ms-line ms-only" aria-label="文件夹"></div>
           <div class="ms-line ms-only" id="shareBar">
             <label><input type="checkbox" role="switch" id="cleanShare"> 分享无数据原图</label>
             <button id="makeShares" type="button" hidden>生成分享副本</button>
@@ -308,7 +315,6 @@ try{
             <div class="ms-line"><strong id="shareTotal"></strong><button id="sharePath" type="button">复制目录路径</button></div>
             <div id="shareGrid"></div><button id="moreShares" hidden>更多副本</button>
           </div>
-          <div id="shelfLibraryTools"></div>
           <button class="ms-only link" id="shelfPendingBuild" hidden>继续构建索引</button>
         </div>
         <fieldset id="shelfBulkBar" class="ms-line ms-only" aria-label="批量操作" hidden>
@@ -743,6 +749,7 @@ try{
     </div>
     <aside id="shelfDetailScroll" aria-label="作品详情">
       <div id="shelfDetailPath"></div>
+      <div id="shelfModelInfo" hidden></div>
       <div id="shelfDetailStatus" role="status"></div>
       <div id="shelfDetailPanel" hidden>
         <button id="shelfRerollOpen" type="button" class="primary" aria-controls="shelfReroll" aria-expanded="false" hidden>重抽</button>
@@ -825,7 +832,6 @@ try{
   </div>
 </dialog>
 
-<div id="viewer" role="dialog" aria-label="作品查看器"><div class="bar"><span id="vname"></span><button id="viewTools">查看器</button><button id="vclose">关闭</button></div><img id="vimg" alt=""></div>
 
 <div id="share" class="share-mask" role="dialog" aria-label="手机配对">
   <div class="share-box">

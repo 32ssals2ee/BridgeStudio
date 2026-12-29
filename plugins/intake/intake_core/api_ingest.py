@@ -128,14 +128,11 @@ def _viewer_exe(exe) -> Path | None:
         return path
     return None
 
-def viewer_status(exe, builtin_viewer=None) -> dict:
+def viewer_status(exe) -> dict:
     if _port_open():
         return {"running": True, "url": VIEWER_URL}
     path = _viewer_exe(exe)
     if path is None:
-        builtin = str(builtin_viewer or _api._BUILTIN_VIEWER or "").strip()
-        if builtin:
-            return {"running": True, "url": builtin, "builtin": True}
         return {"running": False, "error": "viewer_not_found"}
     return {"running": False, "url": VIEWER_URL}
 
@@ -190,14 +187,11 @@ def _spawn_viewer(exe: Path) -> dict:
         "message": f"{int(VIEWER_WAIT_SECONDS)} 秒内没有监听 {VIEWER_PORT}",
     }
 
-def viewer_open(exe, builtin_viewer=None) -> dict:
+def viewer_open(exe) -> dict:
     if _port_open():
         return {"running": True, "url": VIEWER_URL}
     path = _viewer_exe(exe)
     if path is None:
-        builtin = str(builtin_viewer or _api._BUILTIN_VIEWER or "").strip()
-        if builtin:
-            return {"running": True, "url": builtin, "builtin": True}
         return {"running": False, "error": "viewer_not_found"}
     return _spawn_viewer(path)
 
@@ -310,15 +304,15 @@ def collect_styles(vault: Path, state: Path, token: str = "", registry=None,
     return libs.list_styles(Path(vault), libraries_list,
                             state=state if with_thumbs else None, token=token)
 
-def viewer(body: dict, builtin_viewer=None) -> dict:
-    """HTTP /viewer：`{action:"open"|"status"}`；builtin_viewer 仅框架 HTTP 传入。"""
+def viewer(body: dict) -> dict:
+    """HTTP /viewer：`{action:"open"|"status"}`。"""
     body = body if isinstance(body, dict) else {}
     action = str(body.get("action") or "status").strip().lower()
     state = state_dir()
     settings, _settings_file = load_settings(state)
     exe = _as_path(settings.get("viewer_exe"))
     if action == "open":
-        return viewer_open(exe, builtin_viewer=builtin_viewer)
+        return viewer_open(exe)
     if action in ("status", ""):
-        return viewer_status(exe, builtin_viewer=builtin_viewer)
+        return viewer_status(exe)
     raise CliError("bad_param", f"未知 action：{action}", hint="只支持 open / status。")

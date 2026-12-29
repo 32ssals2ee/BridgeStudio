@@ -4,7 +4,7 @@
   const sets=[
     ['创作','gen',['creative_studio','gen','previz']],
     ['工作流','toolflow',['workflow','toolflow','style']],
-    ['素材','gal',['gal','intake','extractor','tag_library','annotations','viewer']],
+    ['素材','gal',['gal','intake','extractor','tag_library','annotations']],
     ['模型','lora',['lora','lora_hub','civitai_hub']],
     ['采集','qqinbox',['qqcollect','qqinbox']],
     ['运行','stat',['queue','stat']],
@@ -148,7 +148,6 @@
     options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim()}));
     for(const p of panels){
       if(p.id==='creative_studio'&&!local)continue;
-      if(p.id==='viewer'&&root.MediaShelf)continue;
       options.push({key:p.id,title:p.title});
     }
     current=active==='previz'&&options.some(x=>x.key==='creative_studio')?'creative_studio':active;

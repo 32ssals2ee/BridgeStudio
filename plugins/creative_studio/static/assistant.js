@@ -21,55 +21,16 @@ function saveEffort(id,effort){
   return tuning;
 }
 function effortControl(m){
-  const level=el('strong'),note=el('span','effortNote'),name=el('span','effortModel',m?.model);
-  name.title=m?.model||'';
-  const input=el('input'),stars=el('span','effortStars');
-  const last=effortChoices.length-1;
-  Object.assign(input,{type:'range',min:0,max:last,step:1});
-  input.setAttribute('aria-label','思考强度');
-  note.id='effortNote';input.setAttribute('aria-describedby',note.id);
-  const track=el('div','effortTrack',stars,el('span','effortThumb'),input);
-  const max=btn('∞',()=>choose(last),'effortMax','极高思考强度');
-  const reset=btn('↺',()=>choose(0),'effortReset','重置为接口默认');
-  max.setAttribute('aria-label',max.title);reset.setAttribute('aria-label',reset.title);
-  const card=el('section','effortCard',level,name,reset,note,el('div','effortLine',track,max));
-  input.disabled=max.disabled=reset.disabled=!m||!!S.task;
-  for(let i=0;i<26;i++){
-    const dot=el('i');
-    dot.style.left=(i*37%97+1)+'%';dot.style.top=(i*53%83+6)+'%';
-    dot.style.animationDelay=(-i*.37)+'s';stars.append(dot);
-  }
-  function paint(i){
-    const label=effortChoices[i][1];
-    input.value=i;input.setAttribute('aria-valuetext',label);
-    level.textContent='思考 · '+label;
-    note.textContent=m?effortNotes[i]:'请先配置对话模型';
-    card.style.setProperty('--position',i/last);
-    card.style.setProperty('--speed',(7-i)+'s');
-    max.setAttribute('aria-pressed',String(i===last));
-  }
-  function sync(){
-    const saved=S.config.models.find(x=>x.id===m?.id)?.effort;
-    const value=wantedEffort.get(m?.id)||saved;
-    paint(Math.max(0,effortChoices.findIndex(([v])=>v===value)));
-  }
-  async function choose(i){
-    if(input.disabled)return;
-    paint(i);
-    await saveEffort(m.id,effortChoices[i][0]);
-    if(card.isConnected&&!input.matches(':active'))sync();
-  }
-  // The native control snaps to whole levels. Follow the pointer between stops.
-  input.onpointermove=e=>{
-    if(!input.matches(':active')||input.disabled)return;
-    const r=input.getBoundingClientRect(),diameter=track.offsetHeight;
-    const fraction=(e.clientX-r.left-diameter/2)/Math.max(1,r.width-diameter);
-    card.style.setProperty('--position',Math.min(1,Math.max(0,fraction)));
-  };
-  input.onpointerup=input.onpointercancel=()=>paint(+input.value);
-  input.oninput=()=>paint(+input.value);
-  input.onchange=run(()=>choose(+input.value));
-  sync();return card;
+  const saved=()=>wantedEffort.get(m?.id)||S.config.models.find(x=>x.id===m?.id)?.effort||'default';
+  const menu=select(effortChoices.map(([key,label])=>[key,'思考 · '+label]),saved(),async value=>{
+    await saveEffort(m.id,value);
+    if(menu.isConnected)menu.value=saved();
+  },'思考强度');
+  menu.className='chatEffort';
+  for(const [index,option] of [...menu.options].entries())option.title=effortNotes[index];
+  menu.disabled=!m||!!S.task;
+  menu.title=m?'选择思考强度':'配置模型后可选择思考强度';
+  return menu;
 }
 function updateTrace(container,r){
   const searches=r.lookups||[],refs=r.refs||[];
@@ -227,23 +188,37 @@ function assistant(){
   const promptBox=area(S.drafts[key]||'','描述想法或 @技能',v=>S.drafts[key]=v);
   const preset=select(['通用','MOSS 英文写实','动漫标签','视频运镜',...S.doc.skills.map(x=>'@'+x.title)],S.preset||'通用',v=>S.preset=v,'写作预设');
   const send=mode=>ask(mode,promptBox.value);
-  const controls=row(btn('附件',()=>pick('image/*,.txt,.md',attachFile)),btn('改稿',()=>send('edit')),
-    S.task?null:btn('先提问',()=>ask('question',promptBox.value||'先帮我确定当前画面的创作方向')),
-    S.task?btn('停止',stopAI,'danger'):btn('发送',()=>send('chat'),'primary'));
+  const sendButton=S.task?btn('停止',stopAI,'danger'):btn('发送',()=>send('chat'),'primary');
+  sendButton.replaceChildren(glyph(S.task?'square':'arrow-up'));
+  sendButton.setAttribute('aria-label',S.task?'停止':'发送');
+  sendButton.classList.add('chatSend');
+  const options=el('details','chatOptions',el('summary','',glyph('sliders-horizontal'),'选项'),
+    el('div','chatPopover',preset,check('失败时切换模型',S.fallback,v=>S.fallback=v),
+      check('本地查词',S.lookup,v=>S.lookup=v),check('提示词技能',S.craft!==false,v=>S.craft=v),
+      btn('网关建议 · '+S.inbox.length,inbox),btn('模型设置',settingsView)));
+  options.addEventListener('keydown',e=>{if(e.key==='Escape'){options.open=false;options.firstChild.focus();}});
+  options.addEventListener('focusout',e=>{if(!options.contains(e.relatedTarget))options.open=false;});
+  const actions=el('div','chatActions',btn('附件',()=>pick('image/*,.txt,.md',attachFile)),
+    btn('改稿',()=>send('edit')),S.task?null:btn('先提问',()=>ask('question',promptBox.value||'先帮我确定当前画面的创作方向')),
+    sendButton);
   if(!S.task&&c?.messages.some(m=>m.role==='user')){
-    controls.prepend(btn('重发',()=>ask('chat',c.messages.slice().reverse().find(m=>m.role==='user').content)));
+    options.lastChild.append(btn('重发上条消息',()=>ask('chat',c.messages.slice().reverse().find(m=>m.role==='user').content)));
   }
+  promptBox.onkeydown=e=>{
+    if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!S.task){e.preventDefault();sendButton.click();}
+  };
   const reviews=reviewPatches(),count=(S.p.pending||[]).length+S.inbox.filter(x=>x.page===S.p.id).length;
   if(count)messages.append(reviews);
   const jump=()=>reviews.scrollIntoView({block:'start'});
-  root.replaceChildren(row(el('strong','grow','AI 对话'),count?btn('本页待审 '+count,jump,'active'):null,
-    btn('网关建议 '+S.inbox.length,inbox),btn('＋',newChat,'','新对话')),
-    row(c?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.chat[S.s.id]=id;assistant();},'会话'):hint('新对话'),
-      conf.models.length?model:btn('配置模型',settingsView,'active')),
-    row(preset,check('后备',S.fallback,v=>S.fallback=v)),
-    effort,row(check('本地查词',S.lookup,v=>S.lookup=v),check('提示词技能',S.craft!==false,v=>{S.craft=v;assistant();})),messages,
-    ...(S.attachment?[row(hint(S.attachment.name),btn('×',()=>{S.attachment=null;assistant();},'','移除附件'))]:[]),
-    promptBox,controls);
+  const compose=el('div','chatCompose',
+    S.attachment?row(hint(S.attachment.name),btn('×',()=>{S.attachment=null;assistant();},'','移除附件')):null,
+    promptBox,actions);
+  const newButton=btn('＋',newChat,'iconOnly','新对话');
+  newButton.replaceChildren(glyph('pen-line'));newButton.setAttribute('aria-label','新对话');
+  root.replaceChildren(el('div','chatHead',el('strong','','AI 对话'),
+    c?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.chat[S.s.id]=id;assistant();},'会话'):null,
+    count?btn('待审 '+count,jump,'active'):null,newButton),
+    messages,compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),effort,options));
   messages.scrollTop=messages.scrollHeight;
 }
 function assistSection(x,a,translate){

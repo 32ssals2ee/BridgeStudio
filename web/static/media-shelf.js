@@ -109,6 +109,7 @@
   }
   function validMedia(url) {
     if (!url) return '';
+    if (/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(url)) return url;
     try {
       const parsed = new URL(url, location.href);
       if (['http:', 'https:'].includes(parsed.protocol) && parsed.origin === location.origin) return url;
@@ -263,6 +264,20 @@
     el('shelfTools').hidden = !show;
     el('shelfToolsToggle').setAttribute('aria-expanded', String(show));
   }
+  const menu = el('shelfMenu'), trigger = el('shelfMoreTools');
+  function anchorMenu() {
+    const r = trigger.getBoundingClientRect();
+    menu.style.top = Math.round(r.bottom + 6) + 'px';
+    menu.style.right = Math.max(8, win.innerWidth - r.right) + 'px';
+  }
+  menu?.addEventListener?.('beforetoggle', e => { if (e.newState === 'open') anchorMenu(); });
+  menu?.addEventListener?.('click', e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    menu.hidePopover?.();
+    if (btn.id === 'shelfSourceAdd' || btn.id === 'shelfTrash') showTools(true);
+  }, true);
+  win.addEventListener('resize', () => { if (menu?.matches?.(':popover-open')) anchorMenu(); });
   el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
   el('shelfBatchToggle').onclick = () => { bulkOpen = !bulkOpen; syncSelection(); };
   function setSelecting(value) {
@@ -345,15 +360,35 @@
     card.tags.title = card.tags.textContent;
   }
   function evidence(item) {
+    const labels = item.families?.length ? item.families : [item.family].filter(Boolean);
+    if (labels.length) return labels.join(' → ');
     const source = item.auto?.source || item.source;
-    if (source === 'comfyui') {
-      const title = item.workflow_name || item.auto?.workflow_name;
-      const match = item.workflow_match || item.auto?.workflow_match;
-      if (!title && match) return '匹配 · ' + match;
-      const model = item.family || item.model || item.auto?.model;
-      return title ? '工作流 · ' + title : 'ComfyUI' + (model ? ' · ' + model : ' 工作流');
+    const model = item.model || item.auto?.model;
+    if (model) return model.replace(/\.(?:safetensors|gguf|ckpt)$/i,'');
+    return ({comfyui:'ComfyUI',novelai:'NAI',a1111:'A1111'})[source] || source || '未识别来源';
+  }
+  // Keep the original text (including escaping, spaces and delimiters) intact for selection/copy.
+  function highlight(host, text) {
+    host.textContent = text;
+    if (!doc.createDocumentFragment || text.length > 65536 || !/[,，:{}[\]<>]/.test(text)) return;
+    const fragment = doc.createDocumentFragment();
+    const tokens = /\s*(?:artist|character|copyright|series|画师|角色|作品):[^,\n，|()[\]{}<>:]{1,160}|<(?:(?:lyco|lora|embedding):)[^<>\r\n]{1,300}>|(?:[ \t]*-?\d+(?:\.\d+)?::|::|:\s*-?\d+(?:\.\d+)?(?=\)))|[()[\]{}]|[,，\n|]|[^,，\n|()[\]{}<>:]+|./giu;
+    let count = 0;
+    for (const match of text.matchAll(tokens)) {
+      if (++count > 6000) return;
+      const t = match[0], v = t.trim();
+      let type = '';
+      if (/^</.test(v) && v.endsWith('>')) type = 'lora';
+      else if (/^(?:-?[\d.]*::|:\s*-?\d|[()[\]{}])/.test(v)) type = 'weight';
+      else if (/^(?:artist|by |画师|作者|style of )/i.test(v)) type = 'artist';
+      else if (/^(?:角色:|作品:|character:|copyright:|series:)/i.test(v)) type = 'subject';
+      else if (/^(?:character|copyright|series|[0-9]+(?:girls?|boys?|others?)|solo|duo|multiple girls)\b/i.test(v)) type = 'subject';
+      else if (/^(?:masterpiece|best quality|very aesthetic|highres|absurdres|rating|year|high quality|low quality|bad anatomy|general|safe)\b/i.test(v)) type = 'quality';
+      else if (/^(?:blue|red|black|white|green|brown|long|short|blonde|pink|purple|silver)[ _](?:hair|eyes|dress|skirt|shirt)\b/i.test(v)) type = 'trait';
+      else if (/^[,，|]$/.test(v)) type = 'separator';
+      if (type) fragment.append(node('span','ms-token-'+type,t)); else fragment.append(t);
     }
-    return [item.family,source].filter(Boolean).join(' · ') || '未识别来源';
+    host.replaceChildren(fragment);
   }
   function addCard(item) {
     const id = key(item);
@@ -499,11 +534,12 @@
     syncSelection();
   }
   function modes() {
+    if (!tab.classList.contains('ms-active')) showTools(false);
     tab.classList.add('ms-active');
     grid.classList.toggle('ms-trash', trash);
     el('shelfTrash').setAttribute('aria-pressed', String(trash));
     el('shelfTrash').textContent = trash ? '返回作品' : '回收站';
-    el('shelfSearch').hidden = trash;
+    el('shelfSearch').hidden = el('galQuery').hidden = trash;
     el('shelfSourceAdd').hidden = trash;
     el('shelfSourceRemove').hidden = trash;
     if (trash) el('shelfFolderForm').hidden = true;
@@ -593,6 +629,7 @@
     const request = listRequest = new AbortController();
     const {signal} = request;
     const jump = first && reset && win.BridgeAnnotations?.target?.();
+    if (['vault','upload'].includes(jump?.type)) win.openShelfNote?.(jump);
     const target = jump?.type === 'gallery' && jump.parts?.length === 2 ? jump.parts : null;
     first = false;
     if (preferred || target) folder = '';
@@ -762,12 +799,19 @@
     el('shelfDetailReference').hidden = item.external || !item.default || item.kind !== 'image' ||
       !/\.(png|jpe?g|webp)$/i.test(item.relative) || typeof useReference !== 'function';
     el('shelfDetailTransfer').hidden = typeof transferEdit !== 'function';
-    el('shelfDetailSource').textContent = evidence(item);
+    const modelInfo = el('shelfModelInfo');
+    const workflow = item.workflow_name || item.auto?.workflow_name || item.workflow_match || item.auto?.workflow_match;
+    const models = item.auto?.model_chain?.join(' → ') || item.auto?.model || item.model;
+    modelInfo.replaceChildren(node('strong','',evidence(item)));
+    if (models) modelInfo.append(node('span','',models));
+    if (workflow) modelInfo.append(node('span','',(item.workflow_name ? '工作流 · ' : '匹配 · ') + workflow));
+    modelInfo.hidden = false;
+    el('shelfDetailSource').textContent = item.auto?.source || item.source || '未识别来源';
     for (const name of ['positive','negative']) {
       const text = effective(item, name), automatic = item.auto ? item.auto[name] : item[name];
-      el('shelf-' + name).textContent = text || '（空）';
+      highlight(el('shelf-' + name), text || '（空）');
       el('shelf-copy-' + name).disabled = !text;
-      el('shelf-auto-' + name).textContent = automatic || '（未提取）';
+      highlight(el('shelf-auto-' + name), automatic || '（未提取）');
       const field = el('shelf-manual-' + name), enabled = el('shelf-override-' + name);
       enabled.checked = editing && item.manual?.[name] != null;
       field.value = enabled.checked ? item.manual[name] : '';
@@ -881,10 +925,11 @@
     zoom = factor;
     for (const photo of pair && !pair.side && pair.single<0 ? pair.images : [img]) {
       const f = pair && pair.actual ? pixelZoom(photo, photo.parentElement) : zoom;
-      photo.style.width = photo.style.height = f * 100 + '%';
+      photo.style.width = photo.style.height = '100%';
+      photo.style.transition = pointer ? 'none' : 'transform var(--motion-fast) var(--ease)';
       photo.style.position = 'absolute';
       photo.style.left = photo.style.top = '50%';
-      photo.style.transform = 'translate(-50%, -50%) translate(' + dx + 'px,' + dy + 'px)';
+      photo.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + f + ')';
     }
     el('shelfZoomReset').textContent = zoom === 1 && !pair?.actual ? '适应' : Math.round(zoom / ratio * 100) + '%';
   }
@@ -939,10 +984,15 @@
       queueWipe(e.clientX);
     } else if (!pointer.wipe) {
       dx = e.clientX-pointer.x; dy = e.clientY-pointer.y;
-      scale(zoom,{clientX:e.clientX,clientY:e.clientY});
+      const active = pair ? pair.images[pair.index] : stageView.firstElementChild;
+      for (const img of pair && !pair.side && pair.single < 0 ? pair.images : [active]) {
+        const f = pair?.actual ? pixelZoom(img,img.parentElement) : zoom;
+        img.style.transition = 'none';
+        img.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + f + ')';
+      }
     }
   };
-  stageView.onlostpointercapture = () => { pointer = null; };
+  stageView.onpointerup = stageView.onpointercancel = stageView.onlostpointercapture = () => { pointer = null; };
 
   async function copyPhoto(photo) {
     if (!navigator.clipboard?.write || !win.ClipboardItem) throw Error('需要本机安全页面和剪贴板权限');
@@ -1148,13 +1198,17 @@
     const request = detailRequest = new AbortController();
     const item = session.items[index]; session.index = index;
     clearStage(); stopPreview();
+    el('shelfModelInfo').hidden = true;
     el('shelfPrev').disabled = index === 0;
     el('shelfNext').disabled = index === session.items.length - 1;
     el('shelfPosition').textContent = `${index + 1} / ${session.items.length}`;
     el('shelfDetailName').textContent = label(item);
     el('shelfDetailPath').textContent = [item.relative,info(item)].filter(Boolean).join(' · ');
     const stage = el('shelfLightboxStage'), original = media(item, true);
-    stage.append(original); if (item.kind !== 'json') drag(original, item);
+    box.classList.toggle('ms-preview-only', !!item.previewOnly);
+    stage.append(original);
+    if (versioned(item)) drag(original, item);
+    else if (item.kind === 'image') original.draggable = false;
     el('shelfCopyImage').hidden = item.kind !== 'image';
     original.onload = () => { if (stage.firstElementChild === original && zoom === 1) fit(); };
     if (original.hidden) stage.dataset.unavailable = '无法预览';
@@ -1177,7 +1231,9 @@
       }
     }
     if (request.signal.aborted) return false;
-    current = item; renderFields(item); return true;
+    current = item;
+    if (!item.previewOnly) renderFields(item);
+    return true;
   }
   function open(item, items) {
     if (!item || item.trash_id != null) return Promise.resolve(false);
@@ -1193,6 +1249,7 @@
   }
   function close() {
     detailRequest?.abort(); session = null;
+    box.classList.remove('ms-preview-only');
     if (immersive) fullscreen(false);
     if (pair) {
       pair.images.forEach(release); pair = null;
@@ -1220,7 +1277,29 @@
   el('shelfTag').oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
   el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
   el('shelfPendingBuild').onclick = () => load(true);
-  el('shelfDensity').oninput = e => grid.style.setProperty('--ms-width', e.target.value + 'px');
+  let densityFrame;
+  el('shelfDensity').oninput = e => {
+    const width = e.target.value + 'px';
+    if (densityFrame) win.cancelAnimationFrame(densityFrame);
+    densityFrame = win.requestAnimationFrame(() => {
+      densityFrame = null;
+      const animated = doc.documentElement.dataset.motion === 'on';
+      const old = [];
+      if (animated) for (const {figure} of cards.values()) {
+        const r = figure.getBoundingClientRect();
+        if (r.bottom > 0 && r.top < win.innerHeight) old.push([figure,r]);
+        if (old.length >= 80) break;
+      }
+      grid.style.setProperty('--ms-width',width);
+      for (const [figure,before] of old) {
+        figure.getAnimations?.().filter(a=>a.id==='density').forEach(a=>a.cancel());
+        const after = figure.getBoundingClientRect();
+        if (after.width) figure.animate?.([{translate:(before.left-after.left)+'px '+(before.top-after.top)+'px',
+          scale:String(before.width/after.width),transformOrigin:'top left'},{translate:'0 0',scale:'1',transformOrigin:'top left'}],
+          {id:'density',duration:190,easing:'cubic-bezier(.2,.8,.3,1)'});
+      }
+    });
+  };
   el('shelfSelectAll').onclick = () => {
     const all = rows.filter(versioned);
     if (!trash) selecting = true;

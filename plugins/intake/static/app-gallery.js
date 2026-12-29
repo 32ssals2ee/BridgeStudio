@@ -252,7 +252,6 @@ function fillSettingsForm(data) {
   }
   byId('asset-legacy').checked = raw.legacy_write !== false;
   if (settingsVault) settingsVault.value = raw.vault_root || '';
-  if (settingsViewerExe) settingsViewerExe.value = raw.viewer_exe || '';
   if (settingsRegisterLegacy) settingsRegisterLegacy.checked = !!raw.register_legacy;
   if (settingsCrossDedupe) settingsCrossDedupe.checked = raw.cross_library_dedupe !== false;
   describeTargets();

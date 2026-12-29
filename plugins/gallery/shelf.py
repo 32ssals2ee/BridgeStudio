@@ -18,7 +18,7 @@ from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 4
+PARSER_VERSION = 5
 
 def _json_object(raw, fallback):
     if not raw:
@@ -151,16 +151,25 @@ def _cached(db, keys):
 
 
 def _family(auto):
-    source = auto.get('source', '')
     model = str(auto.get('model') or '').lower()
+    if auto.get('source') == 'novelai' or re.search(r'(?:^|[^a-z])(?:novelai|nai)(?![a-z])', model):
+        version = re.search(r'(?:novelai|nai|stable diffusion)[ ._-]*(?:diffusion[ ._-]*)?v?(4[._-]5|5)(?!\d)', model)
+        if version:
+            return 'NAI 5' if version[1] == '5' else 'NAI 4.5'
+        return 'NAI'
     hits = set()
-    if source == 'novelai' or re.search(r'(?:^|[^a-z])(?:novelai|nai)(?![a-z])', model):
-        hits.add('NAI')
     if re.search(r'(?:^|[^a-z])moss(?![a-z])', model):
         hits.add('MOSS')
+    if re.search(r'(?:^|[^a-z])anima(?![a-z])', model):
+        hits.add('Anima')
     if re.search(r'(?:^|[^a-z])(?:krea[ _.-]*2redmix(?=[0-9.]|$)|(?:krea[ _.-]*2|k2)(?![a-z0-9]))', model):
         hits.add('K2')
     return next(iter(hits)) if len(hits) == 1 else ''
+
+
+def _families(auto):
+    names = [_family({'model': name}) for name in auto.get('model_chain', [])]
+    return list(dict.fromkeys(filter(None, names + [_family(auto)])))
 
 
 def _json_metadata(path, verify):
@@ -288,6 +297,7 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
                 positive=manual.get('positive', auto.get('positive', '')),
                 negative=manual.get('negative', auto.get('negative', '')))
     data['family'] = _family(auto)
+    data['families'] = _families(auto)
     if auto.get('source') == 'comfyui':
         data['workflow_name'] = auto.get('workflow_name', '')
         data['workflow_match'] = auto.get('workflow_match', '')
@@ -359,7 +369,7 @@ def listing(q):
     require(kind in ('', 'image', 'video', 'json'))
     folder = text(q.get('folder', ''), 2048)
     family = q.get('family', '')
-    require(family in ('', 'NAI', 'MOSS', 'K2'))
+    require(family in ('', 'NAI', 'NAI 4.5', 'NAI 5', 'Anima', 'MOSS', 'K2'))
     meta_only = q.get('meta') == '1'
     limit = number(q.get('limit', '48'), 1, 200)
     offset = number(q.get('offset', '0'), 0, 1000000)
@@ -421,9 +431,11 @@ def listing(q):
         count, pending = db.execute('SELECT COUNT(*), COUNT(CASE WHEN ' + _PENDING +
                                     ' THEN 1 END) ' + candidates, args).fetchone()
         if family:
-            db.create_function('family_of', 1, lambda raw: _family(_json_object(raw, {})))
-            args['family'] = family
-            candidates += ' AND family_of(m.auto)=:family'
+            def matches(raw):
+                names = _families(_json_object(raw, {}))
+                return family in names or family == 'NAI' and any(x.startswith('NAI ') for x in names)
+            db.create_function('family_matches', 1, matches)
+            candidates += ' AND family_matches(m.auto)'
         known = "coalesce(json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END,'$.source'),'')<>''"
         candidates += ' AND ' + (known if meta_only else "(i.kind!='json' OR " + known + ")")
         count = db.execute('SELECT COUNT(*) ' + candidates, args).fetchone()[0]

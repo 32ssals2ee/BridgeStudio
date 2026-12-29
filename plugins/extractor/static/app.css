@@ -364,3 +364,6 @@ button.ward-card:hover,button.ward-card[aria-pressed=true]{border-color:var(--ac
 #mixJobs .mix-item details{margin-bottom:0}
 #mixJobs .mix-item summary{overflow-wrap:anywhere}
 #mixJobs .mix-diff{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;color:var(--accent)}
+#drawSources{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:12px}
+#drawSources .btn{font-size:12px;padding:6px 8px;border-radius:12px}
+#drawSources .btn[aria-pressed=true]{color:var(--accent);background:var(--accent-soft);border-color:currentColor}

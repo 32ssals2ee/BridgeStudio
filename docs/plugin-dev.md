@@ -99,7 +99,7 @@ node --test tests/plugin-manage-ui.test.cjs
 {
   "uses": [
     {"provider": "intake", "capability": "asset.source", "operation": "读取画风"},
-    {"provider": "intake", "operation": "通过图库查看器导入图片"}
+    {"provider": "intake", "operation": "从图库导入图片"}
   ]
 }
 ```

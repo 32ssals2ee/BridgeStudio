@@ -96,9 +96,93 @@ $('#galQuery').oninput=()=>{clearTimeout(gallerySearch);gallerySearch=setTimeout
 $('#galKind').onchange=()=>loadGallery(true);
 $('#onlyFavorites').onclick=e=>{e.currentTarget.ariaPressed=String(e.currentTarget.ariaPressed!=='true');loadGallery(true);};
 function openViewer(url,name){
-  $('#vimg').src=url;$('#vname').textContent=name;$('#viewer').classList.add('on');
-  const file=new URL(url,location.origin).searchParams.get('path');
-  $('#viewTools').hidden=!file;
-  $('#viewTools').onclick=()=>{$('#vclose').click();openImagePanel(file);};
+  return window.StudioImages?.open(url,name);
 }
-$('#vclose').onclick=()=>$('#viewer').classList.remove('on');
+
+// Reuse the shelf in results, history and same-origin plugin panels. Preserve each panel's
+// primary action (pick, inspect, edit) and add separate controls on image hover or focus.
+(()=>{
+  const panels = new WeakSet();
+  const box = document.getElementById?.('shelfLightbox');
+  const source = img => img.dataset.studioOriginal || img.currentSrc || img.src;
+  const candidates = (doc, start) => {
+    const group = start.closest('dialog,.gallery,.grid,.results,.gallery-grid,.style-grid,.grid-list,.job-list,section,main') || doc;
+    return Array.from(group.querySelectorAll('img')).filter(img=>eligible(img) && img.getClientRects().length);
+  };
+  function eligible(img){
+    if (!img || img.tagName !== 'IMG' || img.naturalWidth < 40 || !source(img) ||
+        img.closest('#shelfLightbox,#gal,.masked,.mask-note,[hidden],[aria-hidden=true],.avatar,.logo,[data-no-preview]')) return false;
+    const rect = img.getBoundingClientRect();
+    return rect.width >= 46 && rect.height >= 40 && !img.ownerDocument.defaultView.getComputedStyle(img).filter.includes('blur(');
+  }
+  function item(url,name,index=0){
+    const label = String(name || '图片 '+(index+1)).slice(0,150);
+    return {external:true,previewOnly:true,kind:'image',source:'preview',name:label,relative:label,url};
+  }
+  function open(url,name,all){
+    if (!window.MediaShelf || !box || box.open || !url) return;
+    const rows = all?.length ? all : [item(url,name)];
+    const current = rows.find(row=>row.url===url) || item(url,name);
+    return window.MediaShelf.open(current,rows);
+  }
+  function install(doc){
+    if(!box || !doc?.body || !doc.defaultView || !doc.addEventListener || panels.has(doc))return;
+    panels.add(doc);
+    let target, first;
+    const bar=doc.createElement('div');
+    bar.className='studio-image-tools';bar.hidden=true;
+    const make=(label,action)=>{
+      const button=doc.createElement('button');
+      button.type='button';button.textContent=button.title=label;
+      button.onclick=e=>{e.stopPropagation();e.preventDefault();if(eligible(target))action(target);};
+      bar.append(button);return button;
+    };
+    function hide(){bar.hidden=true;target=null;}
+    function view(img){
+      const rows=candidates(doc,img).map((other,i)=>item(source(other),other.dataset.name||other.alt,i));
+      const url=source(img);hide();open(url,img.alt,rows);
+    }
+    make('预览',view);
+    const pair=make('对比',img=>{
+      if(!first || !eligible(first) || first===img){
+        first=first===img?null:img; update();return;
+      }
+      const rows=[first,img].map((n,i)=>item(source(n),n.alt,i));
+      first=null;hide();window.MediaShelf.compareImages(rows);
+    });
+    function update(){
+      pair.textContent=!first?'对比':first===target?'取消':'对比 B';
+      pair.title=first?'已选 A 图，选择另一张进行对比':'选为对比 A 图';
+      pair.setAttribute('aria-pressed',String(first===target));
+    }
+    function reveal(img){
+      if (!eligible(img) || box.open) return;
+      if(first && !eligible(first))first=null;
+      target=img;
+      const parent=img.closest('dialog[open]')||doc.body;
+      if(bar.parentNode!==parent)parent.append(bar);
+      update();bar.hidden=false;
+      const rect=img.getBoundingClientRect(),bounds=doc.documentElement;
+      bar.style.left=Math.max(4,Math.min(bounds.clientWidth-bar.offsetWidth-5,rect.right-bar.offsetWidth-5))+'px';
+      bar.style.top=Math.max(4,Math.min(bounds.clientHeight-bar.offsetHeight-5,rect.top+5))+'px';
+    }
+    doc.addEventListener('pointerover',e=>{
+      if(bar.contains(e.target))return;
+      if(eligible(e.target))reveal(e.target);else hide();
+    },true);
+    doc.addEventListener('focusin',e=>{
+      if(bar.contains(e.target))return;
+      const img=e.target.matches?.('img')?e.target:e.target.querySelector?.('img');
+      if(eligible(img))reveal(img);else hide();
+    });
+    doc.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){first=null;hide();}
+      if(e.key==='Enter'&&e.altKey&&eligible(target)){e.preventDefault();view(target);}
+    });
+    doc.addEventListener('scroll',hide,true);
+    doc.defaultView.addEventListener('resize',hide);
+    doc.addEventListener('pointerdown',e=>{if(!bar.contains(e.target)) hide();},true);
+  }
+  window.StudioImages={install,open};
+  install(document);
+})();

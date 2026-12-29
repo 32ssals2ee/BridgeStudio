@@ -1,7 +1,13 @@
 /* Shared palette only. Do not put host layout or element resets in this file. */
 :root {
-  --r:8px;
-  --r-sm:6px;
+  --r:14px;
+  --r-sm:9px;
+  --glass:color-mix(in srgb,var(--card) 76%,transparent);
+  --frost:color-mix(in srgb,var(--panel) 84%,transparent);
+  --rim:color-mix(in srgb,var(--line) 66%,transparent);
+  --elevation:0 12px 44px #071e3815,0 2px 6px #071e3807,inset 0 1px 0 #ffffff17;
+  --aura:radial-gradient(ellipse at 4% -12%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 51%),
+    radial-gradient(ellipse at 100% 12%,color-mix(in srgb,var(--accent2) 10%,transparent),transparent 46%),var(--bg);
   --motion-fast:120ms;
   --motion-normal:180ms;
   --ease:cubic-bezier(.2,.72,.25,1);
@@ -91,3 +97,26 @@
  :root:not([data-motion=off]) .ms-frame:hover .ms-thumb {transform:scale(1.03)}
 @keyframes studio-enter {from {opacity:.4;translate:0 4px} to {opacity:1;translate:0 0}}
 @keyframes studio-reveal {from {opacity:.25;translate:0 -4px} to {opacity:1;translate:0 0}}
+
+/* Glass surfaces share a solid fallback. Keep filtering off large scrolling grids. */
+:root[data-bridge-panel] body, #app {background:var(--aura)}
+:root :is(.toast,#toast,#notices>div,#notice:not(:empty),.dialogAlert) {
+  border:1px solid var(--rim);border-radius:16px;box-shadow:var(--elevation);
+  background:var(--frost);backdrop-filter:blur(22px) saturate(165%);color:var(--fg);padding:12px 17px
+}
+:root .toast {transition:opacity .2s ease,transform .28s var(--ease),scale .26s var(--ease);scale:.97}
+:root .toast:is(.show,.on,.visible,.active) {scale:1}
+:root[data-motion=on] :is(#toast:not(:empty):not([hidden]),#notices>div,#notice:not(:empty):not([hidden]),.dialogAlert) {animation:glass-note .26s var(--ease)}
+@keyframes glass-note{from{translate:0 9px;scale:.96;opacity:0}}
+:root[data-motion=off] {--motion-fast:0ms;--motion-normal:0ms}
+@media(prefers-reduced-transparency:reduce){
+  :root{--glass:var(--card);--frost:var(--panel)}
+  :root *{backdrop-filter:none!important}
+}
+
+:root .studio-image-tools:not([hidden]){display:flex;align-items:center;position:fixed;z-index:9999;gap:1px;
+ padding:3px;background:var(--frost);border:1px solid var(--rim);border-radius:12px;box-shadow:var(--elevation);
+ backdrop-filter:blur(17px);animation:studio-reveal .16s var(--ease)}
+:root body .studio-image-tools button{cursor:pointer;border:0;min-height:26px;padding:3px 7px;font:600 12px/1.35 var(--ui-font);
+ color:var(--fg);background:transparent;border-radius:9px}
+:root body .studio-image-tools button:is(:hover,[aria-pressed=true]){background:var(--accent-soft);color:var(--accent)}

@@ -114,7 +114,6 @@ var settingsPromptDir = byId('settings-prompt-dir');
 var settingsStyleDir = byId('settings-style-dir');
 var settingsOriginalDir = byId('settings-original-dir');
 var settingsVault = byId('settings-vault');
-var settingsViewerExe = byId('settings-viewer-exe');
 var settingsRegisterLegacy = byId('settings-register-legacy');
 var settingsCrossDedupe = byId('settings-cross-dedupe');
 var targetStyleLib = byId('target-style-lib');
@@ -131,8 +130,6 @@ var settingsSaveBtn = byId('settings-save');
 var settingsRefreshBtn = byId('settings-refresh');
 var settingsDefaultsBtn = byId('settings-fill-defaults');
 
-var viewerBtn = byId('viewer-open');
-var viewerState = byId('viewer-state');
 
 var genWorkflow = byId('gen-workflow');
 var genRefresh = byId('gen-refresh');
