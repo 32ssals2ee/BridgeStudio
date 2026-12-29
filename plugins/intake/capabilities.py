@@ -170,13 +170,13 @@ def scan_dirs(dirs):
     return list(dict.fromkeys(paths))
 
 
-def register_capabilities(ctx) -> None:
-    ctx.register_hook('library.scan_dirs', scan_dirs)
+def register_capabilities(ctx, scoped=lambda fn: fn) -> None:
+    ctx.register_hook('library.scan_dirs', scoped(scan_dirs))
     add = ctx.register_capability
-    add("prompt.list", lambda p=None: cap_prompt_list(p, ctx), title="提示词库（vault）", kind="source",
+    add("prompt.list", scoped(lambda p=None: cap_prompt_list(p, ctx)), title="提示词库（vault）", kind="source",
         description="默认只给 i/n/length/sha256；include_text 仅 admin")
-    add("style.list", lambda p=None: cap_style_list(p, ctx), title="画风档案", kind="source",
+    add("style.list", scoped(lambda p=None: cap_style_list(p, ctx)), title="画风档案", kind="source",
         description="默认不含提示词正文；loras 为 active 扁平列表")
-    add("style.libraries", cap_style_libraries, title="画风库列表", kind="source")
-    add("style.save", cap_style_save, title="保存画风档案", kind="sink", admin_only=True,
+    add("style.libraries", scoped(cap_style_libraries), title="画风库列表", kind="source")
+    add("style.save", scoped(cap_style_save), title="保存画风档案", kind="sink", admin_only=True,
         description="落点由 intake 的 vault/库注册表决定")

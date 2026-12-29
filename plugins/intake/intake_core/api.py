@@ -4,8 +4,8 @@
 
 - 入参是普通 Python 值 / dict，出参是 dict 或 `(status, headers, bytes)` 三元组；
 - 路径解析、业务错误统一走 `.errors`（框架模式下 `CliError` 就是框架类）；
-- 框架相关的默认值（output 目录）由调用方在启动时用 `configure()` 注入，
-  其余 state / vault 仍按 配置的 `CLI 参数 > env > 默认` 链解析；
+- 宿主将当前实例的 state 和 output 目录绑定到本次调用，
+  其余 state / vault 仍按配置的 `CLI 参数 > env > 默认` 链解析；
 - `plugin.py` 的 14 个 route 只是「解析 query/body → 调这里 → 原样返回」的薄包装；
   `standalone.py`（P6-c）走同一套函数，因此两边行为不会漂移。
 
@@ -27,7 +27,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 from . import availability
 from . import importer
@@ -134,6 +136,15 @@ _NOTE_LINE_RE = libs._NOTE_LINE_RE
 
 _BOM = b"\xef\xbb\xbf"
 
+
+class InstancePaths(NamedTuple):
+    state: Path
+    output: Path
+    instance_id: str
+
+
+_HOST_PATHS = ContextVar("intake_host_paths", default=None)
+
 _STATE_DIR: Path | None = None
 
 _VAULT_ROOT: Path | None = None
@@ -227,6 +238,9 @@ def _write_json(path: Path, data) -> None:
 def state_dir(explicit=None) -> Path:
     if explicit is not None:
         return Path(explicit)
+    paths = _HOST_PATHS.get()
+    if paths is not None:
+        return paths.state
     if _STATE_DIR is not None:
         return Path(_STATE_DIR)
     return Path(libs.state_root(None))
@@ -430,8 +444,10 @@ def allowed_roots(state: Path, vault: Path | None = None) -> list[Path]:
                 roots.append(raw.parent)
     except Exception:  # noqa: BLE001 - 注册表坏了只少库根，不影响读图主路径
         pass
-    if _OUTPUT_DIR is not None:
-        roots.append(Path(_OUTPUT_DIR))
+    paths = _HOST_PATHS.get()
+    output = paths.output if paths is not None else _OUTPUT_DIR
+    if output is not None:
+        roots.append(Path(output))
     seen: set[str] = set()
     unique: list[Path] = []
     for root in roots:
@@ -481,7 +497,7 @@ def resolve_allowed_path(raw: str, state: Path, vault: Path | None = None) -> Pa
         hint="把图片放进 vault、ComfyUI 输出目录或先走上传。",
     )
 
-def ensure_state() -> Path:
+def ensure_state(state: Path | None = None) -> Path:
     """建 `<state>/{thumbs,uploads}`、空 imports.jsonl、默认 settings、registry。
 
     首启默认库落在**插件用户数据目录**：`<state>/libraries/prompts/prompts.json`
@@ -489,7 +505,7 @@ def ensure_state() -> Path:
     不依赖相邻目录；已有 registry 的
     机器保持原样（只在 registry 缺失时种库）。vault 仍可作为外部库根使用。
     """
-    state = state_dir()
+    state = state_dir(state)
     for folder in ("thumbs", "uploads", "originals", "libraries/prompts", "libraries/styles"):
         (state / folder).mkdir(parents=True, exist_ok=True)
 

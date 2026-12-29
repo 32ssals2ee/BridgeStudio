@@ -65,9 +65,10 @@ def select_storage_libraries(reg_path, vault, previous, updated, defaults):
 
 def _with_settings_libraries(libraries, vault, defaults):
     overrides = []
+    settings = _io._ACTIVE_SETTINGS.get() or {}
     for spec in _STORAGE_LIBS:
         key, kind, _, _ = spec
-        lib = _settings_library(libraries, vault, spec, _io._ACTIVE_SETTINGS.get(key))
+        lib = _settings_library(libraries, vault, spec, settings.get(key))
         if not lib:
             continue
         if lib.get('settings_override'):
@@ -197,7 +198,7 @@ def _registry_defaults_from_flags(libraries: list[dict], fallback: dict | None =
 
 def save_registry(reg_path: Path, libraries: list[dict], defaults: dict | None = None) -> None:
     reg_path = Path(reg_path)
-    vault = _io._ACTIVE_VAULT
+    vault = _io._ACTIVE_VAULT.get()
     extra: dict = {}
     try:
         if reg_path.is_file():

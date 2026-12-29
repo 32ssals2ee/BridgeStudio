@@ -209,7 +209,9 @@ from .lib_prompts import (
 def __getattr__(name):
     if name in ("_ACTIVE_VAULT", "_ACTIVE_SETTINGS"):
         from . import lib_io
-        return getattr(lib_io, name)
+        if name == "_ACTIVE_VAULT":
+            return lib_io._ACTIVE_VAULT.get()
+        return lib_io._ACTIVE_SETTINGS.get() or {}
     raise AttributeError(name)
 
 

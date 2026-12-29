@@ -7,7 +7,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import zlib
 
@@ -155,6 +157,57 @@ class Rebuild(unittest.TestCase):
         self.plugins.set_enabled('intake', False)
         self.assertNotIn('agentbridge_plugin_intake.intake_core.api', sys.modules)
         self.assertFalse(any(path.startswith('/api/intake/') for _, path, _ in self.plugins.all_routes()))
+
+    def test_intake_switch_keeps_running_import_and_external_library_in_original_instance(self):
+        from agentbridge import config, instances
+        from agentbridge_plugin_intake.intake_core import api
+
+        local_config = patch.multiple(config, _active_path=self.home / 'config.json', _cache=None)
+        local_config.start()
+        self.addCleanup(local_config.stop)
+        first, second = self.home / 'first-output', self.home / 'second-output'
+        for folder, seed in ((first, 41), (second, 42)):
+            folder.mkdir()
+            (folder / 'frame.png').write_bytes(picture(seed))
+        instances.update_instance('default', {'output_dir': str(first)})
+        instances.add_instance({'id': 'second', 'output_dir': str(second)})
+        external = self.home / 'external'
+        self.call('intake/settings', {'prompt_library_dir': str(external)})
+        self.scan_loras.return_value = ['Ink41.safetensors']
+        self.assertEqual(self.call('intake/scan', {'path': 'frame.png'})['missing_loras'], [])
+        entered, release = threading.Event(), threading.Event()
+        load_settings = api.load_settings
+
+        def pause_first(state, *args, **kwargs):
+            settings = load_settings(state, *args, **kwargs)
+            if state == self.state and not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(30))
+            return settings
+
+        def save_frame():
+            with self.plugins.request_context('admin', '127.0.0.1'):
+                return self.call('intake/import', {'path': 'frame.png', 'targets': ['prompt']})
+
+        with patch.object(api, 'load_settings', pause_first), ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(save_frame)
+            try:
+                self.assertTrue(entered.wait(15))
+                instances.switch_instance('second')
+                self.scan_loras.return_value = ['Ink42.safetensors']
+                self.assertEqual(save_frame()['missing_loras'], [])
+                with self.assertRaises(api.CliError):
+                    self.call('intake/scan', {'path': str(first / 'frame.png')})
+            finally:
+                release.set()
+            result = pending.result()
+            self.assertTrue(result['results'][0]['ok'])
+            self.assertFalse(result['lora_checked'])
+        self.assertEqual(self.scan_loras.call_count, 2)
+        self.assertEqual(self.call('intake/prompts')['items'][0]['p'].split(',')[0], 'orchard 42')
+        instances.switch_instance('default')
+        self.assertEqual(self.call('intake/settings')['effective']['prompt_library_dir'], str(external))
+        self.assertEqual(self.call('intake/prompts')['items'][0]['p'].split(',')[0], 'orchard 41')
 
     def test_lora_warnings_are_unique_across_sampling_stages(self):
         self.scan_loras.return_value = ['Brush.pt']

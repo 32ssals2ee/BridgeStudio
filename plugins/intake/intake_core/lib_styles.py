@@ -698,7 +698,7 @@ def pin(md_path: Path, pinned: bool) -> dict:
     return {"file": str(md_path), "pinned": flag}
 
 def _find_md_by_name(name: str) -> Path | None:
-    vault = _io._ACTIVE_VAULT
+    vault = _io._ACTIVE_VAULT.get()
     if vault is None:
         return None
     hits = sorted(p for p in vault.glob(f"libraries/*/{name}") if p.is_file())

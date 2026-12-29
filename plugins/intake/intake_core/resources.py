@@ -287,24 +287,24 @@ def _local_admin_route(fn):
     return wrapped
 
 
-def routes(ctx):
-    ctx.register_route('GET', '/api/intake/locate', _local_admin_route(lambda q: locate(q, ctx)))
-    ctx.register_route('GET', '/api/intake/assets/scope', _local_admin_route(lambda: {'scope': index_scope(open_index().database)}))
-    ctx.register_route('GET', '/api/intake/assets', _local_admin_route(get))
-    ctx.register_route('GET', '/api/intake/assets/preview', _local_admin_route(preview))
-    ctx.register_route('GET', '/api/intake/assets/original', _local_admin_route(original))
-    ctx.register_route('GET', '/api/intake/assets/facets', _local_admin_route(lambda: open_index().facets()))
-    ctx.register_route('GET', '/api/intake/assets/lookup', _local_admin_route(lookup))
-    ctx.register_route('POST', '/api/intake/assets', _local_admin_route(lambda q, b: change(b)))
+def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
+    ctx.register_route('GET', '/api/intake/locate', local_route(lambda q: locate(q, ctx)))
+    ctx.register_route('GET', '/api/intake/assets/scope', local_route(lambda: {'scope': index_scope(open_index().database)}))
+    ctx.register_route('GET', '/api/intake/assets', local_route(get))
+    ctx.register_route('GET', '/api/intake/assets/preview', local_route(preview))
+    ctx.register_route('GET', '/api/intake/assets/original', local_route(original))
+    ctx.register_route('GET', '/api/intake/assets/facets', local_route(lambda: open_index().facets()))
+    ctx.register_route('GET', '/api/intake/assets/lookup', local_route(lookup))
+    ctx.register_route('POST', '/api/intake/assets', local_route(lambda q, b: change(b)))
     from . import api
-    ctx.register_capability('asset.libraries', lambda p: {'libraries': api.library_options()},
+    ctx.register_capability('asset.libraries', scoped(lambda p: {'libraries': api.library_options()}),
                             kind='source', title='资源来源库', admin_only=True)
-    ctx.register_capability('asset.source', source, kind='source', title='统一库抽取数据', admin_only=True,
+    ctx.register_capability('asset.source', scoped(source), kind='source', title='统一库抽取数据', admin_only=True,
                             public=lambda result: result)
-    ctx.register_capability('asset.list', list_items, kind='source', title='检索资源', admin_only=True)
-    ctx.register_capability('asset.inspect', _inspect, kind='source', title='检查待审素材',
+    ctx.register_capability('asset.list', scoped(list_items), kind='source', title='检索资源', admin_only=True)
+    ctx.register_capability('asset.inspect', scoped(_inspect), kind='source', title='检查待审素材',
                             scope='local', admin_only=True, public=lambda result: result)
-    ctx.register_capability('asset.contribute', _contribute, kind='sink', title='复核后写入统一资源库',
+    ctx.register_capability('asset.contribute', scoped(_contribute), kind='sink', title='复核后写入统一资源库',
                             scope='local', admin_only=True, public=lambda result: result)
 
 

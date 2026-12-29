@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from .errors import CliError, resolve_within
@@ -21,9 +22,9 @@ RETRY_DELAYS = (0.05, 0.2, 0.5)
 
 SKIP_MD = ("README.md", "_template.md")
 
-_ACTIVE_VAULT: Path | None = None
-
-_ACTIVE_SETTINGS: dict = {}
+# CLI、独立 HTTP 与宿主并发请求分别保存当前库绑定。
+_ACTIVE_VAULT = ContextVar("intake_vault", default=None)
+_ACTIVE_SETTINGS = ContextVar("intake_settings", default=None)
 
 _LOCK_GUARD = threading.Lock()
 
@@ -47,14 +48,11 @@ def _real(path: Path | str) -> Path:
         return Path(os.path.abspath(str(path)))
 
 def _bind_vault(vault: Path | None) -> None:
-    global _ACTIVE_VAULT
-    if vault is not None:
-        _ACTIVE_VAULT = _real(vault)
+    _ACTIVE_VAULT.set(_real(vault) if vault is not None else None)
 
 def bind_settings(settings: dict | None) -> None:
     """Bind the current settings dict (prompt/style directory overrides)."""
-    global _ACTIVE_SETTINGS
-    _ACTIVE_SETTINGS = dict(settings or {})
+    _ACTIVE_SETTINGS.set(dict(settings or {}))
 
 def _settings_path(value, vault: Path | None) -> Path | None:
     text = str(value or "").strip()
@@ -110,8 +108,9 @@ def _active_vault() -> Path | None:
     时必须认这个绑定——否则 `--vault A` + `INTAKE_VAULT=B` 会拿 A 的绝对库路径去
     B 里做越界校验，导入直接 `bad_param: 库路径越出 vault`。
     """
-    if _ACTIVE_VAULT is not None:
-        return _ACTIVE_VAULT
+    vault = _ACTIVE_VAULT.get()
+    if vault is not None:
+        return vault
     env = os.environ.get("INTAKE_VAULT", "").strip()
     return _real(env) if env else None
 
@@ -314,6 +313,7 @@ def vault_root(vault: Path | None, settings: dict) -> Path:
             root = Path(configured) if configured else _default_vault_root()
     bind_settings(settings)
     if not root.is_dir():
+        _bind_vault(None)
         raise CliError(
             "vault_not_found",
             f"vault 不存在：{root}",

@@ -14,8 +14,11 @@ argparse / query / body 的参数适配、CLI 输出（JSON / 人话）、错误
 
 from __future__ import annotations
 
+import functools
+import os
 import threading
 import time
+from contextvars import copy_context
 from pathlib import Path
 
 from agentbridge import config as framework_config
@@ -25,6 +28,37 @@ from .intake_core import api, availability, importer, libraries
 from .intake_core.errors import CliError
 
 _CTX = None
+_prepared_state = None
+
+
+def _prepare_state(state):
+    global _prepared_state
+    try:
+        _prepared_state = api.ensure_state(state)
+    except Exception as error:  # 仍允许使用显式 CLI 路径和可用的只读功能。
+        _CTX.log(f"首启初始化失败：{type(error).__name__}: {error}")
+
+
+def _call_in_instance(handler, *args, **kwargs):
+    # 用同一份配置解析两个根，避免切换实例时一次导入跨越两个库。
+    cfg = framework_config.load()
+    state = api._as_path(os.environ.get("INTAKE_STATE")) or framework_config.state_root(cfg=cfg) / "intake"
+    output = framework_config.path("output_dir", cfg=cfg) or Path.cwd() / "output"
+    api._HOST_PATHS.set(api.InstancePaths(state, output, cfg["active_instance"]))
+    if state != _prepared_state:
+        with libraries._CROSS_LOCK:
+            if state != _prepared_state:
+                _prepare_state(state)
+    return handler(*args, **kwargs)
+
+
+def _in_instance(handler):
+    @functools.wraps(handler)
+    def wrapped(*args, **kwargs):
+        # 继承宿主权限上下文，库路径和设置仅在本次调用内绑定。
+        return copy_context().run(_call_in_instance, handler, *args, **kwargs)
+
+    return wrapped
 
 
 # --------------------------------------------------------------------------- #
@@ -446,19 +480,29 @@ def _cached_inventory(load):
     """每种清单独立加锁，图库和入库扫描无需等待底模清单。"""
     lock = threading.Lock()
     expires = 0.0
+    cached_instance = None
     result = None
 
     def get():
-        nonlocal expires, result
+        nonlocal expires, cached_instance, result
         with lock:
-            if time.monotonic() >= expires:
-                try:
-                    result = load()
-                except Exception as exc:  # 入库可能已写入档案，清单异常只记录并跳过核对。
-                    if _CTX is not None:
-                        _CTX.log(f"资源清单读取失败，已跳过核对（{load.__name__} / {type(exc).__name__}）")
-                    result = None
-                expires = time.monotonic() + _INVENTORY_TTL
+            instance = api._HOST_PATHS.get().instance_id
+            if cached_instance == instance and time.monotonic() < expires:
+                return result
+            # 慢导入期间可能已切换实例。当前实例的清单不能用于核对上一个实例。
+            if framework_config.get("active_instance") != instance:
+                return None
+            try:
+                found = load()
+            except Exception as exc:  # 入库可能已写入档案，清单异常只记录并跳过核对。
+                if _CTX is not None:
+                    _CTX.log(f"资源清单读取失败，已跳过核对（{load.__name__} / {type(exc).__name__}）")
+                found = None
+            if framework_config.get("active_instance") != instance:
+                return None
+            result = found
+            cached_instance = instance
+            expires = time.monotonic() + _INVENTORY_TTL
             return result
 
     return get
@@ -683,6 +727,7 @@ _COMMANDS = {
 }
 
 
+@_in_instance
 def _run(args) -> int:
     command = str(getattr(args, "intake_cmd", "") or "")
     handler = _COMMANDS.get(command)
@@ -705,7 +750,7 @@ def _require_local_admin() -> None:
 
 
 def _local_route(handler):
-    import functools
+    handler = _in_instance(handler)
 
     @functools.wraps(handler)
     def wrapped(*args, **kwargs):
@@ -717,7 +762,7 @@ def _local_route(handler):
 
 
 def _register_routes(ctx) -> None:
-    api.resources.routes(ctx)
+    api.resources.routes(ctx, local_route=_local_route, scoped=_in_instance)
     ctx.register_route("GET", "/api/intake/libraries", _local_route(_api_libraries))
     ctx.register_route("POST", "/api/intake/libraries", _local_route(_api_libraries))
     ctx.register_route("POST", "/api/intake/scan", _local_route(_api_scan))
@@ -744,15 +789,7 @@ def setup(ctx):
     """
     global _CTX
     _CTX = ctx
-    try:
-        api.configure(output_dir=framework_config.output_dir())
-    except Exception as error:  # noqa: BLE001 - output 目录算不出来只少一个允许根
-        ctx.log(f"output 目录解析失败：{type(error).__name__}: {error}")
-
-    try:
-        api.ensure_state()
-    except Exception as error:  # noqa: BLE001 - 插件加载不能因为 state 不可写而整体失败
-        ctx.log(f"首启初始化失败：{type(error).__name__}: {error}")
+    _prepare_state(api.state_dir())
 
     _register_commands(ctx)
     _register_routes(ctx)
@@ -762,4 +799,4 @@ def setup(ctx):
     if hasattr(ctx, "register_capability"):
         from .capabilities import register_capabilities
 
-        register_capabilities(ctx)
+        register_capabilities(ctx, _in_instance)
