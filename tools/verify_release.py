@@ -12,6 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import source_release
+from upgrade import iter_zip_member, sha256
 
 
 REMOVAL = '卸载 Bridge Studio.exe'
@@ -29,23 +30,6 @@ def require(ok, message):
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 
 
-def _read_member(arc, member, limit=MAX_MEMBER_BYTES):
-    """按实际读取字节计数，防止伪造 ZIP 头 file_size 的压缩炸弹。"""
-    require(member.file_size <= limit, 'Unexpected member metadata: ' + member.filename)
-    chunks = []
-    total = 0
-    with arc.open(member) as stream:
-        while True:
-            chunk = stream.read(min(1 << 20, limit + 1 - total))
-            if not chunk:
-                break
-            total += len(chunk)
-            require(total <= member.file_size and total <= limit, 'ZIP member size mismatch: ' + member.filename)
-            chunks.append(chunk)
-    require(total == member.file_size, 'ZIP member size mismatch: ' + member.filename)
-    return b''.join(chunks)
-
-
 def check(path, profile, version, expected, runtime=None):
     prefix = 'agent-bridge/' if profile == 'source' else 'BridgeStudio/'
     with zipfile.ZipFile(path) as arc:
@@ -61,15 +45,20 @@ def check(path, profile, version, expected, runtime=None):
                     i.file_size < MAX_MEMBER_BYTES and i.date_time == (1980, 1, 1, 0, 0, 0),
                     'Unexpected member metadata: ' + i.filename)
             by_name[i.filename] = i
-        manifest_raw = _read_member(arc, by_name[prefix + 'MANIFEST.json'])
+        manifest_raw = b''.join(iter_zip_member(arc, by_name[prefix + 'MANIFEST.json'], MAX_MEMBER_BYTES))
         manifest = json.loads(manifest_raw)
         actual = {}
         for key, known in expected.items():
-            payload = _read_member(arc, by_name[prefix + key])
-            actual[key] = sha(payload)
+            chunks = iter_zip_member(arc, by_name[prefix + key], MAX_MEMBER_BYTES)
             if known is not None:
+                digest = hashlib.sha256()
+                for chunk in chunks:
+                    digest.update(chunk)
+                actual[key] = digest.hexdigest()
                 require(actual[key] == known, 'Input hash mismatch: ' + key)
             else:
+                payload = b''.join(chunks)
+                actual[key] = sha(payload)
                 require(key in ('Bridge Studio.exe', REMOVAL) and payload.startswith(b'MZ'), 'Invalid application')
                 if key == REMOVAL:
                     template = dict(manifest, files={**manifest['files'], REMOVAL: '#' * 64})
@@ -80,7 +69,7 @@ def check(path, profile, version, expected, runtime=None):
             wanted['runtime'] = runtime
         require(manifest == wanted and manifest_raw ==
                 json.dumps(wanted, sort_keys=True, indent=2).encode(), 'Manifest mismatch')
-        print(profile, version, len(actual), 'files + manifest;', sha(path.read_bytes()))
+        print(profile, version, len(actual), 'files + manifest;', sha256(path))
 
 
 def main():
