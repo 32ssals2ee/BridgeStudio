@@ -3,10 +3,13 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; object-src 'none'">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>群聊采集箱 · Bridge Studio</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/theme.css" data-bridge-style="theme">
+<link rel="stylesheet" href="/static/theme-panel.css" data-bridge-style="theme-panel">
 <link rel="stylesheet" href="./app.css"><script defer src="/static/bridge-sdk.js"></script><script defer src="./app.js"></script>
-</head><body><main>
-<header class="line"><h1>群聊采集箱</h1><span id="status" class="pill">检查中</span><span class="grow"></span>
-<button id="refresh">刷新</button><button id="configure" aria-expanded="false" aria-controls="connect">连接设置</button><button class="accent" disabled id="toggle">开启采集</button></header>
+</head><body class="collect-panel"><main>
+<header class="line"><h1>群聊采集箱 <span id="status" class="pill" role="status">检查中</span></h1>
+<div class="line"><button id="refresh">刷新</button><button id="configure" aria-expanded="false" aria-controls="connect">连接设置</button><button class="primary" disabled id="toggle">开启采集</button></div></header>
 <section id="connect" hidden>
 <div class="fields"><label>指定 QQ 群<input id="groups" placeholder="群号，多个用逗号隔开" autocomplete="off"></label>
 <label>本机端口<input id="port" type="number" min="1024" max="65535" value="18796"></label></div>
@@ -28,7 +31,7 @@
 <p>待审内容仅在内存中。停止后仍可复核，关闭 Studio 或重载插件会清空。</p>
 </section>
 <section class="review">
-<div id="welcome"><div class="mark" aria-hidden="true">▤</div><h2>先挑选，再入库</h2><p>选择左侧候选，或手动新建一段提示词。<br>不需要开启采集，也可以添加例图。</p><button class="accent" id="create">新建提示词</button></div>
+<div id="welcome"><div class="mark" aria-hidden="true"></div><h2>先挑选，再入库</h2><p>选择待审候选，或手动新建一段提示词。<br>不需要开启采集，也可以添加例图。</p><button class="primary" id="create">新建提示词</button></div>
 <fieldset id="editor" hidden>
 <div class="line"><h2 id="title">手动新建</h2><span class="grow"></span><button id="discard">忽略此条</button></div><p id="origin"></p>
 <div class="media"><button id="drop"><img id="thumb" alt="例图预览" hidden><span id="dropText">拖入或选择例图</span></button><input id="file" hidden type="file" accept="image/png,image/jpeg,image/webp">
@@ -40,6 +43,6 @@
 <div class="pair"><label>画风名<input id="slug" maxlength="256" placeholder="可选"></label><label>模型<input id="model" maxlength="256" placeholder="可选"></label></div>
 <label>标签<input id="tags" placeholder="多个用逗号隔开"></label>
 <div class="line"><h3>目标库</h3><span class="grow"></span><button id="reloadLibs">刷新库</button></div><div id="targets" class="line"></div>
-<footer class="line"><small class="grow">只写统一索引，不写旧 JSON / Markdown。</small><button class="accent" id="approve" disabled>确认入库</button></footer>
+<footer class="line"><small class="grow">只写统一索引，不写旧 JSON / Markdown。</small><button class="primary" id="approve" disabled>确认入库</button></footer>
 </fieldset></section></div>
 </main></body></html>

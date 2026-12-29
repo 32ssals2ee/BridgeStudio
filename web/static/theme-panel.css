@@ -1,17 +1,14 @@
-/* Only linked into the same-origin panel document. Leave layout, touch sizes,
-   modal visibility, thumbnails, preview pixels and media controls to the plugin. */
+/* Shared panel tokens. The two collection tools also load them when opened directly. */
 :root[data-bridge-panel] {
   --text:var(--fg); --txt:var(--fg); --ink:var(--fg); --muted:var(--dim);
   --rule:var(--line); --mint:var(--accent); --raised:var(--panel2); --deep:var(--accent-soft);
   --on:var(--on-accent); --soft:var(--accent-soft); --amber:var(--warn); --bad:var(--err);
   color:var(--fg); background:var(--bg); accent-color:var(--accent);
 }
-[data-bridge-panel] body { color:var(--fg); background:var(--bg); font-family:var(--ui-font); }
+[data-bridge-panel] body { color:var(--fg); font-family:var(--ui-font); }
 [data-bridge-panel] :is(button,textarea,input,select) { font-family:var(--ui-font); }
 [data-bridge-panel] :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-[data-bridge-panel] :is(header,.tabs,.topbar,.modal,.dropoverlay,.auth-banner,.card,.style-card,.dedupe-card,.prompt-row),
-[data-bridge-panel] dialog::backdrop { backdrop-filter:none; -webkit-backdrop-filter:none; }
-[data-bridge-panel] :is(.topbar,.tabs),
+[data-bridge-panel] :is(header,.modal,.dropoverlay,.auth-banner,.card,.style-card,.dedupe-card,.prompt-row) { backdrop-filter:none; -webkit-backdrop-filter:none; }
 :is([data-bridge-panel="style"],[data-bridge-panel="toolflow"]) header { background:var(--panel); }
 [data-bridge-panel] :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]), textarea, select, select option),
 [data-bridge-panel] .modalbody :is(input[type=text],input[type=search],input[type=number],textarea,select),
@@ -48,38 +45,8 @@
 [data-bridge-panel="tag_library"] .app {height:100vh}
 @media(max-width:900px){[data-bridge-panel="tag_library"] .app {height:auto}}
 
-/* The collector also runs standalone. Override its fixed dark colors only inside Studio. */
-:root[data-bridge-panel="qqcollect"] { --danger:var(--err); }
-[data-bridge-panel="qqcollect"] :is(button,.pill,.chip,.textpre,.thumb-wrap,.similar-item img) {
-  background:var(--field);color:var(--fg);border-color:var(--line);
-}
-[data-bridge-panel="qqcollect"] :is(button:hover:not(:disabled),button.on,.tabs button.on,.chip.lora,.card-tools button.on) {
-  background:var(--accent-soft);color:var(--accent);border-color:var(--accent);
-}
-[data-bridge-panel="qqcollect"] button.accent:not(:disabled) {
-  background:var(--accent);border-color:var(--accent);color:var(--on-accent);
-}
-[data-bridge-panel="qqcollect"] button:disabled {
-  background:var(--panel2);color:var(--dim);border-color:var(--line);opacity:1;
-}
-[data-bridge-panel="qqcollect"] :is(.panel,.tabs,.card,dialog) {background:var(--card);border-color:var(--line)}
-[data-bridge-panel="qqcollect"] .tabs button:not(.on) {background:transparent;border-color:transparent}
-[data-bridge-panel="qqcollect"] :is(.badge,.panel.warn,.pill.warn,.chip.fav) {
-  background:color-mix(in srgb,var(--warn) 7%,var(--card));color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,var(--line));
-}
-[data-bridge-panel="qqcollect"] :is(.card-prompt,.crow-title,.crow-body) {color:var(--fg)}
-[data-bridge-panel="qqcollect"] :is(.stat-row,.meta-group,.similar-item) {border-color:var(--line)}
-[data-bridge-panel="qqcollect"] :is(button.danger:not(:disabled),.pill.err,.notice.error) {
-  color:var(--err);border-color:color-mix(in srgb,var(--err) 50%,var(--line));background:color-mix(in srgb,var(--err) 7%,var(--card));
-}
-[data-bridge-panel="qqcollect"] .pill.on {color:var(--ok);border-color:var(--ok)}
-[data-bridge-panel="qqcollect"] .card-tools button:not(.on) {background:var(--card);color:var(--fg)}
-
-:root[data-bridge-panel] :is(button,input:not([type=checkbox],[type=radio],[type=range]),textarea,select,.panel,.card,dialog) {border-radius:7px;letter-spacing:0}
-:root[data-bridge-panel] :is(button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible) {outline:2px solid var(--focus);outline-offset:2px}
 :root[data-bridge-panel] :is(.tabs,.toolbar,.tabbar) {border-color:var(--line)}
 :root[data-bridge-panel] :is(.tabs button.on,.tabs button.active,.tabs button[aria-selected=true]) {color:var(--accent);background:var(--accent-soft);border-color:transparent;font-weight:600}
-:root[data-bridge-panel] :is(.card,.panel,.modalbox,dialog) {box-shadow:none}
 :root[data-bridge-panel] button:disabled {cursor:not-allowed}
 :root[data-bridge-panel=toolflow]:not([data-expert=on]) :is(.developer-tool,[data-tab=link],#tab-link) {display:none!important}
 
@@ -96,18 +63,53 @@
   transition:none!important;animation:none!important;
 }
 
-:root[data-bridge-panel] body{background:var(--aura)}
 :root[data-bridge-panel] :is(body>header,.topbar,.tabs,.tabbar,.libbar){
  background:var(--glass);backdrop-filter:blur(20px) saturate(145%);border-color:var(--rim)
 }
-:root[data-bridge-panel] :is(.panel,.card,.style-card,.entry,.block,.modalbox,dialog){border-radius:14px;border-color:var(--rim)}
+:root[data-bridge-panel] :is(.panel,.card,.style-card,.entry,.block){border-radius:14px;border-color:var(--rim)}
 :root[data-bridge-panel] :is(.modalbox,dialog,.modal-card,.toast,#toast){background:var(--frost);backdrop-filter:blur(24px) saturate(150%);box-shadow:var(--elevation);border-radius:17px}
 :root[data-bridge-panel] dialog::backdrop{background:#09162c66;backdrop-filter:blur(10px)}
 :root[data-bridge-panel] :is(button,.btn,input:not([type=checkbox],[type=radio],[type=range]),select,textarea){border-radius:10px}
-:root[data-bridge-panel][data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img{transition:filter .2s,scale .23s var(--ease)}
-:root[data-bridge-panel][data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img:hover{scale:1.025}
+:root[data-bridge-panel]:not([data-bridge-panel=qqcollect])[data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img{transition:scale .23s var(--ease)}
+:root[data-bridge-panel]:not([data-bridge-panel=qqcollect])[data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img:hover{scale:1.025}
 [data-bridge-panel=extractor] :is(#mixBox,#nativeBox) :is(label,.hint,#mixStatus,#nativeStatus,.muted) {color:var(--dim)}
 [data-bridge-panel=extractor] #mixBox #drawSources .btn{width:auto;flex:1 0 auto;min-height:32px}
 [data-bridge-panel=extractor] #mixBox #mixSingle:not(:disabled){background:var(--accent);color:var(--on-accent)}
 [data-bridge-panel=creative_studio] #assistant .chatSettings>.chatEffort{flex-basis:121px}
 [data-bridge-panel=creative_studio] #assistant .chatPopover :is(input[type=checkbox],input[type=checkbox]:before){transition:background .18s,translate .18s var(--ease)}
+
+.collect-panel, .collect-panel * {box-sizing:border-box; min-width:0}
+.collect-panel {
+  --space:clamp(12px,1.6vw,22px);
+  margin:0; min-height:100dvh; color:var(--fg); background:var(--aura);
+  font:14px/1.55 var(--ui-font); overflow-wrap:anywhere;
+}
+.collect-panel main {padding:var(--space)}
+.collect-panel [hidden] {display:none!important}
+.collect-panel h1 {display:flex; align-items:center; gap:10px; margin:0; font-size:21px; line-height:1.4}
+.collect-panel .pill {
+  display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:20px;
+  background:var(--glass); color:var(--dim); font-size:12px; font-weight:500;
+}
+.collect-panel .pill::before {content:""; width:7px; height:7px; background:currentColor; border-radius:50%}
+.collect-panel .pill.on {color:var(--ok)}
+.collect-panel :is(button,input,textarea,select) {
+  font:inherit; font-size:13px; line-height:1.5; padding:6px 10px; min-height:35px; max-width:100%;
+  background:var(--field); border:1px solid var(--line); border-radius:var(--r-sm); color:var(--fg);
+}
+.collect-panel button {font-weight:550; cursor:pointer; background:var(--card)}
+.collect-panel button:disabled {color:var(--dim); background:var(--panel2); opacity:.65; cursor:not-allowed}
+.collect-panel button.primary {color:var(--on-accent); background:var(--accent); border-color:transparent; font-weight:650}
+.collect-panel button:is(.on,[aria-expanded=true],[aria-pressed=true]) {background:var(--accent-soft); color:var(--accent); border-color:var(--accent)}
+.collect-panel button:where(:enabled):hover {border-color:var(--accent)}
+.collect-panel button.primary:enabled:hover {color:var(--on-accent); background:var(--accent2)}
+.collect-panel :focus-visible {outline:2px solid var(--focus); outline-offset:2px}
+.collect-panel input[type=checkbox] {width:16px; height:16px; min-height:0; margin:0; padding:0; flex:none; accent-color:var(--accent)}
+.collect-panel .check {display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:var(--fg); font-size:13px}
+.collect-panel textarea {width:100%; display:block; resize:vertical; line-height:1.6}
+.collect-panel .pager {display:flex; gap:10px; align-items:center; justify-content:center; flex-wrap:wrap; margin-top:14px; font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim)}
+@media(max-width:490px) {
+  .collect-panel {--space:10px}
+  .collect-panel h1 {font-size:18px}
+  .collect-panel :is(button,input,select) {padding-inline:8px}
+}

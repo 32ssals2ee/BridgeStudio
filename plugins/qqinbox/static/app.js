@@ -161,6 +161,7 @@
     if (!filtered.length) list.append(node('p', rows.length ? '没有符合筛选条件的候选。' : running ? '等待指定群的新素材…' : '暂无候选，可直接手动新建。', 'empty'));
     for (const r of filtered.slice(page*pageSize, (page+1)*pageSize)) {
       const button = node('button', undefined, 'item' + (r.id === draft?.id ? ' selected' : ''));
+      button.setAttribute('aria-current', String(r.id === draft?.id));
       const time = new Date(r.created * 1000).toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit'});
       button.append(node('small', `${r.starred ? '★ ' : ''}${r.group} · QQ ${r.sender || '未知'} · ${r.has_image?'图':'词'}${r.has_style?' + LoRA':''} · ${time}`), node('b', r.title), node('small', r.reason));
       button.onclick = () => choose(r.id);
@@ -293,6 +294,7 @@
       $('params').textContent = [m.size?.[0] ? m.size.join(' × ') : '', s.steps && `${s.steps} 步`, s.cfg != null && `CFG ${s.cfg}`, s.sampler, s.scheduler, s.seed_text && `Seed ${s.seed_text}`].filter(Boolean).join(' · ');
       paintLoras(m.groups || []); picture(m.preview_b64 ? 'candidate' : 'none', m);
       render(); libraries();
+      if (!id) $('positive').focus({preventScroll:true});
       if (window.innerWidth < 791) $('editor').scrollIntoView({block:'start'});
     } catch (err) { if (stamp === selection) failure(err); }
   }

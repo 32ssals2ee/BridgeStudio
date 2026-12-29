@@ -330,23 +330,23 @@
   }
 
   // ---------- tabs ----------
+  var tabs = Array.from(document.querySelectorAll('.tabs button[data-tab]'));
+  var views = Array.from(document.querySelectorAll('.view'));
+  function selectTab(name) {
+    var active = tabs.find(function (tab) { return tab.dataset.tab === name; });
+    var target = active.getAttribute('aria-controls');
+    tabs.forEach(function (tab) {
+      tab.setAttribute('aria-selected', String(tab === active));
+      tab.tabIndex = tab === active ? 0 : -1;
+    });
+    views.forEach(function (view) { view.hidden = view.id !== target; });
+    $(target).setAttribute('aria-labelledby', active.id);
+  }
   function setTab(name) {
     if (name !== 'gallery') state.filters.recipe = '';
     $('recipeScope').hidden = !state.filters.recipe;
     state.tab = name;
-    var view = 'gallery';
-    if (name === 'prompts') view = 'prompts';
-    else if (name === 'workflows') view = 'workflows';
-    else if (name === 'recipes') view = 'recipes';
-    else if (name === 'stats') view = 'stats';
-    else if (name === 'trash') view = 'trash';
-    else if (name === 'files') view = 'files';
-    Array.prototype.forEach.call(document.querySelectorAll('.tabs button[data-tab]'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-tab') === name);
-    });
-    ['viewGallery', 'viewPrompts', 'viewWorkflows', 'viewRecipes', 'viewStats', 'viewTrash', 'viewFiles'].forEach(function (id) {
-      $(id).hidden = id !== 'view' + view.charAt(0).toUpperCase() + view.slice(1);
-    });
+    selectTab(name);
     refreshActive().catch(fail);
   }
 
@@ -412,6 +412,7 @@
   function renderPager() {
     var pages = L.pageCount(state.total, state.limit);
     var page = Math.floor(state.offset / state.limit) + 1;
+    $('galleryPager').hidden = !state.total && !state.offset;
     $('pageInfo').textContent = '第 ' + page + ' / ' + pages + ' 页 · 共 ' + state.total + ' 张';
     $('prevBtn').disabled = state.offset <= 0;
     $('nextBtn').disabled = state.offset + state.limit >= state.total;
@@ -437,7 +438,8 @@
         card.classList.toggle('selected', box.checked);
         renderBatchBar();
       });
-      var wrap = el('div', 'thumb-wrap');
+      var wrap = button('', 'thumb-wrap', '', function () { openLightbox(index); });
+      wrap.setAttribute('aria-label', '预览图片 ' + (index + 1));
       var masked = state.maskOn && isNsfw(item.group_code);
       if (masked) card.classList.add('masked');
       var img = el('img');
@@ -450,15 +452,16 @@
         img.src = thumbUrl(item.md5, 'original');
       });
       wrap.appendChild(img);
-      if (masked) wrap.appendChild(el('div', 'mask-note', '敏感群图片 · 点击查看'));
-      wrap.addEventListener('click', function () { openLightbox(index); });
+      if (masked) wrap.appendChild(el('span', 'mask-note', '敏感群图片 · 点击查看'));
       var tools = el('div', 'card-tools');
       var fav = button(item.favorite ? '★' : '☆', item.favorite ? 'on' : '', item.favorite ? '取消收藏' : '收藏', function (e) {
         e.stopPropagation(); toggleFavorite(item);
       });
-      var bm = button(item.bookmarked ? '🔖' : '◻', item.bookmarked ? 'on' : '', item.bookmarked ? '移除书签' : '加书签', function (e) {
+      var bm = button('', 'bookmark' + (item.bookmarked ? ' on' : ''), item.bookmarked ? '移除书签' : '加书签', function (e) {
         e.stopPropagation(); toggleBookmark(item);
       });
+      fav.setAttribute('aria-label', fav.title);
+      bm.setAttribute('aria-label', bm.title);
       tools.appendChild(fav); tools.appendChild(bm);
       var body = el('div', 'card-body');
       var prompt = el('div', 'card-prompt', item.preview || '（无正向提示词）');
@@ -489,7 +492,7 @@
   function setBatch(on) {
     state.batch = on;
     if (!on) state.selected = {};
-    $('batchToggle').classList.toggle('on', on);
+    $('batchToggle').setAttribute('aria-pressed', String(on));
     renderBatchBar();
     renderGrid();
   }
@@ -656,7 +659,7 @@
     clear(host);
     if (!item) return;
     host.appendChild(button(item.favorite ? '★ 已收藏' : '☆ 收藏', item.favorite ? 'on' : '', '', function () { toggleFavorite(item); }));
-    host.appendChild(button(item.bookmarked ? '🔖 已加书签' : '◻ 加书签', item.bookmarked ? 'on' : '', '', function () { toggleBookmark(item); }));
+    host.appendChild(button(item.bookmarked ? '已加书签' : '加书签', item.bookmarked ? 'on' : '', '', function () { toggleBookmark(item); }));
     host.appendChild(button('快捷入库', '', '', function () { openIngest(item); }));
     host.appendChild(button('一键跑图', '', '', function () { openRun(item); }));
     var labels = L.promptLabels(item.positive, true);
@@ -700,7 +703,7 @@
       var rows = L.similarItems(item, pool, 8);
       if (!rows.length) return;
       rows.forEach(function (cand) {
-        var row = el('div', 'similar-item');
+        var row = button('', 'similar-item');
         var img = el('img'); img.loading = 'lazy'; img.alt = cand.md5; img.src = thumbUrl(cand.md5, 'thumb');
         row.appendChild(img);
         var label = el('span', '', (cand.preview || cand.md5).slice(0, 70));
@@ -1111,7 +1114,7 @@
     if (!r.loras.length) chips.appendChild(el('span', 'chip', '无 LoRA'));
     row.appendChild(chips);
     var actions = el('div', 'crow-actions');
-    actions.appendChild(button('收藏画风', 'accent', '复核选中样图的配方后入库', function () { openIngest(selected, null, true); }));
+    actions.appendChild(button('收藏画风', 'primary', '复核选中样图的配方后入库', function () { openIngest(selected, null, true); }));
     actions.appendChild(button('查看全部 ' + r.count + ' 条', '', '', function () { showRecipe(r); }));
     actions.appendChild(button('复制配方', '', '复制选中样图的实际配方', async function () {
       try { var item = await api('item?md5=' + encodeURIComponent(selected.md5)); copyText(L.recipeText(item), '已复制选中样图配方'); }
@@ -1177,7 +1180,7 @@
         head.appendChild(el('span', 'chip', L.formatSize(t.size)));
         row.appendChild(head);
         var actions = el('div', 'crow-actions');
-        actions.appendChild(button('恢复', 'accent', '', async function () {
+        actions.appendChild(button('恢复', 'primary', '', async function () {
           try { await api('restore', { md5: t.md5 }); notify('已恢复'); await loadTrash(); await refreshStatus(false); }
           catch (err) { fail(err); }
         }));
@@ -1337,6 +1340,9 @@
     var row = el('div', 'group-row');
     var code = el('input'); code.type = 'text'; code.placeholder = '群号（数字）'; code.value = group && group.code || '';
     var name = el('input'); name.type = 'text'; name.placeholder = '显示名称'; name.value = group && group.name || '';
+    code.inputMode = 'numeric';
+    code.setAttribute('aria-label', '群号');
+    name.setAttribute('aria-label', '群显示名称');
     var nsfwLabel = el('label', 'check');
     var nsfw = el('input'); nsfw.type = 'checkbox'; nsfw.checked = !!(group && group.nsfw);
     nsfwLabel.appendChild(nsfw); nsfwLabel.appendChild(el('span', '', '敏感'));
@@ -1496,9 +1502,22 @@
 
   // ---------- events ----------
   function bind() {
-    Array.prototype.forEach.call(document.querySelectorAll('.tabs button[data-tab]'), function (b) {
-      b.addEventListener('click', function () { setTab(b.getAttribute('data-tab')); });
+    views.forEach(function (view) { view.setAttribute('role', 'tabpanel'); });
+    tabs.forEach(function (tab, index) {
+      var name = tab.dataset.tab;
+      var view = 'view' + name.charAt(0).toUpperCase() + name.slice(1);
+      tab.id = 'tab-' + name;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', $(view) ? view : 'viewGallery');
+      tab.addEventListener('click', function () { setTab(name); });
+      tab.addEventListener('keydown', function (e) {
+        var next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        tabs[(next + tabs.length) % tabs.length].focus();
+      });
     });
+    selectTab(state.tab);
     $('refreshBtn').addEventListener('click', function () { state.runTargets = null; refreshStatus(true, true); });
     $('settingsBtn').addEventListener('click', function () { openSettings(); });
     $('startBtn').addEventListener('click', startCollect);
