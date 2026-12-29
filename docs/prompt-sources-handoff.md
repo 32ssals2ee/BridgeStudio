@@ -1,3 +1,31 @@
+# 提示词工作台 · 第六期交接
+
+接手时 [PR #14](https://github.com/LeafOwO/BridgeStudio/pull/14) 尚未合并，main 为 `b9a112f`，分支 `codex/prompt-studio-phase5` 最新为 `1a8a9f66d9ec401dd6702602059e210e9a934cff`。本期沿用该分支和 PR。下次接手先核对实际 PR 状态与远端提交。宿主版本、extractor ID、旧索引、收藏、历史和提交接口保持不变。
+
+## 原生词库与配方
+
+入口仍为「素材 → 提示词工作台 → 智能搭配 → 原生搭配」。不带 `recipe` 的调用继续使用第五期 `prompt_native.py` 的内置词库和种子序列。选择自定义配方后交给 [prompt_library.py](../py/agentbridge/services/prompt_library.py) 处理。词库由本地用户编辑，初始值来自本项目第五期示例。没有外部节点、素材、代码或下载依赖。
+
+- 本机管理员同源 POST `/api/prompt/v1/native-library`，空对象读取 `{book, revision}`，提交修改后的完整对象保存。实例数据目录下的 `prompt/native-library.json` 使用文件锁、版本冲突检查和原子替换。跨窗口旧版本不能覆盖。新路由均不开放网关能力。
+- `fields` 按顺序保存 key、label、group、weight 和 options。主角 subject 与服装 coat 为固定字段，角色库、服装库是对应选项的编辑入口。每个选项有独立 key、显示名、纯文本正文和相对权重。共 2 至 16 个字段，每字段 1 至 256 项，正文最长 160 字，词库 JSON 上限 512 KiB。规则最多 128 条，配方最多 32 个。
+- `rules` 的 field/option 为条件，target/value 为目标。空选项表示该字段非空，kind 为 require 或 exclude。未进入配方的字段视为空。配方以有序 slots 指定字段 key 和固定选项 fixed，空串为随机。按字段种子生成候选次序，结合出现权重和相对权重，最多尝试 8192 次赋值。冲突时报错，保留锁定值和局部重抽的空值。
+- 单抽和 draw-preview 均可带 `recipe`、`revision` 和 `picks`。例如 `{"source":"native","recipe":"_all","picks":{"subject":"o1"},"seed":42,"tune":true}` 用于初始词库单抽。批量不带 tune，每批只解析一次词库。单抽锁定绑定实例、地址、词库版本和配方。旧批次可按已确认内容提交，词库变化后不能沿用旧配方重抽。CLI 可用 `comfyctl prompt preview --source native --recipe portrait --seed 42`，实际键以编辑器为准。
+
+## 保存、恢复与创作中心
+
+- [mix.py](../plugins/extractor/mix.py) 的 POST `/api/extractor/v1/mix/draw-drafts` 限本机管理员同源。动作 list 只读摘要，save 接受 preview_id 和 indices（零起始，空数组表示整批），restore、texts、remove 只接受 action 和 id。由服务端从仍有效的生成预览取值，检查实例、摘要、行号及来源。统一索引仍用旧接口。已提交的历史记录不自动变成草稿。
+- [mix_drafts.py](../plugins/extractor/mix_drafts.py) 用当前实例目录的 `extractor/mix-drafts.sqlite3` 保存原抽取、采样种子、画风标识、锁定状态、组合设置、最终正文及摘要。按实例和地址隔离，每目标最多 32 批，每份最多 3 MiB。显式保存，不写入临时微调令牌或预览票据，不自动删除旧草稿。草稿含私人正文，仅在本机管理。
+- 恢复重算工作流与画风并比较原摘要，颁发新票据。恢复不重抽、不排队。原有字段锁令牌不可恢复，这类草稿禁用换正文。用户确认后仍走一次性 draw-submit、整批预检和最终图校验。草稿可重复恢复，重投前务必检查历史和实际队列。
+- 创作中心「资料库 → 素材 → 批次草稿」从 texts 读取已保存的正向正文，勾选后按原顺序追加段落或逐条新建页面。即使画风或工作流变化也可取回文字。检查页数、段落数、工程大小、目标页及迟到响应，原稿保留，沿用现有版本与自动保存机制。
+
+## 第六期复核与回退
+
+- Windows、Python 3.14、Node 24 的完整标准离线回归通过 1032 项 Python、257 项 JS、75 项语法检查，无跳过。来源 28 项、搭配 34 项、创作中心 JS 25 项。手册一致，源码 ZIP 审核与解压重建逐字节一致，631 个文件、35 个插件。标准命令见第一期复核与仓库 CI。
+- 独立浏览器任务空间、临时数据目录、真实 Bridge HTTP 服务、内置 anima 工作流，阻断服务对外连接。1440×920 和 390×843 验证新增角色与服装、条件依赖、冲突拒绝、配方编辑、局部重抽、三条保存两条。重启服务恢复两条，创作中心分页与追加，刷新确认原稿和新稿都已保存。没有接入用户工作区、真实衣橱或 GPU，没有向真实队列提交。
+- 后续可补充规则冲突定位、跨实例显式导入导出及更多真实工作流验证。外部衣橱的测试和许可边界见下方第五期记录。回退时撤销第六期提交并重启、刷新即可。新文件可保留供后续恢复，已导入的页面是普通创作工程内容。
+
+---
+
 # 提示词工作台 · 第五期交接
 
 起点：#13 和 #12 已合入 `main`（`b9a112f`）。本期分支 `codex/prompt-studio-phase5`，后续先核对 PR 和远端，不要回到第四期分支。保持 extractor ID、旧索引路由、宿主版本和历史路径不变。

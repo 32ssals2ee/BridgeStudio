@@ -46,7 +46,7 @@ function bindMix() {
       if(settings?.locked||settings?.weights){
         const info=Object.entries(settings.locked||{}).map(([k,v])=>k+' = '+v)
           .concat(Object.entries(settings.weights||{}).map(([k,v])=>k+' × '+v));
-        box.appendChild(el('div',{class:'hint',text:'微调 · '+info.join(' · ')}));
+        if(info.length)box.appendChild(el('div',{class:'hint',text:'微调 · '+info.join(' · ')}));
       }
       appendDraft(box,job.positive);
     }
@@ -132,6 +132,8 @@ function bindMix() {
   }
   function sync(){
     wardrobe.sync(drawing||sending||loading);
+    native.sync(drawing||sending||loading);
+    $('#nativeControls').hidden=provider.value!=='native';
     const generated=provider.value!=='index', local=provider.value==='pool';
     if(generated&&!defaultStyle.parentNode){style.prepend(defaultStyle);style.selectedIndex=0;}
     if(!generated&&defaultStyle.parentNode)defaultStyle.remove();
@@ -171,6 +173,7 @@ function bindMix() {
   dialog.onclose=()=>{if(!sending){session++;reset();}};
   const promptApi=(name,body)=>window.BridgeSDK.api('/api/prompt/v1/'+name,{method:'POST',body:JSON.stringify(body)});
   const wardrobe=bindWardrobe(promptApi,reset,partial=>draw(true,true,partial),onTune);
+  const native=bindNative(promptApi,()=>{draws=[];wardrobe.clearTuning();reset();});
   function forget(){draws=[];wardrobe.clear();}
   provider.onchange=forget;
   $('#wardTune').addEventListener('change',()=>{draws=[];});
@@ -212,8 +215,11 @@ function bindMix() {
     provider.replaceChildren(new Option('统一资源库','index'));
     for(const desc of providers.values())if(desc.id!=='index')provider.add(new Option(desc.label,desc.id));
     if(providers.has(previous))provider.value=previous;
+    if(providers.get('native')?.capabilities.recipes)await native.load();
+    if(current!==session)return;
     loading=false;sync();
-    if(!wf.value)msg.textContent='批量跑图需要工作流。本地池和衣橱可单独抽词。';
+    loadDrafts();
+    if(!wf.value)msg.textContent='批量跑图需要工作流。原生搭配、本地池和衣橱可单独抽词。';
   };
   function showDraw(){
     const {item,source}=draws.at(-1);
@@ -237,9 +243,47 @@ function bindMix() {
     }
     appendDraft(jobs,item.text);
   }
-  function showBatch(data,generated){
+  const draftApi=body=>request('mix/draw-drafts',{body});
+  let draftRequest=0;
+  async function loadDrafts(){
+    const id=++draftRequest, list=$('#mixDrafts'), current=session;
+    const live=()=>id===draftRequest&&current===session;
+    try{
+      const {items}=await draftApi({action:'list'});
+      if(!live())return;
+      list.replaceChildren();
+      if(!items.length)list.append(el('p',{class:'hint',text:'暂无已保存的批次。'}));
+      for(const item of items){
+        const label=[new Date(item.created*1000).toLocaleString(),providers.get(item.source)?.label||item.source,
+          item.workflow,item.count+' 条'].join(' · ');
+        async function use(action){
+          if(!live()||sending||drawing||loading)return;
+          if(action==='remove'&&!confirm('删除这份批次草稿？已导入的文稿和历史不会改变。'))return;
+          const previous=submit.disabled;
+          busy(true);submit.disabled=true;
+          try{
+            const data=await draftApi({action,id:item.id});
+            if(current!==session){if(data.preview_id)discard(data.preview_id);return;}
+            if(action==='restore'){
+              forget();showBatch(data,true,true);
+              msg.scrollIntoView({block:'center'});
+            }else{submit.disabled=previous;loadDrafts();}
+          }catch(error){
+            if(current===session){submit.disabled=previous;msg.textContent=error.message;}
+          }finally{if(current===session)busy(false);}
+        }
+        list.append(el('div',{class:'mix-tools'},el('strong',{text:label}),
+          el('button',{class:'btn',text:'恢复预览',onclick:()=>use('restore')}),
+          el('button',{class:'btn',text:'删除草稿',onclick:()=>use('remove')})));
+      }
+    }catch(error){if(live())list.textContent=error.message;}
+  }
+  $('#draftRefresh').onclick=loadDrafts;
+  function showBatch(data,generated,restored=false){
     clearResults();ticket={id:data.preview_id,generated};submit.disabled=false;
-    const editable=generated&&currentSource()?.capabilities.edit;
+    const editable=generated&&data.editing;
+    if(restored)jobs.append(el('p',{class:'mix-diff',text:'已恢复 · '+data.workflow+' · '+(providers.get(data.editing.source)?.label||data.editing.source)+
+      '。确认会再次提交这批内容，请先核对历史。左侧设置只用于新预览。'+(data.editing.frozen?' 原锁定凭据未保存，不能重抽正文。':'')}));
     const checks=[];
     for(const [i,j] of data.jobs.entries()){
       const detail=details(j,(i+1)+'. '+labelFor(j),i===0);
@@ -255,22 +299,44 @@ function bindMix() {
     if(!editable)return;
     editBar.hidden=false;
     const count=el('strong');
+    const save=el('button',{class:'btn',onclick:async()=>{
+      if(!ticket||drawing||sending)return;
+      const current=session,id=generation,ref=ticket,indices=selected();
+      busy(true);submit.disabled=true;
+      for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=true;
+      try{
+        await draftApi({action:'save',preview_id:ref.id,indices});
+        if(current!==session||id!==generation)return;
+        loadDrafts();
+        msg.textContent='已保存 '+(indices.length||checks.length)+' 条。可在创作中心 → 资料库 → 素材 → 批次草稿中导入。';
+      }catch(error){if(current===session&&id===generation)msg.textContent=error.message;}
+      finally{
+        if(current===session&&id===generation){
+          for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=false;
+          const note=msg.textContent;
+          update();msg.textContent=note;
+          busy(false);
+        }
+      }
+    }});
     const selected=()=>checks.flatMap((c,i)=>c.checked?[i]:[]);
     function update(){
       const n=selected().length;
       count.textContent='已选 '+n+' / '+checks.length;
+      save.textContent=n?'保存所选为草稿':'保存整批为草稿';
       submit.disabled=n>0 && n<checks.length;
       for(const button of editBar.querySelectorAll('[data-action]'))button.disabled=!n;
-      if(submit.disabled)msg.textContent='请先点「仅保留所选」再确认提交，或取消勾选以提交整批。';
+      if(submit.disabled)msg.textContent='可直接保存所选草稿。只提交所选项请先点「仅保留所选」。';
       else msg.textContent=checks.length+' 张 · 组合种子 '+data.seed+' · 确认将提交当前整批';
     }
     for(const c of checks)c.onchange=update;
     function selectAll(){const value=selected().length!==checks.length;for(const c of checks)c.checked=value;update();}
-    editBar.append(count,el('button',{class:'btn',text:'全选 / 清空',onclick:selectAll}));
+    editBar.append(count,el('button',{class:'btn',text:'全选 / 清空',onclick:selectAll}),save);
     const actions={prompt:'重抽正文',style:'只换画风',lock:'锁定',unlock:'解锁',copy:'复制',remove:'删除',keep:'仅保留所选'};
     for(const [action,text] of Object.entries(actions)){
-      if(action==='style'&&style.selectedIndex===0)continue;
-      if(action==='copy'&&$('#mixUnique').checked)continue;
+      if(action==='style'&&data.editing.no_style)continue;
+      if(action==='copy'&&data.editing.unique)continue;
+      if(action==='prompt'&&data.editing.frozen)continue;
       const button=el('button',{class:'btn',text,dataset:{action},onclick:async()=>{
         if(!ticket||drawing||sending)return;
         const indices=selected();if(!indices.length)return;
@@ -279,7 +345,7 @@ function bindMix() {
         for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=true;
         try{
           const next=await request('mix/draw-edit',{body:{preview_id:ref.id,action,indices}});
-          if(current===session&&id===generation)showBatch(next,true);else discard(next.preview_id);
+          if(current===session&&id===generation)showBatch(next,true,restored);else discard(next.preview_id);
         }catch(err){
           if(current===session&&id===generation){
             for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=false;
@@ -301,6 +367,7 @@ function bindMix() {
     }
     const source={source:provider.value};
     if(provider.value==='pool')source.pool=pool.value;
+    if(provider.value==='native')Object.assign(source,native.options());
     if(currentSource()?.capabilities.locks)Object.assign(source,wardrobe.options(onlyText));
     if(partial){
       source.reroll=wardrobe.partial();

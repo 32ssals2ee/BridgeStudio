@@ -5,7 +5,7 @@ import random
 
 from .. import config
 from ..output import CliError, E_BAD_PARAM
-from . import prompt_tuning
+from . import prompt_library, prompt_tuning
 
 VERSION = '1.0'
 # 字段键、显示名、段落、候选词。字段随机流独立，其他字段的权重不影响已选值。
@@ -28,6 +28,10 @@ INDOORS = 'a quiet library'
 def draw(seed, options):
     if 'tune' in options and options['tune'] is not True:
         raise CliError(E_BAD_PARAM, '微调开关无效')
+    if 'recipe' in options:
+        return prompt_library.draw(seed, options)
+    if 'revision' in options or 'picks' in options:
+        raise CliError(E_BAD_PARAM, '请指定原生配方')
     cfg = config.load()
     target = ('native', VERSION, cfg.get('active_instance'), cfg['comfy_url'])
     _, pinned = prompt_tuning.prepare(target, LABELS, options, GROUPS)

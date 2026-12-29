@@ -302,19 +302,19 @@ def _wardrobe(seed, options):
 SOURCES = {
     "pool": (_pool, {"pool"}),
     "wardrobe": (_wardrobe, {"character", "characters", "scene", "directory_id", "tune", "weights", "locks", "reroll"}),
-    "native": (prompt_native.draw, {"tune", "weights", "locks", "reroll"}),
+    "native": (prompt_native.draw, {"tune", "weights", "locks", "reroll", "recipe", "revision", "picks"}),
 }
 
 
 # 只描述功能；打开面板不会访问外部节点。外部状态仅在用户要求时检查。
 _FEATURES = ("single", "batch", "seed", "characters", "scenes", "outfits", "thumbnails",
-             "multi_role", "locks", "partial", "weights", "restore", "edit")
-_COMMON = {"single", "batch", "seed", "edit"}
+             "multi_role", "locks", "partial", "weights", "restore", "edit", "recipes")
+_COMMON = {"single", "batch", "seed", "edit", "restore"}
 _TUNABLE = _COMMON | {"locks", "partial", "weights"}
 _DESCRIPTORS = {
     "index": ("统一资源库", "由资源索引提供提示词和画风。", {"batch", "seed"}),
     "pool": ("本地提示词池", "本机抽取，种子逐次递增。", _COMMON),
-    "native": ("原生搭配", "离线示例词库 · 1× 出现概率 80%，0× 关闭，1.5× 起必选，室内省略天气。", _TUNABLE),
+    "native": ("原生搭配", "可离线使用。默认沿用内置搭配，选择配方可用自定义词库。", _TUNABLE | {"recipes"}),
     "wardrobe": ("Anima 衣橱 V6", "仅本机 SFW。局部重抽只核验开放的 0 级字段，其他内容可能变化。",
                  _TUNABLE | {"characters", "scenes", "outfits", "thumbnails", "multi_role"}),
 }
@@ -366,7 +366,7 @@ def preview(body, *, directory_cache=None):
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise CliError(E_BAD_PARAM, f"抽词种子须为 0 到 {MAX_SEED} 的整数")
     options = {key: body[key] for key in allowed if key in body}
-    if source == "wardrobe" and directory_cache is not None:
+    if source in ("wardrobe", "native") and directory_cache is not None:
         options["_cache"] = directory_cache
     result = draw(seed, options)
     text, summary = result["text"], result["summary"]
@@ -390,14 +390,15 @@ def register(sub):
     parser.add_argument("--pool", help="本地池 ID，仅 pool 来源使用")
     parser.add_argument("--seed", type=int, help="非负抽词种子，省略时随机生成")
     parser.add_argument("--character", action="append", help="衣橱角色标签，可重复指定，最多 4 位")
+    parser.add_argument("--recipe", help="原生配方键，_all 使用本机全部字段")
     parser.add_argument("--scene", help="衣橱 0 级场景 ID，仅 wardrobe 来源使用")
     parser.set_defaults(handler=run_preview)
 
 
 def run_preview(args):
     body = {"source": args.source, "seed": args.seed}
-    for key in ("pool", "character", "scene"):
-        if getattr(args, key) is not None:
+    for key in ("pool", "character", "scene", "recipe"):
+        if getattr(args, key, None) is not None:
             value = getattr(args, key)
             if key == "character" and isinstance(value, list):
                 if len(value) > 1:

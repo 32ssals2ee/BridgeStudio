@@ -5,7 +5,7 @@ function library(){
     btn('导出',()=>download('Bridge-创作工程.json',JSON.stringify(S.doc,null,2)))),
     el('div','subtabs',...['系列','角色','技能','素材'].map(t=>btn(t,()=>{S.tool=t;library();},t===S.tool?'active':''))));
   if(S.tool==='素材'){
-    box.append(btn('随机搭配',promptPreview,'line'),btn('画师与图鉴',tagsView,'line'),btn('图库选图',galleryView,'line'),
+    box.append(btn('随机搭配',promptPreview,'line'),btn('批次草稿',promptDrafts,'line'),btn('画师与图鉴',tagsView,'line'),btn('图库选图',galleryView,'line'),
       unifiedAssets(),
       btn('导入创作台正文',async()=>{
         const info=await bridge.request('creative.inspect',{});addText(info.params[info.slot]||'','创作台');
@@ -79,6 +79,54 @@ function useCharacter(x){
     hint(x.lora||''),row(btn('插入本页',()=>{modal.close();addText([x.title,x.traits,dress.value].filter(Boolean).join(', '),'角色');},'primary'),
       btn('加入系列设定',()=>{S.s.notes+='\n'+[x.title,x.traits,dress.value].join(' ');modal.close();change('角色设定',true);}),
       btn('编辑',()=>editResource('characters',x))));
+}
+async function promptDrafts(){
+  const pg=S.p, series=S.s;
+  const request=body=>BridgeSDK.api('/api/extractor/v1/mix/draw-drafts',{method:'POST',body:JSON.stringify(body)});
+  const root=div(hint('正在读取本机草稿…'));
+  dialog('导入批次草稿',root);
+  const live=()=>modal.open&&root.isConnected&&S.p===pg&&S.s===series;
+  let revision=0;
+  try{
+    const {items}=await request({action:'list'});
+    if(!live())return;
+    if(!items.length){
+      root.replaceChildren(hint('暂无草稿。先在提示词工作台 → 智能搭配中预览并保存批次。'));
+      return;
+    }
+    const list=div(),actions=row();
+    const picker=select(items.map(x=>[x.id,[new Date(x.created*1000).toLocaleString(),x.workflow,x.source,
+      x.count+' 条'].join(' · ')]),items[0].id,load,'选择批次草稿');
+    root.replaceChildren(picker,hint('只加入所选正向正文，保留原稿和系列画风。不会提交出图。'),actions,list);
+    async function load(id){
+      const version=++revision;
+      actions.replaceChildren();list.replaceChildren(hint('正在载入…'));
+      let texts;
+      try{({texts}=await request({action:'texts',id}));}
+      catch(e){if(live()&&version===revision)list.replaceChildren(hint(e.message));return;}
+      if(!live()||version!==revision)return;
+      const rows=texts.map((text,i)=>({text,position:i+1,selected:true}));
+      const insert=asPages=>{
+        if(!live()||version!==revision)return;
+        if(conflict)throw Error('请先解决工程版本冲突');
+        const dest=M.importPrompts(S.doc,series,pg,rows.filter(x=>x.selected),asPages);
+        revision++;modal.close();S.mode='写词';S.selection.clear();
+        go(series,dest);change('导入批次草稿');
+      };
+      const count=hint('');
+      function update(){count.textContent='已选 '+rows.filter(x=>x.selected).length+' / '+rows.length;}
+      function draw(){
+        list.replaceChildren(...rows.map(x=>div(check('第 '+x.position+' 条',x.selected,v=>{x.selected=v;update();}),
+          el('pre','',x.text))));
+        update();
+      }
+      actions.append(count,btn('全选 / 清空',()=>{
+        const value=rows.some(x=>!x.selected);for(const x of rows)x.selected=value;draw();
+      }),btn('追加到本页',()=>insert(false)),btn('逐条新建页面',()=>insert(true),'primary'));
+      draw();
+    }
+    await load(picker.value);
+  }catch(e){if(live())root.replaceChildren(hint('请检查提示词工作台是否已启用及本机权限。'+e.message));}
 }
 async function promptPreview(){
   const page=S.p;

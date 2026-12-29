@@ -114,6 +114,18 @@ class MergedHost(unittest.TestCase):
         self.assertEqual(self.request(REROLL + 'prepare', {}, cookie=cookie)[0], 400)
         self.assertEqual(self.request(HUB + 'status')[0], 200)
 
+    def test_native_and_drafts_are_same_origin_only(self):
+        cookie = self.request('/login')
+        library = '/api/prompt/v1/native-library'
+        drafts = '/api/extractor/v1/mix/draw-drafts'
+        for path, body in ((library, {}), (drafts, {'action': 'list'})):
+            self.assertEqual(self.request(path, body, cookie=cookie, origin='https://example.invalid')[0], 403)
+            self.assertEqual(self.request(path, body, cookie=cookie)[0], 200)
+        doc = json.loads(self.request(library, {}, cookie=cookie)[1])['data']
+        doc['book']['fields'][0]['label'] = '合成角色'
+        self.assertEqual(self.request(library, doc, cookie=cookie)[0], 200)
+        self.assertEqual(json.loads(self.request(library, {}, cookie=cookie)[1])['data']['book'], doc['book'])
+
     def test_nested_context_cannot_leak_gallery_binding(self):
         from agentbridge import plugins
         active = ['live']

@@ -387,8 +387,105 @@ class MixTests(unittest.TestCase):
             draw.assert_not_called()
         self.new_client.assert_not_called()
 
+    def draft(self, action, **extra):
+        return self.call('extractor/v1/mix/draw-drafts', dict(action=action, **extra))
+
+    def test_draft_restart_restore_without_redraw_or_queue(self):
+        batch = self.draw_preview(source='native', recipe='_all', picks={'subject': 'o1'}, count=3)
+        batch = self.edit_draw(batch, 'lock', [1])
+        saved = self.draft('save', preview_id=batch['preview_id'], indices=[2, 1])
+        self.assertEqual(self.draft('list')['items'][0]['count'], 2)
+        self.assertEqual(self.draft('texts', **saved)['texts'], [j['positive'] for j in batch['jobs'][1:]])
+        self.plugins.discover(refresh=True)
+        self.routes = {(m, p): h for m, p, h in self.plugins.all_routes()}
+        import agentbridge_plugin_extractor.mix as reloaded
+        with patch.object(reloaded, '_source', side_effect=self.fake_source), \
+                patch.object(reloaded.prompt_sources, 'preview') as draw:
+            restored = self.draft('restore', **saved)
+            self.assertNotEqual(restored['preview_id'], batch['preview_id'])
+            self.assertEqual(restored['jobs'], batch['jobs'][1:])
+            self.assertFalse(restored['submitted'])
+            self.new_client.assert_not_called()
+            with self.assertRaises(self.error):
+                self.draw_send(batch)
+            with self.assertRaises(self.error):
+                self.draw_send(restored, confirm=False)
+            self.assertEqual(self.draw_send(restored)['queued'], 2)
+            with self.assertRaises(self.error):
+                self.draw_send(restored)
+            draw.assert_not_called()
+        self.assertTrue(self.draft('remove', **saved)['removed'])
+        with self.assertRaises(self.error):
+            self.draft('restore', **saved)
+
+    def test_draft_duplicate_subset_rebases_flags_and_rejects_corruption(self):
+        import sqlite3
+        batch = self.draw_preview(source='native', unique=False, no_style=True, count=1)
+        copied = self.edit_draw(batch, 'copy', [0])
+        self.assertTrue(copied['jobs'][1]['duplicate'])
+        saved = self.draft('save', preview_id=copied['preview_id'], indices=[1])
+        restored = self.draft('restore', **saved)
+        self.assertEqual(restored['jobs'], [dict(copied['jobs'][1], duplicate=False)])
+        path = self.config.state_dir('extractor') / 'mix-drafts.sqlite3'
+        db = sqlite3.connect(path)
+        try:
+            with db:
+                db.execute('UPDATE drafts SET payload=?', (b'{}',))
+        finally:
+            db.close()
+        for action in ('restore', 'texts'):
+            with self.assertRaisesRegex(self.error, '校验'):
+                self.draft(action, **saved)
+        self.new_client.assert_not_called()
+
+    def test_draft_rejects_forgery_target_and_style_drift(self):
+        batch = self.draw_preview(source='native')
+        opts = dict(preview_id=batch['preview_id'], indices=[])
+        for extra in (dict(text='forged'), dict(indices=[False]), dict(preview_id=self.preview()['preview_id'])):
+            with self.assertRaises(self.error):
+                self.draft('save', **dict(opts, **extra))
+        saved = self.draft('save', **opts)
+        with self.assertRaises(self.error):
+            self.draft('restore', **saved, confirm=True)
+        with patch.object(self.run_api, 'submission_target', return_value=('changed', 'other')):
+            self.assertEqual(self.draft('list')['items'], [])
+            for action in ('restore', 'texts', 'remove'):
+                with self.assertRaises(self.error):
+                    self.draft(action, **saved)
+        self.records[batch['jobs'][0]['style_asset']]['style']['positive'] = 'different'
+        with self.assertRaisesRegex(self.error, '变化'):
+            self.draft('restore', **saved)
+        self.assertEqual(self.draft('texts', **saved)['texts'][0], batch['jobs'][0]['positive'])
+        self.new_client.assert_not_called()
+
+    def test_draft_locked_values_without_tuning_token_and_whole_preflight(self):
+        item = self.mix.prompt_sources.preview(dict(source='native', seed=3, tune=True, weights={'subject': 2}))
+        token = item['tuning']['id']
+        batch = self.draw_preview(source='native', locks=dict(id=token, fields=['subject']))
+        saved = self.draft('save', preview_id=batch['preview_id'], indices=[])
+        path = self.config.state_dir('extractor') / 'mix-drafts.sqlite3'
+        for secret in (token, batch['preview_id']):
+            self.assertNotIn(secret.encode(), path.read_bytes())
+        restored = self.draft('restore', **saved)
+        self.assertTrue(restored['editing']['frozen'])
+        with self.assertRaisesRegex(self.error, '锁定'):
+            self.edit_draw(restored, 'prompt', [0])
+        self.loras.clear()
+        with self.assertRaisesRegex(self.error, '整批未提交'):
+            self.draw_send(restored)
+        self.client.submit.assert_not_called()
+
+    def test_native_recipe_drift_blocks_only_redraw(self):
+        batch = self.draw_preview(source='native', recipe='portrait', seed='90')
+        doc = self.call('prompt/v1/native-library', {})
+        doc['book']['fields'][0]['weight'] = 0
+        self.call('prompt/v1/native-library', doc)
+        with self.assertRaisesRegex(self.error, '变更'):
+            self.edit_draw(batch, 'prompt', [1])
+        self.assertEqual(self.draw_send(batch)['queued'], 2)
+
     def test_draw_routes_are_local_only(self):
-        for path in ('draw-preview', 'draw-edit', 'draw-submit'):
+        for path in ('draw-preview', 'draw-edit', 'draw-submit', 'draw-drafts'):
             fn = self.routes['POST', '/api/extractor/v1/mix/' + path]
             self.assertTrue(fn.local_browser_only and fn.no_store)
             for role, peer in [('viewer', 'localhost'), ('admin', '203.0.113.3')]:

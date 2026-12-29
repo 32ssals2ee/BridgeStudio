@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "py"), str(ROOT)]
 from agentbridge.output import CliError
-from agentbridge.services import prompt_sources as sources, prompt
+from agentbridge.services import prompt_sources as sources, prompt, prompt_library
 from plugins.prompt import plugin
 
 
@@ -310,6 +310,107 @@ class Preview(unittest.TestCase):
                 sources.preview(dict(args, reroll=dict(id=token, fields=fields)))
             client.assert_not_called()
 
+    def book(self):
+        state = patch.object(sources.config, 'state_dir', return_value=self.root)
+        state.start()
+        self.addCleanup(state.stop)
+        return prompt_library.library({})
+
+    def test_custom_recipe_weights_selection_and_reorder(self):
+        doc = self.book()
+        book = doc['book']
+        for f in book['fields']:
+            f['weight'] = 0
+        hero, coat = book['fields'][0], book['fields'][2]
+        hero['weight'] = 2
+        hero['options'] = [dict(key='x', label='画师', text='painter, silver hair', weight=1),
+                           dict(key='y', label='游客', text='visitor', weight=0)]
+        recipe = book['recipes'][0]
+        recipe.update(prefix='story', suffix='ink', separator=' · ',
+                      slots=[dict(key='coat', fixed='o2'), dict(key='subject', fixed=''), dict(key='shot', fixed='')])
+        saved = prompt_library.library(doc)
+        args = dict(source='native', recipe='portrait', revision=saved['revision'], seed=15, tune=True)
+        with patch.object(sources, 'ComfyClient') as client:
+            first = sources.preview(args)
+            self.assertEqual(first['text'], 'story · a green jacket · painter, silver hair · ink')
+            self.assertEqual(first['selection']['fields']['shot'], '')
+            self.assertEqual(first['text'], sources.preview(dict(args, seed=9))['text'])
+            for picks in ({'coat': 'o1'}, {'subject': 'y'}, {'pose': 'o0'}, {'subject': 'custom text'}):
+                with self.assertRaises(CliError):
+                    sources.preview(dict(args, picks=picks))
+            with self.assertRaises(CliError):
+                sources.preview(dict(args, recipe='unknown'))
+            client.assert_not_called()
+
+    def test_option_weights_are_relative_and_do_not_shift_other_fields(self):
+        doc = self.book()
+        hero = doc['book']['fields'][0]
+        hero['weight'] = 2
+        hero['options'] = hero['options'][:2]
+        saved = prompt_library.library(doc)
+        args = dict(source='native', recipe='portrait')
+        def results():
+            cache = {}
+            return [sources.preview(dict(args, seed=i), directory_cache=cache)['selection']['options']
+                    for i in range(80)]
+        before = results()
+        saved['book']['fields'][0]['options'][0]['weight'] = 100
+        prompt_library.library(saved)
+        after = results()
+        self.assertGreater(sum(x['subject'] == 'o0' for x in after), 70)
+        self.assertLess(sum(x['subject'] == 'o0' for x in before), 60)
+        self.assertEqual([x['shot'] for x in before], [x['shot'] for x in after])
+
+    def test_custom_dependencies_exclusions_and_pins(self):
+        doc = self.book()
+        book = doc['book']
+        book['rules'] += [dict(field='coat', option='o1', kind='require', target='subject', value='o2'),
+                          dict(field='subject', option='o2', kind='exclude', target='accessory', value='')]
+        prompt_library.library(doc)
+        args = dict(source='native', recipe='portrait', picks={'coat': 'o1'}, tune=True)
+        for seed in range(10):
+            item = sources.preview(dict(args, seed=seed))
+            self.assertEqual(item['selection']['options']['subject'], 'o2')
+            self.assertEqual(item['selection']['fields']['accessory'], '')
+        again = sources.preview(dict(args, reroll=dict(id=item['tuning']['id'], fields=['shot'])))
+        self.assertEqual(again['selection']['fields']['accessory'], '')
+        for opts in (dict(weights={'subject': 0}), dict(weights={'accessory': 2}),
+                     dict(picks={'coat': 'o1', 'subject': 'o3'})):
+            with self.assertRaisesRegex(CliError, '组合'):
+                sources.preview(dict(args, **opts))
+
+    def test_custom_revision_cross_recipe_and_stale_lock(self):
+        doc = self.book()
+        item = sources.preview(dict(source='native', recipe='_all', tune=True, picks={'subject': 'o0'}))
+        locks = dict(id=item['tuning']['id'], fields=['subject'])
+        for args in ({}, {'recipe': 'portrait'}):
+            with self.assertRaisesRegex(CliError, '快照'):
+                sources.preview(dict(source='native', locks=locks, **args))
+        doc['book']['fields'][0]['label'] = '新角色'
+        prompt_library.library(doc)
+        with self.assertRaisesRegex(CliError, '变更'):
+            prompt_library.library(doc)
+        with self.assertRaisesRegex(CliError, '变更'):
+            sources.preview(dict(source='native', recipe='_all', revision=doc['revision']))
+        with self.assertRaisesRegex(CliError, '快照'):
+            sources.preview(dict(source='native', recipe='_all', locks=locks))
+
+    def test_custom_library_validation_is_atomic(self):
+        doc = self.book()
+        for change in (dict(weight=False), dict(weight=float('nan')), dict(weight=4), dict(key='__proto__'),
+                       dict(label=''), dict(options=[]), dict(options=[{}]), dict(extra=1)):
+            invalid = json.loads(json.dumps(doc))
+            invalid['book']['fields'][0].update(change)
+            with self.assertRaises(CliError):
+                prompt_library.library(invalid)
+        for name, invalid in [('rules', dict(field='subject', option='', kind='require', target='shot', value='x')),
+                              ('recipes', doc['book']['recipes'][0]), ('fields', doc['book']['fields'][0])]:
+            doc['book'][name].append(invalid)
+            with self.assertRaises(CliError):
+                prompt_library.library(doc)
+            doc['book'][name].pop()
+        self.assertEqual(prompt_library.library({}), doc)
+
     def test_partial_wardrobe_validates_empty_and_nonempty_fields(self):
         calls, replies, locks = self.setup_tuning()
         req = dict(source='wardrobe', tune=True, reroll=dict(id=locks['id'], fields=['time']))
@@ -341,7 +442,7 @@ class Preview(unittest.TestCase):
     def test_browser_guard(self):
         ctx = Mock()
         plugin.setup(ctx)
-        self.assertEqual(ctx.register_route.call_count, 4)
+        self.assertEqual(ctx.register_route.call_count, 5)
         for call in ctx.register_route.call_args_list:
             method, path, handler = call.args
             self.assertEqual(method, "POST")

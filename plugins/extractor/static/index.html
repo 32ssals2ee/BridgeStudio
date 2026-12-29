@@ -99,6 +99,13 @@
   </footer>
 </div>
 
+<dialog id="nativeEditor" aria-labelledby="nativeTitle">
+  <div class="rowline"><h2 id="nativeTitle">原生词库</h2><button id="nativeCancel" type="button" class="btn">取消</button></div>
+  <nav class="mix-tools" id="nativeTabs" aria-label="词库分类"></nav>
+  <div id="nativeBody"></div>
+  <div class="rowline"><span role="status" id="nativeMessage" class="hint"></span>
+    <button type="button" id="nativeSave" class="btn btn-primary">保存并使用</button></div>
+</dialog>
 <dialog id="mixBox" aria-labelledby="mixTitle">
   <form method="dialog" class="rowline"><h2 id="mixTitle">智能搭配</h2><button class="btn">关闭</button></form>
   <div class="mix-workbench">
@@ -112,6 +119,12 @@
         <label>提示词标签<input id="mixPt" placeholder="不限"></label>
       </div>
       <label id="mixPoolRow" hidden>本地池<select id="mixPool"></select></label>
+      <div id="nativeControls" hidden>
+        <label>模板配方<select id="nativeRecipe"><option value="">内置搭配 · 9 个字段</option></select></label>
+        <div id="nativePicks"></div>
+        <button id="nativeOpen" class="btn" type="button">管理词库与配方</button>
+        <p class="hint" id="nativeStatus" role="status"></p>
+      </div>
       <div id="wardSelectors" hidden>
         <div><button id="ward-characters" class="btn" type="button">选择角色</button><button id="clear-characters" class="btn" type="button" hidden>清除角色</button></div>
         <div><button id="ward-scenes" class="btn" type="button">选择场景</button><button id="clear-scenes" class="btn" type="button" hidden>清除场景</button></div>
@@ -157,7 +170,10 @@
       <div id="mixJobs"></div>
     </section>
     <section class="mix-history" aria-labelledby="mixHistoryTitle">
-      <div class="rowline">
+      <div class="rowline"><h3>批次草稿</h3><button type="button" class="btn" id="draftRefresh">刷新草稿</button></div>
+      <p class="hint">在创作中心 → 资料库 → 素材 → 批次草稿中，可将多条结果分段或分页导入。恢复只生成预览。</p>
+      <div id="mixDrafts"></div>
+      <div class="rowline mix-section">
         <h3 id="mixHistoryTitle">批次历史</h3>
         <button type="button" class="btn" id="mixRefresh">刷新</button>
       </div>
@@ -302,6 +318,7 @@
 <script src="app-import.js"></script>
 <script src="app-pick.js"></script>
 <script src="app-wardrobe.js"></script>
+<script src="app-native.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
