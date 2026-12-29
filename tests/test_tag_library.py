@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from io import StringIO
 from urllib.parse import quote
@@ -1209,37 +1210,38 @@ class LockTests(Base):
         self.assertEqual(wait_job(self.svc, applied["job_id"])["status"], "done")
 
     def test_sync_writer_slow_anima_blocks_tag_apply_and_finally_order(self):
+        # 在主线程完成首次迁移和种子写入，只同步两次实际导入。
+        self.svc._prepare()
         anima_text = json.dumps({"schema": "anima-wardrobe-v4/pools@1", "sections": [{"id": "s", "title": "S", "fields": [{"key": "k", "lab": "K", "type": "select", "opts": [["x", "v"]]}]}]})
         entered = threading.Event()
         release = threading.Event()
         original_guard = self.svc.write_guard
+
         @contextlib.contextmanager
         def slow_guard(wait):
             with original_guard(wait):
                 entered.set()
-                release.wait(4)
+                self.assertTrue(release.wait(30), "等待主线程完成并发导入超时")
                 yield
-        errors = []
-        with patch.object(self.svc, "write_guard", side_effect=slow_guard):
-            def run_anima():
-                try:
-                    self.svc.import_text({"text": anima_text, "format": "anima-pools", "dry_run": False})
-                except Exception as exc:  # pragma: no cover
-                    errors.append(exc)
-            thread = threading.Thread(target=run_anima)
-            thread.start()
-            self.assertTrue(entered.wait(4))
-            self.assertTrue(self.svc.sync_writer)
-            with self.assertRaises(TagLibraryError) as caught:
-                self.svc.import_text({"text": "x\n", "format": "txt", "dry_run": False})
-            self.assertEqual(caught.exception.code, "busy")
-            self.assertIsNone(self.svc.active_job_id)
-            release.set()
-            thread.join(5)
-        self.assertEqual(errors, [])
+            self.assertTrue(self.svc.sync_writer, "必须先释放写锁，再允许新任务")
+
+        body = {"text": anima_text, "format": "anima-pools", "dry_run": False}
+        with patch.object(self.svc, "write_guard", slow_guard), ThreadPoolExecutor(max_workers=1) as pool:
+            writer = pool.submit(self.svc.import_text, body)
+            try:
+                self.assertTrue(entered.wait(15), "等待 Anima 获取写锁超时")
+                self.assertTrue(self.svc.sync_writer)
+                with self.assertRaises(TagLibraryError) as caught:
+                    self.svc.import_text({"text": "x\n", "format": "txt", "dry_run": False})
+                self.assertEqual(caught.exception.code, "busy")
+                self.assertIsNone(self.svc.active_job_id)
+            finally:
+                release.set()
+            self.assertTrue(writer.result()["applied"])
         self.assertFalse(self.svc.sync_writer)
         self.assertTrue(self.svc.get_anima()["imported"])
-        # subsequent apply succeeds
+        applied = self.svc.import_text({"text": "x\n", "format": "txt", "dry_run": False})
+        self.assertEqual(wait_job(self.svc, applied["job_id"])["status"], "done")
 
     def test_reserved_sync_blocks_jobs_and_anima(self):
         # simulate Anima holding sync_writer without slow disk
@@ -1259,6 +1261,22 @@ class LockTests(Base):
 
 
 class JobRetentionTests(Base):
+    def test_job_finishes_after_releasing_write_guard(self):
+        original_guard = self.svc.write_guard
+        observed = []
+
+        @contextlib.contextmanager
+        def check_state(wait):
+            with original_guard(wait):
+                yield
+                observed.append(self.svc.get_job(self.svc.active_job_id)["status"])
+
+        with patch.object(self.svc, "write_guard", check_state):
+            job = self.svc.start_job("reindex", lambda job: {"ok": True})
+            self.assertEqual(wait_job(self.svc, job["job_id"])["status"], "done")
+        self.assertEqual(observed, ["running"])
+        self.assertIsNone(self.svc.active_job_id)
+
     def test_job_expiry_cleanup(self):
         result = self.svc.start_job("reindex", lambda job: {"ok": True}, total=1)
         job_id = result["job_id"]

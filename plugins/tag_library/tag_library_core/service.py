@@ -89,20 +89,10 @@ class TagLibraryService:
         return self.home() / "imports"
 
     def _prepare(self) -> None:
-        db_path = self.db_path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.closing(dbmod.connect(db_path)) as conn:
-            dbmod.ensure_schema(conn, db_path)
-            dbmod.migrate_and_seed(conn, db_path)
+        dbmod.open_for_read(self.db_path).close()
 
-    @contextlib.contextmanager
     def _read_conn(self):
-        self._prepare()
-        conn = dbmod.connect(self.db_path)
-        try:
-            yield conn
-        finally:
-            conn.close()
+        return contextlib.closing(dbmod.open_for_read(self.db_path))
 
     # ---------------- locks ----------------
     @contextlib.contextmanager
@@ -110,20 +100,17 @@ class TagLibraryService:
         acquired = self._write_lock.acquire(timeout=max(0.0, float(wait)))
         if not acquired:
             raise TagLibraryError("busy", "另一个写入任务正在进行，请稍后再试", 409)
-        lock = None
         try:
             lock = FileLock(self.lock_path, timeout=float(wait))
             try:
                 lock.acquire()
             except Exception as exc:
                 raise TagLibraryError("busy", "另一个写入任务正在进行，请稍后再试", 409) from exc
-            yield
+            try:
+                yield
+            finally:
+                lock.release()
         finally:
-            if lock is not None:
-                try:
-                    lock.release()
-                except RuntimeError:
-                    pass
             self._write_lock.release()
 
     def _reserve_sync(self) -> None:
@@ -135,6 +122,15 @@ class TagLibraryService:
     def _release_sync(self) -> None:
         with self._job_lock:
             self.sync_writer = False
+
+    @contextlib.contextmanager
+    def _sync_write(self, wait: float):
+        self._reserve_sync()
+        try:
+            with self.write_guard(wait):
+                yield
+        finally:
+            self._release_sync()
 
     # ---------------- jobs ----------------
     def _job_view(self, job: dict) -> dict:
@@ -163,10 +159,6 @@ class TagLibraryService:
             for job in finished[:max(0, overflow)]:
                 self._jobs.pop(job["id"], None)
 
-    def _update_job(self, job: dict, **fields) -> None:
-        with self._job_lock:
-            job.update(fields)
-
     def _job_progress(self, job: dict, phase: str, processed: int, total: int) -> None:
         with self._job_lock:
             job["phase"] = phase
@@ -188,31 +180,35 @@ class TagLibraryService:
             self.active_job_id = job_id
 
         def target():
+            outcome = {}
             try:
                 with self.write_guard(self.JOB_LOCK_WAIT):
-                    self._update_job(job, status="running", phase="starting")
+                    with self._job_lock:
+                        job.update(status="running", phase="starting")
                     if job["cancel"].is_set():
                         raise importers.CancelledError()
                     result = runner(job)
-                    self._update_job(job, status="done", phase="done", result=result)
+                outcome = dict(status="done", phase="done", result=result)
             except importers.CancelledError:
-                self._update_job(job, status="cancelled", phase="cancelled")
+                outcome = dict(status="cancelled", phase="cancelled")
             except TagLibraryError as exc:
-                self._update_job(job, status="error", phase="error",
-                                 error={"code": exc.code, "message": exc.message})
+                outcome = dict(status="error", phase="error", error={"code": exc.code, "message": exc.message})
             except Exception:
-                self._update_job(job, status="error", phase="error",
-                                 error={"code": "internal_error", "message": "后台任务失败，请查看服务日志"})
+                outcome = dict(status="error", phase="error",
+                               error={"code": "internal_error", "message": "后台任务失败，请查看服务日志"})
             finally:
+                # 写锁释放后同时公布终态和写入空位，避免客户端看到完成却无法立即重试。
                 with self._job_lock:
-                    if self.active_job_id == job["id"]:
+                    job.update(outcome)
+                    if self.active_job_id == job_id:
                         self.active_job_id = None
 
         try:
             threading.Thread(target=target, daemon=True, name="tag-library-" + kind).start()
         except RuntimeError as exc:
             with self._job_lock:
-                if self.active_job_id == job["id"]:
+                self._jobs.pop(job_id, None)
+                if self.active_job_id == job_id:
                     self.active_job_id = None
             raise TagLibraryError("busy", "暂时无法启动后台任务", 409) from exc
         return {"job_id": job_id, "status": "queued"}
@@ -242,25 +238,14 @@ class TagLibraryService:
     def _best_effort_save_ranking(self, ranking_type: str, tags: list, success: bool, can_write: bool) -> bool:
         if not can_write:
             return False
-        with self._job_lock:
-            if self.active_job_id is not None or self.sync_writer:
-                return False
-            self.sync_writer = True
-        guard = None
         try:
-            guard = self.write_guard(self.RANKING_CACHE_LOCK_WAIT)
-            guard.__enter__()
-            try:
+            with self._sync_write(self.RANKING_CACHE_LOCK_WAIT):
                 with contextlib.closing(dbmod.connect(self.db_path)) as conn:
                     with sqlite_util.immediate_tx(conn):
                         query.save_ranking_cache_locked(conn, ranking_type, tags, success)
-            finally:
-                guard.__exit__(None, None, None)
             return True
         except Exception:
             return False
-        finally:
-            self._release_sync()
 
     def ranking_refresh(self, primary: str, sub_name: str = "", taxonomy_category: str = "",
                         is_predefined=None) -> dict:
@@ -268,14 +253,8 @@ class TagLibraryService:
         if not primary_item_info:
             raise TagLibraryError("bad_param", "未知的一级分类")
         self._prepare()
-        self._reserve_sync()
-        guard = None
-        entered = False
         try:
-            guard = self.write_guard(self.SYNC_LOCK_WAIT)
-            guard.__enter__()
-            entered = True
-            try:
+            with self._sync_write(self.SYNC_LOCK_WAIT):
                 with contextlib.closing(dbmod.connect(self.db_path)) as conn:
                     subs = self._build_subs(primary_item_info, conn)
                     sub = self._resolve_sub(primary_item_info, subs["subs"], sub_name,
@@ -316,20 +295,10 @@ class TagLibraryService:
                         "scope": {"kind": "top", "returned": len(save_tags), "limit": None},
                         "refreshed": bool(ids_changed),
                     }
-            finally:
-                if entered:
-                    guard.__exit__(None, None, None)
         except TagLibraryError:
             raise
         except Exception as exc:
             raise TagLibraryError("write_failed", "排名缓存写入失败", 500) from exc
-        finally:
-            if not entered and guard is not None:
-                try:
-                    guard.__exit__(None, None, None)
-                except Exception:
-                    pass
-            self._release_sync()
 
     # ---------------- status / structure ----------------
     def _extractor_available(self) -> bool:
@@ -339,8 +308,7 @@ class TagLibraryService:
             return False
 
     def status(self) -> dict:
-        self._prepare()
-        with contextlib.closing(dbmod.connect(self.db_path)) as conn:
+        with self._read_conn() as conn:
             total_tags = int(conn.execute("SELECT COUNT(*) FROM tags").fetchone()[0] or 0)
             total_translations = int(conn.execute("SELECT COUNT(*) FROM tag_translations").fetchone()[0] or 0)
             total_decisions = int(conn.execute("SELECT COUNT(*) FROM tag_classification_decisions").fetchone()[0] or 0)
@@ -671,13 +639,7 @@ class TagLibraryService:
         if dry_run:
             return response
         self._prepare()
-        self._reserve_sync()
-        guard = None
-        entered = False
-        try:
-            guard = self.write_guard(self.SYNC_LOCK_WAIT if wait is None else wait)
-            guard.__enter__()
-            entered = True
+        with self._sync_write(self.SYNC_LOCK_WAIT if wait is None else wait):
             meta = parsed["meta"]
             data = parsed["data"]
             meta_json = json.dumps(meta, ensure_ascii=False, sort_keys=False, allow_nan=False)
@@ -696,13 +658,6 @@ class TagLibraryService:
             response["applied"] = True
             response["imported_at"] = imported_at
             return response
-        finally:
-            if guard is not None and entered:
-                try:
-                    guard.__exit__(None, None, None)
-                except Exception:
-                    pass
-            self._release_sync()
 
     # ---------------- extractor linkage ----------------
     def extractor_libraries(self) -> dict:
@@ -788,8 +743,7 @@ class TagLibraryService:
     def _tag_text_response(self, dataset: dict, mode: str, dry_run: bool, confirm_replace: bool) -> dict:
         if mode == "replace" and not confirm_replace:
             raise TagLibraryError("confirmation_required", "替换标签数据集需要 confirm_replace=true")
-        self._prepare()
-        with contextlib.closing(dbmod.connect(self.db_path)) as conn:
+        with self._read_conn() as conn:
             importers.assign_synthetic_ids(dataset, importers.next_synthetic_id(conn))
             stats = importers.compute_stats(conn, dataset, mode)
         if dry_run:
@@ -836,35 +790,15 @@ class TagLibraryService:
     def _backup_db(self) -> Path:
         self.backups_dir.mkdir(parents=True, exist_ok=True)
         dest = self.backups_dir / f"tags-{_utc_stamp()}-{secrets.token_hex(4)}.sqlite"
-        src = None
-        dst = None
         try:
-            src = dbmod.connect(self.db_path)
-            dst = sqlite3.connect(str(dest))
-            src.backup(dst)
-            dst.commit()
+            with contextlib.closing(dbmod.connect(self.db_path)) as src:
+                with contextlib.closing(sqlite3.connect(str(dest))) as dst:
+                    src.backup(dst)
+                    dst.commit()
         except Exception as exc:
-            if dst is not None:
-                dst.close()
-            if src is not None:
-                src.close()
-            try:
-                if dest.exists():
-                    dest.unlink()
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                dest.unlink(missing_ok=True)
             raise TagLibraryError("write_failed", "备份数据库失败，已中止替换", 500) from exc
-        finally:
-            if dst is not None:
-                try:
-                    dst.close()
-                except Exception:
-                    pass
-            if src is not None:
-                try:
-                    src.close()
-                except Exception:
-                    pass
         return dest
 
     def _detect_anima_obj(self, text: str):
@@ -1075,8 +1009,7 @@ class TagLibraryService:
             return self.import_anima_raw(payload, resolved.name, dry_run=not apply, wait=self.JOB_LOCK_WAIT)
         if mode == "replace" and not confirm_replace:
             raise TagLibraryError("confirmation_required", "替换标签数据集需要 --confirm-replace")
-        self._prepare()
-        with contextlib.closing(dbmod.connect(self.db_path)) as conn:
+        with self._read_conn() as conn:
             importers.assign_synthetic_ids(payload, importers.next_synthetic_id(conn))
             stats = importers.compute_stats(conn, payload, mode)
         if not apply:
