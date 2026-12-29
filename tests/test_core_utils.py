@@ -153,7 +153,11 @@ config.update(edit, sys.argv[2])
                     patch.object(config, "_cache", None):
                 first = config.load()
                 first["web_port"] = 9999
+                first["instances"][0]["ssh"]["host"] = "changed"
+                first["git_mirror"]["rules"].append({"from": "one", "to": "two"})
                 second = config.load()
+                self.assertEqual(second["instances"][0]["ssh"], {})
+                self.assertEqual(second["git_mirror"]["rules"], [])
                 self.assertEqual(second["web_port"], config.DEFAULTS["web_port"])
                 config.update(lambda cfg: cfg.update({"web_port": 8201, "client_id": "updated"}))
                 current = config.load()

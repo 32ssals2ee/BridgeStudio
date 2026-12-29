@@ -205,6 +205,21 @@ class PluginPlatformTests(unittest.TestCase):
         plugin_settings.reset("alpha", schema, ["mode", "count", "note"])
         self.assertEqual(plugin_settings.effective_values("alpha", schema)["mode"], "a")
 
+    def test_facade_uses_one_instance_per_root_check(self):
+        facade = self.by_id["alpha"].facade
+        cfg = dict(config.load(), comfy_dir=str(HOME / "comfy"), input_dir=str(HOME / "input"),
+                   download_dirs=[str(HOME / "downloads")], shared_model_dirs=[str(HOME / "shared")])
+        with patch.object(config, "load", side_effect=[cfg, cfg]) as load:
+            read = facade.read_roots()
+            write = facade.write_roots()
+            self.assertEqual(load.call_count, 2)
+        self.assertIn(HOME / "comfy" / "output", write)
+        self.assertIn(HOME / "downloads", write)
+        self.assertNotIn(HOME / "downloads", read)
+        for directory in (HOME / "shared", HOME / "input", self.by_id["alpha"].root):
+            self.assertIn(directory, read)
+            self.assertNotIn(directory, write)
+
     def test_permissions_facade_denials_and_http_guard(self):
         alpha = self.by_id["alpha"]
         beta = self.by_id["beta"]

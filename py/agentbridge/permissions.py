@@ -211,48 +211,37 @@ class PluginFacade:
             self.deny("fs." + mode, f"路径不在插件允许范围内：{path.name}", str(path))
 
     def read_roots(self) -> list[Path]:
-        roots = [Path(self._ctx.root).resolve(), config.state_dir()]
-        cfg = config.load()
-        for key in ("comfy_dir", "output_dir", "input_dir", "comfy_lora_dir"):
-            p = config.path(key)
-            if p is not None:
-                roots.append(p)
-        for extra in (cfg.get("shared_model_dirs") or []):
-            if isinstance(extra, str) and extra.strip():
-                try:
-                    roots.append(Path(extra).expanduser().resolve())
-                except (OSError, ValueError):
-                    pass
-        out = []
-        seen = set()
-        for root in roots:
-            key = str(root).casefold()
-            if key not in seen:
-                seen.add(key)
-                out.append(root)
-        return out
+        return self._roots(write=False)
 
     def write_roots(self) -> list[Path]:
-        roots = [config.state_dir()]
+        return self._roots(write=True)
+
+    def _roots(self, *, write: bool) -> list[Path]:
+        # 整轮检查使用同一实例的配置，避免切换实例时混用不同目录。
         cfg = config.load()
-        for key in ("comfy_dir", "output_dir", "comfy_lora_dir"):
-            p = config.path(key)
-            if p is not None:
-                roots.append(p)
-        for extra in (cfg.get("download_dirs") or []):
+        state = config.state_dir(cfg=cfg)
+        if write:
+            roots = [state]
+            keys = ("comfy_dir", "output_dir", "comfy_lora_dir")
+            extra_key = "download_dirs"
+        else:
+            roots = [Path(self._ctx.root).resolve(), state]
+            keys = ("comfy_dir", "output_dir", "input_dir", "comfy_lora_dir")
+            extra_key = "shared_model_dirs"
+        for key in keys:
+            path = config.path(key, cfg=cfg)
+            if path is not None:
+                roots.append(path)
+        for extra in cfg.get(extra_key) or []:
             if isinstance(extra, str) and extra.strip():
                 try:
                     roots.append(Path(extra).expanduser().resolve())
-                except (OSError, ValueError):
-                    pass
-        out = []
-        seen = set()
+                except (OSError, ValueError, RuntimeError):
+                    continue
+        unique = {}
         for root in roots:
-            key = str(root).casefold()
-            if key not in seen:
-                seen.add(key)
-                out.append(root)
-        return out
+            unique.setdefault(str(root).casefold(), root)
+        return list(unique.values())
 
     def _checked_path(self, raw, *, mode: str) -> Path:
         try:

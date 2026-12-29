@@ -19,14 +19,15 @@ extra_model_dirs / ssh / remote / name 等）与 `active_instance`。旧版本�
 
 from __future__ import annotations
 
-import json
 import copy
-import re
-from .filelock import FileLock, atomic_write_json
+import json
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
+
+from .filelock import FileLock, atomic_write_json
 
 # py/agentbridge/config.py -> py/agentbridge -> py -> <project>
 # 普通 pip 安装时源码在 site-packages 里，用 AGENT_BRIDGE_ROOT 指回项目目录
@@ -194,36 +195,31 @@ def _clean_instance(raw: dict, fallback_id: str) -> dict:
     return out
 
 
-def _normalize_instances(cfg: dict) -> None:
-    """把 cfg 的 instances/active_instance 规范化，并把当前实例投影到顶层。"""
+def _normalize_instances(cfg: dict, overrides: dict | None = None) -> None:
+    """规范化各实例，合并旧版调用方改动的顶层字段，再投影当前实例。"""
     raw_list = cfg.get("instances")
-    insts: list[dict] = []
-    seen: set[str] = set()
+    instances = {}
     if isinstance(raw_list, list):
-        for idx, item in enumerate(raw_list):
+        for item in raw_list:
             if not isinstance(item, dict):
                 continue
             iid = item.get("id")
-            if not isinstance(iid, str) or not _INSTANCE_ID.match(iid) or iid in seen:
-                continue
-            seen.add(iid)
-            insts.append(_clean_instance(item, iid))
-    if not insts:
-        base = {k: cfg.get(k, DEFAULTS.get(k, "")) for k in LEGACY_KEYS}
-        base.update({"id": "default", "name": "默认实例",
-                     "extra_model_dirs": cfg.get("extra_model_dirs") if isinstance(cfg.get("extra_model_dirs"), list) else [],
-                     "ssh": cfg.get("ssh") if isinstance(cfg.get("ssh"), dict) else {},
-                     "remote": cfg.get("remote") is True})
-        base["comfy_url"] = base.get("comfy_url") or DEFAULTS["comfy_url"]
-        insts = [_clean_instance(base, "default")]
+            if isinstance(iid, str) and _INSTANCE_ID.match(iid) and iid not in instances:
+                instances[iid] = _clean_instance(item, iid)
+    if not instances:
+        base = {k: cfg.get(k, DEFAULTS.get(k)) for k in INSTANCE_FIELDS}
+        if not isinstance(base["extra_model_dirs"], list):
+            base["extra_model_dirs"] = []
+        instances["default"] = _clean_instance(base, "default")
     active = cfg.get("active_instance")
-    if not isinstance(active, str) or active not in {i["id"] for i in insts}:
-        active = "default" if any(i["id"] == "default" for i in insts) else insts[0]["id"]
-    cfg["instances"] = insts
+    if not isinstance(active, str) or active not in instances:
+        active = "default" if "default" in instances else next(iter(instances))
+    if overrides:
+        instances[active] = _clean_instance({**instances[active], **overrides}, active)
+    cfg["instances"] = list(instances.values())
     cfg["active_instance"] = active
-    current = next(i for i in insts if i["id"] == active)
     for key in INSTANCE_FIELDS:
-        cfg[key] = copy.deepcopy(current.get(key))
+        cfg[key] = copy.deepcopy(instances[active][key])
     cfg["_instance_id"] = active
 
 
@@ -250,39 +246,45 @@ def _read_raw(p: Path) -> dict:
     return cfg
 
 
-def load(path: str | Path | None = None) -> dict:
-    """读取配置。`path` 非空时同时把它记为本次进程的配置源。
+def _copy_json(value):
+    """缓存来自 JSON 和默认值，只有对象及数组需要复制。"""
+    if type(value) is dict:
+        return {k: _copy_json(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_copy_json(item) for item in value]
+    return value
 
-    返回深拷贝，调用方修改结果不会污染进程缓存；缓存读写受 `_LOCK` 保护。
-    """
+
+def load(path: str | Path | None = None) -> dict:
+    """读取独立配置副本；显式传入的 path 会成为进程后续读写的配置源。"""
     global _cache, _active_path
     with _LOCK:
-        if path is None and _cache is not None:
-            return copy.deepcopy(_cache)
-
-        p = Path(path) if path else (_active_path or CONFIG_PATH)
-        cfg = _read_raw(p)
-        _normalize_instances(cfg)
-        cfg["_config_path"] = str(p)
-        cfg["_root"] = str(ROOT)
-
-        if path is not None:
-            _active_path = p
-        _cache = cfg
-        return copy.deepcopy(cfg)
+        if path is not None or _cache is None:
+            p = Path(path) if path else (_active_path or CONFIG_PATH)
+            cfg = _read_raw(p)
+            _normalize_instances(cfg)
+            cfg["_config_path"] = str(p)
+            cfg["_root"] = str(ROOT)
+            if path is not None:
+                _active_path = p
+            _cache = cfg
+        # 缓存总是整体替换，锁外复制本次读取的快照。
+        snapshot = _cache
+    return _copy_json(snapshot)
 
 
 def get(key: str, fallback=None):
     return load().get(key, fallback)
 
 
-def path(key: str) -> Path | None:
+def path(key: str, *, cfg: dict | None = None) -> Path | None:
     """解析某一项路径；空值且能派生时用 comfy_dir 拼出来。"""
-    raw = str(load().get(key) or "").strip()
+    cfg = load() if cfg is None else cfg
+    raw = str(cfg.get(key) or "").strip()
     if raw:
         return _expand(raw)
 
-    base = str(load().get("comfy_dir") or "").strip()
+    base = str(cfg.get("comfy_dir") or "").strip()
     if base and key in _DERIVED:
         return _expand(base).joinpath(*_DERIVED[key])
     return None
@@ -309,9 +311,9 @@ def skill_dirs() -> list[Path]:
     return [_expand(x) for x in raw if str(x).strip()]
 
 
-def global_state_root() -> Path:
+def global_state_root(*, cfg: dict | None = None) -> Path:
     """全局状态根（不随当前实例变化；插件注册表/备份等跨实例共享）。"""
-    cfg = load()
+    cfg = load() if cfg is None else cfg
     raw = str(cfg.get("data_dir") or "").strip()
     base = _expand(raw) if raw else data_root()
     return base / ".state"
@@ -324,19 +326,19 @@ def global_state_dir(sub: str = "") -> Path:
     return d
 
 
-def state_root() -> Path:
+def state_root(*, cfg: dict | None = None) -> Path:
     """当前实例的数据根（不自动创建子目录）；默认实例保持 `.state/`。"""
-    base = global_state_root()
-    cfg = load()
+    cfg = load() if cfg is None else cfg
+    base = global_state_root(cfg=cfg)
     iid = cfg.get("active_instance") or "default"
     if iid != "default" and _INSTANCE_ID.match(str(iid)):
         return base / "instances" / iid
     return base
 
 
-def state_dir(sub: str = "") -> Path:
+def state_dir(sub: str = "", *, cfg: dict | None = None) -> Path:
     """运行时数据目录（收藏 / 批次 / 预设 / 日志 / 回收站）。"""
-    base = state_root()
+    base = state_root(cfg=cfg)
     d = (base / sub) if sub else base
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -353,109 +355,46 @@ def _write_locked(p: Path, data: dict) -> None:
 
 
 def _finalize(new_cfg: dict, before: dict | None) -> dict:
-    """写入前同步顶层旧字段与当前实例，保证旧代码写顶层字段也能落到当前实例。"""
+    """顶层未改时，以调用方选定的实例及实例列表为准。"""
     cfg = copy.deepcopy(new_cfg)
-    # 先把新 cfg 的 instances 清理出来（不能用 _normalize_instances，它会覆盖顶层）
-    raw_list = cfg.get("instances")
-    insts: list[dict] = []
-    seen: set[str] = set()
-    if isinstance(raw_list, list):
-        for item in raw_list:
-            if not isinstance(item, dict):
-                continue
-            iid = item.get("id")
-            if isinstance(iid, str) and _INSTANCE_ID.match(iid) and iid not in seen:
-                seen.add(iid)
-                insts.append(_clean_instance(item, iid))
-    if not insts:
-        base = {k: cfg.get(k, DEFAULTS.get(k, "")) for k in LEGACY_KEYS}
-        base.update({"id": "default", "name": "默认实例",
-                     "extra_model_dirs": cfg.get("extra_model_dirs") if isinstance(cfg.get("extra_model_dirs"), list) else [],
-                     "ssh": cfg.get("ssh") if isinstance(cfg.get("ssh"), dict) else {},
-                     "remote": cfg.get("remote") is True})
-        base["comfy_url"] = base.get("comfy_url") or DEFAULTS["comfy_url"]
-        insts = [_clean_instance(base, "default")]
-    active = cfg.get("active_instance")
-    if not isinstance(active, str) or active not in {i["id"] for i in insts}:
-        active = "default" if any(i["id"] == "default" for i in insts) else insts[0]["id"]
-
-    if before is not None:
-        before_insts = before.get("instances") if isinstance(before.get("instances"), list) else []
-        before_active = before.get("active_instance")
-        top_changed = any(cfg.get(k) != before.get(k) for k in INSTANCE_FIELDS)
-        inst_changed = raw_list != before_insts or active != before_active
-        if top_changed:
-            target = next((i for i in insts if i["id"] == active), None)
-            if target is not None:
-                for key in INSTANCE_FIELDS:
-                    if key in cfg:
-                        if key == "extra_model_dirs":
-                            val = cfg.get(key)
-                            target[key] = [str(x) for x in val if isinstance(x, str) and str(x).strip()] if isinstance(val, (list, tuple)) else []
-                        elif key == "ssh":
-                            target[key] = copy.deepcopy(cfg.get(key)) if isinstance(cfg.get(key), dict) else {}
-                        elif key == "remote":
-                            target[key] = cfg.get(key) is True
-                        elif key == "comfy_url":
-                            target[key] = cfg.get(key) if isinstance(cfg.get(key), str) and cfg.get(key).strip() else DEFAULTS["comfy_url"]
-                        else:
-                            target[key] = cfg.get(key) if isinstance(cfg.get(key), str) else ""
-        else:
-            # 顶层未改时（例如实例管理直接改了实例列表/当前实例），以当前实例投影为准。
-            current = next(i for i in insts if i["id"] == active)
-            for key in INSTANCE_FIELDS:
-                cfg[key] = copy.deepcopy(current.get(key))
-    else:
-        # 首次写盘（无旧文件）：把调用方设置的顶层旧字段同步进当前实例，
-        # 避免 data 含旧 instances 列表时顶层修改被静默丢弃。
-        target = next((i for i in insts if i["id"] == active), None)
-        if target is not None:
-            for key in INSTANCE_FIELDS:
-                if key not in cfg:
-                    continue
-                if key == "extra_model_dirs":
-                    val = cfg.get(key)
-                    if isinstance(val, (list, tuple)):
-                        target[key] = [str(x) for x in val if isinstance(x, str) and str(x).strip()]
-                elif key == "ssh":
-                    if isinstance(cfg.get(key), dict):
-                        target[key] = copy.deepcopy(cfg.get(key))
-                elif key == "remote":
-                    if type(cfg.get(key)) is bool:
-                        target[key] = cfg.get(key)
-                elif key == "comfy_url":
-                    val = cfg.get(key)
-                    if isinstance(val, str) and val.strip():
-                        target[key] = val
-                elif isinstance(cfg.get(key), str):
-                    target[key] = cfg.get(key)
-    cfg["instances"] = insts
-    cfg["active_instance"] = active
-    _normalize_instances(cfg)
+    overrides = {}
+    if before is None:
+        # 首次写盘只接受有效的顶层值，缺失或无效的字段沿用实例中的值。
+        types = {"extra_model_dirs": (list, tuple), "ssh": dict, "remote": bool}
+        overrides = {key: cfg[key] for key in INSTANCE_FIELDS
+                     if isinstance(cfg.get(key), types.get(key, str))}
+        if not overrides.get("comfy_url", "").strip():
+            overrides.pop("comfy_url", None)
+    elif any(cfg.get(k) != before.get(k) for k in INSTANCE_FIELDS):
+        overrides = {key: cfg[key] for key in INSTANCE_FIELDS if key in cfg}
+    _normalize_instances(cfg, overrides)
     return cfg
+
+
+def _write_target(path: str | Path | None) -> Path:
+    p = Path(path) if path else (_active_path or CONFIG_PATH)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        p = data_root() / "config.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def save(data: dict, path: str | Path | None = None) -> Path:
     """原子写配置（先写同目录 .tmp 再 os.replace）。"""
     global _cache
     with _LOCK:
-        p = Path(path) if path else (_active_path or CONFIG_PATH)
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            # 项目目录不可写 → 落到数据目录
-            p = data_root() / "config.json"
-            p.parent.mkdir(parents=True, exist_ok=True)
-        before = None
-        if p.exists():
-            try:
-                before = _read_raw(p)
-                _normalize_instances(before)
-            except Exception:
-                before = None
-        final = _finalize(data, before)
+        p = _write_target(path)
         with _write_lock(p):
-            _write_locked(p, final)
+            before = None
+            if p.exists():
+                try:
+                    before = _read_raw(p)
+                    _normalize_instances(before)
+                except (OSError, ValueError, RecursionError):
+                    before = None
+            _write_locked(p, _finalize(data, before))
         _cache = None
         return p
 
@@ -464,12 +403,7 @@ def update(mutate, path: str | Path | None = None) -> Path:
     """在配置锁内读取最新文件 → mutate(cfg) → 原子写回，避免并发保存互相覆盖。"""
     global _cache
     with _LOCK:
-        p = Path(path) if path else (_active_path or CONFIG_PATH)
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            p = data_root() / "config.json"
-            p.parent.mkdir(parents=True, exist_ok=True)
+        p = _write_target(path)
         with _write_lock(p):
             before = _read_raw(p)
             _normalize_instances(before)
