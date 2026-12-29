@@ -178,8 +178,7 @@ function buildScanView(meta, name) {
     return box;
   }
 
-  box.appendChild(textBlock('正向提示词', meta.positive));
-  box.appendChild(textBlock('负向提示词', meta.negative));
+  for (const [label, text] of LOGIC.promptFields(meta)) box.appendChild(textBlock(label, text));
 
   var model = meta.model && typeof meta.model === 'object' ? meta.model : {};
   var modelBox = el('div', 'block');

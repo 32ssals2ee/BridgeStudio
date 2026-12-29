@@ -119,6 +119,18 @@
     return item;
   }
 
+  // 只改变展示，不重写 JSON 或丢弃另存的负向条件。
+  function promptFields(data) {
+    const text = data.positive;
+    let structured = false;
+    if (typeof text === 'string' && /^\s*[\[{]/.test(text)) {
+      try { JSON.parse(text); structured = true; } catch { /* 普通文本 */ }
+    }
+    const fields = [[structured ? '提示词' : '正向提示词', text]];
+    if (!structured || data.negative) fields.push([structured ? '独立负向条件' : '负向提示词', data.negative]);
+    return fields;
+  }
+
   // 与查看器的 bridge.edit 同形，只摘取可回填的标量，绝不展开整个资源或 sampler。
   function studioMessage(item) {
     const data = item.prompt || item.style || {};
@@ -173,7 +185,7 @@
   }
 
   return {
-    libraryChoice, exactAsset, studioMessage, archiveStatus,
+    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields,
     detectMode: detectMode,
     buildRunParams: buildRunParams,
     withToken: withToken
