@@ -984,6 +984,13 @@ class ActionTests(Isolated):
         self.assertEqual(item["sender_qq"], "10002")
         self.assertTrue(item["starred"])
 
+    def test_bridge_share_is_a_download_hint_not_a_recipe(self):
+        block = struct.pack('>I', 4) + b'brSgBS02' + struct.pack('>I', zlib.crc32(b'brSgBS02'))
+        prefix = b'\x89PNG\r\n\x1a\n' + block
+        self.assertTrue(self.qce.prefix_has_meta(prefix))
+        self.assertFalse(self.qce.prefix_needs_tail(prefix))
+        self.assertTrue(self.qce.tail_has_meta(b'pixel data' + block))
+
     def test_late_png_metadata_after_large_idat_is_downloaded(self):
         import random
 

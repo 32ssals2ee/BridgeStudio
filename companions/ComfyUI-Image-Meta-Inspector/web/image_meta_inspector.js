@@ -210,6 +210,62 @@ function createRuntime() {
         } catch (error) { setStatus(node, "复制图片失败 · " + error.message, "err"); }
       },
     }));
+    if (node.__imiShareBtn) node.__imiShareBtn.disabled = !currentImage(node) || !!st.sharing;
+  }
+
+  function confirmShare(image, preview, shared) {
+    return new Promise(resolve => {
+      const dialog = el('dialog', {style: 'max-width:min(85vw,760px);max-height:85vh'}, [
+        el('h3', {text: 'BridgeShare · ' + image}),
+        el('p', {text: shared ? '社区配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '分享此 PNG 会公开整个配方，包括正负提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
+        el('pre', {text: preview, style: 'max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere'}),
+        el('button', {text: shared ? '关闭' : '取消', onclick: () => dialog.close()}),
+        !shared && el('button', {text: '确认公开配方并下载新文件', onclick: () => dialog.close('download')}),
+      ]);
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve(dialog.returnValue === 'download');
+      });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+    });
+  }
+
+  async function exportShare(node) {
+    const image = currentImage(node), st = stateOf(node);
+    if (!image || st.sharing || node.isUploading) return;
+    const current = () => graphNodes().includes(node) && currentImage(node) === image && !node.isUploading;
+    async function post(data) {
+      const res = await api.fetchApi('/image_meta_inspector/share', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({image, ...data}),
+      });
+      if (!res.ok) throw Error((await res.json()).error || '无法导出');
+      return res;
+    }
+    st.sharing = true;
+    try {
+      const {preview, content_id, shared} = await (await post({action: 'preview'})).json();
+      if (shared && preview && current()) {
+        await confirmShare(image, preview, true);
+        return;
+      }
+      if (!preview || !content_id) throw Error('未收到分享预览');
+      if (!current() || !await confirmShare(image, preview) || !current()) return;
+      const blob = await (await post({action: 'export', confirmed: true, content_id})).blob();
+      if (!current()) return;
+      if (blob.type !== 'image/png' || !blob.size) throw Error('未收到 PNG');
+      const link = document.createElement('a');
+      link.download = `BridgeShare-${Date.now()}.png`;
+      link.href = URL.createObjectURL(blob);
+      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 30000); }
+      setStatus(node, '已请求下载社区 PNG，原图未改动', 'ok');
+    } catch (error) {
+      if (current()) setStatus(node, '导出失败 · ' + error.message, 'err');
+    } finally {
+      st.sharing = false;
+      renderTabs(node);
+    }
   }
 
   function renderBody(node) {
@@ -1069,7 +1125,10 @@ function createRuntime() {
       onclick: () => window.open(loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO, '_blank', 'noopener,noreferrer') });
     const gear = el('button', { class: 'imi-btn', text: '设置', title: '连接设置和热重载',
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
-    wrap.append(tabs, body, el('div', { class: 'imi-foot' }, [dot, status, openBtn, gear, upload]));
+    const share = el('button', {class: 'imi-btn', text: '社区配方', title: '查看社区图完整配方，或预览并导出社区 PNG',
+      onclick: () => exportShare(node)});
+    wrap.append(tabs, body, el('div', { class: 'imi-foot' }, [dot, status, openBtn, gear, share, upload]));
+    node.__imiShareBtn = share;
     node.__imiTabs = tabs;
     node.__imiBody = body;
     node.__imiDot = dot;
@@ -1275,6 +1334,7 @@ function createRuntime() {
     resolveNodes,
     // 纯逻辑入口同时暴露给离线回归测试与面板调试。
     isImageFile,
+    exportShare,
     pasteTargetNode,
     bindNodeSurface,
   };

@@ -749,7 +749,7 @@ def prefix_needs_tail(data: bytes) -> bool:
     try:
         while off + 8 <= len(data):
             ln, typ = struct.unpack_from(">I4s", data, off)
-            if typ in (b"tEXt", b"iTXt", b"zTXt", b"eXIf"):
+            if typ in (*_PNG_TEXT_CHUNKS, b"eXIf", b"brSg"):
                 return False
             if typ == b"IEND":
                 return False
@@ -765,6 +765,9 @@ def tail_has_meta(tail: bytes | None) -> bool:
     """在文件尾部（可能非块对齐）保守搜索 PNG 文本块签名与已知元数据键。"""
     if not tail:
         return False
+    # 仅决定是否下载完整图片；社区块的内容和像素由 intake 统一校验。
+    if b'brSg' in tail:
+        return True
     for kind in _PNG_TEXT_CHUNKS:
         pos = 0
         while True:
@@ -792,7 +795,7 @@ def prefix_has_meta(data: bytes) -> bool:
         try:
             while off + 8 <= len(data):
                 ln, typ = struct.unpack(">I4s", data[off:off + 8])
-                if typ in (b"tEXt", b"iTXt", b"zTXt", b"eXIf"):
+                if typ in (*_PNG_TEXT_CHUNKS, b"eXIf", b"brSg"):
                     return True
                 if typ == b"IEND":
                     break

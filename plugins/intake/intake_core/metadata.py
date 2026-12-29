@@ -200,6 +200,18 @@ def parse_png_text(data: bytes):
     if not isinstance(data, (bytes, bytearray)) or bytes(data[:8]) != _PNG_SIG:
         return None
     out = {key: "" for key in _PNG_TEXT_KEYS}
+    if b'brSg' in data:
+        # 普通公开 iTXt 不在白名单内；只有协议校验通过才能用于正向回退。
+        try:
+            from agentbridge.bridge_share import as_tags
+        except ImportError:  # 独立模式不支持社区图，不能将它当普通 PNG 降级解析。
+            if any(kind == b'brSg' for kind, _ in _png_chunks(data)):
+                raise ValueError('BridgeShare unavailable') from None
+        else:
+            tags = as_tags(bytes(data), out)
+            if 'Positive Prompt' in tags:
+                out.update(tags)
+                return out
     budget = MAX_PNG_TEXT_BYTES
     chunks_seen = 0
     try:
@@ -1019,7 +1031,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
 # ComfyUI 解析
 # --------------------------------------------------------------------------- #
 
-def _parse_comfy(prompt_text: str, workflow_text: str, res: dict) -> bool:
+def _parse_comfy(prompt_text: str, workflow_text: str, res: dict, public_positive: str = '') -> bool:
     nodes = {}
     prompt_obj = _load_json(prompt_text)
     if isinstance(prompt_obj, dict):
@@ -1092,6 +1104,8 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict) -> bool:
         res["model"]["vae"] = _loader_in_chain(nodes, _first_of(nodes, "vaeloader"), "vae",
                                                ("vaeloader",), "vae_name")
 
+    if not res["positive"] and len(public_positive) <= MAX_TEXT_OUTPUT:
+        res["positive"] = public_positive.strip()
     if not res["positive"]:
         _warn(res, "positive_empty")
     if not res["negative"]:
@@ -1483,7 +1497,11 @@ def parse_bytes(data: bytes) -> dict:
     except Exception as error:  # noqa: BLE001
         _warn(result, "size_failed:%s" % type(error).__name__)
 
-    text = parse_png_text(data)
+    try:
+        text = parse_png_text(data)
+    except ValueError:
+        _warn(result, 'invalid_bridge_share')
+        return result
     if text is None:
         kind = sniff_ext(data)
         comment = ""
@@ -1525,7 +1543,7 @@ def parse_bytes(data: bytes) -> dict:
 
     if prompt_text or workflow_text:
         try:
-            if _parse_comfy(prompt_text, workflow_text, result):
+            if _parse_comfy(prompt_text, workflow_text, result, text.get('Positive Prompt', '')):
                 return result
         except Exception as error:  # noqa: BLE001
             _warn(result, "comfy_parse_failed:%s" % type(error).__name__)

@@ -69,7 +69,7 @@ class InspectorTests(unittest.TestCase):
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=ROOT / "tests", prefix="imi-")))
         pkg = tmp / "inspector_fixture"
         pkg.mkdir()
-        for filename in ("nodes.py", "__init__.py", "parsers.py"):
+        for filename in ("nodes.py", "__init__.py", "parsers.py", "bridge_share.py"):
             write_bytes(pkg / filename, (SOURCE / filename).read_bytes())
         inbox = tmp / "input"
         inbox.mkdir()
@@ -83,7 +83,8 @@ class InspectorTests(unittest.TestCase):
         mods["nodes"].LoadImage.INPUT_TYPES.return_value = {"required": {"image": ([NAME],)}}
         cls.server = SimpleNamespace(routes=Routes(), send_sync=Mock())
         mods["server"].PromptServer = SimpleNamespace(instance=cls.server)
-        mods["aiohttp"].web = SimpleNamespace(json_response=lambda body, status=200: (status, body))
+        mods["aiohttp"].web = SimpleNamespace(json_response=lambda body, status=200, **kw: (status, body),
+                                              Response=lambda **kw: (200, kw))
         spec = importlib.util.spec_from_file_location(pkg.name, pkg / "__init__.py")
         cls.package = importlib.util.module_from_spec(spec)
         mods[pkg.name] = cls.package
@@ -144,7 +145,7 @@ class InspectorTests(unittest.TestCase):
                         "Content-Type": "application/json"}
         base_headers.update(headers or {})
         request = SimpleNamespace(json=AsyncMock(return_value=payload), headers=base_headers,
-                                  method="POST", remote="127.0.0.1")
+                                  method="POST", remote="127.0.0.1", scheme="http")
         with patch.object(asyncio, "to_thread", AsyncMock(side_effect=lambda fn, *a: fn(*a))):
             with self.assertRaises(StopIteration) as done:
                 call(request).send(None)
@@ -173,7 +174,7 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(result["result"], ("pixels", "mask", *(report[k] for k in keys)))
         self.assertEqual(result["result"][2:4], ("paper boat", "blur"))
         n.register_routes()
-        self.assertEqual(len(self.server.routes), 5)
+        self.assertEqual(len(self.server.routes), 6)
         status, hello = self.route("hello")
         self.assertEqual((status, hello["data"]["version"]), (200, "3.7"))
         self.assertEqual(hello["data"]["outputs"], list(inspector.RETURN_NAMES))
@@ -181,6 +182,50 @@ class InspectorTests(unittest.TestCase):
         self.assertTrue(self.route("push", {"prompt": "test"})[1]["broadcast"])
         self.assertEqual(self.server.send_sync.call_args.args[0], "image_meta_inspector.push")
         self.http.assert_not_called()
+
+    def test_share_preview_and_download(self):
+        graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid <lora:ink:0.75>"}}}
+        text = b"prompt\0" + json.dumps(graph).encode()
+        block = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+        raw = self.raw[:33] + block + self.raw[33:]
+        write_bytes(self.picture, raw)
+        request = dict(image=NAME, action="preview", extra_metadata="ignored", positive="ignored")
+        status, data = self.route("share", request)
+        self.assertEqual(status, 200, data)
+        preview = json.loads(data["preview"])
+        self.assertEqual((preview["prompt"], preview["workflow"], preview["positive"]), (graph, None, "orchid"))
+        request.update(action="export", content_id=data["content_id"])
+        self.assertEqual(self.route("share", request)[0], 409)
+        request.update(confirmed=True)
+        status, response = self.route("share", request)
+        self.assertEqual((status, response["content_type"]), (200, "image/png"))
+        self.assertEqual(self.picture.read_bytes(), raw)
+        shared = response["body"]
+        self.assertNotIn(b"paper boat", shared)
+        self.assertEqual(self.node.P.read_png_text(shared)["Positive Prompt"], "orchid")
+        write_bytes(self.picture, shared)
+        self.assertEqual(self.node.build_report(NAME)["positive"], "orchid")
+        status, detail = self.route('share', dict(image=NAME, action='preview'))
+        self.assertEqual(status, 200)
+        self.assertTrue(detail['shared'])
+        self.assertEqual(json.loads(detail['preview']), preview)
+        self.assertNotIn('content_id', detail)
+        self.assertEqual(self.route("share", request)[0], 409)
+        with self.assertRaises(ValueError):
+            self.node.P.read_png_text(shared.replace(b"BS02", b"BS00"))
+        self.http.assert_not_called()
+
+    def test_share_rejects_noncomfy_and_nonlocal(self):
+        request = dict(image=NAME, action="preview")
+        self.assertEqual(self.route("share", request)[0], 400)
+        self.assertEqual(self.route("share", dict(request, image="../out.png"))[0], 400)
+        for origin in ("https://127.0.0.1:8188", "http://localhost:8188", ""):
+            self.assertEqual(self.route("share", request, {"Origin": origin})[0], 403)
+        with patch.dict(os.environ, {self.node.ALLOW_REMOTE_ENV: "1", self.node.REMOTE_TOKEN_ENV: "abc"}):
+            headers = {"Authorization": "Bearer abc", "Host": "example.org", "Origin": "http://example.org"}
+            self.assertEqual(self.route("share", request, headers)[0], 403)
+            with patch.object(self.node, "_request_peer", return_value="192.0.2.5"):
+                self.assertEqual(self.route("share", request, {"Authorization": "Bearer abc"})[0], 403)
 
     def test_routes_reject_cross_origin_and_remote_host(self):
         for headers in ({"Host": "example.invalid:8188"},

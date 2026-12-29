@@ -261,6 +261,55 @@ test('a late image upload never overwrites a newer selection or a replaced graph
   }
 });
 
+test('community download requires reviewing the server recipe and an unchanged selection', async () => {
+  for (const action of ['cancel', 'accept', 'changed', 'shared']) {
+    const node = makeNode('1');
+    node.widget.value = 'original.png';
+    const {runtime, context, api} = loadRuntime({nodes: [node]});
+    const calls = [], downloads = [];
+    let dialog;
+    context.document.body = {appendChild(el) { dialog = el; }};
+    context.document.createElement = tag => ({
+      tag, children: [], appendChild(child) { this.children.push(child); }, setAttribute() {},
+      addEventListener(name, fn) { this['on' + name] = fn; }, showModal() {}, remove() {},
+      close(value) { this.returnValue = value; this.onclose(); },
+      click() { downloads.push(this.download); URL.revokeObjectURL(this.href); },
+    });
+    api.fetchApi = async (path, init) => {
+      assert.equal(path, '/image_meta_inspector/share');
+      assert.equal(init.mode, 'same-origin');
+      calls.push(JSON.parse(init.body));
+      return {ok: true, json: async () => ({preview: '<private>', content_id: 'id', shared: action === 'shared'}),
+              blob: async () => new Blob(['png'], {type: 'image/png'})};
+    };
+    assert.equal(calls.length, 0);
+    const task = runtime.exportShare(node);
+    await flush();
+    assert.deepEqual(calls, [{image: 'original.png', action: 'preview'}]);
+    if (action === 'shared') {
+      assert.match(dialog.children[1].textContent, /仅展示数据/);
+      assert.equal(dialog.children.length, 4);
+      dialog.children[3].onclick();
+      await task;
+      assert.equal(calls.length, 1);
+      assert.equal(downloads.length, 0);
+      continue;
+    }
+    assert.match(dialog.children[1].textContent, /公开整个配方.*隐私/);
+    assert.equal(dialog.children[2].textContent, '<private>');
+    if (action === 'changed') node.widget.value = 'other.png';
+    dialog.children[action === 'cancel' ? 3 : 4].onclick();
+    await task;
+    if (action === 'accept') {
+      assert.deepEqual(calls[1], {image: 'original.png', action: 'export', confirmed: true, content_id: 'id'});
+      assert.match(downloads[0], /^BridgeShare-\d+\.png$/);
+    } else {
+      assert.equal(calls.length, 1);
+      assert.equal(downloads.length, 0);
+    }
+  }
+});
+
 test('node drop handler accepts bitmap files and rejects SVG', async () => {
   const node = makeNode('1');
   const {runtime, uploads} = loadRuntime({nodes: [node]});

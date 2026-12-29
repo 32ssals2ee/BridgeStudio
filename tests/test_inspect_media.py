@@ -19,6 +19,9 @@ sys.path.insert(0, str(ROOT / 'plugins' / 'intake'))
 from intake_core import inspect_media as media
 from intake_core.errors import CliError
 
+with patch.object(sys, 'path', [str(ROOT / 'py'), *sys.path]):
+    from agentbridge.bridge_share import encode
+
 inspect_media = media.inspect_media
 PARAMS = ('paper boat <lora:wash:0:0.75>\nNegative prompt: blur\n'
           'Steps: 24, Sampler: Euler a, Schedule type: normal, CFG scale: 5.5, '
@@ -149,6 +152,50 @@ class ImageTests(unittest.TestCase):
             decoded.load()
             self.assertTrue({'icc_profile', 'exif', 'xmp', 'comment'}.isdisjoint(decoded.info))
         json.dumps(result, allow_nan=False, ensure_ascii=False).encode('utf8')
+
+    def shared(self, graph, positive='公开正向'):
+        from PIL.PngImagePlugin import PngInfo
+        info = PngInfo()
+        info.add_text('prompt', json.dumps(graph))
+        info.add_text('workflow', json.dumps({'nodes': []}))
+        buf = io.BytesIO()
+        self.Image.new('RGB', (320, 120)).save(buf, 'PNG', pnginfo=info)
+        return encode(buf.getvalue(), positive)
+
+    def test_bridge_share_inspect_and_import_metadata(self):
+        from tempfile import TemporaryDirectory
+        graph = {'1': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0], 'seed': 17}},
+                 '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': ['3', 0]}},
+                 '3': {'class_type': 'CustomString', 'inputs': {}}}
+        raw = self.shared(graph)
+        result = inspect_media(image_payload(raw))
+        self.assertTrue(result['matched'] and result['has_metadata'])
+        self.assertEqual((result['positive'], result['sampler']['seed']), ('公开正向', 17))
+        self.preview(result, (160, 60))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'share.png'
+            path.write_bytes(raw)
+            clean = media.validate_image_file(path)
+            meta = media.metadata.parse_bytes(clean)
+            self.assertEqual(meta['positive'], '公开正向')
+            self.assertNotIn('positive_empty', meta['warnings'])
+            self.assertEqual(json.loads(media.metadata.parse_png_text(clean)['workflow']), {'nodes': []})
+        graph['2']['inputs']['text'] = '节点正向'
+        self.assertEqual(inspect_media(image_payload(self.shared(graph)))['positive'], '节点正向')
+
+    def test_bridge_share_fail_closed_and_graph_limits(self):
+        graph = {'1': {'class_type': 'KSampler', 'inputs': {}}}
+        public = chunk(b'iTXt', b'Positive Prompt\0\0\0\0\0unverified')
+        ordinary = png(public, chunk(b'tEXt', b'prompt\0' + json.dumps(graph).encode()))
+        self.assertFalse(inspect_media(image_payload(ordinary))['matched'])
+        invalid = png(public, chunk(b'brSg', b'bad'), chunk(b'tEXt', b'parameters\0' + PARAMS.encode()))
+        self.assertFalse(media.metadata.parse_bytes(invalid)['ok'])
+        for raw in (invalid, self.shared(graph, 'x' * 16385),
+                    self.shared({str(i): graph['1'] for i in range(33)})):
+            with self.assertRaises(CliError):
+                media.validate_image_bytes(raw)
+            with self.assertRaises(CliError):
+                inspect_media(image_payload(raw))
 
     def test_plain_png_and_unknown_metadata(self):
         for data in (image_payload(png()), image_payload(png(chunk(b'tEXt', b'Author\0synthetic-private'))),

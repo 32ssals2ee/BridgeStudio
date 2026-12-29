@@ -1,0 +1,111 @@
+"""Offline, synthetic BridgeShare fixtures. No private images or accounts."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+import zlib
+
+from PIL import Image, PngImagePlugin
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'py'))
+from agentbridge import bridge_share as bs
+
+TEXT = '雨の庭 · daisies 🌼'
+GRAPH = {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': TEXT}},
+         '2': {'class_type': 'LoraLoader', 'inputs': {'lora_name': 'test.safetensors',
+                                                       'strength_model': 0.4, 'strength_clip': 0.2}}}
+UI = {'nodes': [{'id': 1, 'type': 'CLIPTextEncode'}], 'links': []}
+
+
+def original(mode='RGB', graph=GRAPH, workflow=UI):
+    info = PngImagePlugin.PngInfo()
+    info.add_text('prompt', json.dumps(graph), zip=True)
+    if workflow is not None:
+        info.add_itxt('workflow', json.dumps(workflow))
+    info.add_text('Comment', 'unrelated information')
+    out = io.BytesIO()
+    Image.new(mode, (12, 10), 'blue').save(out, format='PNG', pnginfo=info)
+    return out.getvalue()
+
+
+def replace(raw, kind, transform):
+    return bs.PNG + b''.join(transform(value) if k == kind else block
+                              for k, value, block in bs._chunks(raw))
+
+
+class CommunityPNG(unittest.TestCase):
+    def test_copies_match(self):
+        standalone = ROOT / 'companions' / 'ComfyUI-Image-Meta-Inspector' / 'bridge_share.py'
+        self.assertEqual(Path(bs.__file__).read_text('utf8'), standalone.read_text('utf8'))
+
+    def test_roundtrip_and_public_fields(self):
+        for mode in ('RGB', 'RGBA'):
+            for workflow in (None, UI):
+                src = original(mode, workflow=workflow)
+                out = bs.encode(src, TEXT)
+                with Image.open(io.BytesIO(src)) as a, Image.open(io.BytesIO(out)) as b:
+                    self.assertEqual((a.mode, a.size, a.tobytes()), (b.mode, b.size, b.tobytes()))
+                    self.assertEqual(b.info, {'Positive Prompt': TEXT})
+                data = bs.decode(out)
+                self.assertEqual(data['prompt'], GRAPH)
+                self.assertEqual(data['workflow'], workflow)
+                tags = bs.as_tags(out, {'parameters': 'bogus'})
+                self.assertNotIn('parameters', tags)
+                self.assertEqual(json.loads(tags['prompt']), GRAPH)
+                self.assertEqual('workflow' in tags, workflow is not None)
+                self.assertEqual(tags['Positive Prompt'], TEXT)
+                with self.assertRaises(ValueError):
+                    bs.encode(out, TEXT)
+
+    def test_legacy_rgb(self):
+        img = Image.new('RGB', (12, 10), 'blue')
+        data = json.dumps(dict(pixels=hashlib.sha256(img.tobytes()).hexdigest(),
+                               prompt=GRAPH, workflow=UI)).encode()
+        meta = PngImagePlugin.PngInfo()
+        meta.add_itxt('Positive Prompt', TEXT)
+        meta.add(b'brSg', b'BS01' + hashlib.sha256(data).digest() + zlib.compress(data))
+        f = io.BytesIO()
+        img.save(f, format='PNG', pnginfo=meta)
+        self.assertEqual(bs.decode(f.getvalue())['prompt'], GRAPH)
+
+    def test_unrelated_images_are_untouched(self):
+        tags = {'foo': 'brSg'}
+        for raw in (b'GIF89a', original(), original(workflow={'nodes': [], 'title': 'brSg'})):
+            self.assertIsNone(bs.decode(raw))
+            self.assertIs(bs.as_tags(raw, tags), tags)
+
+    def test_bad_envelopes(self):
+        raw = bs.encode(original(), TEXT)
+        for change in (lambda b: b'BS99' + b[4:], lambda b: b[:-1], lambda b: b + b'junk',
+                       lambda b: b[:4] + bytes(32) + b[36:],
+                       lambda b: b[:36] + zlib.compress(bytes(bs.MAX_BODY + 1))):
+            with self.assertRaises(ValueError):
+                bs.decode(replace(raw, bs.CHUNK, lambda b: bs._chunk(bs.CHUNK, change(b))))
+        for altered in (raw[:-3], raw + b'extra',
+                        replace(raw, bs.CHUNK, lambda b: bs._chunk(bs.CHUNK, b) * 2),
+                        replace(raw, b'iTXt', lambda b: bs._chunk(b'iTXt', b + b'!')),
+                        replace(raw, b'IDAT', lambda b: bs._chunk(b'IDAT', zlib.compress(bytes(370))))):
+            with self.assertRaises(ValueError):
+                bs.decode(altered)
+
+    def test_reject_private_content(self):
+        for item in ({'apiKey': 'dummy'}, {'note': 'https://example.org'},
+                     {'path': 'X:' + chr(92) + 'local'}, {'hidden': ['Bearer dummy']}):
+            with self.assertRaises(ValueError):
+                bs.encode(original(workflow={**UI, 'extra': item}), TEXT)
+
+    def test_invalid_sources(self):
+        for raw in (original('P'), original(graph={}), original(workflow={'nodes': 'bad'}),
+                    original(graph={'1': {'class_type': 'Text', 'inputs': [1]}})):
+            with self.assertRaises(ValueError):
+                bs.encode(raw, TEXT)
+        for text in ('', '  ', 'bad\x00text'):
+            with self.assertRaises(ValueError):
+                bs.encode(original(), text)
+
+
+if __name__ == '__main__':
+    unittest.main()

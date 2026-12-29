@@ -285,17 +285,19 @@ def read_png_text(data: bytes) -> dict[str, str]:
     i = 8
     budget = [MAX_PNG_TEXT_BYTES]
     chunks = 0
-    while i + 12 <= len(data) and budget[0] > 0 and chunks < 4096:
+    while i + 8 <= len(data) and chunks < 8192:
         chunks += 1
-        length = struct.unpack(">I", data[i:i + 4])[0]
-        if length > 32 * 1024 * 1024:
+        length, ctype = struct.unpack_from(">I4s", data, i)
+        if ctype == b"brSg":
+            from . import bridge_share
+            return bridge_share.as_tags(data, out)
+        if ctype == b"IEND":
             break
-        ctype = data[i + 4:i + 8]
-        chunk = data[i + 8:i + 8 + length]
-        try:
-            _apply_png_text_chunk(ctype, chunk, out, budget)
-        except Exception:  # 坏块不影响其余元数据
-            pass
+        if budget[0] > 0 and length <= 32 * 1024 * 1024 and ctype in (b"tEXt", b"iTXt", b"zTXt"):
+            try:
+                _apply_png_text_chunk(ctype, data[i + 8:i + 8 + length], out, budget)
+            except Exception:  # 坏块不影响其余元数据
+                pass
         i += 12 + length
     return out
 
@@ -308,16 +310,20 @@ def read_png_text_file(path: str) -> dict[str, str]:
     with open(path, "rb") as fh:
         if fh.read(8) != b"\x89PNG\r\n\x1a\n":
             return out
-        while budget[0] > 0 and chunks < 4096:
+        while chunks < 8192:
             chunks += 1
             head = fh.read(8)
             if len(head) < 8:
                 break
             length = struct.unpack(">I", head[:4])[0]
             ctype = head[4:8]
+            if ctype == b"brSg":
+                from . import bridge_share
+                fh.seek(0)
+                return bridge_share.as_tags(fh.read(bridge_share.MAX_FILE + 1), out)
             if ctype == b"IEND":
                 break
-            if ctype in (b"IDAT", b"fdAT"):
+            if budget[0] <= 0 or ctype not in (b"tEXt", b"iTXt", b"zTXt"):
                 fh.seek(length + 4, 1)
                 continue
             if length > 32 * 1024 * 1024:  # 单块上限，防超大 tEXt 撑爆内存
@@ -325,11 +331,10 @@ def read_png_text_file(path: str) -> dict[str, str]:
                 continue
             chunk = fh.read(length)
             fh.seek(4, 1)  # CRC
-            if ctype in (b"tEXt", b"iTXt", b"zTXt"):
-                try:
-                    _apply_png_text_chunk(ctype, chunk, out, budget)
-                except Exception:
-                    pass
+            try:
+                _apply_png_text_chunk(ctype, chunk, out, budget)
+            except Exception:
+                pass
     return out
 
 

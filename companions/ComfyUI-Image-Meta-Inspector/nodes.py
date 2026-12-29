@@ -20,7 +20,7 @@ from collections import OrderedDict
 
 import folder_paths  # pyright: ignore[reportMissingImports]
 
-from . import parsers as P
+from . import bridge_share, parsers as P
 
 CATEGORY = "Image Meta"
 LOGGER = logging.getLogger(__name__)
@@ -666,6 +666,7 @@ def module_info() -> dict:
         "routes": [
             "GET  /image_meta_inspector/hello",
             "POST /image_meta_inspector/report",
+            "POST /image_meta_inspector/share",
             "POST /image_meta_inspector/framework",
             "POST /image_meta_inspector/push",
             "POST /image_meta_inspector/reload",
@@ -840,6 +841,38 @@ def request_allowed(request) -> bool:
     return True
 
 
+def share_png(payload: dict) -> dict | bytes:
+    image, action = payload.get("image"), payload.get("action")
+    if not isinstance(image, str) or not image or action not in ("preview", "export"):
+        raise ValueError
+    with open(_resolve_input_image(image), "rb") as fh:
+        raw = fh.read(bridge_share.MAX_FILE + 1)
+    if len(raw) > bridge_share.MAX_FILE or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError
+    digest = hashlib.sha256(raw).hexdigest()
+    if action == "export" and (payload.get("confirmed") is not True or payload.get("content_id") != digest):
+        raise FrameworkError("preview_required", "图片已变化或未确认，请重新预览。")
+    # 仅从本次读取的原图取词，不接受面板覆盖、推送字段或客户端配方。
+    tags = P.read_png_text(raw)
+    if not tags.get("prompt"):
+        raise ValueError
+    if bridge_share.PUBLIC in tags:
+        recipe = bridge_share.decode(raw)
+        if recipe:
+            if action != "preview":
+                raise ValueError
+            return {"ok": True, "shared": True, "preview": json.dumps(
+                {"positive": tags[bridge_share.PUBLIC], **recipe}, ensure_ascii=False, indent=2)}
+    positive = P.analyze_metadata({"prompt": tags["prompt"]}, path=image)["positive"]
+    shared = bridge_share.encode(raw, positive)
+    if action == "export":
+        return shared
+    recipe = bridge_share.decode(shared)
+    if not recipe:
+        raise ValueError
+    return {"ok": True, "content_id": digest, "preview": json.dumps({"positive": positive, **recipe}, ensure_ascii=False, indent=2)}
+
+
 def register_routes() -> None:
     """注册面板路由，不需要执行工作流：
 
@@ -866,6 +899,7 @@ def register_routes() -> None:
         existing = {getattr(r, "path", "") for r in instance.routes}
         wanted = {
             "/image_meta_inspector/report",
+            "/image_meta_inspector/share",
             "/image_meta_inspector/framework",
             "/image_meta_inspector/push",
             "/image_meta_inspector/reload",
@@ -927,6 +961,28 @@ def register_routes() -> None:
             "settings": json.loads(built["settings_json"]),
             "overview": built["overview"],
         })
+
+    @instance.routes.post("/image_meta_inspector/share")
+    async def _share(request):
+        host = request.headers.get("Host", "").lower()
+        origin = request.headers.get("Origin", "").lower()
+        if (not request_allowed(request) or not _loopback_ip(_request_peer(request))
+                or not _loopback_host(_request_hostname(host)) or origin != f"{request.scheme}://{host}"):
+            return web.json_response({"ok": False, "error": "仅允许本机同源界面导出。"}, status=403)
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError
+            result = await asyncio.to_thread(share_png, payload)
+        except FrameworkError as error:
+            return web.json_response({"ok": False, "error": error.message}, status=409)
+        except (ValueError, OSError, TypeError, AttributeError, RecursionError):
+            return web.json_response({"ok": False, "error": "仅支持 input 内 8 MiB 以内的原始 ComfyUI PNG，请检查配方格式及敏感信息。"}, status=400)
+        headers = {"Cache-Control": "no-store"}
+        if isinstance(result, bytes):
+            headers["Content-Disposition"] = 'attachment; filename="BridgeShare.png"'
+            return web.Response(body=result, content_type="image/png", headers=headers)
+        return web.json_response(result, headers=headers)
 
     @instance.routes.post("/image_meta_inspector/framework")
     async def _framework(request):
