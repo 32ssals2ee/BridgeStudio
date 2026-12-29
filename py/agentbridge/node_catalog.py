@@ -138,6 +138,7 @@ CATALOG: dict[str, dict[str, Any]] = {
     "PreviewAny": {"kind": "ui", "output": True, "hidden": True},
     "PreviewAudio": {"kind": "ui", "output": True, "hidden": True},
     "SaveImage": {"kind": "output", "output": True},
+    "BridgeStudioSaveImage": {"package": "ComfyUI-Image-Meta-Inspector", "kind": "output", "output": True},
     "SaveImageKJ": {"package": "ComfyUI-KJNodes", "kind": "output", "output": True},
     "SaveImageLM": {"package": "ComfyUI-Lora-Manager", "kind": "output", "output": True},
     "SaveVideo": {"kind": "output", "output": True},
