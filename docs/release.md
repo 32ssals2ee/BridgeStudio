@@ -1,8 +1,8 @@
-# 维护者指南：从干净源码构建源码包、便携包与安装器
+# 发行指南 · 源码包、Windows 便携包与安装器
 
 这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读[日常维护](maintenance.md)。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。
 
-## 先理解哪些东西绑定在一起
+## 公开白名单与构建依赖
 
 `tools/source_release.py` 用 `GROUPS` 和 `PLUGINS` 明确列出公开文件。新文档、静态资源或测试放进目录并不会自动进包；先在对应组登记，再验证两个 ZIP。源码档顶层为 `agent-bridge`，Windows 档为 `BridgeStudio`。后者在同一套公开文件上增加锁定的 Python、依赖、桌面组件和维护程序。以各自 `MANIFEST.json` 的 `files` 为准，清单不把自己计入文件数。
 
@@ -15,11 +15,28 @@
 3. 检查相关操作说明、快捷入口、AI 协议与离线手册。更新 Markdown 时同步离线 HTML 和纯文本副本，检查相对链接和中文文件名。维护根目录入口与构建白名单，不让文档只存在于仓库外。
 4. 修改版本时一起核对 `py/agentbridge/__init__.py`、`pyproject.toml`、桌面程序集和后台版本、文档标题、变更记录与归档名。不要仅按同名 ZIP 判断版本，须按独立校验和区分。
 
-## 同步内置手册
+## 同步手册并跑开发检查
 
-`docs` 下的 Markdown、`FOR_AI.md` 和组件说明是正文。`tools/build_manual.py` 的 `PAGES` 定义离线章节和稳定锚点。使用前先按下节准备 `$py`。无参数运行 `tools/build_manual.py` 会比较两份阅读版；若正文变化，在干净源码副本中将 `--out` 指向一个不存在的新目录生成候选，审阅并将两个阅读文件同步到源码根，再运行无参数检查。新增章节也要登记到公开白名单。手册渲染器只支持本项目使用的标题、列表、表格、代码围栏、行内代码与链接等 Markdown 子集。
+在已装项目依赖的独立开发环境，从仓库根打开 PowerShell。执行针对本次修改的行为测试，再单独运行静态门禁。完整发行回归也会执行该套件。涉及性能时保留同机、同样本的基线和复测数据。[开发与测量](plugin-dev.md)
 
-## 构建前提
+```powershell
+python -I -B -X utf8 tests/offline.py tests/test_static_gates.py
+if ($LASTEXITCODE) { throw '静态检查失败' }
+$review = Join-Path $env:TEMP ('bridge-docs-' + [guid]::NewGuid())
+python -I -B -X utf8 tools/build_manual.py --out $review
+if ($LASTEXITCODE) { throw '生成手册失败' }
+```
+
+打开候选 HTML 检查目录和章节链接，在纯文本版核对命令。确认后同步回源码根。`PAGES` 指定章节和稳定锚点，`FOR_AI.md` 与 `docs/agent-gateway.md` 组成助手指南。Markdown 变更和最终测试计数回填后均需复查。
+
+```powershell
+Copy-Item -LiteralPath (Join-Path $review '00-使用与维护手册.html') -Destination . -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $review '01-给AI的操作与维护指南.txt') -Destination . -ErrorAction Stop
+python -I -B -X utf8 tools/build_manual.py
+if ($LASTEXITCODE) { throw '手册与正文不一致' }
+```
+
+## 准备 Windows 构建环境
 
 Windows x64，固定的 CPython 3.14.7 x64 构建环境、与锁文件完全相符的运行时和 `packages` 树、Node.js、可用 WebP 的 Pillow、.NET Framework 4.8 编译器和锁定版本的平铺 WebView2 SDK。启动普通面板不要求 Node.js。不要把缺失的依赖从任意日用实例拷来绕过校验。
 
@@ -31,15 +48,24 @@ $py = Join-Path $pythonHome 'python.exe'
 $packages = Join-Path $pythonHome 'packages'
 $sdk = Read-Host '已核验的平铺 WebView2 SDK 目录'
 $out = Read-Host '源码外独立空目录'
-$sourceZip = Join-Path $out 'BridgeStudio-v0.31.1-source.zip'
-$portableZip = Join-Path $out 'BridgeStudio-v0.31.1-win64.zip'
-$setup = Join-Path $out 'BridgeStudio-v0.31.1-win64-setup.exe'
+$sourceZip = Join-Path $out 'BridgeStudio-v0.32.0-source.zip'
+$portableZip = Join-Path $out 'BridgeStudio-v0.32.0-win64.zip'
+$setup = Join-Path $out 'BridgeStudio-v0.32.0-win64-setup.exe'
 & $py -I -B -X utf8 tools/build_manual.py
 if ($LASTEXITCODE) { throw '请同步离线手册' }
 & $py -I -B -X utf8 tools/source_release.py --check
 if ($LASTEXITCODE) { throw '源码白名单检查失败' }
 & $py -I -B -X utf8 tests/run_release.py
 if ($LASTEXITCODE) { throw 'standard 测试失败' }
+```
+
+确认标准回归末行包含 `no skips` 和 `profile standard`。如需更新测试数字，按[版本同步清单](ai-upgrade.md)修改对应资料并重新核对手册和白名单，确保构建输入就是验收版本。
+
+## 构建并核对三个发行附件
+
+继续使用上节变量。若需要支持旧版便携包原位升级，请先按下一节登记正式发布过的清单摘要，完成源码校验后再构建。
+
+```powershell
 & $py -I -B -X utf8 tools/source_release.py --out $sourceZip
 if ($LASTEXITCODE) { throw '源码归档失败' }
 & $py -I -B -X utf8 tools/portable.py --python-home $pythonHome --packages $packages --webview-sdk $sdk --out $portableZip --setup $setup
@@ -48,7 +74,13 @@ if ($LASTEXITCODE) { throw '便携构建失败' }
 if ($LASTEXITCODE) { throw '归档核验失败' }
 $check = Start-Process -FilePath $setup -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode) { throw '安装包核验失败' }
-Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip,$setup
+$digests = Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip,$setup -ErrorAction Stop
+$sums = Join-Path $out 'SHA256SUMS'
+if (Test-Path -LiteralPath $sums) { throw '请选空的发行目录' }
+$digests | ForEach-Object {
+    $_.Hash.ToLowerInvariant() + ' *' + (Split-Path -Leaf $_.Path)
+} | Set-Content -LiteralPath $sums -Encoding ascii -ErrorAction Stop
+Get-Content -LiteralPath $sums
 ```
 
 单独交付源码时，可从可信的同版本源码树执行 `python -I -B -X utf8 tools/verify_release.py <源码包路径>` 核对源码与清单。只传一个参数不验证 Windows 便携包。对外发布两个包时仍须按上面的双参数命令验收。
@@ -84,6 +116,14 @@ $portable = Join-Path $unpack 'win\BridgeStudio'
 $scratch = Join-Path $unpack 'scratch'
 $desktopTests = Join-Path $unpack 'desktop-tests'
 New-Item -ItemType Directory -Path $scratch,$desktopTests -ErrorAction Stop | Out-Null
+& $py -I -B -X utf8 (Join-Path $src 'py\main.py') --version
+if ($LASTEXITCODE) { throw '源码版本检查失败' }
+& (Join-Path $portable 'runtime\python.exe') -I -B -X utf8 (Join-Path $portable 'py\main.py') --version
+if ($LASTEXITCODE) { throw '便携版本检查失败' }
+$rebuilt = Join-Path $unpack 'rebuilt-source.zip'
+& $py -I -B -X utf8 (Join-Path $src 'tools\source_release.py') --out $rebuilt
+if ($LASTEXITCODE) { throw '源码重建失败' }
+if ((Get-FileHash $rebuilt).Hash -ne (Get-FileHash $sourceZip).Hash) { throw '源码重建摘要不一致' }
 & $py -I -B -X utf8 (Join-Path $src 'tests\run_release.py')
 if ($LASTEXITCODE) { throw '解包源码回归失败' }
 $env:BRIDGE_DESKTOP_SDK = $sdk
@@ -111,7 +151,7 @@ if ($LASTEXITCODE) { throw '插件校验失败' }
 
 若已存在可用回退点，可在相同环境通过 `tools/plugin_package.py rollback` 的 `--plugin`、`--target`、`--dry-run` 参数核对回退计划。预演不是实施，版本不兼容或数据格式不可回退时改用匹配快照。`tools/upgrade.py --from-zip` 只适用于相同白名单的源码包，不是便携版迁移器；升级前应核对独立 `SHA256SUMS` 并用 `--expect-sha256` 传入摘要。本地 `--source` 目录必须带 `MANIFEST.json`，否则需显式 `--allow-unverified`（不推荐）。白名单发生变化时使用新目录。
 
-## 能交付的判据
+## 记录验收结果
 
 - 两个 profile 的最终行与预期相符且没有跳过；分别验证本机直连、LAN 和反代边界、图库与 Civitai 联合加载、前端和维护夹具。缺条件就明确列为未执行。
 - 两个包无重复成员、路径逃逸、链接条目、用户数据或内部记录。校验 CRC、清单、逐件摘要和两包共有源码。断网打开根目录中文手册，检查目录跳转、AI 示例和许可证入口。
