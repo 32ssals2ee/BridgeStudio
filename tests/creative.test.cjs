@@ -34,6 +34,137 @@ test('grouped navigation keeps plugins independent',()=>{
   assert.equal(directory(src,'构图')[0].list[0].key,'previz');
   assert.equal(directory(src.slice(1))[0].list.some(x=>x.key==='previz'),true);
 });
+
+async function studioHarness(state={}){
+  const fs=require('node:fs'),vm=require('node:vm'),nodes=new Map();
+  const node=tag=>({
+    tag,children:[],classList:{contains(){return false;},toggle(){}},
+    setAttribute(){},before(){},after(){},showModal(){this.open=true;},
+    append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;}
+  });
+  const get=id=>{
+    if(!nodes.has(id))nodes.set(id,node(id));
+    return nodes.get(id);
+  };
+  const text=n=>typeof n==='string'?n:n.children.map(text).join(' ');
+  const button=(id,label)=>get(id).children.find(n=>n.tag==='button'&&text(n)===label);
+  const s=m.series('示例');s.pages[0].sections[0].text='sky';
+  const h={get,text,button,calls:[],items:[],payloads:[],available:state.runAvailable};
+  const ctx=vm.createContext({
+    document:{body:node('body'),getElementById:get,createElement:node},
+    window:{parent:{},addEventListener(){}},CreativeModel:m,StudioIcons:{},structuredClone,
+    settingsView(){},library(){},assistant(){},setTimeout(){},clearTimeout(){},confirm:()=>true,
+    BridgeSDK:{
+      BridgeChannel:class {
+        on(){} post(name){h.calls.push(name);}
+        async request(name){
+          h.calls.push(name);
+          if(name==='creative.inspect')return {params:{},slot:'positive',workflow:'demo',online:true};
+        }
+      },
+      api:async(path,opts)=>{
+        const op=path.split('/').at(-1);
+        h.calls.push(op);
+        if(op==='settings')return {};
+        if(op==='state')return {rev:1,doc:{series:[s]},...state};
+        if(path==='/api/plugins')return {plugins:[{panels:[{id:'previz'}]}]};
+        if(op==='availability')return {runAvailable:h.available};
+        if(op==='jobs')return {items:h.items};
+        if(op==='submit'){h.payloads.push(JSON.parse(opts.body));return h.result||{status:'queued'};}
+        throw Error('unexpected call '+op);
+      }
+    }
+  });
+  for(const name of ['studio-tools.js','app.js']){
+    vm.runInContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/'+name),'utf8'),ctx);
+  }
+  await new Promise(setImmediate);
+  assert.ok(h.calls.includes('creative.ready'),text(get('editor')));
+  return Object.assign(h,{ctx,S:vm.runInContext('S',ctx)});
+}
+
+test('studio boot uses either boolean panel flag and only queries the catalog on older hosts',async()=>{
+  for(const previzAvailable of [true,false,undefined]){
+    const h=await studioHarness({previzAvailable});
+    assert.equal(h.S.pre.available,previzAvailable!==false);
+    assert.equal(h.calls.filter(x=>x==='plugins').length,previzAvailable===undefined?1:0);
+  }
+});
+
+test('run can disappear and recover before preview and confirmation without blocking fill',async()=>{
+  const h=await studioHarness({previzAvailable:false,runAvailable:false});
+  h.calls.length=0;
+  h.ctx.preview();
+  await h.button('actions','出图 · 缺少 run').onclick();
+  assert.deepEqual(h.calls,['availability']);
+  assert.match(h.get('toast').textContent,/run.submit/);
+  await h.button('actions','写入创作台').onclick();
+  assert.deepEqual(h.calls,['availability','creative.inspect','creative.fill']);
+  h.available=true;
+  await h.button('actions','出图 · 缺少 run').onclick();
+  const commit=h.button('body','确认提交 1 页');
+  h.available=false;
+  await commit.onclick();
+  assert.equal(h.payloads.length,0);
+  assert.equal(commit.disabled,false);
+  assert.match(h.get('dialogAlert').textContent,/run.submit/);
+  h.available=true;
+  await commit.onclick();
+  assert.equal(commit.disabled,true);
+  assert.equal(h.payloads.length,1);
+  assert.equal(h.payloads[0].params.positive,'sky');
+  assert.ok(h.button('actions','本页出图'));
+});
+
+test('batch preflight is per action and stops at a lost provider',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  h.S.s.pages.push(m.duplicate(h.S.p));
+  for(const p of h.S.s.pages)h.S.selection.add(p.id);
+  await h.ctx.send(true);
+  h.result={status:'failed',code:'capability_not_found'};
+  await h.button('body','确认提交 2 页').onclick();
+  assert.equal(h.calls.filter(x=>x==='availability').length,2);
+  assert.equal(h.payloads.length,1);
+  assert.match(h.get('dialogAlert').textContent,/1 页尚未发送/);
+  assert.ok(h.button('actions','出图 · 缺少 run'));
+});
+
+test('unknown receipts link to jobs without retry and failed pages recheck run before retry',async()=>{
+  const h=await studioHarness({runAvailable:false});
+  h.items=[{id:'old',status:'uncertain'},{id:'checked',status:'uncertain',stamp:1711111110,stage:'receipt',last_checked_at:1711111111},
+    {id:'fail',status:'failed'},{id:'retried',status:'failed',retry_id:'next'}]
+    .map(j=>({title:'页面',params:{},outputs:[],...j}));
+  await h.ctx.jobsView();
+  const [old,checked,failed,retried]=h.get('body').children;
+  assert.doesNotMatch(h.text(old),/最近核对|重试本页/);
+  assert.match(h.text(checked),/提交时间.*本地记录 checked.*回执.*最近核对/);
+  assert.doesNotMatch(h.text(retried),/重试本页/);
+  await old.children.find(n=>h.text(n)==='打开任务中心').onclick();
+  assert.equal(h.calls.at(-1),'creative.jobs');
+  const retry=failed.children.find(n=>h.text(n)==='重试本页');
+  await retry.onclick();
+  assert.equal(h.payloads.length,0);
+  assert.equal(retry.disabled,false);
+  h.available=true;
+  await retry.onclick();
+  assert.equal(h.payloads.length,1);
+  assert.equal(h.payloads[0].retry,'fail');
+  assert.equal(retry.disabled,true);
+});
+
+test('receipt guidance supports old jobs and only shows known explanations',async()=>{
+  const {jobAdvice}=(await studioHarness()).ctx;
+  assert.equal(jobAdvice({status:'queued'}),'');
+  assert.match(jobAdvice({status:'failed',code:'capability_not_found'}),/run/);
+  assert.match(jobAdvice({status:'uncertain',code:'comfy_timeout'}),/超时/);
+  assert.match(jobAdvice({status:'uncertain',code:'invalid_receipt'}),/任务编号/);
+  for(const code of [undefined,'private','constructor']){
+    const text=jobAdvice({status:'uncertain',code});
+    assert.match(text,/任务中心/);
+    assert.doesNotMatch(text,/private|constructor/);
+  }
+});
+
 test('checked proposals and scenes stay independent when duplicating',()=>{
   const src=m.page();src.pending=[{text:'draft'}];src.scene={scene:{yaw:18}};
   const copy=m.duplicate(src);copy.scene.scene.yaw=24;

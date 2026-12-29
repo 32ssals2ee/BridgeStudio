@@ -12,7 +12,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
 
 ALPHA = '''
 def setup(ctx):
@@ -50,25 +49,28 @@ def _write_plugin(root: Path, pid: str, manifest: dict, code: str | None = ALPHA
 class PluginManageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]))
         import source_release
-        cls._app_tmp = tempfile.TemporaryDirectory(prefix='pm-app-')
-        cls.addClassCleanup(cls._app_tmp.cleanup)
-        cls.app = Path(cls._app_tmp.name) / 'app'
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='pm-app-')))
+        cls.app = work / 'app'
         for rel, content in source_release.collect().items():
             target = cls.app / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
-        cls._env = patch.dict(os.environ)
-        cls._env.start()
-        cls.addClassCleanup(cls._env.stop)
+        stack.enter_context(patch.dict(os.environ))
         for key in list(os.environ):
             if key.startswith(('AGENT_BRIDGE_', 'INTAKE_', 'EXTRACTOR_', 'TAG_LIBRARY_', 'PREVIZ_', 'COMFY', 'PYTHON')):
                 del os.environ[key]
-        home = Path(cls._app_tmp.name) / 'home'
+        home = work / 'home'
         home.mkdir()
         os.environ.update(AGENT_BRIDGE_ROOT=str(cls.app), AGENT_BRIDGE_HOME=str(home))
         sys.path[:0] = [str(cls.app / 'py'), str(cls.app / 'web')]
-        cls.addClassCleanup(sys.path.__delitem__, slice(0, 2))
+        stack.enter_context(patch.dict(sys.modules))
+        for name in list(sys.modules):
+            if name in ('agentbridge', 'server', 'upgrade') or name.startswith(('agentbridge.', 'agentbridge_plugin_', '_ab_candidate_')):
+                del sys.modules[name]
         from agentbridge import config, plugins, worker
         import server
         cls.config, cls.plugins, cls.worker, cls.server = config, plugins, worker, server

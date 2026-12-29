@@ -22,11 +22,15 @@
     const bus=window.agentBridgePanels, m=event.data;
     if(!frame || !bus || bus.current()!=='creative_studio' || event.origin!==location.origin ||
        event.source!==frame.contentWindow || frame.contentWindow.location.pathname!=='/plugin/creative_studio/' ||
-       m?.type!=='bridge.request' || !['creative.inspect','creative.fill','creative.choose','creative.lora','creative.current'].includes(m.action)) return;
+       m?.type!=='bridge.request' || !['creative.inspect','creative.fill','creative.choose','creative.lora','creative.current','creative.jobs'].includes(m.action)) return;
     function reply(data,error){
       event.source.postMessage({type:'bridge.reply',id:m.id,ok:!error,data,error},location.origin);
     }
     try {
+      if(m.action==='creative.jobs'){
+        if(!bus.openTab('queue'))throw Error('任务中心暂不可用，请检查队列插件');
+        return reply({ok:true});
+      }
       if(m.action==='creative.current')return reply({workflow:state.wf});
       if(state.loading||state.sending)throw Error('当前工作流正忙，请稍候');
       if(m.action==='creative.choose'){

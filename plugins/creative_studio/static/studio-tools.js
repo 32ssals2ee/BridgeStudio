@@ -28,10 +28,13 @@ function dressButton(b,t,label){
   if(quietTools.has(t)||t==='润色'||t==='翻译'){b.classList.add('iconOnly');b.replaceChildren();}
   b.prepend(glyph(icon));
 }
-async function discoverCreativeTools(){
-  const panels=await BridgeSDK.api('/api/plugins');
-  const ids=(panels.panels||panels.plugins?.flatMap(v=>v.panels||[])||[]).map(x=>x.id);
-  S.pre={available:ids.includes('previz'),ticket:M.id(),ready:false};
+async function discoverCreativeTools(data){
+  let available=data?.previzAvailable;
+  if(typeof available!=='boolean'){
+    const panels=await BridgeSDK.api('/api/plugins');
+    available=(panels.panels||panels.plugins?.flatMap(v=>v.panels||[])||[]).some(x=>x.id==='previz');
+  }
+  S.pre={available,ticket:M.id(),ready:false};
   bridge.on('creative.mode',m=>{if(m.mode==='构图'&&S.pre.available)switchMode('构图');});
   installResize();
 }
