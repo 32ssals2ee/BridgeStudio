@@ -6,5 +6,14 @@
   "min_framework_version": "0.18.0",
   "description": "画风档案库（intake）：图片元数据解析、多库入库（自定义增删改/默认库/跨库去重）+ 画风/提示词浏览复制 + 推送到 ComfyUI 节点；含面板/生图/独立运行",
   "author": "",
-  "entry": "plugin.py"
+  "entry": "plugin.py",
+  "uses": [
+    {"provider": "workflow", "operation": "选择工作流和读取字段"},
+    {"provider": "run", "operation": "提交画风出图任务"},
+    {"provider": "queue", "operation": "查看任务进度和预览"},
+    {"provider": "gallery", "operation": "选择图库作品和查看出图结果"},
+    {"provider": "style", "operation": "将画风档案转为工作流配方"},
+    {"provider": "annotations", "operation": "收藏和标记档案"},
+    {"provider": "viewer", "operation": "打开内置图库查看器"}
+  ]
 }

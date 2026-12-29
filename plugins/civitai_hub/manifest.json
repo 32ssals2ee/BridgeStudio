@@ -5,5 +5,12 @@
   "version": "1.0.0",
   "api": 2,
   "min_framework_version": "0.17.0",
-  "entry": "plugin.py"
+  "entry": "plugin.py",
+  "uses": [
+    {"provider": "intake", "capability": "asset.libraries", "operation": "选择入库目标"},
+    {"provider": "intake", "capability": "asset.list", "operation": "检索本地画风"},
+    {"provider": "intake", "capability": "asset.source", "operation": "读取画风详情和核对入库结果"},
+    {"provider": "intake", "capability": "asset.contribute", "operation": "将站点素材写入画风档案"},
+    {"provider": "workflow", "operation": "列出可用于出图的工作流"}
+  ]
 }

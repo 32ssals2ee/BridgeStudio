@@ -1,8 +1,8 @@
 # 插件开发
 
-插件目录位于 `plugins/<id>/`，目录名必须与 `manifest.json` 的 `id` 相同。API 2 插件从 `plugin.py` 的 `setup(ctx)` 注册命令、路由、面板、钩子和能力。
+新插件使用 API 2。随包的 `plugins/hello/` 保留 API 1，用于验证旧插件兼容性。在开发副本中创建 `plugins/textsize/`，将下面两段代码分别保存为 UTF-8 文件，即可注册文本计数能力和状态路由。这个例子无需 ComfyUI 或静态页面。
 
-## 最小清单
+## 清单 `plugins/textsize/manifest.json`
 
 ```json
 {
@@ -12,6 +12,7 @@
   "api": 2,
   "min_framework_version": "0.15.0",
   "entry": "plugin.py",
+  "permissions": {},
   "description": "统计文本字符数"
 }
 ```
@@ -20,7 +21,7 @@
 - `api` 大于宿主支持版本或 `min_framework_version` 高于当前版本时插件拒绝加载。
 - 需要独立进程时声明 `"execution": "process"`，并在 `worker` 中配置 `startup_timeout`、`timeout`、`max_concurrency`、`max_failures`；进程插件只支持 JSON 能力与路由，示例见 `plugins/hello/wordstats/manifest.json`。
 
-## 注册示例
+## 入口 `plugins/textsize/plugin.py`
 
 ```python
 from agentbridge.output import CliError
@@ -42,6 +43,15 @@ def setup(ctx):
         description="统计去掉首尾空白后的字符数",
     )
     ctx.register_route("GET", "/api/textsize/status", lambda query: {"online": True})
+```
+
+启动开发副本，在已登录的浏览器中访问同源的 `/api/textsize/status`，检查返回的 `online` 是否为 `true`。在其他插件的处理函数中调用 `plugins.call_capability("textsize.count", {"text": " 雨夜 "}, plugin="textsize")["result"]`，结果应为 `{"chars": 2}`。使用前先 `from agentbridge import plugins`。
+
+## 可选的工作台面板
+
+如需面板，先创建 `plugins/textsize/static/index.html`，再把下面两行加到 `setup(ctx)` 末尾。只提供能力和路由的插件可跳过此步。
+
+```python
     ctx.register_static("/plugin/textsize", "static")
     ctx.register_panel({"id": "textsize", "title": "文本长度", "order": 50})
 ```
@@ -56,12 +66,19 @@ def setup(ctx):
 
 ## 测试与登记
 
-在源码根目录用离线测试运行器和 Node 语法检查：
+在源码根目录执行下列离线回归。插件管理测试会将上面的两个文件复制到临时目录，验证 API 2 示例和 API 1 的 `hello` 能加载、调用、重载和关闭。
 
 ```powershell
-python -I -B -X utf8 tests/offline.py tests/test_source.py
-node --test tests/lorahub.test.cjs
+python -I -B -X utf8 tests/offline.py tests/test_plugin_management.py
+python -I -B -X utf8 tests/offline.py tests/test_merged_host.py
+python -I -B -X utf8 tests/offline.py --plugin-discovery
+python -I -B -X utf8 tests/offline.py --plugin-reverse
+node --test tests/plugin-manage-ui.test.cjs
 ```
+
+发布回归 `tests/run_release.py` 先分进程运行各模块，再用同一解释器按正序和逆序运行全部 `test_plugin*.py`，两轮都必须通过，测试总数只统计一次。测试夹具在模块或用例启动时创建临时应用，并在对应的清理阶段恢复环境变量、导入路径和宿主模块。
+
+要比较宿主开销，可在同一台机器的两个版本上使用同一份 `tests/bench_plugin_bus.py`，运行 `python -I -B -X utf8 tests/offline.py tests/bench_plugin_bus.py`。脚本在临时副本中注册探针，分别测量命中、未命中、指定提供方的简单调用和生成目录的耗时。每项报告七轮的中位数，单位为微秒。结果只反映本机宿主开销，不包含联网或模型推理时间，也不作为 CI 通过条件。
 
 新插件的清单、源码、静态资源和测试必须登记到 `tools/source_release.py` 的公开白名单，再运行 `tools/source_release.py --check`。测试正常输入、权限拒绝、缺失依赖、重复注册、超时、恢复和回滚。
 
@@ -74,7 +91,24 @@ node --test tests/lorahub.test.cjs
 - `group`：分组字段；精确等于 `core` 时归入「核心底座模块」，缺省或其它值归入「扩展工作台」。
 - `author`：可选作者名，最多 80 字符。
 
-插件被设置页关闭后不再加载，不注册命令、路由、静态资源、面板、钩子、能力，也不启动独立进程；需要跨插件联动的代码应把对方插件视为可选，并在能力不存在时给出可读降级。卸载会把插件目录移入数据目录归档并保留关闭标记，不会删除用户数据或 `.state` 内容。
+## 声明跨插件联动
+
+在**调用方**的 `manifest.json` 中按操作添加可选的 `uses` 数组。下面的清单片段声明两种联动，第一项通过能力读取画风，第二项直接访问入库插件的 HTTP 路由。
+
+```json
+{
+  "uses": [
+    {"provider": "intake", "capability": "asset.source", "operation": "读取画风"},
+    {"provider": "intake", "operation": "通过图库查看器导入图片"}
+  ]
+}
+```
+
+- `provider` 和 `operation` 必填。前者是提供方插件 ID，后者描述用户会失去的操作，清理后最多显示 80 个字符。
+- 调用能力时填写完整的 `capability` 名称，最长 128 个字符。直接使用插件路由时可省略，宿主只检查提供方是否已加载。
+- 宿主读取前 64 项，忽略格式错误、重复或指向自己的声明。声明用于管理页提示，不影响启动顺序，也不授予调用权限。
+
+调用时仍须指定提供方。遇到 `capability_not_found` 时，提示用户启用对应插件，保留其他操作。验证联动时，先关闭提供方，再启用并重载，检查功能能否恢复、同名能力是否仍选中指定提供方，以及路由和按钮是否只出现一次。
 
 ## 平台能力（0.21.8 后续）
 

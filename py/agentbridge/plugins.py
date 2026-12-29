@@ -73,6 +73,7 @@ _PATH_KEYS = {"path", "file_path", "installed_to", "config_path", "output_dir",
 _URL_PREFIXES = ("http://", "https://")
 
 _loaded: list["PluginContext"] | None = None
+_capability_index = (None, {})
 _errors: list[dict] = []
 _discover_lock = threading.RLock()
 _plugin_limits = weakref.WeakValueDictionary()
@@ -242,7 +243,8 @@ from .plugin_catalog import (
 
 def _build_catalog(base, loaded, errors, disabled):
     return build_catalog(base, loaded, errors, disabled, valid_id=_PLUGIN_ID.match,
-                         safe_dir=_dir_entry_safe, read_manifest=_manifest_info)
+                         valid_capability=CAP_NAME_RE.fullmatch, safe_dir=_dir_entry_safe,
+                         read_manifest=_manifest_info)
 
 def _disabled_ids():
     raw = config.load().get("disabled_plugins")
@@ -718,6 +720,7 @@ class PluginContext:
         self._hooks: dict[str, list[Callable]] = {}
         self._panels: list[dict] = []
         self._capabilities: list[dict] = []
+        self._capability_arities: dict[str, tuple[Callable, int]] = {}
         self._ui_slots: list[dict] = []
         self._drops: list[dict] = []
         self._event_tokens: list[tuple[str, Callable]] = []
@@ -963,6 +966,12 @@ class PluginContext:
             "result": result if isinstance(result, dict) else None,
             "handler": handler,
         })
+
+        # setup 完成后追加能力时也必须更新索引，尚未发布的候选不参与解析。
+        if self in (_loaded or ()):
+            with _discover_lock:
+                if self in (_loaded or ()):
+                    _publish_loaded(_loaded)
 
     # ---- 运行环境 ----
     def config(self) -> dict:
@@ -1219,8 +1228,19 @@ def _retire(ctx: PluginContext, *, replaced: bool = False) -> None:
         _drop_package(package)
 
 
+def _publish_loaded(loaded):
+    """在发现锁内发布。每一代索引仅对应同一份上下文列表，不缓存结果或权限。"""
+    global _loaded, _capability_index
+    by_name = {}
+    for ctx in loaded:
+        for cap in ctx._capabilities:
+            by_name.setdefault(cap["name"], []).append((ctx, cap))
+    _capability_index = (loaded, by_name)
+    _loaded = loaded
+
+
 def discover(refresh: bool = False) -> list[PluginContext]:
-    global _loaded, _errors, _loading
+    global _errors, _loading
     if _in_worker:
         raise RuntimeError("进程插件不支持重新发现或跨插件调用")
     if _loaded is not None and not refresh:
@@ -1327,7 +1347,7 @@ def discover(refresh: bool = False) -> list[PluginContext]:
             if ctx._worker is None and previous.get(ctx.plugin_id) is not ctx:
                 _publish_package(ctx)
         _errors = errors
-        _loaded = loaded
+        _publish_loaded(loaded)
         for pid, old in previous.items():
             new = current.get(pid)
             if old is new:
@@ -1414,7 +1434,7 @@ def _retry_retiring_failed():
 
 
 def _restore_after_uninstall(plugin_id, old_disabled, old_errors, was_loaded, directory, old_ctx):
-    global _loaded, _errors
+    global _errors
     try:
         _write_disabled(old_disabled)
     except Exception:
@@ -1430,11 +1450,11 @@ def _restore_after_uninstall(plugin_id, old_disabled, old_errors, was_loaded, di
         with _discover_lock:
             cur = [c for c in list(_loaded or []) if c.plugin_id != plugin_id]
             cur.append(restored_ctx)
-            _loaded = sorted(cur, key=lambda c: c.plugin_id)
+            _publish_loaded(sorted(cur, key=lambda c: c.plugin_id))
         _errors = [e for e in _errors if e.get("dir") != plugin_id]
         return True
     with _discover_lock:
-        _loaded = [c for c in list(_loaded or []) if c.plugin_id != plugin_id]
+        _publish_loaded([c for c in list(_loaded or []) if c.plugin_id != plugin_id])
     entry = dict(err) if isinstance(err, dict) else _entry_error(plugin_id, "重新加载失败", "activate")
     entry["dir"] = plugin_id
     entry.setdefault("error", "重新加载失败")
@@ -1445,7 +1465,7 @@ def _restore_after_uninstall(plugin_id, old_disabled, old_errors, was_loaded, di
 
 
 def set_enabled(plugin_id: str, enabled: bool) -> dict:
-    global _loaded, _errors
+    global _errors
     if not isinstance(plugin_id, str) or not _PLUGIN_ID.match(plugin_id):
         raise CliError("bad_param", "插件 ID 不合法")
     with _manage_lock, _discover_lock:
@@ -1488,7 +1508,7 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
                     _publish_package(candidate)
                 new_loaded = [c for c in loaded if c.plugin_id != plugin_id]
                 new_loaded.append(candidate)
-                _loaded = sorted(new_loaded, key=lambda c: c.plugin_id)
+                _publish_loaded(sorted(new_loaded, key=lambda c: c.plugin_id))
                 _errors = [e for e in _errors if e.get("dir") != plugin_id]
                 return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
             candidate, err = _activate_context(directory)
@@ -1497,7 +1517,7 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
                 return {"id": plugin_id, "enabled": True, "loaded": False, "fallback": False}
             new_loaded = [c for c in loaded if c.plugin_id != plugin_id]
             new_loaded.append(candidate)
-            _loaded = sorted(new_loaded, key=lambda c: c.plugin_id)
+            _publish_loaded(sorted(new_loaded, key=lambda c: c.plugin_id))
             _errors = [e for e in _errors if e.get("dir") != plugin_id]
             return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
         old_disabled = _disabled_ids()
@@ -1524,10 +1544,10 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
                 if newctx is not None:
                     cur = [c for c in loaded if c.plugin_id != plugin_id]
                     cur.append(newctx)
-                    _loaded = sorted(cur, key=lambda c: c.plugin_id)
+                    _publish_loaded(sorted(cur, key=lambda c: c.plugin_id))
                     _errors = [e for e in _errors if e.get("dir") != plugin_id]
                 else:
-                    _loaded = [c for c in loaded if c.plugin_id != plugin_id]
+                    _publish_loaded([c for c in loaded if c.plugin_id != plugin_id])
                     entry = dict(err) if isinstance(err, dict) else _entry_error(plugin_id, "插件加载失败", "activate")
                     entry["dir"] = plugin_id
                     entry.setdefault("error", "插件加载失败")
@@ -1536,15 +1556,15 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
                     _errors = _replace_error(entry)
             raise CliError("plugin_error", "保存插件状态失败") from None
         if target is not None:
-            _loaded = [c for c in loaded if c is not target]
+            _publish_loaded([c for c in loaded if c is not target])
         else:
-            _loaded = loaded
+            _publish_loaded(loaded)
         _errors = [e for e in _errors if e.get("dir") != plugin_id]
         return {"id": plugin_id, "enabled": False, "loaded": False}
 
 
 def uninstall(plugin_id: str) -> dict:
-    global _loaded, _errors
+    global _errors
     if not isinstance(plugin_id, str) or not _PLUGIN_ID.match(plugin_id):
         raise CliError("bad_param", "插件 ID 不合法")
     with _manage_lock, _discover_lock:
@@ -1570,9 +1590,9 @@ def uninstall(plugin_id: str) -> dict:
             _restore_after_uninstall(plugin_id, old_disabled, old_errors, target is not None, directory, target)
             raise CliError("plugin_error", "保存插件状态失败") from None
         if target is not None:
-            _loaded = [c for c in loaded if c is not target]
+            _publish_loaded([c for c in loaded if c is not target])
         else:
-            _loaded = loaded
+            _publish_loaded(loaded)
         _errors = [e for e in _errors if e.get("dir") != plugin_id]
         try:
             directory2, _ = _plugin_dir(plugin_id, require_manifest_id=False)
@@ -1707,8 +1727,10 @@ def _arity(handler: Callable) -> int:
     return sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params)
 
 
-def _invoke(handler: Callable, *args) -> Any:
-    result = handler(*args[:_arity(handler)])
+def _invoke(handler: Callable, *args, arity: int | None = None) -> Any:
+    if arity is None:
+        arity = _arity(handler)
+    result = handler(*args[:arity])
     return asyncio.run(result) if inspect.isawaitable(result) else result
 
 
@@ -1718,12 +1740,16 @@ def call_route(handler: Callable, query: dict, body: dict | None = None) -> Any:
 
 
 def _entries(name=None, plugin=None):
-    for ctx in discover():
-        if plugin and ctx.plugin_id != plugin:
-            continue
-        for cap in ctx._capabilities:
-            if name is None or cap['name'] == name:
-                yield ctx, cap
+    loaded = discover()
+    indexed, by_name = _capability_index
+    if name is not None and loaded is indexed:
+        entries = by_name.get(name, ())
+        if not plugin:
+            return entries
+        return [(ctx, cap) for ctx, cap in entries if ctx.plugin_id == plugin]
+    # 完整枚举、并发换代或外部替换的列表以 discover 返回的快照为准。
+    return [(ctx, cap) for ctx in loaded if not plugin or ctx.plugin_id == plugin
+            for cap in ctx._capabilities if name is None or cap["name"] == name]
 
 
 def _describe(ctx, cap):
@@ -1755,7 +1781,7 @@ def call_capability(name: str, payload: dict | None = None, plugin: str | None =
     if not isinstance(payload, dict):
         raise CliError("bad_param", "能力 payload 必须是 JSON 对象")
     name = str(name or "")
-    matches = list(_entries(name, plugin))
+    matches = _entries(name, plugin)
     if not matches:
         suffix = f"（插件 {plugin}）" if plugin else ""
         raise CliError("capability_not_found", f"没有能力 {name}{suffix}")
@@ -1777,7 +1803,13 @@ def call_capability(name: str, payload: dict | None = None, plugin: str | None =
     if local and not is_loopback(remote):
         raise CliError("forbidden", f"能力 {name} 只允许本机调用")
     try:
-        result = _invoke(cap["handler"], payload)
+        # 缓存与插件上下文同寿命。首次授权调用才解析签名，避免改动 worker 元数据。
+        handler = cap["handler"]
+        arities = getattr(ctx, "_capability_arities", {})
+        cached = arities.get(name)
+        if cached is None or cached[0] is not handler:
+            arities[name] = cached = (handler, _arity(handler))
+        result = _invoke(handler, payload, arity=cached[1])
     except CliError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -1867,7 +1899,7 @@ def summary() -> list[dict]:
 
 def reload_plugin(plugin_id: str) -> dict:
     """重新加载单个已启用插件：先激活新候选，成功后再退役旧上下文；失败保留旧版。"""
-    global _loaded, _errors
+    global _errors
     if not isinstance(plugin_id, str) or not _PLUGIN_ID.match(plugin_id):
         raise CliError("bad_param", "插件 ID 不合法")
     with _manage_lock, _discover_lock:
@@ -1890,7 +1922,7 @@ def reload_plugin(plugin_id: str) -> dict:
                 return {"id": plugin_id, "loaded": True, "fallback": True,
                         "version": old.manifest.get("version", ""),
                         "error": _public_error(entry.get("error"))}
-            _loaded = [c for c in loaded if c.plugin_id != plugin_id]
+            _publish_loaded([c for c in loaded if c.plugin_id != plugin_id])
             _errors = _replace_error(entry)
             return {"id": plugin_id, "loaded": False, "error": _public_error(entry.get("error"))}
         candidate_process = getattr(candidate, "_worker", None) is not None
@@ -1904,7 +1936,7 @@ def reload_plugin(plugin_id: str) -> dict:
             _publish_package(candidate)
         new_loaded = [c for c in loaded if c.plugin_id != plugin_id]
         new_loaded.append(candidate)
-        _loaded = sorted(new_loaded, key=lambda c: c.plugin_id)
+        _publish_loaded(sorted(new_loaded, key=lambda c: c.plugin_id))
         _errors = [e for e in _errors if e.get("dir") != plugin_id]
         return {"id": plugin_id, "loaded": True, "version": candidate.manifest.get("version", "")}
 

@@ -15,19 +15,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tools")]
-import source_release  # noqa: E402
-
-TEMP = tempfile.TemporaryDirectory(dir=ROOT / "tests")
-unittest.addModuleCleanup(TEMP.cleanup)
-WORK = Path(TEMP.name)
-APP = WORK / "app"
-HOME = WORK / "home"
-HOME.mkdir()
-for _name, _data in source_release.collect().items():
-    _out = APP / _name
-    _out.parent.mkdir(parents=True, exist_ok=True)
-    _out.write_bytes(_data)
 
 
 def _write_plugin(pid, manifest, code):
@@ -95,19 +82,40 @@ def setup(ctx):
         return ctx.facade.fs_write(str(body["path"]), "hello")
     ctx.register_route("POST", "/api/beta/write", write_attempt)
 '''
-_write_plugin("alpha", ALPHA_MANIFEST, ALPHA_CODE)
-_write_plugin("gamma", GAMMA_MANIFEST, GAMMA_CODE)
-_write_plugin("beta", BETA_MANIFEST, BETA_CODE)
 
-for _key in list(os.environ):
-    if _key.startswith(("AGENT_BRIDGE_", "INTAKE_", "EXTRACTOR_", "TAG_LIBRARY_", "PREVIZ_")):
-        del os.environ[_key]
-os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(APP))
-sys.path[:0] = [str(APP / "py"), str(APP / "web")]
 
-from agentbridge import config, permissions, plugin_logs, plugin_packages, plugin_settings, plugins, tasks  # noqa: E402
-from agentbridge.output import CliError  # noqa: E402
-import server  # noqa: E402
+def setUpModule():
+    global APP, HOME, config, permissions, plugin_logs, plugin_packages, plugin_settings, plugins, CliError, server
+
+    # discover 先导入所有模块。只有进入本模块后才能向 unittest 的共享清理栈登记回调。
+    stack = contextlib.ExitStack()
+    unittest.addModuleCleanup(stack.close)
+    work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=ROOT / "tests")))
+    APP, HOME = work / "app", work / "home"
+    HOME.mkdir()
+    with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+        import source_release
+        for name, data in source_release.collect().items():
+            out = APP / name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)
+    _write_plugin("alpha", ALPHA_MANIFEST, ALPHA_CODE)
+    _write_plugin("gamma", GAMMA_MANIFEST, GAMMA_CODE)
+    _write_plugin("beta", BETA_MANIFEST, BETA_CODE)
+
+    stack.enter_context(patch.dict(os.environ))
+    for key in list(os.environ):
+        if key.startswith(("AGENT_BRIDGE_", "INTAKE_", "EXTRACTOR_", "TAG_LIBRARY_", "PREVIZ_", "COMFY")):
+            del os.environ[key]
+    os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(APP))
+    stack.enter_context(patch.object(sys, "path", [str(APP / "py"), str(APP / "web"), *sys.path]))
+    stack.enter_context(patch.dict(sys.modules))
+    for name in list(sys.modules):
+        if name in ("agentbridge", "server", "upgrade") or name.startswith(("agentbridge.", "agentbridge_plugin_", "_ab_candidate_")):
+            del sys.modules[name]
+    from agentbridge import config, permissions, plugin_logs, plugin_packages, plugin_settings, plugins
+    from agentbridge.output import CliError
+    import server
 
 
 def _route(ctx, method, path):
@@ -138,6 +146,8 @@ class PluginPlatformTests(unittest.TestCase):
             cls.loaded = plugins.discover(refresh=True)
         assert not plugins.errors(), plugins.errors()
         cls.by_id = {ctx.plugin_id: ctx for ctx in cls.loaded}
+        if not {"alpha", "beta", "gamma"} <= cls.by_id.keys():
+            raise AssertionError(f"平台测试插件未加载，插件根目录 {plugins.plugins_root()}，已加载 {sorted(cls.by_id)}")
 
     def test_catalog_permission_summary_and_untrusted_warning(self):
         items = {item["id"]: item for item in plugins.catalog()}

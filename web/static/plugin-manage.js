@@ -65,15 +65,39 @@
     return btn;
   }
 
+  // 同一操作可能需要多项能力，按插件与操作合并，避免在确认框中重复列出。
+  function impactLines(item) {
+    var groups = new Map();
+    if (!Array.isArray(item.impacts)) return [];
+    item.impacts.forEach(function (impact) {
+      if (!impact || !impact.plugin || !impact.operation) return;
+      if (!groups.has(impact.plugin)) {
+        var label = impact.name && impact.name !== impact.plugin ? impact.name + ' (' + impact.plugin + ')' : impact.plugin;
+        groups.set(impact.plugin, { label: label, operations: new Set() });
+      }
+      groups.get(impact.plugin).operations.add(impact.operation);
+    });
+    return Array.from(groups.values(), function (g) {
+      return g.label + ' · ' + Array.from(g.operations).join('、');
+    });
+  }
+
+  function impactNotice(item) {
+    var lines = impactLines(item);
+    if (!lines.length) return '';
+    var more = lines.length > 10 ? '\n另有 ' + (lines.length - 10) + ' 个插件，完整列表请点「查看」。' : '';
+    return '\n\n以下操作可能受影响\n• ' + lines.slice(0, 10).join('\n• ') + more;
+  }
+
   function confirmFor(action, item) {
     var name = nameOf(item);
     var core = item.group === 'core' ? ' 这是核心底座模块，关闭可能影响主界面功能。' : '';
     if (action === 'uninstall') {
       var extra = item.group === 'core' ? ' 这是核心底座模块，卸载后主界面相关功能将不可用。' : '';
-      return '卸载「' + name + '」？插件目录会移入数据目录的 plugins-removed 归档（可手动恢复），并从当前实例和后续启动中移除；该插件会保持关闭状态。' + extra;
+      return '卸载「' + name + '」？插件目录会移入数据目录的 plugins-removed 归档（可手动恢复），并从当前实例和后续启动中移除。该插件会保持关闭状态。' + extra + impactNotice(item);
     }
     if (action === 'disable') {
-      return '关闭「' + name + '」？关闭后当前实例会立即停止加载它，相关入口与其他插件的联动会失效，可随时在此页重新启用。' + core;
+      return '关闭「' + name + '」？关闭后当前实例会立即停止加载它，相关入口与其他插件的联动会失效，可随时在此页重新启用。' + core + impactNotice(item);
     }
     return '';
   }
@@ -96,7 +120,7 @@
       state.localAdmin = data.local_admin === true;
       state.catalogLoaded = true;
       state.loadError = '';
-      return true;
+      return data;
     }).catch(function (e) {
       if (seq !== state.loadSeq) return false;
       state.loadError = '读取插件信息失败：' + (e && e.message ? e.message : String(e));
@@ -106,13 +130,13 @@
         state.loading = false;
         render();
       }
-      return ok;
+      return seq === state.loadSeq && ok;
     });
   }
 
   function load() {
     if (state.busy || state.loading) return Promise.resolve(false);
-    return refreshCatalog().then(function (ok) {
+    return reloadCatalog().then(function (ok) {
       if (ok) {
         try { refreshPluginLogs(); } catch (e) { /* 日志面板可选 */ }
         try { loadPluginSettings(); } catch (e) { /* 设置面板可选 */ }
@@ -122,11 +146,21 @@
   }
 
   function reloadCatalog() {
-    return refreshCatalog();
+    return refreshCatalog().then(Boolean);
+  }
+
+  async function refreshAfterChange() {
+    // 启停后只取一次目录。共享本轮结果，独立刷新仍会重新查询。
+    var snapshot = await refreshCatalog();
+    // 两个视图互相独立，任一个刷新失败都不影响管理结果。
+    await Promise.allSettled([
+      Promise.resolve().then(() => window.agentBridgePanels?.refresh?.(snapshot)),
+      Promise.resolve().then(() => typeof loadExtras === 'function' && loadExtras(snapshot))
+    ]);
   }
 
   async function runAction(action, item, trigger) {
-    if (state.busy) return;
+    if (state.busy || !state.localAdmin) return;
     var message = confirmFor(action, item);
     if (message && !window.confirm(message)) return;
     setBusy(true);
@@ -151,15 +185,7 @@
         var left = res && Array.isArray(res.warnings) && res.warnings.indexOf('leftover_staging') >= 0;
         toast(left ? '已卸载，但留下临时目录，请查看排障说明' : '已卸载 ' + nameOf(item));
       }
-      await reloadCatalog();
-      try {
-        if (window.agentBridgePanels && typeof window.agentBridgePanels.refresh === 'function') {
-          await window.agentBridgePanels.refresh();
-        }
-      } catch (e) { /* 面板刷新失败不影响管理结果 */ }
-      try {
-        if (typeof loadExtras === 'function') await loadExtras();
-      } catch (e) { /* 状态卡刷新失败忽略 */ }
+      await refreshAfterChange();
     } catch (e) {
       toast(e && e.message ? e.message : String(e));
       try { await reloadCatalog(); } catch (err) { /* ignore */ }
@@ -214,6 +240,14 @@
       (item.commands || 0) + ' / ' + (item.routes || 0) + ' / ' + (item.capabilities || 0) + ' / ' + (item.hooks || 0));
     var panels = Array.isArray(item.panels) ? item.panels : [];
     appendKV(body, '面板', panels.length ? panels.map(function (p) { return (p.title || p.id) + ' (' + p.id + ')'; }).join('、') : '—');
+    impactLines(item).forEach(function (line) { appendKV(body, '停用影响', line); });
+    if (Array.isArray(item.dependencies)) {
+      item.dependencies.forEach(function (dep) {
+        if (!dep || !dep.provider || !dep.operation) return;
+        var source = dep.provider + (dep.capability ? ' / ' + dep.capability : '');
+        appendKV(body, dep.available ? '功能依赖' : '缺少依赖', dep.operation + ' · ' + source);
+      });
+    }
     var w = item.worker;
     if (w) {
       appendKV(body, '进程状态',
@@ -486,7 +520,7 @@
           var res = await api('/api/plugins/install-local', { method: 'POST', body: JSON.stringify({ archive_base64: b64, confirm: true }) });
           toast('已安装插件 ' + res.id + ' v' + res.version);
           fileInput.value = '';
-          await reloadCatalog();
+          await refreshAfterChange();
           loadPluginSettings();
         } catch (e) { toast(e && e.message ? e.message : String(e)); }
         finally { btn.disabled = false; }
