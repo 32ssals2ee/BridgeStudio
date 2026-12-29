@@ -2564,6 +2564,53 @@ def _orientation(width: int | None, height: int | None) -> str:
     return "方图"
 
 
+def _match_local(name: str, index: dict[str, str] | None) -> str | None:
+    if not index or not name:
+        return None
+    path = name.strip().replace("\\", "/").lower()
+    stem = strip_model_ext(path)
+    return index.get(path) or index.get(stem) or index.get(os.path.basename(stem))
+
+
+def apply_local_inventory(
+    report: dict[str, Any],
+    lora_index: dict[str, str] | None,
+    model_index: dict[str, str] | None,
+) -> None:
+    """给已解析的报告补上本地核对结果。未取得清单时保留未知状态。"""
+    loras = report["loras"]
+    other_loras = report["other_loras"]
+    for entry in loras + other_loras:
+        local = _match_local(entry["name"], lora_index)
+        entry["local_path"] = local
+        entry["found"] = bool(local) if lora_index is not None else None
+        if local and entry.get("model_weight") is None:
+            entry["model_weight"] = 1.0
+
+    # 其他采样分支只供查看，不能混入当前分支的缺项或 LoRA 串。
+    missing = [f"LoRA: {row['name']}" for row in loras if row["found"] is False]
+    base = report["base_model"]
+    report["base_model_local"] = _match_local(base, model_index)
+    report["base_model_checked"] = bool(base and model_index)
+    notes = report["notes"]
+    if base:
+        # 沿用旧节点的约定，底模清单为空时无法断定本机缺少该模型。
+        if not model_index:
+            notes.append("底模清单为空或不可用，未核对底模")
+        elif report["base_model_local"]:
+            notes.append(f"底模：{base}（本地已找到）")
+        else:
+            missing.append(f"模型: {base}")
+            notes.append(f"底模：{base}（本地未找到）")
+    if lora_index is None and (loras or other_loras):
+        notes.append("LoRA 清单不可用，未核对 LoRA")
+    elif loras:
+        found = sum(row["found"] for row in loras)
+        report["local_lora_count"] = found
+        notes.append(f"LoRA {len(loras)} 个，本地 {found} 个")
+    report["missing"] = missing
+
+
 def analyze_metadata(
     meta: dict[str, str],
     *,
@@ -2573,7 +2620,7 @@ def analyze_metadata(
     model_index: dict[str, str] | None = None,
     extra_metadata: str = "",
 ) -> dict[str, Any]:
-    """从图片还原提示词、LoRA 和生成参数。兼容旧调用传入的索引参数，解析时忽略。"""
+    """还原提示词、LoRA 和生成参数。调用方提供索引时一并核对本地资源。"""
     meta = dict(meta or {})
     if extra_metadata.strip():
         extra = extra_metadata.strip()
@@ -2747,6 +2794,8 @@ def analyze_metadata(
         "notes": all_notes,
         "meta_keys": sorted(k for k in meta if k not in ("__size__",)),
     }
+    if lora_index is not None or model_index is not None:
+        apply_local_inventory(report, lora_index, model_index)
     return report
 
 
@@ -2773,9 +2822,12 @@ def lora_tags(report: dict[str, Any], with_path: bool = False) -> str:
     parts = []
     for entry in report.get("loras") or []:
         name = entry["name"]
-        # 路径版沿用图片内的相对路径。绝对路径与上级目录只输出文件名。
+        # 执行时优先用 ComfyUI 清单的相对路径，预览沿用图中路径。
+        if with_path and entry.get("local_path"):
+            name = entry["local_path"]
         normalized = name.replace("\\", "/")
-        if (not with_path or normalized.startswith("/") or re.match(r"^[a-zA-Z]:", normalized)
+        if (not with_path or entry.get("found") is False
+                or normalized.startswith("/") or re.match(r"^[a-zA-Z]:", normalized)
                 or ".." in normalized.split("/")):
             name = os.path.basename(normalized)
         name = strip_model_ext(name)
@@ -2800,9 +2852,12 @@ def category_line(report: dict[str, Any]) -> str:
     source = SOURCE_LABEL.get(report.get("source") or "none", str(report.get("source")))
     width, height = report.get("width"), report.get("height")
     size_txt = f"{report.get('orientation')} {width}×{height}" if width and height else report.get("orientation")
-    total = len(report.get("loras") or [])
+    loras = report.get("loras") or []
     bits = [source, size_txt, report.get("family") or "未知"]
-    bits.append(f"{total} LoRA" if total else "无 LoRA")
+    label = f"{len(loras)} LoRA" if loras else "无 LoRA"
+    if "local_lora_count" in report:
+        label += f" ({report['local_lora_count']} 本地)"
+    bits.append(label)
     if report.get("stages"):
         bits.append(f"{report['stages']} 段采样")
     if report.get("negative_zeroed") and report.get("prompt_kind") != "json":
@@ -2820,6 +2875,8 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
         "",
         f"底模：{report.get('base_model') or '(未记录)'}",
     ]
+    if report.get("base_model_checked"):
+        lines[-1] += " · 本地 ✅" if report["base_model_local"] else " · 本地 ❌"
     clip_txt = ", ".join(f"{c.get('name')} [{c.get('type')}]" for c in report.get("clips") or [] if c.get("name"))
     vae_txt = ", ".join(str(v) for v in report.get("vaes") or [] if v)
     if clip_txt:
@@ -2843,12 +2900,14 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
     loras = report.get("loras") or []
     if loras:
         lines.append("")
-        lines.append(f"LoRA（{len(loras)}）：")
+        local = f"，本地 {report['local_lora_count']}" if "local_lora_count" in report else ""
+        lines.append(f"LoRA（{len(loras)}{local}）：")
         for idx, entry in enumerate(loras, 1):
             name = entry["name"]
             if len(name) > 80:
                 name = name[:80] + "…"
-            lines.append(f"  {idx:>2}. {name}  {_fmt_weight(entry.get('model_weight'))}")
+            status = {True: "  ✅", False: "  ❌"}.get(entry.get("found"), "")
+            lines.append(f"  {idx:>2}. {name}  {_fmt_weight(entry.get('model_weight'))}{status}")
     else:
         lines.append("")
         lines.append("LoRA：无")
@@ -2872,6 +2931,10 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
         if negative:
             shown = negative if prompt_chars <= 0 or len(negative) <= prompt_chars else negative[:prompt_chars] + " …"
             lines.extend("  " + ln for ln in shown.split("\n"))
+    if report.get("missing"):
+        items = [m if len(m) <= 160 else m[:160] + "…" for m in report["missing"][:20]]
+        extra = len(report["missing"]) - len(items)
+        lines.extend(["", "缺失：" + "; ".join(items) + (f" …（另 {extra} 项）" if extra else "")])
     if report.get("notes"):
         lines.append("")
         lines.append("解析备注：")

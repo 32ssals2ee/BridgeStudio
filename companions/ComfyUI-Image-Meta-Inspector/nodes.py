@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
+from functools import lru_cache
 
 import folder_paths  # pyright: ignore[reportMissingImports]
 
@@ -24,6 +25,8 @@ from . import bridge_share, parsers as P
 
 CATEGORY = "Image Meta"
 LOGGER = logging.getLogger(__name__)
+LORA_CATALOGS = ("loras",)
+MODEL_CATALOGS = ("diffusion_models", "unet", "checkpoints")
 
 
 class InvalidImagePath(ValueError):
@@ -37,6 +40,37 @@ def _is_within(path: str, parent: str) -> bool:
         return os.path.commonpath([child, root]) == root
     except ValueError:
         return False
+
+
+def _catalog_names(keys: tuple[str, ...]) -> tuple[str, ...] | None:
+    """使用 ComfyUI 自身的文件名缓存。部分版本只支持 unet 或 diffusion_models。"""
+    names = []
+    available = False
+    for key in keys:
+        try:
+            names.extend(folder_paths.get_filename_list(key))
+            available = True
+        except KeyError:  # 某些版本只注册一个底模目录别名。
+            continue
+        except Exception as exc:
+            LOGGER.warning("[ImageMetaInspector] 读取 %s 清单失败，跳过该类核对（%s）", key, type(exc).__name__)
+            return None
+    return tuple(names) if available else None
+
+
+@lru_cache(maxsize=2)
+def _catalog_index(names: tuple[str, ...] | None) -> dict[str, str] | None:
+    """按清单内容复用索引，同数量的重命名或移动也会立即更新。"""
+    if names is None:
+        return None
+    index = {}
+    for name in names:
+        path = name.replace("\\", "/").lower()
+        stem = P.strip_model_ext(path)
+        index.setdefault(path, name)
+        index.setdefault(stem, name)
+        index.setdefault(os.path.basename(stem), name)
+    return index
 
 
 def _resolve_input_image(image: str) -> str:
@@ -114,11 +148,15 @@ def build_report(
     prompt_chars: int = 600,
     full: bool = True,
 ) -> dict:
-    """仅读取图片与补充元数据。full=False 时跳过完整报告的序列化。"""
+    """面板预览只读元数据。工作流执行时再按图中引用核对本地清单。"""
     path = _resolve_input_image(image)
     meta, size, version = P.load_metadata_with_version(path)
     report = P.analyze_metadata(meta, path=path, size=size, extra_metadata=extra_metadata)
     report["prompt_kind"] = "json" if bridge_share.is_json_prompt(report.get("positive")) else "nl"
+    if full:
+        loras = _catalog_names(LORA_CATALOGS) if report["loras"] or report["other_loras"] else None
+        models = _catalog_names(MODEL_CATALOGS) if report["base_model"] else None
+        P.apply_local_inventory(report, _catalog_index(loras), _catalog_index(models))
 
     settings = dict(report.get("settings") or {})
     settings.pop("width", None)
@@ -138,7 +176,10 @@ def build_report(
     lora_tags = P.lora_tags(report)
     lora_rows = P.lora_rows(report)
     category = P.category_line(report)
+    missing = "\n".join(report["missing"])
     overview = category
+    if missing:
+        overview += "\n缺失模型:\n" + missing
     detail = _clip_detail(lora_rows)
     if detail:
         overview += "\nclip 权重明细: " + detail
@@ -149,7 +190,7 @@ def build_report(
         "negative": report["negative"],
         "category": category,
         "summary": P.summary(report, prompt_chars=int(prompt_chars)),
-        "missing": "",  # 保留旧工作流的第 11 个输出槽；缺项由 Studio 入库扫描提示。
+        "missing": missing,
         "lora_tags": lora_tags,
         "lora_tags_path": P.lora_tags(report, with_path=True),
         "lora_rows": lora_rows,
@@ -1134,7 +1175,7 @@ class ImageMetaInspector:
                     "default": "",
                     "multiline": True,
                     "dynamicPrompts": False,
-                    "tooltip": "概览（分类 / LoRA 权重明细），由前端 JS 自动写入。",
+                    "tooltip": "概览（分类 / LoRA 权重明细），执行工作流后也显示缺失模型。",
                 }),
                 "positive_view": ("STRING", {
                     "default": "",
@@ -1166,14 +1207,18 @@ class ImageMetaInspector:
     @classmethod
     def IS_CHANGED(cls, image: str = "", extra_metadata: str = "", prompt_chars: int = 600, **kwargs):
         try:
-            path = folder_paths.get_annotated_filepath(image)
+            path = _resolve_input_image(image)
             stat = os.stat(path)
-            digest = hashlib.sha256(
-                f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{extra_metadata}|{prompt_chars}".encode("utf-8")
-            )
-            return digest.hexdigest()
-        except Exception:
+        except (InvalidImagePath, OSError):
             return f"{image}|{extra_metadata}|{prompt_chars}"
+        digest = hashlib.sha256(
+            f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{extra_metadata}|{prompt_chars}".encode("utf-8")
+        )
+        # 只在排队时检查执行缓存。拖图的 /report 不进入 IS_CHANGED。
+        for keys in (LORA_CATALOGS, MODEL_CATALOGS):
+            names = _catalog_names(keys)
+            digest.update(b"\0" if names is None else b"\1" + "\0".join(names).encode("utf-8", "surrogatepass"))
+        return digest.hexdigest()
 
     def inspect(
         self,

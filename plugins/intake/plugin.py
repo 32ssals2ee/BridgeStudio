@@ -488,7 +488,9 @@ def _cached_inventory(load):
             if time.monotonic() >= expires:
                 try:
                     result = load()
-                except Exception:  # 清单不可用时继续解析；画风检查仍可使用档案标记。
+                except Exception as exc:  # 入库可能已写入档案，清单异常只记录并跳过核对。
+                    if _CTX is not None:
+                        _CTX.log(f"资源清单读取失败，已跳过核对（{load.__name__} / {type(exc).__name__}）")
                     result = None
                 expires = time.monotonic() + _INVENTORY_TTL
             return result

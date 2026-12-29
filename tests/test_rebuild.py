@@ -160,7 +160,9 @@ class Rebuild(unittest.TestCase):
             self.scan_loras.assert_not_called()
             rows.append({'name': 'active'})
             self.scan_loras.side_effect = OSError('unavailable')
-            result = self.call('intake/scan', {})
+            with patch.object(self.plugins.PluginContext, 'log') as log:
+                result = self.call('intake/scan', {})
+            self.assertIn('OSError', log.call_args.args[0])
             self.assertFalse(result['lora_checked'])
             self.assertNotIn('missing_loras', result)
             self.assertEqual(result['warnings'], [])
