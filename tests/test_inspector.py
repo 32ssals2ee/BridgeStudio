@@ -202,6 +202,21 @@ class InspectorTests(unittest.TestCase):
         graph['4'] = {'class_type': 'BridgeStudioSaveImage', 'inputs': {'images': ['3', 0]}}
         return saver, root, [SimpleNamespace(shape=(1, 1, 3))], graph, args
 
+    def test_save_defaults_to_one_ordinary_file(self):
+        from PIL import Image
+        saver, root, batch, graph, _ = self._saver()
+        modes, options = saver.INPUT_TYPES()['required']['mode']
+        self.assertEqual(modes, ['普通源文件', '加密源文件', '普通 + 加密'])
+        self.assertEqual(options['default'], '普通源文件')
+        with patch.object(self.node.bridge_share, 'encode') as encode:
+            result = saver.save_images(batch, prompt=graph, unique_id='4')
+            encode.assert_not_called()
+        item, = result['ui']['images']
+        self.assertEqual(item['subfolder'], '')
+        self.assertEqual(list(root.iterdir()), [root / item['filename']])
+        with Image.open(root / item['filename']) as image:
+            self.assertEqual(json.loads(image.text['prompt']), graph)
+
     def test_save_pair_batch_collision_and_preview(self):
         from PIL import Image
         saver, root, batch, graph, _ = self._saver()
@@ -209,7 +224,7 @@ class InspectorTests(unittest.TestCase):
         old.write_bytes(b'original')
         images = batch * 2
         workflow = {'nodes': []}
-        result = saver.save_images(images, unique_id='4', prompt=graph, extra_pnginfo={'workflow': workflow, 'note': 'local'})
+        result = saver.save_images(images, mode='普通 + 加密', unique_id='4', prompt=graph, extra_pnginfo={'workflow': workflow, 'note': 'local'})
         self.assertIs(result['result'][0], images)
         self.assertEqual(old.read_bytes(), b'original')
         self.assertEqual(len(result['ui']['images']), 2)
@@ -244,8 +259,8 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(len(list(root.rglob('*_encrypted.png'))), 1)
         args.disable_metadata = True
         with self.assertRaises(ValueError):
-            saver.save_images(batch, prompt=graph)
-        saver.save_images(batch, mode='普通源文件', prompt=graph)
+            saver.save_images(batch, mode='加密源文件', prompt=graph)
+        saver.save_images(batch, prompt=graph)
         with Image.open(next(root.glob('*.png'))) as img:
             self.assertFalse(img.text)
 
@@ -253,7 +268,7 @@ class InspectorTests(unittest.TestCase):
         saver, root, batch, graph, _ = self._saver()
         with patch.object(self.node.bridge_share, 'encode', side_effect=[b'sealed', ValueError('limit')]):
             with self.assertRaisesRegex(ValueError, '3 张普通图、1 张加密图'):
-                saver.save_images(batch * 3, prompt=graph, unique_id='4')
+                saver.save_images(batch * 3, mode='普通 + 加密', prompt=graph, unique_id='4')
         self.assertEqual(len(list(root.glob('*.png'))), 3)
         self.assertEqual([p.read_bytes() for p in root.rglob('*_encrypted.png')], [b'sealed'])
 

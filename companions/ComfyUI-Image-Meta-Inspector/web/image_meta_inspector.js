@@ -11,7 +11,7 @@ const RELOAD_PATH = "/image_meta_inspector/reload";
 const PUSH_EVENT = "image_meta_inspector.push";
 const SETTINGS_KEY = "ImageMetaInspector.framework";
 const PANEL_HEIGHT = 352;
-const DOWNLOAD_VERSION = 'BridgeShare v0.3.0 · Local';
+const DOWNLOAD_VERSION = 'BridgeShare v0.3.1 · Local';
 const STUDIO = 'http://127.0.0.1:8196';
 function studioAddress(raw) {
   if (!raw) return '';

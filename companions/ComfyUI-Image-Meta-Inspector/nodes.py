@@ -1261,7 +1261,9 @@ class ImageMetaInspector:
 
 
 class BridgeStudioSaveImage:
-    MODES = ("普通 + 加密", "普通源文件", "加密源文件")
+    NORMAL = "普通源文件"
+    ENCRYPTED = "加密源文件"
+    MODES = (NORMAL, ENCRYPTED, "普通 + 加密")
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("图像",)
     FUNCTION = "save_images"
@@ -1307,8 +1309,8 @@ class BridgeStudioSaveImage:
 
         if mode not in self.MODES or not len(images):
             raise ValueError("请选择保存方式并连接图像。")
-        ordinary = mode != self.MODES[2]
-        encrypted = mode != self.MODES[1]
+        ordinary = mode != self.ENCRYPTED
+        encrypted = mode != self.NORMAL
         failure = None
         if encrypted:
             try:

@@ -6,11 +6,11 @@ ComfyUI 的可选节点，注册名 `ImageMetaInspector`。将本组件目录完
 
 ### 保存图像 · BridgeStudio（BridgeStudioSaveImage）
 
-将 VAE 解码或分块解码的 IMAGE 接到本节点，不必再并联原生 SaveImage。默认「普通 + 加密」一次采样、每张保存两份，预览加密版。也可以单选「普通源文件」或「加密源文件」。无需连接 Studio。例：前缀 `album/画稿` → `output/album/画稿_00001_.png` 和 `output/album/BridgeStudio/画稿_00001_encrypted.png`。支持 `%batch_num%`，已有文件不覆盖。BridgeStudio 子目录专供加密版。
+将 VAE 解码或分块解码的 IMAGE 接到本节点，不必再并联原生 SaveImage。新节点默认只保存「普通源文件」。可选「加密源文件」或「普通 + 加密」，已有工作流沿用已选模式。无需连接 Studio。选择「普通 + 加密」时一次采样、每张保存两份，预览加密版。例：前缀 `album/画稿` → `output/album/画稿_00001_.png` 和 `output/album/BridgeStudio/画稿_00001_encrypted.png`。支持 `%batch_num%`，已有文件不覆盖。BridgeStudio 子目录专供加密版。
 
 只分享 `_encrypted.png`。加密只认当前图像可追溯到唯一活动采样器的生成配方，不读取 LoadImage 文件里的配方；旧图请用读图节点。禁用元数据、无法确认来源或超出协议限制时，仅加密模式不写普通图；双份模式保留普通图（禁用元数据时不附配方），从失败张起停止加密，批次结束报错并列出数量。磁盘或目录错误会中断保存。
 
-### BridgeShare v0.3.0 · 源文件加密
+### BridgeShare v0.3.1 · 源文件加密
 
 节点从上到下分为本地读图、源文件下载和 BridgeStudio。前两项不要求连接 Studio 服务；只有使用资源库功能才需要配置连接。
 
