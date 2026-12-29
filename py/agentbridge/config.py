@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import copy
 import re
-from .filelock import FileLock
+from .filelock import FileLock, atomic_write_json
 import os
 import tempfile
 import threading
@@ -349,14 +349,7 @@ def _write_lock(path: Path) -> FileLock:
 
 def _write_locked(p: Path, data: dict) -> None:
     clean = {k: v for k, v in data.items() if not k.startswith("_")}
-    fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(clean, ensure_ascii=False, indent=2))
-        os.replace(tmp, p)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    atomic_write_json(p, clean)
 
 
 def _finalize(new_cfg: dict, before: dict | None) -> dict:

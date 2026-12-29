@@ -214,7 +214,7 @@ class SourceTests(unittest.TestCase):
             upgrade.upgrade(source, target, force=True)
 
     def test_atomic_user_json(self):
-        from agentbridge import config, registry
+        from agentbridge import config
         from agentbridge.services import batch, prompt
         base_cfg = config.load()
         with patch.object(config, 'load', return_value={**base_cfg, '_root': str(HOME)}):
@@ -222,7 +222,7 @@ class SourceTests(unittest.TestCase):
                      batch._used_path('demo')]
             batch.save_used('demo', ['id'])
             before = [p.read_bytes() for p in paths]
-            with patch.object(registry.os, 'replace', side_effect=OSError('write interrupted')):
+            with patch.object(os, 'replace', side_effect=OSError('write interrupted')):
                 with self.assertRaises(OSError):
                     prompt._save_pool_registry({})
                 with self.assertRaises(OSError):

@@ -14,13 +14,13 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import time
 import uuid
 import zipfile
 from pathlib import Path
 
 from . import __version__, config, permissions, plugin_settings
+from .filelock import atomic_write_json
 from .output import CliError
 
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
@@ -58,19 +58,7 @@ def _registry_load() -> dict:
 
 
 def _registry_save(data: dict) -> None:
-    path = _registry_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    atomic_write_json(_registry_path(), data)
 
 
 def _plugins_root() -> Path:

@@ -48,7 +48,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import threading
 import weakref
 import time
@@ -58,6 +57,7 @@ from typing import Any, Callable
 
 from . import __version__, config, pathsafe
 from . import permissions, plugin_logs, plugin_settings
+from .filelock import FileLock, atomic_write_json
 
 API_VERSION = 2
 
@@ -604,47 +604,17 @@ class PluginStore:
         self.path = self.dir / f"{plugin_id}.json"
         self.lock_path = self.dir / f"{plugin_id}.json.lock"
 
-    # ---- 跨进程锁 ----
     @contextlib.contextmanager
     def _locked(self, timeout: float = 5.0):
-        self.dir.mkdir(parents=True, exist_ok=True)
-        fh = open(self.lock_path, "a+b")
-        deadline = time.time() + timeout
-        locked = False
-        while True:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
-                break
-            except OSError:
-                if time.time() >= deadline:
-                    break
-                time.sleep(0.05)
+        lock = FileLock(self.lock_path, timeout, required=True)
         try:
-            yield locked
+            lock.acquire()
+        except TimeoutError:
+            raise RuntimeError(f"插件存储锁超时：{self.path.name}") from None
+        try:
+            yield
         finally:
-            if locked:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-
-                        fh.seek(0)
-                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                    else:
-                        import fcntl
-
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
-            fh.close()
+            lock.release()
 
     def _read_state(self) -> tuple[dict, bool]:
         if not self.path.exists():
@@ -669,31 +639,12 @@ class PluginStore:
     def update(self, values: dict) -> dict:
         if not isinstance(values, dict):
             raise TypeError("PluginStore.update 需要 dict")
-        with self._locked() as locked:
-            if not locked:
-                raise RuntimeError(f"插件存储锁超时：{self.path.name}")
+        with self._locked():
             data, corrupt = self._read_state()
             if corrupt:
                 raise RuntimeError(f"插件存储损坏，拒绝覆盖：{self.path.name}")
             data.update(values)
-            fd, tmp = tempfile.mkstemp(
-                prefix=f".{self.path.stem}-", suffix=".tmp", dir=str(self.dir)
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                    fh.write(json.dumps(data, ensure_ascii=False, indent=2))
-                    fh.flush()
-                    try:
-                        os.fsync(fh.fileno())
-                    except OSError:
-                        pass
-                os.replace(tmp, self.path)
-            finally:
-                if os.path.exists(tmp):
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        pass
+            atomic_write_json(self.path, data, sync=True)
             return data
 
     def all(self) -> dict:

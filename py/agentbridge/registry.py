@@ -36,9 +36,7 @@ from __future__ import annotations
 import copy
 import json
 import math
-import os
 import re
-import tempfile
 import threading
 import unicodedata
 from contextlib import contextmanager
@@ -46,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .filelock import atomic_write_json
 from .output import CliError, E_BAD_PARAM, E_WF_INVALID, E_WF_NOT_FOUND
 
 REQUIRED = ("id", "api_file", "fields")
@@ -172,26 +171,6 @@ def auto_id(stem: str) -> str:
         if not valid_id(slug):
             return "wf_imported"
     return slug
-
-
-def _safe_legacy_id(wf_id: str) -> bool:
-    """旧版已有的非 ASCII id（如中文工作流名）兼容：只允许纯文件名。
-
-    新注册 / 新导入仍然走 `valid_id` 严格正则；这里只保证已经存在的
-    `workflows/<名字>.json` 不会因为升级而消失，同时继续挡住 `../`、盘符、
-    反斜杠、控制字符和 ADS（`name:stream`）。
-    """
-    text = str(wf_id or "").strip()
-    if not text or text != str(wf_id or "") or len(text) > 120:
-        return False
-    if text in (".", "..") or "/" in text or "\\" in text or ":" in text:
-        return False
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-        return False
-    try:
-        return Path(text).name == text
-    except (OSError, ValueError):
-        return False
 
 
 def get(wf_id: str) -> dict:
@@ -828,18 +807,6 @@ def spec_lock():
     """串行化对 workflows/*.json 的读-改-写（面板与 CLI 可能同时改）。"""
     with _write_lock:
         yield
-
-
-def atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(data, ensure_ascii=False, indent=2))
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
 
 
 def public_fields(spec: dict, *, lora_options: list | None = None, include_image: bool = False) -> list[dict]:

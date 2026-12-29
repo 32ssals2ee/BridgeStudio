@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 from . import config
+from .filelock import atomic_write_json
 from .output import CliError
 
 TYPES = ("boolean", "string", "number", "select", "path", "text", "port")
@@ -244,19 +243,7 @@ def _read_saved(plugin_id: str) -> tuple[dict, str]:
 
 def _write_saved(plugin_id: str, values: dict) -> Path:
     path = _store_path(plugin_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"plugin": plugin_id, "values": values, "updated_at": time.time()},
-                      fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    atomic_write_json(path, {"plugin": plugin_id, "values": values, "updated_at": time.time()})
     return path
 
 

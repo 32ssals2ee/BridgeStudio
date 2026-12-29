@@ -5,10 +5,32 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
+import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
+from typing import Any
+
+
+def atomic_write_json(path: Path, data: Any, *, sync: bool = False) -> None:
+    """同目录写完再替换。读改写所需的锁由调用方持有。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            if sync:
+                fh.flush()
+                with suppress(OSError):
+                    os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 class FileLock:

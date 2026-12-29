@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import functools
 import json
-import os
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 from .. import config
+from ..filelock import atomic_write_json
 from ..output import CliError, E_BAD_PARAM, E_NOT_FOUND, emit_ok
 
 KINDS = ("lora", "prompt")
@@ -56,23 +55,7 @@ def _load(kind: str) -> dict:
 
 def _save(kind: str, data: dict) -> Path:
     f = _file(kind)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{f.stem}-", suffix=".tmp", dir=str(f.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(data, ensure_ascii=False, indent=2))
-            handle.flush()
-            try:
-                os.fsync(handle.fileno())
-            except OSError:
-                pass
-        os.replace(tmp, f)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    atomic_write_json(f, data, sync=True)
     return f
 
 

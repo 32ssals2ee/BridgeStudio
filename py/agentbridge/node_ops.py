@@ -24,12 +24,12 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import time
 import urllib.parse
 from pathlib import Path, PureWindowsPath
 
 from . import config, gitmirror, pathsafe
+from .filelock import atomic_write_json
 from .output import CliError
 from .tasks import CancelledError as TaskCancelled
 from .permissions import PluginPermissionDenied, is_trusted  # noqa: F401 - 兼容门面判断
@@ -343,21 +343,6 @@ def _read_json_file(path: Path):
     return data, ""
 
 
-def _atomic_write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-
-
 def _load_installed() -> dict:
     data, _err = _read_json_file(_state_file(INSTALLED_FILE))
     out = {}
@@ -368,7 +353,7 @@ def _load_installed() -> dict:
 
 
 def _save_installed(data: dict) -> None:
-    _atomic_write_json(_state_file(INSTALLED_FILE), data)
+    atomic_write_json(_state_file(INSTALLED_FILE), data)
 
 
 def _state_key(installed: dict, name: str):
@@ -864,7 +849,7 @@ def import_node_catalog(raw_text: str) -> dict:
     updated_at = _now_iso()
     payload = {"node_classes": entries, "source": "imported", "updated_at": updated_at}
     path = _catalog_path()
-    _atomic_write_json(path, payload)
+    atomic_write_json(path, payload)
     return {"ok": True, "count": len(entries), "updated_at": updated_at, "path": str(path)}
 
 

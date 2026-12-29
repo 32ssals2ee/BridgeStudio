@@ -11,12 +11,12 @@ import re
 import secrets
 import shutil
 import stat
-import tempfile
 import time
 import urllib.parse
 from pathlib import Path
 
 from . import config, env_ops, gitmirror, pathsafe, plugin_logs
+from .filelock import atomic_write_json
 from .output import CliError
 from .tasks import CancelledError as TaskCancelled
 
@@ -56,21 +56,6 @@ def _snapshots_dir() -> Path:
 
 def _snapshot_path(snapshot_id: str) -> Path:
     return _snapshots_dir() / f"{_validate_sid(snapshot_id)}.json"
-
-
-def _write_json_atomic(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
 
 
 def _require_fs_write(facade) -> None:
@@ -435,7 +420,7 @@ def create_snapshot(*, facade=None, note="", auto=False, handle=None) -> dict:
         handle.check_cancel()
         handle.update(detail="写入快照元数据…", progress=88)
     try:
-        _write_json_atomic(_snapshot_path(snapshot_id), snapshot)
+        atomic_write_json(_snapshot_path(snapshot_id), snapshot)
     except OSError as exc:
         raise CliError(
             "write_failed",
@@ -617,7 +602,7 @@ def _write_restore_log(snapshot_id: str, payload: dict) -> str:
         folder.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
         path = folder / f"{snapshot_id}-{stamp}.json"
-        _write_json_atomic(path, payload)
+        atomic_write_json(path, payload)
         return str(path)
     except OSError:
         return ""
