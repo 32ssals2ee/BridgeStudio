@@ -193,7 +193,10 @@ class PluginPlatformTests(unittest.TestCase):
         seen = []
         plugin_settings.add_listener("alpha", seen.append)
         try:
-            res = plugin_settings.set_values("alpha", schema, {"mode": "b", "count": 5, "note": "你好"})
+            # 实例切换时，同一次修改的读取、写入和返回值都沿用首次定位的文件。
+            with patch.object(plugin_settings, "_store_path", wraps=plugin_settings._store_path) as locate:
+                res = plugin_settings.set_values("alpha", schema, {"mode": "b", "count": 5, "note": "你好"})
+            locate.assert_called_once_with("alpha")
         finally:
             plugin_settings.remove_listeners("alpha")
         self.assertEqual(res["values"]["mode"], "b")

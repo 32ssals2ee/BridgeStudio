@@ -175,12 +175,11 @@ def validate_schema(raw) -> list[dict] | None:
 
 def _validate_value(entry: dict, value, index: int | None = 0, *, field: str = "value") -> None:
     typ = entry["type"]
-    where = f"清单 settings[{index}]" if field == "default" else f"设置项 {entry['id']}"
     if typ == "boolean":
         if type(value) is not bool:
             raise _err(index, f"{field} 必须是布尔值") if field == "default" else _value_error(entry, "必须是布尔值")
     elif typ in ("string", "text", "path"):
-        limit = 4000 if typ == "text" else (1024 if typ == "path" else 1024)
+        limit = 4000 if typ == "text" else 1024
         if not isinstance(value, str) or len(value) > limit:
             if field == "default":
                 raise _err(index, "default 必须是字符串")
@@ -228,33 +227,33 @@ def _store_path(plugin_id: str) -> Path:
     return config.state_dir("plugin_settings") / f"{plugin_id}.json"
 
 
-def _read_saved(plugin_id: str) -> tuple[dict, str]:
-    path = _store_path(plugin_id)
-    if not path.exists():
-        return {}, ""
+def _read_saved(path: Path) -> tuple[dict, str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except Exception:
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError, RecursionError):
         return {}, "设置文件损坏，已按默认值显示"
     if not isinstance(data, dict) or not isinstance(data.get("values"), dict):
         return {}, "设置文件格式不正确，已按默认值显示"
     return data["values"], ""
 
 
-def _write_saved(plugin_id: str, values: dict) -> Path:
-    path = _store_path(plugin_id)
-    atomic_write_json(path, {"plugin": plugin_id, "values": values, "updated_at": time.time()})
-    return path
+def _describe(plugin_id, schema, saved, error=""):
+    values = defaults_of(schema)
+    known = {e["id"] for e in schema or ()}
+    values.update({key: value for key, value in saved.items() if key in known})
+    return {"plugin": plugin_id, "schema": list(schema or ()), "values": values,
+            "saved": bool(saved), "error": error}
+
+
+def _write_saved(path, plugin_id, schema, saved):
+    atomic_write_json(path, {"plugin": plugin_id, "values": saved, "updated_at": time.time()})
+    return _describe(plugin_id, schema, saved)
 
 
 def effective_values(plugin_id: str, schema: list[dict] | None) -> dict:
-    saved, _ = _read_saved(plugin_id)
-    out = defaults_of(schema)
-    known = {e["id"] for e in (schema or [])}
-    for key, value in saved.items():
-        if key in known:
-            out[key] = value
-    return out
+    return get_all(plugin_id, schema)["values"]
 
 
 def get(plugin_id: str, schema: list[dict] | None, key: str, default=None):
@@ -262,14 +261,8 @@ def get(plugin_id: str, schema: list[dict] | None, key: str, default=None):
 
 
 def get_all(plugin_id: str, schema: list[dict] | None) -> dict:
-    saved, error = _read_saved(plugin_id)
-    out = defaults_of(schema)
-    known = {e["id"] for e in (schema or [])}
-    for key, value in saved.items():
-        if key in known:
-            out[key] = value
-    return {"plugin": plugin_id, "schema": list(schema or []), "values": out,
-            "saved": bool(saved), "error": error}
+    saved, error = _read_saved(_store_path(plugin_id))
+    return _describe(plugin_id, schema, saved, error)
 
 
 def set_values(plugin_id: str, schema: list[dict] | None, changes: dict) -> dict:
@@ -278,46 +271,42 @@ def set_values(plugin_id: str, schema: list[dict] | None, changes: dict) -> dict
     if not schema:
         raise CliError("bad_param", "插件没有声明 settings schema")
     by_id = {e["id"]: e for e in schema}
-    saved, _ = _read_saved(plugin_id)
-    merged = {k: v for k, v in saved.items() if k in by_id}
-    # 以当前有效值（含默认）为底，确保 required 检查覆盖已有字段
-    current = defaults_of(schema)
-    current.update(merged)
-    for key, value in changes.items():
-        if key not in by_id:
-            raise CliError("bad_param", f"未知设置项：{key}")
-        entry = by_id[key]
-        if value is None:
+    path = _store_path(plugin_id)
+    with _lock:
+        saved, _ = _read_saved(path)
+        merged = {k: v for k, v in saved.items() if k in by_id}
+        for key, value in changes.items():
+            if key not in by_id:
+                raise CliError("bad_param", f"未知设置项：{key}")
+            entry = by_id[key]
+            if value is None:
+                if entry.get("required"):
+                    raise CliError("bad_param", f"必填项不能清空：{key}")
+                merged.pop(key, None)
+            else:
+                _validate_value(entry, value)
+                merged[key] = value
+        for entry in schema:
             if entry.get("required"):
-                raise CliError("bad_param", f"必填项不能清空：{key}")
-            current.pop(key, None)
-            merged.pop(key, None)
-            continue
-        _validate_value(entry, value, field="value")
-        current[key] = value
-        merged[key] = value
-    for entry in schema:
-        if entry.get("required"):
-            val = current.get(entry["id"])
-            if val is None or (isinstance(val, str) and not val.strip()):
-                raise CliError("bad_param", f"必填项未填写：{entry['id']}")
-    _write_saved(plugin_id, merged)
-    result = get_all(plugin_id, schema)
+                val = merged.get(entry["id"], entry.get("default"))
+                if val is None or (isinstance(val, str) and not val.strip()):
+                    raise CliError("bad_param", f"必填项未填写：{entry['id']}")
+        result = _write_saved(path, plugin_id, schema, merged)
     _notify(plugin_id, result["values"])
     return result
 
 
 def reset(plugin_id: str, schema: list[dict] | None, keys: list[str] | None = None) -> dict:
-    if keys is None:
-        _write_saved(plugin_id, {})
-    else:
-        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
-            raise CliError("bad_param", "keys 必须是字符串列表")
-        saved, _ = _read_saved(plugin_id)
-        for key in keys:
-            saved.pop(key, None)
-        _write_saved(plugin_id, saved)
-    result = get_all(plugin_id, schema)
+    if keys is not None and (not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)):
+        raise CliError("bad_param", "keys 必须是字符串列表")
+    path = _store_path(plugin_id)
+    with _lock:
+        saved = {}
+        if keys is not None:
+            saved, _ = _read_saved(path)
+            for key in keys:
+                saved.pop(key, None)
+        result = _write_saved(path, plugin_id, schema, saved)
     _notify(plugin_id, result["values"])
     return result
 

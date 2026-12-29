@@ -1308,7 +1308,7 @@ def _activate_context(directory: Path, *, publish: bool = True, previous=None):
         _loading = previous_loading
 
 
-def _retire_context(ctx, *, replaced: bool = False):
+def _retire_context(ctx, *, replaced: bool = False) -> str:
     global _loading
     previous_loading = _loading
     _loading = True
@@ -1316,12 +1316,11 @@ def _retire_context(ctx, *, replaced: bool = False):
         _retire(ctx, replaced=replaced)
         with _discover_lock:
             _retiring_failed.discard(ctx)
-        return True, "", ""
-    except Exception as exc:
-        trace = traceback.format_exc()[-1500:]
+        return ""
+    except Exception:
         with _discover_lock:
             _retiring_failed.add(ctx)
-        return False, f"{type(exc).__name__}: {exc}", trace
+        return traceback.format_exc()[-1500:]
     finally:
         _loading = previous_loading
 
@@ -1341,35 +1340,70 @@ def _retry_retiring_failed():
             _retire_context(ctx, replaced=False)
 
 
-def _restore_after_uninstall(plugin_id, old_disabled, old_errors, was_loaded, directory, old_ctx):
+def _publish_change(plugin_id, candidate=None):
+    """调用方持有管理锁和发现锁，同步替换上下文、能力索引及诊断。"""
     global _errors
-    try:
-        _write_disabled(old_disabled)
-    except Exception as exc:
-        print(f"[plugin:{plugin_id}] 还原启用状态失败：{type(exc).__name__}", file=sys.stderr)
+    current = [ctx for ctx in _loaded or () if ctx.plugin_id != plugin_id]
+    if candidate is not None:
+        current.append(candidate)
+        current.sort(key=lambda ctx: ctx.plugin_id)
+    _publish_loaded(current)
+    _errors = [e for e in _errors if e.get("dir") != plugin_id]
+
+
+def _retire_before_change(old, candidate=None):
+    global _errors
+    replaced = candidate is not None and candidate._worker is None
+    trace = _retire_context(old, replaced=replaced)
+    if trace:
+        if candidate is not None:
+            _retire_context(candidate)
+        pid = old.plugin_id
+        entry = _set_close_failed(pid, trace, _error_for(pid))
+        _errors = _replace_error(entry)
+        raise CliError("plugin_error", entry["error"])
+    if replaced:
+        _publish_package(candidate)
+
+
+def _restore_after_failure(plugin_id, directory, old_errors, old_disabled=None):
+    global _errors
+    if old_disabled is not None:
+        try:
+            _write_disabled(old_disabled)
+        except Exception as exc:
+            print(f"[plugin:{plugin_id}] 还原启用状态失败：{type(exc).__name__}", file=sys.stderr)
     _errors = list(old_errors)
-    if not was_loaded:
-        return False
-    err = None
-    restored_ctx = None
-    if directory is not None and _path_safe_dir(Path(directory)) is not None:
-        restored_ctx, err = _activate_context(Path(directory))
-    if restored_ctx is not None:
-        with _discover_lock:
-            cur = [c for c in list(_loaded or []) if c.plugin_id != plugin_id]
-            cur.append(restored_ctx)
-            _publish_loaded(sorted(cur, key=lambda c: c.plugin_id))
-        _errors = [e for e in _errors if e.get("dir") != plugin_id]
-        return True
-    with _discover_lock:
-        _publish_loaded([c for c in list(_loaded or []) if c.plugin_id != plugin_id])
-    entry = dict(err) if isinstance(err, dict) else _entry_error(plugin_id, "重新加载失败", "activate")
-    entry["dir"] = plugin_id
-    entry.setdefault("error", "重新加载失败")
-    entry.setdefault("trace", "")
-    entry["kind"] = "activate"
-    _errors = _replace_error(entry)
-    return False
+    if directory is None:
+        return
+    restored = err = None
+    if _path_safe_dir(directory) is not None:
+        restored, err = _activate_context(directory)
+    _publish_change(plugin_id, restored)
+    if restored is None:
+        message = "重新加载失败" if old_disabled is not None else "插件加载失败"
+        entry = dict(err) if isinstance(err, dict) else _entry_error(plugin_id, message, "activate")
+        entry.update(dir=plugin_id, kind="activate")
+        entry.setdefault("error", message)
+        entry.setdefault("trace", "")
+        _errors = _replace_error(entry)
+
+
+def _disable_plugin(plugin_id, target, *, uninstall_dir=None):
+    old_disabled = _disabled_ids()
+    old_errors = list(_errors)
+    restore_dir = None
+    if target is not None:
+        restore_dir = uninstall_dir or target.root
+        _retire_before_change(target)
+    try:
+        _write_disabled(sorted(set(old_disabled) | {plugin_id}))
+    except Exception:
+        _restore_after_failure(plugin_id, restore_dir, old_errors,
+                               old_disabled if uninstall_dir is not None else None)
+        raise CliError("plugin_error", "保存插件状态失败") from None
+    _publish_change(plugin_id)
+    return restore_dir, old_errors, old_disabled
 
 
 def set_enabled(plugin_id: str, enabled: bool) -> dict:
@@ -1378,97 +1412,36 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         raise CliError("bad_param", "插件 ID 不合法")
     with _manage_lock, _discover_lock:
         _retry_retiring_failed()
-        if _loaded is None:
-            discover()
-        loaded = list(_loaded or [])
-        if enabled:
-            directory, _manifest = _plugin_dir(plugin_id, require_manifest_id=True)
-            old_disabled = _disabled_ids()
-            if plugin_id in old_disabled:
-                _write_disabled([x for x in old_disabled if x != plugin_id])
-            old_ctx = next((c for c in loaded if c.plugin_id == plugin_id), None)
-            old_err = _error_for(plugin_id)
-            if old_ctx is not None:
-                kind = old_err.get("kind") if isinstance(old_err, dict) else ""
-                if kind == "close_failed":
-                    raise CliError("plugin_error", "停止插件失败，请重试关闭或重启服务")
-                if kind != "reload_fallback":
-                    return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
-                candidate, err = _activate_context(directory, publish=False)
-                if candidate is None:
-                    new_err = dict(old_err or {})
-                    new_err.update({
-                        "dir": plugin_id,
-                        "error": _public_error((err or {}).get("error") or (old_err or {}).get("error", "")),
-                        "trace": _scrub_paths((err or {}).get("trace") or (old_err or {}).get("trace", ""))[:800],
-                        "kind": "reload_fallback",
-                    })
-                    _errors = _replace_error(new_err)
-                    return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": True}
-                candidate_process = getattr(candidate, "_worker", None) is not None
-                replaced = not candidate_process
-                ok, msg, trace = _retire_context(old_ctx, replaced=replaced)
-                if not ok:
-                    _retire_context(candidate, replaced=False)
-                    _errors = _replace_error(_set_close_failed(plugin_id, trace, old_err))
-                    raise CliError("plugin_error", "停止插件失败，请重试关闭或重启服务")
-                if not candidate_process:
-                    _publish_package(candidate)
-                new_loaded = [c for c in loaded if c.plugin_id != plugin_id]
-                new_loaded.append(candidate)
-                _publish_loaded(sorted(new_loaded, key=lambda c: c.plugin_id))
-                _errors = [e for e in _errors if e.get("dir") != plugin_id]
-                return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
-            candidate, err = _activate_context(directory)
-            if candidate is None:
-                _errors = _replace_error(dict(err or _entry_error(plugin_id, "插件加载失败", "activate")))
-                return {"id": plugin_id, "enabled": True, "loaded": False, "fallback": False}
-            new_loaded = [c for c in loaded if c.plugin_id != plugin_id]
-            new_loaded.append(candidate)
-            _publish_loaded(sorted(new_loaded, key=lambda c: c.plugin_id))
-            _errors = [e for e in _errors if e.get("dir") != plugin_id]
-            return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
-        old_disabled = _disabled_ids()
-        old_errors = list(_errors)
-        target = next((c for c in loaded if c.plugin_id == plugin_id), None)
-        directory = None
+        target = next((ctx for ctx in discover() if ctx.plugin_id == plugin_id), None)
+        if not enabled:
+            if target is None:
+                _plugin_dir(plugin_id, require_manifest_id=False)
+            _disable_plugin(plugin_id, target)
+            return {"id": plugin_id, "enabled": False, "loaded": False}
+
+        directory, _ = _plugin_dir(plugin_id, require_manifest_id=True)
+        disabled = _disabled_ids()
+        if plugin_id in disabled:
+            _write_disabled([pid for pid in disabled if pid != plugin_id])
+        old_err = _error_for(plugin_id) or {}
         if target is not None:
-            directory = target.root
-            ok, msg, trace = _retire_context(target, replaced=False)
-            if not ok:
-                _errors = _replace_error(_set_close_failed(plugin_id, trace, _error_for(plugin_id)))
+            if old_err.get("kind") == "close_failed":
                 raise CliError("plugin_error", "停止插件失败，请重试关闭或重启服务")
-        else:
-            directory, _ = _plugin_dir(plugin_id, require_manifest_id=False)
-        try:
-            _write_disabled(sorted(set(old_disabled) | {plugin_id}))
-        except Exception:
-            _errors = list(old_errors)
-            if target is not None:
-                newctx = None
-                err = None
-                if directory is not None and _path_safe_dir(Path(directory)) is not None:
-                    newctx, err = _activate_context(Path(directory))
-                if newctx is not None:
-                    cur = [c for c in loaded if c.plugin_id != plugin_id]
-                    cur.append(newctx)
-                    _publish_loaded(sorted(cur, key=lambda c: c.plugin_id))
-                    _errors = [e for e in _errors if e.get("dir") != plugin_id]
-                else:
-                    _publish_loaded([c for c in loaded if c.plugin_id != plugin_id])
-                    entry = dict(err) if isinstance(err, dict) else _entry_error(plugin_id, "插件加载失败", "activate")
-                    entry["dir"] = plugin_id
-                    entry.setdefault("error", "插件加载失败")
-                    entry.setdefault("trace", "")
-                    entry["kind"] = "activate"
-                    _errors = _replace_error(entry)
-            raise CliError("plugin_error", "保存插件状态失败") from None
+            if old_err.get("kind") != "reload_fallback":
+                return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
+        candidate, err = _activate_context(directory, publish=target is None)
+        if candidate is None:
+            if target is None:
+                _errors = _replace_error(err or _entry_error(plugin_id, "插件加载失败", "activate"))
+                return {"id": plugin_id, "enabled": True, "loaded": False, "fallback": False}
+            error = _entry_error(plugin_id, (err or {}).get("error") or old_err.get("error", ""),
+                                 "reload_fallback", (err or {}).get("trace") or old_err.get("trace", ""))
+            _errors = _replace_error({**old_err, **error})
+            return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": True}
         if target is not None:
-            _publish_loaded([c for c in loaded if c is not target])
-        else:
-            _publish_loaded(loaded)
-        _errors = [e for e in _errors if e.get("dir") != plugin_id]
-        return {"id": plugin_id, "enabled": False, "loaded": False}
+            _retire_before_change(target, candidate)
+        _publish_change(plugin_id, candidate)
+        return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
 
 
 def uninstall(plugin_id: str) -> dict:
@@ -1477,31 +1450,11 @@ def uninstall(plugin_id: str) -> dict:
         raise CliError("bad_param", "插件 ID 不合法")
     with _manage_lock, _discover_lock:
         _retry_retiring_failed()
-        if _loaded is None:
-            discover()
-        loaded = list(_loaded or [])
+        target = next((ctx for ctx in discover() if ctx.plugin_id == plugin_id), None)
         directory, _ = _plugin_dir(plugin_id, require_manifest_id=False)
         _check_tree_no_links(directory)
-        target = next((c for c in loaded if c.plugin_id == plugin_id), None)
-        old_disabled = _disabled_ids()
-        old_errors = list(_errors)
-        old_error = _error_for(plugin_id)
         had_manifest = _manifest_regular(directory) == "present"
-        if target is not None:
-            ok, msg, trace = _retire_context(target, replaced=False)
-            if not ok:
-                _errors = _replace_error(_set_close_failed(plugin_id, trace, _error_for(plugin_id)))
-                raise CliError("plugin_error", "停止插件失败，请重试关闭或重启服务")
-        try:
-            _write_disabled(sorted(set(old_disabled) | {plugin_id}))
-        except Exception:
-            _restore_after_uninstall(plugin_id, old_disabled, old_errors, target is not None, directory, target)
-            raise CliError("plugin_error", "保存插件状态失败") from None
-        if target is not None:
-            _publish_loaded([c for c in loaded if c is not target])
-        else:
-            _publish_loaded(loaded)
-        _errors = [e for e in _errors if e.get("dir") != plugin_id]
+        restore_dir, old_errors, old_disabled = _disable_plugin(plugin_id, target, uninstall_dir=directory)
         try:
             directory2, _ = _plugin_dir(plugin_id, require_manifest_id=False)
             _check_tree_no_links(directory2)
@@ -1517,14 +1470,11 @@ def uninstall(plugin_id: str) -> dict:
                 "%s-%s" % (plugin_id, time.strftime("%Y%m%d-%H%M%S", time.gmtime())),
                 had_manifest,
             )
-        except _MoveFailure as exc:
-            if exc.keep_disabled:
+        except Exception as exc:
+            if isinstance(exc, _MoveFailure) and exc.keep_disabled:
                 _errors = _replace_error(_entry_error(plugin_id, "移动校验失败且无法还原，插件已保留关闭状态", "close_failed"))
                 raise CliError("plugin_error", "无法移出插件目录，插件已保留关闭状态", hint="归档：%s" % (exc.archive or "plugins-removed")) from None
-            _restore_after_uninstall(plugin_id, old_disabled, old_errors, target is not None, directory, target)
-            raise CliError("plugin_error", "无法移出插件目录，插件可能仍被占用", hint="可先关闭插件或重启服务后重试。") from None
-        except Exception:
-            _restore_after_uninstall(plugin_id, old_disabled, old_errors, target is not None, directory, target)
+            _restore_after_failure(plugin_id, restore_dir, old_errors, old_disabled)
             raise CliError("plugin_error", "无法移出插件目录，插件可能仍被占用", hint="可先关闭插件或重启服务后重试。") from None
         return {"id": plugin_id, "removed": True, "archive": archive_name, "warnings": warnings}
 
@@ -1823,15 +1773,12 @@ def reload_plugin(plugin_id: str) -> dict:
         raise CliError("bad_param", "插件 ID 不合法")
     with _manage_lock, _discover_lock:
         _retry_retiring_failed()
-        if _loaded is None:
-            discover()
-        loaded = list(_loaded or [])
+        old = next((ctx for ctx in discover() if ctx.plugin_id == plugin_id), None)
         if plugin_id in _disabled_ids():
             raise CliError("bad_param", "插件已关闭，请先启用再重新加载")
         directory, _ = _plugin_dir(plugin_id, require_manifest_id=True)
-        old = next((c for c in loaded if c.plugin_id == plugin_id), None)
         # 旧上下文在候选成功前保持可用（与 discover(refresh=True) 的 reload_fallback 一致）。
-        candidate, err = _activate_context(directory, publish=False)
+        candidate, err = _activate_context(directory, publish=old is None)
         if candidate is None:
             entry = dict(err or _entry_error(plugin_id, "插件重新加载失败", "activate"))
             entry["dir"] = plugin_id
@@ -1841,22 +1788,11 @@ def reload_plugin(plugin_id: str) -> dict:
                 return {"id": plugin_id, "loaded": True, "fallback": True,
                         "version": old.manifest.get("version", ""),
                         "error": _public_error(entry.get("error"))}
-            _publish_loaded([c for c in loaded if c.plugin_id != plugin_id])
             _errors = _replace_error(entry)
             return {"id": plugin_id, "loaded": False, "error": _public_error(entry.get("error"))}
-        candidate_process = getattr(candidate, "_worker", None) is not None
         if old is not None:
-            ok, msg, trace = _retire_context(old, replaced=not candidate_process)
-            if not ok:
-                _retire_context(candidate, replaced=False)
-                _errors = _replace_error(_set_close_failed(plugin_id, trace, _error_for(plugin_id)))
-                raise CliError("plugin_error", "停止插件失败，请重试关闭或重启服务")
-        if not candidate_process:
-            _publish_package(candidate)
-        new_loaded = [c for c in loaded if c.plugin_id != plugin_id]
-        new_loaded.append(candidate)
-        _publish_loaded(sorted(new_loaded, key=lambda c: c.plugin_id))
-        _errors = [e for e in _errors if e.get("dir") != plugin_id]
+            _retire_before_change(old, candidate)
+        _publish_change(plugin_id, candidate)
         return {"id": plugin_id, "loaded": True, "version": candidate.manifest.get("version", "")}
 
 

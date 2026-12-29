@@ -398,6 +398,9 @@ def setup(ctx):
         self.assertTrue(item['fallback'])
         self.assertIs({c.plugin_id: c for c in self.plugins.discover()}['alpha'], old_alpha)
         self.assertIn('alpha.echo', {c['name'] for c in self.plugins.capabilities()})
+        retry = self.plugins.set_enabled('alpha', True)
+        self.assertEqual(retry, {'id': 'alpha', 'enabled': True, 'loaded': True, 'fallback': True})
+        self.assertIs(next(c for c in self.plugins.discover() if c.plugin_id == 'alpha'), old_alpha)
         # fix plugin then enable candidate succeeds
         _write_plugin(self.pdir, 'alpha', {'id': 'alpha', 'name': 'Alpha', 'version': '1.0.0', 'api': 2, 'entry': 'plugin.py'}, ALPHA)
         res = self.plugins.set_enabled('alpha', True)
