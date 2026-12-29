@@ -895,7 +895,7 @@ def share_png(payload: dict) -> dict | bytes:
             notice = _SHARE_NOTICE if version in ("BS03", "BS04") else "旧版分享图未加密，仅支持只读预览。"
             return {"ok": True, "shared": True, "bridge_share": version, "notice": notice,
                     "preview": _recipe_preview(tags[bridge_share.PUBLIC], recipe)}
-    positive, reason = P.share_positive(tags["prompt"])
+    positive, reason = P.share_positive(tags["prompt"], require_output=True)
     if reason:
         raise FrameworkError("ambiguous_positive", reason)
     shared = bridge_share.encode(raw, positive)

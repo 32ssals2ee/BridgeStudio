@@ -1548,14 +1548,29 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
     if isinstance(link, str) and link.strip():
         return [link.strip()], False
     if not _is_link(link) or depth > 30:
+        if depth > 30 and flags is not None:
+            flags["unknown_branch"] = True
         return segs, zeroed
     nid = link[0]
-    if nid in seen:
-        return segs, zeroed
-    seen.add(nid)
     node = nodes.get(nid) or {}
     ctype = node.get("class_type", "")
     ins = node.get("inputs") or {}
+    # These outputs follow their own input even when wired to the opposite sampler port.
+    if ctype in ("ControlNetApplyAdvanced", "InpaintModelConditioning"):
+        slot = link[1]
+        if type(slot) is not int or slot not in (0, 1):
+            if flags is not None:
+                flags["unknown_branch"] = True
+            return [], False
+        source = ins.get(("positive", "negative")[slot])
+        if not _is_link(source) or node.get("_mode") in (2, 4):
+            if flags is not None:
+                flags["unknown_branch"] = True
+            return [], False
+        return _collect_text(nodes, source, seen, depth + 1, flags, role)
+    if nid in seen:
+        return segs, zeroed
+    seen.add(nid)
 
     if "ConditioningZeroOut" in ctype:
         if flags is not None:
@@ -2229,30 +2244,48 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
 
 # ---------------------------------------------------------------- ComfyUI UI 图
 
-def save_positive(prompt: dict, unique_id: str) -> str:
-    """Follow only known pixel/latent inputs, never a sibling output or a mask."""
-    current = prompt.get(str(unique_id), {})
-    link = current.get('inputs', {}).get('images')
-    ports = {'VAEDecode': 'samples', 'VAEDecodeTiled': 'samples', 'ImageScale': 'image',
-             'ImageScaleBy': 'image', 'ImageUpscaleWithModel': 'image', 'ImageCrop': 'image',
-             'ImagePadForOutpaint': 'image', 'SaveImage': 'images', 'BridgeStudioSaveImage': 'images'}
+_IMAGE_SOURCE_ERROR = '无法确认图像来源，请把保存节点接到 VAE 解码输出或改用普通源文件。'
+
+
+def _image_sampler(prompt: dict, unique_id: str) -> str | None:
+    """Trace a known image path through VAE decode, not masks, control or sibling paths."""
+    current = prompt.get(str(unique_id)) or {}
+    link = (current.get('inputs') or {}).get('images')
+    ports = {'ImageScale': 'image', 'ImageScaleBy': 'image', 'ImageUpscaleWithModel': 'image',
+             'ImageCrop': 'image', 'ImagePadForOutpaint': 'image', 'BridgeStudioSaveImage': 'images'}
     seen = set()
-    while _is_link(link) and link[0] not in seen:
+    latent = False
+    while _is_link(link) and link[0] not in seen and type(link[1]) is int:
         seen.add(link[0])
-        node = prompt.get(link[0], {})
-        kind = node.get('class_type', '')
-        if _is_sampler(kind) and node.get('_mode') not in (2, 4):
-            positive, reason = share_positive(json.dumps(prompt))
-            if not positive:
-                raise ValueError(reason or '未找到可公开的提示词。')
-            return positive
-        if kind not in ports or link[1] != 0:
+        node = prompt.get(link[0]) or {}
+        if not isinstance(node, dict) or node.get('_mode') in (2, 4):
             break
-        link = node.get('inputs', {}).get(ports[kind])
-    raise ValueError('无法确认图像来源，请把保存节点接到 VAE 解码输出或改用普通源文件。')
+        kind = node.get('class_type', '')
+        if latent:
+            if ((kind in ('KSampler', 'KSamplerAdvanced') and link[1] == 0)
+                    or (kind in ('SamplerCustom', 'SamplerCustomAdvanced') and link[1] in (0, 1))):
+                return link[0]
+            break
+        if link[1] != 0:
+            break
+        latent = kind in ('VAEDecode', 'VAEDecodeTiled')
+        port = 'samples' if latent else ports.get(kind)
+        if not port:
+            break
+        link = (node.get('inputs') or {}).get(port)
+    return None
 
 
-def share_positive(prompt: str) -> tuple[str, str]:
+def save_positive(prompt: dict, unique_id: str) -> str:
+    if not _image_sampler(prompt, unique_id):
+        raise ValueError(_IMAGE_SOURCE_ERROR)
+    positive, reason = share_positive(json.dumps(prompt))
+    if not positive:
+        raise ValueError(reason or '未找到可公开的提示词。')
+    return positive
+
+
+def share_positive(prompt: str, *, require_output: bool = False) -> tuple[str, str]:
     """仅从原始 API 图提取可公开正向词，返回正文与拒绝原因。"""
     graph = _load_json(prompt)
     if not graph:
@@ -2263,6 +2296,21 @@ def share_positive(prompt: str) -> tuple[str, str]:
         raise ValueError("Invalid ComfyUI prompt") from exc
     if parsed["share_block_reason"]:
         return "", parsed["share_block_reason"]
+    if require_output:
+        # A PNG does not record which output wrote it. All candidates must agree.
+        outputs = []
+        for nid, node in graph.items():
+            if not isinstance(node, dict) or node.get('_mode') in (2, 4):
+                continue
+            kind = node.get('class_type', '')
+            if kind in ('SaveImage', 'BridgeStudioSaveImage', 'PreviewImage'):
+                outputs.append(nid)
+            elif 'save' in kind.lower() or 'preview' in kind.lower():
+                return '', _IMAGE_SOURCE_ERROR
+        sampler = parsed['samplers'][-1]['node_id'] if parsed['samplers'] else None
+        if (not sampler or not any(graph[nid]['class_type'] != 'PreviewImage' for nid in outputs)
+                or any(_image_sampler(graph, nid) != sampler for nid in outputs)):
+            return '', _IMAGE_SOURCE_ERROR
     return _strip_lora_tags(parsed["positive"]), ""
 
 

@@ -814,7 +814,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li><strong>生成</strong>：选择目标工作流和提示词或完整参数映射，预览实际提交内容。改动后重新预检。确认结果未知时先查任务，不重复点击。</li>
 <li><strong>每日操作</strong>：先核对当前账号、状态证据和候选对象。领取、反应和关注会影响真实账号，分别查看确认内容。状态不足时到官方页面人工核对；不要把刷新或取消当成操作成功的证据。</li>
 </ul>
-<p>外部服务的可用性、授权和内容许可由提供者决定。不要随素材导出账号数据。</p></section><section id="qqcollect"><a class="back" href="#home">回到首页 ↑</a><h2>群聊采集器 · 独立版（<code>qqcollect</code>）</h2><div class="toc"><a href="#qqcollect-1">前提</a><a href="#qqcollect-2">使用</a><a href="#qqcollect-3">收集与过滤规则</a><a href="#qqcollect-4">与其他插件联动</a><a href="#qqcollect-5">明确不做 / 已知限制</a><a href="#qqcollect-6">排查与硬条件</a><a href="#qqcollect-7">数据与安全</a></div><p><strong>试验版</strong>。Bridge Studio 内置插件，不依赖 AstrBot：直接读取本机 QCE（QQChatExporter）只读消息接口与 OneBot 的图片 rkey，按群增量收集带生成元数据的 QQ 群图片（ComfyUI / A1111 / NovelAI V4–V5），并归档图片内嵌的工作流、文本消息里的工作流 JSON 与零散提示词候选；支持按发送者 QQ 设置黑名单与特别关心，并可扫描/下载 QQ 群文件。</p>
+<p>外部服务的可用性、授权和内容许可由提供者决定。不要随素材导出账号数据。</p></section><section id="qqcollect"><a class="back" href="#home">回到首页 ↑</a><h2>群聊采集器 · 独立版（<code>qqcollect</code>）</h2><div class="toc"><a href="#qqcollect-1">前提</a><a href="#qqcollect-2">使用</a><a href="#qqcollect-3">收集与过滤规则</a><a href="#qqcollect-4">配方页：先分组，喜欢再收藏</a><a href="#qqcollect-5">与其他插件联动</a><a href="#qqcollect-6">明确不做 / 已知限制</a><a href="#qqcollect-7">排查与硬条件</a><a href="#qqcollect-8">数据与安全</a></div><p><strong>试验版</strong>。Bridge Studio 内置插件，不依赖 AstrBot：直接读取本机 QCE（QQChatExporter）只读消息接口与 OneBot 的图片 rkey，按群增量收集带生成元数据的 QQ 群图片（ComfyUI / A1111 / NovelAI V4–V5），并归档图片内嵌的工作流、文本消息里的工作流 JSON 与零散提示词候选；支持按发送者 QQ 设置黑名单与特别关心，并可扫描/下载 QQ 群文件。</p>
 <blockquote>与「群聊采集箱（<code>qqinbox</code>）」的区别：<code>qqinbox</code> 是<strong>群聊采集器 · AstrBot 插件版</strong>，由同机 AstrBot 适配器推送新事件，只收新消息，待审项保存在内存（重启或重载即清空）；<code>qqcollect</code> 是<strong>独立版</strong>，自己通过 QCE 拉取历史时间窗口并维护每群游标，可手动或定时增量收集。两套数据互不相通：独立版<strong>没有「待审」队列</strong>，也不向 <code>qqinbox</code> / AstrBot 推送；扫描结果进入本地图库，复核后使用灯箱「快捷入库」或图库「批量入库」写入画风档案库（<code>intake</code>）。</blockquote>
 <h3 id="qqcollect-1">前提</h3>
 <ul>
@@ -851,7 +851,13 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li>保留的原图不改不缩放，存于状态目录 <code>images/&lt;群号&gt;/&lt;md5&gt;.&lt;ext&gt;</code>；缩略图为 480px JPEG（<code>thumbs/&lt;md5&gt;.jpg</code>）。</li>
 <li>移入待删只移动到 <code>trash/&lt;群号&gt;/</code>，可在「待删」页恢复，不直接删除文件；不清理目录里来路不明的文件。</li>
 </ul>
-<h3 id="qqcollect-4">与其他插件联动</h3>
+<h3 id="qqcollect-4">配方页：先分组，喜欢再收藏</h3>
+<ul>
+<li>继承图库的群筛选；排除黑名单与待删记录。按底模、启用的 LoRA 路径和顺序分组，分别统计模型与 CLIP 权重组合。缺底模或无有效 LoRA 时也比较提示词。分组不是风格判定，不覆盖原始记录。</li>
+<li>每组显示最多四张样图。选中样图后可复制配方，或点「收藏画风」复核提示词、权重和目标画风库，默认不另存原图。其它图片可从「查看全部」进入灯箱快捷入库。仅浏览不会入库、跑图或改动已有画风。</li>
+<li>新采集或重查的单帧 8 位 RGB/RGBA PNG 在同组内按像素、模式和尺寸统计作品数，重新加密不增加作品数；透明色键、其它格式和未建立像素索引的旧记录按文件统计。升级只读已有元数据补分组，不自动读取历史原图。所有副本仍可查看，未更改文件去重、采集触发和提交规则。</li>
+</ul>
+<h3 id="qqcollect-5">与其他插件联动</h3>
 <ul>
 <li><strong>画风档案库（<code>intake</code>）</strong>：<code>asset.inspect</code>、<code>asset.libraries</code>、<code>asset.contribute</code>。灯箱「快捷入库」先预览可编辑字段（正/负提示词、模型、LoRA 栈、采样、尺寸、slug、标签），选择目标库后由服务端把原图编码为 <code>image_b64</code> 交给统一资源库；是否保留原图由勾选决定（<code>keep_original</code>）。只对 ≤8 MiB 的 PNG/JPEG/WebP 生成图开放；超限/其他格式可查看与复制配方，但不能快捷入库。</li>
 <li><strong>批量入库</strong>：图库切换到「批量」并勾选图片后，点「批量入库」选择目标库（可共享画风名与标签、是否保留原图），服务端逐张复核元数据并入库，返回每张成功/失败结果与编号（上限 40 张/次，<code>POST /api/qqcollect/ingest/batch</code>）。每张图片的提示词、底模、LoRA 栈、采样与尺寸使用各自的元数据；个别图片失败不影响其余图片。</li>
@@ -863,7 +869,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li><strong>抽取器（<code>extractor</code>）</strong>：提示词候选可「保存到抽取器」（<code>prompt.save</code>），列出库时调用 <code>prompt.libraries</code>；不可用时提示降级。</li>
 <li><strong>提示词候选快捷入库</strong>：提示词候选可就地走 <code>asset.contribute</code> 文本资源入库（不带原图、<code>keep_original=false</code>），目标库由用户勾选。</li>
 </ul>
-<h3 id="qqcollect-5">明确不做 / 已知限制</h3>
+<h3 id="qqcollect-6">明确不做 / 已知限制</h3>
 <ul>
 <li>不接 AstrBot 或 OneBot 实时事件、不回复 QQ 消息；不自动下载 QQ 群文件（需在「群文件」页手动勾选下载）或聊天记录附件；工作流只从图片内嵌元数据、文本消息 JSON、手动粘贴导入三种来源收集。</li>
 <li>独立版没有「待审」队列，也不与 <code>qqinbox</code> 的待审列表或 AstrBot 数据互通；需要人工复核后再入库，或使用批量入库。</li>
@@ -874,7 +880,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li>仓库不内置真实 QCE/OneBot 或 QQ 账号；离线测试使用模拟服务，真实群采集需要按本机服务配置实测。<strong>真实 QCE/OneBot 联调需要加入目标群且可读消息历史的登录账号</strong>，详见下节。</li>
 <li>状态目录含群号、群名、图片与提示词，分享或打包前请勿带上 <code>.state/qqcollect/</code>。</li>
 </ul>
-<h3 id="qqcollect-6">排查与硬条件</h3>
+<h3 id="qqcollect-7">排查与硬条件</h3>
 <ul>
 <li><strong>登录账号必须在目标群</strong>：账号不在群里时，QCE 消息查询返回 HTTP 500（<code>result=-2</code>，原生消息查询失败），OneBot 的群接口（如 <code>get_group_member_list</code>）也返回空；面板任务会直接失败并在日志/状态里显示带 <code>result=-2</code> 的错误与提示，不再只显示「HTTP 500」。采集前先用该账号确认能在目标群拉取消息。</li>
 <li><strong>同一个 QQ 号不能在桌面 QQ 与 NapCat 同时在线</strong>：同时登录会把桌面 QQ 踢下线。</li>
@@ -883,7 +889,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li><strong>OneBot 失败原因</strong>：rkey 获取失败会在采集日志里记录 <code>OneBot ... 失败（retcode=...）</code>，便于区分未登录、账号不在群或接口不可用。</li>
 <li><strong>采集后看不到新图</strong>：任务从运行变为结束后，面板会自动重新加载当前图库/列表；若仍为空可点「刷新」或检查群筛选与状态栏计数。</li>
 </ul>
-<h3 id="qqcollect-7">数据与安全</h3>
+<h3 id="qqcollect-8">数据与安全</h3>
 <ul>
 <li>状态目录默认 <code>.state/qqcollect/</code>：<code>config.json</code>（只存 token 文件路径，不存 token 内容，含黑名单与特别关心 QQ）、<code>gallery.sqlite3</code>（含群文件索引）、<code>images/</code>、<code>thumbs/</code>、<code>trash/</code>、<code>group_files/</code>（下载的群文件）。</li>
 <li>QCE / OneBot / QQ 图片请求全部使用直连 opener：不读取系统代理、不跟随 HTTP 重定向；QQ 下载固定 <code>multimedia.nt.qq.com.cn</code>，<code>originImageUrl</code> 必须是以 <code>/</code> 开头的相对路径且拒绝 <code>//</code>、<code>..</code>、反斜杠、控制字符和 scheme。</li>
@@ -941,7 +947,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <p>在 <a href="#inspector">Image Meta Inspector</a> 中选择带 ComfyUI API <code>prompt</code> 的普通 PNG。独立节点需在 ComfyUI 的 Python 环境安装 <code>cryptography</code>（实测 46.0.3、49.0.0），升级后重启该实例并刷新页面。旧版便携运行时未包含此依赖，须使用新版。缺少依赖时不降级写明文。</p>
 <ul>
 <li><strong>下载普通源文件</strong>：原始字节，包含原有元数据；不做隐私清理。</li>
-<li><strong>下载加密源文件</strong>：点击直接下载新 PNG。对外发送前可单独点「预览配方」，核对断开节点、备注、资源名和自定义输入。不覆盖原图，不自动上传，不执行工作流。自动检查不能保证识别所有隐私。只有能从唯一活动采样器追踪到提示词的图才能加密，公开词最多 16,384 字符。仅有草稿、推测词或 UI 工作流不支持加密。</li>
+<li><strong>下载加密源文件</strong>：点击直接下载新 PNG。对外发送前可单独点「预览配方」，核对断开节点、备注、资源名和自定义输入。不覆盖原图，不自动上传，不执行工作流。导出时也会检查嵌套 JSON 中的常见敏感字段，但不能保证识别所有隐私。普通图转分享时，必须有可识别的保存节点，且所有保存和预览输出都能追溯到同一活动采样器和实际提示词。若不同分支的图像来源无法确认，请回到原工作流，直接在目标分支用 BridgeStudio 保存节点导出。公开词最多 16,384 字符。仅有草稿、推测词或 UI 工作流不支持加密。</li>
 <li>已封装的图自动解析，只读查看配方。BS01/02 不是加密图。原图没有画布工作流时只还原 API 图。不要运行来源不明的工作流。</li>
 <li>手动收图可传 PNG 原图或文件；QQ 自动采集仅筛选图片消息，不采附件，跳过长边不超过 768 像素的图，另有图结构和元数据限制。截图、压缩、转码或清除元数据可能导致无法还原。</li>
 </ul>

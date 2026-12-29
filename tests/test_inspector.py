@@ -284,7 +284,9 @@ class InspectorTests(unittest.TestCase):
         self.raw = self.raw[:33] + self.raw[45 + int.from_bytes(self.raw[33:37], 'big'):]
         text = '{"summary":{"caption":"a  b"},"items":[{"bbox":[1,2,3,4]}],"negative":"fog"}'
         self._write_graph({'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': text}},
-                           '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}}})
+                           '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}},
+                           '3': {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}},
+                           '4': {'class_type': 'SaveImage', 'inputs': {'images': ['3', 0]}}})
         for expected in (None, 'BS04'):
             report = self.route('report', dict(image=NAME))[1]
             self.assertEqual((report['prompt_kind'], report['positive'], report.get('bridge_share')),
@@ -295,6 +297,49 @@ class InspectorTests(unittest.TestCase):
             self.assertEqual(json.loads(preview['preview'])['prompt_text'], text)
             if not expected:
                 write_bytes(self.picture, self.route('share', dict(image=NAME, action='encrypted'))[1]['body'])
+
+    def test_share_follows_conditioning_output_slots(self):
+        _, _, _, graph, _ = self._saver()
+        graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'garden'}}
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            graph['6'] = {'class_type': kind, 'inputs': {'positive': ['1', 0], 'negative': ['5', 0]}}
+            for slot, expected, other in ((0, '小船', 'garden'), (1, 'garden', '小船')):
+                with self.subTest(kind=kind, slot=slot):
+                    graph['2']['inputs'] = {'positive': ['6', slot], 'negative': ['6', 1 - slot]}
+                    parsed = self.node.P.parse_comfy_prompt(graph)
+                    self.assertEqual((parsed['positive'], parsed['negative']), (expected, other))
+                    self.assertEqual(self.node.P.save_positive(graph, '4'), expected)
+                    self._write_graph(graph)
+                    preview = self.route('share', dict(image=NAME, action='preview'))[1]
+                    self.assertEqual(json.loads(preview['preview'])['positive'], expected)
+                    shared = self.route('share', dict(image=NAME, action='encrypted'))[1]['body']
+                    self.assertEqual(self.node.P.read_png_text(shared)['Positive Prompt'], expected)
+            graph['2']['inputs']['positive'] = ['6', 2]
+            with self.assertRaises(ValueError):
+                self.node.P.save_positive(graph, '4')
+            self._write_graph(graph)
+            self.assertEqual(self.route('share', dict(image=NAME, action='encrypted'))[0], 409)
+
+    def test_share_requires_traceable_image_outputs(self):
+        _, _, _, graph, _ = self._saver()
+        graph.pop('4')
+        graph['5'] = {'class_type': 'LoadImage', 'inputs': {}}
+        for kind in (None, 'BridgeStudioSaveImage', 'SaveImage', 'CustomSave'):
+            with self.subTest(kind=kind):
+                if kind:
+                    graph['4'] = {'class_type': kind, 'inputs': {'images': ['5', 0]}}
+                    graph['6'] = {'class_type': 'PreviewImage', 'inputs': {'images': ['3', 0]}}
+                raw = self._write_graph(graph)
+                self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ('小船', ''))
+                for action in ('preview', 'encrypted', 'export'):
+                    status, data = self.route('share', dict(image=NAME, action=action, confirmed=True,
+                                                           content_id=hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(status, 409, data)
+                    self.assertIn('图像来源', data['error'])
+                self.assertEqual(self.route('share', dict(image=NAME, action='original'))[1]['body'], raw)
+        graph['4'] = {'class_type': 'SaveImage', 'inputs': {'images': ['3', 0]}}
+        self._write_graph(graph)
+        self.assertEqual(self.route('share', dict(image=NAME, action='encrypted'))[0], 200)
 
     def test_share_rejects_display_guesses_and_multiple_samplers(self):
         negative = {"class_type": "CLIPTextEncode", "inputs": {"text": "negative only"}}
@@ -416,7 +461,9 @@ class InspectorTests(unittest.TestCase):
     def test_share_preview_and_download(self):
         graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid <lora:ink:0.75>"}},
                  "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0], "negative": ["3", 0]}},
-                 "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "a much longer negative prompt"}}}
+                 "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "a much longer negative prompt"}},
+                 "4": {"class_type": "VAEDecode", "inputs": {"samples": ["2", 0]}},
+                 "5": {"class_type": "SaveImage", "inputs": {"images": ["4", 0]}}}
         raw = self._write_graph(graph)
         request = dict(image=NAME, action="preview", extra_metadata="ignored", positive="ignored")
         status, data = self.route("share", request)
