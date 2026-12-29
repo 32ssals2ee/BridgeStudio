@@ -6,5 +6,9 @@
   "description": "工作流配方（参数快照）：LoRA 栈 + 提示词/参数一键切换，支持继承、局部覆盖、撤销与从画风档案生成",
   "author": "agent-bridge",
   "entry": "plugin.py",
-  "group": "core"
+  "group": "core",
+  "uses": [
+    {"provider": "workflow", "operation": "选择配方对应的工作流"},
+    {"provider": "annotations", "operation": "收藏和标记配方"}
+  ]
 }

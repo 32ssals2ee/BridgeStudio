@@ -370,6 +370,23 @@ test('settings loadExtras groups by manifest group and renderPanelSettings toler
   h.context.__settings.renderPanelSettings(undefined, false);
 });
 
+test('loadExtras reuses one snapshot, ignores a late reply, and still refreshes on demand', async () => {
+  const h = settingsHarness();
+  const {loadExtras} = h.context.__settings;
+  const title = () => h.get('pluginBox').children[1].children[0].textContent;
+  let finish;
+  h.setPlugins(new Promise(done => { finish = done; }));
+  const pending = loadExtras();
+  await loadExtras({plugins: [{id: 'fresh'}]});
+  finish({plugins: [{id: 'old'}]});
+  await pending;
+  assert.equal(title(), 'fresh');
+  assert.deepEqual(h.calls.map(c => c[0]), ['/api/plugins', '/api/net']);
+  h.setPlugins({plugins: [{id: 'latest'}]});
+  await loadExtras();
+  assert.equal(title(), 'latest');
+});
+
 test('settings feOpenToolflow and desk openPanelById share four-state entry checks', async () => {
   const h = settingsHarness();
   const opened = [];

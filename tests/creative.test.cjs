@@ -14,6 +14,18 @@ test('late attachments are scoped to the originating chat',async()=>{
   const pending=ctx.attachFile({type:'text/plain',name:'sample',text:()=>new Promise(done=>finish=done)});
   chat={};finish('private');await pending;assert.equal(S.attachment,undefined);
 });
+test('prompt-craft reference trace is visible and stays bounded',()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  const ctx={};vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/assistant.js'),'utf8'),ctx);
+  const summary={},pre={},container={hidden:true,querySelector:s=>s==='summary'?summary:pre};
+  ctx.updateTrace(container,{refs:['director-core.md','moss-layout.md']});
+  assert.equal(container.hidden,false);
+  assert.match(summary.textContent,/参考卡 2 张/);
+  assert.match(pre.textContent,/prompt-craft · moss-layout\.md/);
+  const none={hidden:true,querySelector:s=>s==='summary'?{textContent:''}:{textContent:''}};
+  ctx.updateTrace(none,{refs:[]});
+  assert.equal(none.hidden,true);
+});
 test('grouped navigation keeps plugins independent',()=>{
   const src=['creative_studio','previz','gen','workflow','toolflow','lora','lora_hub','sample_extension'].map(key=>({key,title:key}));
   const result=directory(src);
@@ -22,6 +34,137 @@ test('grouped navigation keeps plugins independent',()=>{
   assert.equal(directory(src,'构图')[0].list[0].key,'previz');
   assert.equal(directory(src.slice(1))[0].list.some(x=>x.key==='previz'),true);
 });
+
+async function studioHarness(state={}){
+  const fs=require('node:fs'),vm=require('node:vm'),nodes=new Map();
+  const node=tag=>({
+    tag,children:[],classList:{contains(){return false;},toggle(){}},
+    setAttribute(){},before(){},after(){},showModal(){this.open=true;},
+    append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;}
+  });
+  const get=id=>{
+    if(!nodes.has(id))nodes.set(id,node(id));
+    return nodes.get(id);
+  };
+  const text=n=>typeof n==='string'?n:n.children.map(text).join(' ');
+  const button=(id,label)=>get(id).children.find(n=>n.tag==='button'&&text(n)===label);
+  const s=m.series('示例');s.pages[0].sections[0].text='sky';
+  const h={get,text,button,calls:[],items:[],payloads:[],available:state.runAvailable};
+  const ctx=vm.createContext({
+    document:{body:node('body'),getElementById:get,createElement:node},
+    window:{parent:{},addEventListener(){}},CreativeModel:m,StudioIcons:{},structuredClone,
+    settingsView(){},library(){},assistant(){},setTimeout(){},clearTimeout(){},confirm:()=>true,
+    BridgeSDK:{
+      BridgeChannel:class {
+        on(){} post(name){h.calls.push(name);}
+        async request(name){
+          h.calls.push(name);
+          if(name==='creative.inspect')return {params:{},slot:'positive',workflow:'demo',online:true};
+        }
+      },
+      api:async(path,opts)=>{
+        const op=path.split('/').at(-1);
+        h.calls.push(op);
+        if(op==='settings')return {};
+        if(op==='state')return {rev:1,doc:{series:[s]},...state};
+        if(path==='/api/plugins')return {plugins:[{panels:[{id:'previz'}]}]};
+        if(op==='availability')return {runAvailable:h.available};
+        if(op==='jobs')return {items:h.items};
+        if(op==='submit'){h.payloads.push(JSON.parse(opts.body));return h.result||{status:'queued'};}
+        throw Error('unexpected call '+op);
+      }
+    }
+  });
+  for(const name of ['studio-tools.js','app.js']){
+    vm.runInContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/'+name),'utf8'),ctx);
+  }
+  await new Promise(setImmediate);
+  assert.ok(h.calls.includes('creative.ready'),text(get('editor')));
+  return Object.assign(h,{ctx,S:vm.runInContext('S',ctx)});
+}
+
+test('studio boot uses either boolean panel flag and only queries the catalog on older hosts',async()=>{
+  for(const previzAvailable of [true,false,undefined]){
+    const h=await studioHarness({previzAvailable});
+    assert.equal(h.S.pre.available,previzAvailable!==false);
+    assert.equal(h.calls.filter(x=>x==='plugins').length,previzAvailable===undefined?1:0);
+  }
+});
+
+test('run can disappear and recover before preview and confirmation without blocking fill',async()=>{
+  const h=await studioHarness({previzAvailable:false,runAvailable:false});
+  h.calls.length=0;
+  h.ctx.preview();
+  await h.button('actions','出图 · 缺少 run').onclick();
+  assert.deepEqual(h.calls,['availability']);
+  assert.match(h.get('toast').textContent,/run.submit/);
+  await h.button('actions','写入创作台').onclick();
+  assert.deepEqual(h.calls,['availability','creative.inspect','creative.fill']);
+  h.available=true;
+  await h.button('actions','出图 · 缺少 run').onclick();
+  const commit=h.button('body','确认提交 1 页');
+  h.available=false;
+  await commit.onclick();
+  assert.equal(h.payloads.length,0);
+  assert.equal(commit.disabled,false);
+  assert.match(h.get('dialogAlert').textContent,/run.submit/);
+  h.available=true;
+  await commit.onclick();
+  assert.equal(commit.disabled,true);
+  assert.equal(h.payloads.length,1);
+  assert.equal(h.payloads[0].params.positive,'sky');
+  assert.ok(h.button('actions','本页出图'));
+});
+
+test('batch preflight is per action and stops at a lost provider',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  h.S.s.pages.push(m.duplicate(h.S.p));
+  for(const p of h.S.s.pages)h.S.selection.add(p.id);
+  await h.ctx.send(true);
+  h.result={status:'failed',code:'capability_not_found'};
+  await h.button('body','确认提交 2 页').onclick();
+  assert.equal(h.calls.filter(x=>x==='availability').length,2);
+  assert.equal(h.payloads.length,1);
+  assert.match(h.get('dialogAlert').textContent,/1 页尚未发送/);
+  assert.ok(h.button('actions','出图 · 缺少 run'));
+});
+
+test('unknown receipts link to jobs without retry and failed pages recheck run before retry',async()=>{
+  const h=await studioHarness({runAvailable:false});
+  h.items=[{id:'old',status:'uncertain'},{id:'checked',status:'uncertain',stamp:1711111110,stage:'receipt',last_checked_at:1711111111},
+    {id:'fail',status:'failed'},{id:'retried',status:'failed',retry_id:'next'}]
+    .map(j=>({title:'页面',params:{},outputs:[],...j}));
+  await h.ctx.jobsView();
+  const [old,checked,failed,retried]=h.get('body').children;
+  assert.doesNotMatch(h.text(old),/最近核对|重试本页/);
+  assert.match(h.text(checked),/提交时间.*本地记录 checked.*回执.*最近核对/);
+  assert.doesNotMatch(h.text(retried),/重试本页/);
+  await old.children.find(n=>h.text(n)==='打开任务中心').onclick();
+  assert.equal(h.calls.at(-1),'creative.jobs');
+  const retry=failed.children.find(n=>h.text(n)==='重试本页');
+  await retry.onclick();
+  assert.equal(h.payloads.length,0);
+  assert.equal(retry.disabled,false);
+  h.available=true;
+  await retry.onclick();
+  assert.equal(h.payloads.length,1);
+  assert.equal(h.payloads[0].retry,'fail');
+  assert.equal(retry.disabled,true);
+});
+
+test('receipt guidance supports old jobs and only shows known explanations',async()=>{
+  const {jobAdvice}=(await studioHarness()).ctx;
+  assert.equal(jobAdvice({status:'queued'}),'');
+  assert.match(jobAdvice({status:'failed',code:'capability_not_found'}),/run/);
+  assert.match(jobAdvice({status:'uncertain',code:'comfy_timeout'}),/超时/);
+  assert.match(jobAdvice({status:'uncertain',code:'invalid_receipt'}),/任务编号/);
+  for(const code of [undefined,'private','constructor']){
+    const text=jobAdvice({status:'uncertain',code});
+    assert.match(text,/任务中心/);
+    assert.doesNotMatch(text,/private|constructor/);
+  }
+});
+
 test('checked proposals and scenes stay independent when duplicating',()=>{
   const src=m.page();src.pending=[{text:'draft'}];src.scene={scene:{yaw:18}};
   const copy=m.duplicate(src);copy.scene.scene.yaw=24;
@@ -151,4 +294,67 @@ test('character aliases match whole English words and at most three cards',()=>{
   const actors=[{title:'Ann'},{title:'Emma',alias:'艾玛，Emilia'},{title:'星空'},{title:'旅人'},{title:'万物'}];
   assert.deepEqual(replies.actors(actors,'annual 艾玛 星空 旅人 万物'),actors.slice(1,4));
   assert.deepEqual(replies.actors(actors,'EMILIA'),[actors[1]]);
+});
+
+function previewHarness(){
+  const fs=require('node:fs'),vm=require('node:vm'),buttons={},calls=[],added=[];
+  const modal={open:false,close(){this.open=false;}};
+  const ctx={S:{p:{sections:[]}},modal,window:{addEventListener(){}},
+    BridgeSDK:{api:async(path,options)=>{
+      calls.push([path,JSON.parse(options.body)]);
+      if(path.endsWith('/sources'))return {pools:[{id:'local',label:'Local'}]};
+      return ctx.reply();
+    }},
+    btn:(label,click)=>buttons[label]={click,isConnected:true},hint:()=>({setAttribute(){}}),
+    area:()=>({}),row:()=>{},select:(opts,value,change)=>({value,change}),
+    field:(value,title,change)=>({value,change}),
+    dialog:(title,source,info,seed,actions,status,text)=>{
+      modal.open=true;Object.assign(ctx,{source,seed,status,text});
+    },addText:t=>added.push(t)};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/library.js'),'utf8'),ctx);
+  return {ctx,buttons,calls,added};
+}
+
+test('preview is opt-in and appends only the confirmed draw',async()=>{
+  const {ctx,buttons,calls,added}=previewHarness();
+  await ctx.promptPreview();
+  const draw=buttons['抽取预览'],insert=buttons['追加到本页'];
+  assert.equal(calls.length,1);
+  ctx.reply=()=>({text:'sky',source:'pool',seed:0});
+  ctx.seed.value='0';
+  await draw.click();
+  assert.deepEqual(calls[1],['/api/prompt/v1/preview',{source:'pool',pool:'local',seed:0}]);
+  assert.equal(ctx.text.value,'sky');
+  assert.deepEqual(added,[]);
+  ctx.source.value='wardrobe';ctx.source.change();
+  assert.equal(insert.disabled,true);
+  assert.equal(ctx.text.value,'');
+  ctx.reply=()=>({text:'forest',source:'wardrobe',seed:0});
+  await draw.click();
+  assert.deepEqual(calls[2][1],{source:'wardrobe',seed:0});
+  insert.click();insert.click();
+  assert.deepEqual(added,['forest']);
+});
+
+test('preview rejects unsafe seeds, recovers on error and ignores late replies',async()=>{
+  const {ctx,buttons,calls,added}=previewHarness();
+  await ctx.promptPreview();
+  const draw=buttons['抽取预览'],insert=buttons['追加到本页'];
+  ctx.seed.value='9007199254740992';
+  await draw.click();
+  assert.equal(calls.length,1);
+  ctx.seed.value='';
+  ctx.reply=()=>{throw Error('offline');};
+  await draw.click();
+  assert.equal(ctx.status.textContent,'offline');
+  assert.equal(draw.disabled,false);
+  let finish;
+  ctx.reply=()=>new Promise(resolve=>finish=resolve);
+  const pending=draw.click();
+  ctx.S.p={sections:[]};
+  finish({text:'late'});
+  await pending;
+  assert.equal(insert.disabled,true);
+  insert.click();
+  assert.deepEqual(added,[]);
 });

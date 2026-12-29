@@ -58,17 +58,32 @@ class Jobs:
                 params.pop('negative', None)
             job = dict(id=token, page=page['id'], title=page['title'], series=s['title'], rev=rev,
                        workflow=wf, params=params, text=value, prompt=p.get('prompt'), layout=p.get('layout'),
-                       stamp=int(time.time()), status="uncertain", outputs=[])
+                       stamp=int(time.time()), status="uncertain", stage="submit", outputs=[])
             con.execute("INSERT INTO jobs VALUES(?,?,?,?)", (token,page['id'],job['stamp'],encode(job)))
         try:
-            result = plugins.call_capability('run.submit', dict(workflow=wf, params=params), plugin='run')['result']
-            job.update(prompt_id=ident(result.get('prompt_id')), status='queued')
+            reply = plugins.call_capability('run.submit', dict(workflow=wf, params=params), plugin='run')
         except CliError as exc:
             if exc.code in ('bad_param','workflow_invalid','workflow_not_found','capability_not_found',
                             'forbidden','workflow_validation_failed','validation_failed'):
                 job.update(status='failed', code=exc.code)
+            elif exc.code in ('comfy_timeout', 'comfy_down', 'comfy_http_error', 'capability_failed'):
+                job['code'] = exc.code
+            else:
+                job['code'] = 'submit_unknown'
+        except TimeoutError:
+            job['code'] = 'comfy_timeout'
         except Exception:
-            pass
+            job['code'] = 'submit_unknown'
+        else:
+            # A malformed receipt is not a rejected request. Never offer a retry for it.
+            job['stage'] = 'receipt'
+            result = reply.get('result') if isinstance(reply, dict) else None
+            try:
+                pid = ident(result.get('prompt_id') if isinstance(result, dict) else None)
+            except CliError:
+                job['code'] = 'invalid_receipt'
+            else:
+                job.update(prompt_id=pid, status='queued')
         with self.store.db() as con:
             self.put(con, job)
         return job
@@ -87,26 +102,29 @@ class Jobs:
             job = json.loads(row[0])
         pid = job.get('prompt_id')
         require(pid, '回执未知，请在任务中心核对')
-        client = ComfyClient(timeout=6)
-        record = client.history(pid)
-        raw = (record.get('status') or {}).get('status_str')
-        if raw not in ('success','completed','error','cancelled'):
-            return job
-        job['status'] = ('done' if raw in ('success','completed') else
-                         'cancelled' if raw == 'cancelled' else client.history_status(record)[0])
-        if job['status'] == 'done':
-            job['outputs'] = []
-            for item in client.extract_outputs(record, discover_files=False, include_preview=False):
-                if not item.get('path'):
-                    continue
-                try:
-                    job['outputs'].append(Path(item['path']).resolve().relative_to(
-                        config.output_dir().resolve()).as_posix())
-                except ValueError:
-                    continue
+        with ComfyClient(timeout=6) as client:
+            record = client.history(pid)
+            checked = int(time.time())
+            raw = (record.get('status') or {}).get('status_str')
+            updates = {}
+            if raw in ('success', 'completed'):
+                outputs = []
+                for item in client.extract_outputs(record, discover_files=False, include_preview=False):
+                    if not item.get('path'):
+                        continue
+                    try:
+                        outputs.append(Path(item['path']).resolve().relative_to(
+                            config.output_dir().resolve()).as_posix())
+                    except ValueError:
+                        continue
+                updates = dict(status='done', outputs=outputs)
+            elif raw in ('error', 'cancelled'):
+                updates['status'] = 'cancelled' if raw == 'cancelled' else client.history_status(record)[0]
+        # A different refresh or manual retry may have committed while history was in flight.
         with self.store.db() as con:
             latest = json.loads(con.execute("SELECT data FROM jobs WHERE id=?", (job['id'],)).fetchone()[0])
-            if latest.get('retry_id'):
-                job['retry_id'] = latest['retry_id']
-            self.put(con, job)
-        return job
+            latest['last_checked_at'] = max(checked, latest.get('last_checked_at', 0))
+            if latest['status'] == 'queued':
+                latest.update(updates)
+            self.put(con, latest)
+        return latest

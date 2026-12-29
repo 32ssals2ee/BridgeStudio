@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'py'), str(ROOT)]
 from agentbridge.output import CliError
 from plugins.creative_studio import jobs, workspace as ws, assistant as ai, vision, assistant_tools as tools
+from plugins.creative_studio import prompt_craft as craft
 from plugins.agent_gateway import plugin as gateway
 
 
@@ -115,6 +116,80 @@ class Creative(unittest.TestCase):
             self.assertEqual(self.service.submit(self.plan)['status'],'uncertain')
         with self.assertRaises(CliError):
             self.service.submit(dict(id='retry',retry='once',confirm=True))
+        with patch.object(jobs.ComfyClient, 'history') as history, self.assertRaises(CliError):
+            self.service.refresh(self.plan)
+        history.assert_not_called()
+        self.assertNotIn('last_checked_at', self.service.list({})['items'][0])
+
+    def test_job_refresh_without_history_and_after_completion(self):
+        with patch.object(jobs.plugins, 'call_capability', return_value=dict(result=dict(prompt_id='pid'))):
+            old = self.service.submit(self.plan)
+        old.pop('stage')  # Receipts saved before the diagnostic fields were introduced.
+        with self.store.db() as con:
+            self.service.put(con, old)
+        with patch.object(jobs.ComfyClient, 'history', side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.service.refresh(self.plan)
+        self.assertEqual(self.service.list({})['items'][0], old)
+        with patch.object(jobs.ComfyClient, 'history', return_value={}) as history:
+            checked = self.service.refresh(self.plan)
+            history.assert_called_once_with('pid')
+        self.assertEqual(checked['status'], 'queued')
+        self.assertGreater(checked['last_checked_at'], 0)
+        self.assertEqual(self.service.list({})['items'][0], checked)
+        with (patch.object(jobs.ComfyClient, 'history', return_value={'status': {'status_str': 'success'}}),
+              patch.object(jobs.config, 'output_dir', return_value=self.store.base),
+              patch.object(jobs.ComfyClient, 'extract_outputs', return_value=[
+                  dict(path=self.store.base/'ok.png'), dict(path=self.store.base.parent/'outside.png')])):
+            done = self.service.refresh(self.plan)
+        self.assertEqual((done['status'], done['outputs']), ('done', ['ok.png']))
+        with patch.object(jobs.ComfyClient, 'history', return_value={}):
+            latest = self.service.refresh(self.plan)
+        self.assertEqual((latest['status'], latest['outputs']), ('done', ['ok.png']))
+
+    def test_late_history_cannot_overwrite_retry(self):
+        with patch.object(jobs.plugins, 'call_capability', return_value=dict(result=dict(prompt_id='pid'))):
+            self.service.submit(self.plan)
+
+            def late_history(pid):
+                with patch.object(jobs.ComfyClient, 'history', return_value={'status': {'status_str': 'error'}}):
+                    self.assertEqual(self.service.refresh(self.plan)['status'], 'error')
+                self.service.submit(dict(id='next', retry='once', confirm=True))
+                return {'status': {'status_str': 'cancelled'}}
+
+            with patch.object(jobs.ComfyClient, 'history', side_effect=late_history):
+                latest = self.service.refresh(self.plan)
+            self.assertEqual((latest['status'], latest['retry_id']), ('error', 'next'))
+            self.assertEqual(self.service.list({})['items'][1], latest)
+
+    def test_receipt_classification_and_replay(self):
+        for i, (reply, status, stage, code) in enumerate([
+            ({'result': {'prompt_id': 'ok'}}, 'queued', 'receipt', None),
+            (CliError('bad_param', 'private'), 'failed', 'submit', 'bad_param'),
+            (CliError('capability_not_found', 'private'), 'failed', 'submit', 'capability_not_found'),
+            (CliError('comfy_timeout', 'private'), 'uncertain', 'submit', 'comfy_timeout'),
+            (CliError('capability_failed', 'private'), 'uncertain', 'submit', 'capability_failed'),
+            (CliError('private', 'private'), 'uncertain', 'submit', 'submit_unknown'),
+            (TimeoutError('private'), 'uncertain', 'submit', 'comfy_timeout'),
+            (RuntimeError('private'), 'uncertain', 'submit', 'submit_unknown'),
+            ({'result': {}}, 'uncertain', 'receipt', 'invalid_receipt'),
+            ({'result': {'prompt_id': 'private!'}}, 'uncertain', 'receipt', 'invalid_receipt'),
+            (None, 'uncertain', 'receipt', 'invalid_receipt'),
+        ]):
+            with self.subTest(case=i), patch.object(jobs.plugins, 'call_capability') as fn:
+                if isinstance(reply, Exception):
+                    fn.side_effect = reply
+                else:
+                    fn.return_value = reply
+                plan = dict(self.plan, id=f'case{i}', params={})
+                job = self.service.submit(plan)
+                self.assertEqual((job['status'], job['stage'], job.get('code')), (status, stage, code))
+                self.assertNotIn('private', json.dumps(job))
+                self.assertEqual(job, self.service.list({})['items'][0])
+                self.assertEqual(job, self.service.submit(plan))
+                if status == 'uncertain':
+                    with self.assertRaises(CliError):
+                        self.service.submit(dict(id=f'next{i}', retry=plan['id'], confirm=True))
+                fn.assert_called_once()
 
     def test_retry(self):
         with patch.object(jobs.plugins,'call_capability',side_effect=CliError('bad_param','bad')):
@@ -178,14 +253,67 @@ class Creative(unittest.TestCase):
             f.assert_called_once()
         self.assertEqual(task['status'],'error')
 
-    def run_ai(self, chunks, *, lookup=False, actors=None):
+    def run_ai(self, chunks, *, lookup=False, actors=None, craft_skill=False):
         a = ai.Assistant(self.store)
         task = dict(time=time.monotonic(), cancel=threading.Event(), text='', lookups=[],
-                    lookup=lookup, actors=actors or [])
+                    lookup=lookup, actors=actors or [], craft=craft_skill)
         messages = []
         with patch.object(ai, 'stream', side_effect=chunks) as stream:
             a._worker(task, [dict(model='first'), dict(model='fallback')], messages)
         return task, messages, stream.call_count
+
+    def test_prompt_craft_injected_by_default(self):
+        self.assertTrue(craft.available())
+        self.assertIn('prompt-craft v11.0', craft.core())
+        self.assertIn('director-core.md', craft.reference_names())
+        self.assertIn('bridge-previz.md', craft.reference_names())
+        self.assertIn('构图预演', craft.block())
+        a = ai.Assistant(self.store)
+        mid = a.configure(dict(url='http://localhost:8178/v1', model='abc'))['models'][0]['id']
+        req = dict(models=[mid], confirm=True, prompt='sample', instruction='润色并补充视觉细节')
+        with patch.object(ai.threading, 'Thread') as worker:
+            for extra, expected in (({}, True), ({'craft': False}, False), ({'diagnose': True}, False)):
+                a.start(dict(req, **extra))
+                system = worker.call_args.kwargs['args'][2][0]['content']
+                self.assertEqual('[内置提示词技能 prompt-craft]' in system, expected, extra)
+                self.assertEqual('director-core.md' in system, expected, extra)
+
+    def test_prompt_craft_reference_protocol_is_bounded(self):
+        self.assertEqual(craft.requests('<prompt-craft-ref>director-core</prompt-craft-ref>'), ['director-core.md'])
+        self.assertEqual(craft.requests('example <prompt-craft-ref>director-core.md</prompt-craft-ref>'), [])
+        self.assertEqual(craft.requests('<prompt-craft-ref>references/moss-layout.md，../SKILL.md</prompt-craft-ref>'),
+                         ['moss-layout.md', '../SKILL.md'])
+        self.assertEqual(len(craft.requests(
+            '<prompt-craft-ref>director-core.md moss-layout.md genre-playbooks.md</prompt-craft-ref>')), 2)
+        self.assertIn('text', craft.load('director-core.md'))
+        bridge = craft.load('bridge-previz.md')
+        self.assertIn('comfyctl previz render', bridge['text'])
+        self.assertIn('bridge-studio-previz/1.0.0', bridge['text'])
+        for name in ('../SKILL.md', 'nope.md', 'SKILL.md'):
+            self.assertIn('error', craft.load(name))
+        self.assertNotIn('<prompt-craft-ref>', craft.core())
+
+    def test_prompt_craft_reference_round_trip(self):
+        reply = '<prompt-craft-ref>director-core.md</prompt-craft-ref>'
+        task, messages, calls = self.run_ai([iter([reply]), iter(['answer'])], craft_skill=True)
+        self.assertEqual((calls, task['status'], task['text'], task['refs']),
+                         (2, 'done', 'answer', ['director-core.md']))
+        self.assertIn('<prompt-craft-references>', messages[-1]['content'])
+        self.assertIn('沙漏三步', messages[-1]['content'])
+        task, _, calls = self.run_ai([iter([reply])], craft_skill=False)
+        self.assertEqual((calls, task['status'], task['refs']), (1, 'done', []))
+
+    def test_invalid_craft_requests_do_not_become_drafts(self):
+        for name in ('nope.md', '../SKILL.md', '', 'x' * 241, 'nope.md director-core'):
+            with self.subTest(name=name):
+                reply = f'<prompt-craft-ref>{name}</prompt-craft-ref>'
+                task, messages, calls = self.run_ai([iter([reply]), iter(['fixed'])], craft_skill=True)
+                self.assertEqual((calls, task['status'], task['text']), (2, 'done', 'fixed'))
+                self.assertIn('未找到该参考卡', messages[-1]['content'])
+                self.assertEqual(task['refs'], ['director-core.md'] if 'director-core' in name else [])
+        reply = '<prompt-craft-ref>missing</prompt-craft-ref>'
+        task, _, calls = self.run_ai([iter([reply]) for _ in range(4)], craft_skill=True)
+        self.assertEqual((calls, task['status'], task['refs']), (4, 'error', []))
 
     def test_thinking_never_becomes_tools_or_draft(self):
         for name in ('think','thinking','thought','reasoning'):

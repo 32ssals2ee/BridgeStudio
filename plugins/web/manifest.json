@@ -6,5 +6,28 @@
   "description": "启动手机可访问的单页界面",
   "author": "agent-bridge",
   "entry": "plugin.py",
-  "min_framework_version": "0.9.0"
+  "min_framework_version": "0.9.0",
+  "uses": [
+    {"provider": "setup", "operation": "扫描、导入和保存初始配置"},
+    {"provider": "workflow", "operation": "管理工作流和字段"},
+    {"provider": "run", "operation": "提交出图任务"},
+    {"provider": "queue", "operation": "查看任务进度、管理队列和重跑任务"},
+    {"provider": "gallery", "operation": "浏览、收藏和复用本地作品"},
+    {"provider": "image", "operation": "上传工作流输入图片"},
+    {"provider": "lora", "operation": "管理 LoRA 栈和查看模型预览"},
+    {"provider": "preset", "operation": "管理和导出预设"},
+    {"provider": "studio", "operation": "预检工作流、保存草稿和填入参考图"},
+    {"provider": "intake", "operation": "扫描和导入图库素材"},
+    {"provider": "annotations", "operation": "在图库显示收藏和标记控件"},
+    {"provider": "viewer", "operation": "用内置查看器打开作品"},
+    {"provider": "creative_studio", "operation": "打开创作中心并回填创作台"},
+    {"provider": "toolflow", "operation": "在工作流工具台编辑工作流"},
+    {"provider": "lora_hub", "operation": "从 LoRA 中心填入模型栈"},
+    {"provider": "style", "operation": "从配方切换工作流"},
+    {"provider": "civitai_hub", "operation": "打开 Civitai 账户设置"},
+    {"provider": "webui", "operation": "打开 ComfyUI 原生界面"},
+    {"provider": "status", "operation": "查看运行状态和管理 ComfyUI"},
+    {"provider": "env_manager", "operation": "查看环境健康状态"},
+    {"provider": "meta", "operation": "从设置重启工作进程"}
+  ]
 }

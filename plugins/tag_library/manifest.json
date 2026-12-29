@@ -6,5 +6,9 @@
   "min_framework_version": "0.18.0",
   "entry": "plugin.py",
   "description": "画师与图鉴：标签库浏览、五类取数、校对状态、本地导入与 Anima 社区标签按需下载，支持抽取器联动",
-  "author": "agent-bridge"
+  "author": "agent-bridge",
+  "uses": [
+    {"provider": "extractor", "capability": "prompt.libraries", "operation": "选择提示词库"},
+    {"provider": "extractor", "capability": "prompt.save", "operation": "将图鉴标签保存为提示词"}
+  ]
 }

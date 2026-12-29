@@ -13,7 +13,7 @@ PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello 
            'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow viewer web workflow '
            'console webui node_manager model_hub env_manager').split()
 GROUPS = {
-    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py',
+    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py',
     'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js',
     '.github/workflows': 'offline.yml',
     '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
@@ -72,7 +72,7 @@ GROUPS = {
     'plugins/tag_library/data': 'taxonomy.json static_tag_data.seed.json general_card_registry.seed.json',
     'plugins/tag_library/static': 'index.html app.css logic.js app.js',
     'plugins/intake/static': 'index.html app.css app.js app-core.js app-ingest.js app-styles.js app-gen.js app-gallery.js app-manage.js logic.js',
-    'plugins/extractor/static': 'index.html app.css app.js app-core.js app-render.js app-actions.js app-import.js app-pick.js core.js',
+    'plugins/extractor/static': 'index.html app.css app.js app-core.js app-render.js app-actions.js app-import.js app-pick.js app-wardrobe.js core.js',
     'plugins/toolflow/static': 'index.html app.css app.js',
     'plugins/viewer': 'README.md',
     'plugins/viewer/static': 'index.html app.css app.js',
@@ -82,6 +82,8 @@ GROUPS = {
     'plugins/civitai_hub/tests': 'test_assets_link.py test_buzz.py test_client.py test_daily.py test_generate.py test_http.py test_media.py test_proxy.py',
 }
 GROUPS['tests'] += ' test_group_files.py test_release_privacy.py test_instances.py test_gitmirror.py test_tasks_downloads.py test_plugin_platform.py test_workflow_gallery_extra.py test_console_webui.py test_update_notes.py test_node_ops.py test_model_hub.py test_env_ops.py kano-ui.test.cjs'
+GROUPS['py/agentbridge/services'] += ' prompt_sources.py prompt_tuning.py'
+GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
 GROUPS['tests'] += ' inspector-ui.test.cjs'
 GROUPS['web/static'] += ' creative-bridge.js workspaces.js workspaces.css'
@@ -94,6 +96,14 @@ GROUPS['docs'] += ' screenshots.json bridge-share.md'
 GROUPS['py/agentbridge'] += ' bridge_share.py'
 GROUPS['companions/ComfyUI-Image-Meta-Inspector'] += ' bridge_share.py'
 GROUPS['tests'] += ' test_bridge_share.py'
+GROUPS['plugins/creative_studio/skills/prompt-craft'] = 'SKILL.md LICENSE'
+GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
+    'aesthetic-craft.md anime-ip-pack.md bridge-previz.md cinematic-lighting.md critique-and-rules.md '
+    'directing-tensions.md director-core.md east-asian-poster.md genre-playbooks.md '
+    'kinetic-type-poster.md manga-and-storyboard.md micro-anatomy.md moss-layout.md '
+    'moss_pitfalls.json multi-engine-guide.md onboarding-aesthetic.md personal_profile.json '
+    'perspectives-27.md reverse-engineer.md starter_bank.json structure-bank.md user_bank.json')
+GROUPS['tests'] += ' bench_plugin_bus.py'
 
 
 def collect() -> dict[str, bytes]:

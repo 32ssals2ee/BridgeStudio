@@ -23,6 +23,7 @@
 |---|---|
 | `py/agentbridge/config.py` | `DEFAULTS["disabled_plugins"]`；写入时始终赋新列表 |
 | `py/agentbridge/plugins.py` | 文本与链接清洗、路径与有界 manifest 校验、定向加载/退役、启停/卸载、归档移动、`snapshot()` / `catalog()`、`is_local_admin_context()` |
+| `py/agentbridge/plugin_catalog.py` | 插件目录与按操作展示的联动信息 |
 | `py/agentbridge/worker.py` | 进程插件关闭加固（并发互斥、失败重试、pending worker 跟踪、atexit 注册时机） |
 | `web/server.py` | `GET /api/plugins` 目录投影、三条管理 POST、错误体/权限/413 文案 |
 | `web/static/plugin-manage.js` | 设置页插件管理卡片、详情弹窗、动作与请求序列控制 |
@@ -39,11 +40,14 @@
 | `homepage` | string | 可选插件库或项目页，仅允许 http 或 https、无用户名密码、无空白和控制字符、长度不超过 300；非法值按空忽略 |
 | `group` | string | 精确等于 `core` 归核心底座模块；其余或缺省归扩展工作台 |
 | `author` | string | 可选作者名，最多 80 字符；非字符串按空处理 |
+| `uses` | array | 调用方按操作声明 `provider` 与 `operation`，通过能力联动时填写 `capability`。直接依赖插件路由可省略能力名。详见[插件开发说明](plugin-dev.md) |
 | `permissions` | object | 可选权限声明：`fs`（`read`/`write` 列表）、`http`（精确来源白名单）、`git`/`python`/`shell`/`storage`/`system`/`metrics`/`gallery` 布尔；未知字段拒绝加载 |
 | `settings` | array | 可选声明式设置 schema（字段见 `docs/plugin-dev.md`）；非法 schema 在加载时报错并进入诊断 |
 | `ui` | object | 可选 UI 贡献点：`titlebar` / `status` 数组，每项 `{id,label,url,title?,order?}`，`url` 限本插件 `/plugin/<id>/` |
 
 目录接口 `GET /api/plugins` 的 `catalog` 每项还包含 `permissions`（声明/可信/权限摘要）、`permission_warning`、`settings_count`、`ui_slots`、`drops`；错误项包含 `category` 与 `repair` 建议。
+
+已加载插件的 `dependencies` 列出本插件声明的联动。每项的 `available` 表示指定提供方已注册该能力。若 `capability` 为空字符串，只检查提供方是否已加载。提供方的 `impacts` 列出会受关闭影响的调用方 ID（`plugin`）、名称（`name`）、操作（`operation`）及能力名（`capability`）。权限和具体输入仍在调用时校验。
 
 ## 4. HTTP 接口
 
@@ -86,7 +90,11 @@
 | 旧版运行中（重载失败） | 旧上下文继续服务 | 旧能力保留 | 查看、重试加载、关闭、卸载、插件库 |
 | 停止失败 | 旧上下文保留，错误标记 close_failed | 旧能力可能降级 | 查看、重试关闭、卸载、插件库 |
 
-关闭或卸载后其他插件不受影响：无关插件的上下文、初始化计数和独立进程 PID 保持不变。可能受影响的可选联动：图库标记在标注插件缺失时降级为空；LoRA 中心、Civitai 中心、群聊采集箱与群聊采集器（独立版）依赖入库插件时会给出可读的启用提示；旧兼容路由在所属插件缺失时返回 503。关闭标注插件后主页面引用的静态资源会 404，但现有脚本已做可选检查，不会抛出未捕获异常。
+在插件管理页点「查看」，或在确认关闭、卸载前，先核对受影响的插件和操作。列表只覆盖已加载插件通过 `uses` 声明的联动。动态选择的提供方、旧版插件和未声明的路由可能不在列表中。列表为空时仍应核对关键工作流程。
+
+- 关闭「出图」后，创作中心仍可编辑和保存文稿。要恢复提交，请重新启用 `run`，再点出图按钮。旧接口 `POST /api/run` 在插件关闭期间返回 503。
+- 关闭「画风档案库」会影响提示词工作台和 LoRA 中心读取画风，也会影响 Civitai 中心和群聊采集工具读取入库目标。重新启用 `intake` 后可再次执行相关操作。
+- 关闭或卸载不会连带关闭调用方。无关插件的上下文、初始化计数和独立进程 PID 保持不变。关闭标注插件后，图库标记会显示为空，相关静态资源请求可能返回 404。
 
 ## 7. 测试与回归命令
 
@@ -94,12 +102,13 @@
 
 ```bash
 python -I -B -X utf8 tests/offline.py tests/test_plugin_management.py
+python -B -X utf8 -m unittest discover -s tests -p "test_plugin*.py"
 node --test tests/plugin-manage-ui.test.cjs
 python -I -B -X utf8 tests/run_release.py
 python -I -B -X utf8 tools/source_release.py --check
 ```
 
-测试必须保持 0 跳过；新增测试文件需同时登记到 `tools/source_release.py` 的 `GROUPS` 白名单。`tests/test_plugin_management.py` 支持环境变量 `PM_TEST_SHUFFLE` 进行随机顺序验证；`tests/run_release.py` 会过滤 `PM_TEST_` 前缀环境变量。
+同进程合跑可发现模块之间的环境、导入缓存和临时目录相互干扰。`tests/run_release.py` 则为每个套件单独创建副本和进程。两种方式均应零跳过。新增测试文件需同时登记到 `tools/source_release.py` 的 `GROUPS` 白名单。`tests/test_plugin_management.py` 支持环境变量 `PM_TEST_SHUFFLE` 进行随机顺序验证，发布运行器会过滤 `PM_TEST_` 前缀环境变量。
 
 ## 8. 排障
 

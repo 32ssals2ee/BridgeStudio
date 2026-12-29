@@ -6,5 +6,17 @@
   "min_framework_version": "0.21.5",
   "entry": "plugin.py",
   "description": "独立版群聊采集器（试验版）：读取本机 QCE/OneBot 收集带生成元数据的群图、提示词与工作流，支持快捷入库、收藏与一键跑图",
-  "author": "Bridge Studio"
+  "author": "Bridge Studio",
+  "uses": [
+    {"provider": "intake", "capability": "asset.inspect", "operation": "解析群图和文本中的生成信息"},
+    {"provider": "intake", "capability": "asset.libraries", "operation": "选择入库目标"},
+    {"provider": "intake", "capability": "asset.list", "operation": "在目标画风库查找候选配方"},
+    {"provider": "intake", "capability": "asset.source", "operation": "读取候选配方以提示重复"},
+    {"provider": "intake", "capability": "asset.contribute", "operation": "将采集素材写入画风档案"},
+    {"provider": "run", "capability": "run.submit", "operation": "使用采集的参数出图"},
+    {"provider": "extractor", "capability": "prompt.libraries", "operation": "选择提示词库"},
+    {"provider": "extractor", "capability": "prompt.save", "operation": "保存采集的提示词"},
+    {"provider": "annotations", "capability": "annotations.update", "operation": "同步群图收藏"},
+    {"provider": "annotations", "operation": "打开群聊收藏与标记面板"}
+  ]
 }

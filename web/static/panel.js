@@ -416,8 +416,13 @@
     return true;
   }
 
-  function refresh() {
+  function refresh(snapshot) {
     var seq = ++panelsSeq;
+    if (snapshot && Array.isArray(snapshot.panels) && typeof snapshot.local_admin === 'boolean') {
+      return Promise.resolve(applyPanels({
+        ok: true, panels: readPanels({ panels: snapshot.panels }), localAdmin: snapshot.local_admin
+      }, seq));
+    }
     return loadPanelsState().then(function (result) {
       if (seq !== panelsSeq) return false;
       if (!result || !result.ok) return false;

@@ -87,7 +87,7 @@ function manageHarness() {
     },
     location: {protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:8196'},
     toast: msg => state.toasts.push(String(msg)),
-    loadExtras: async () => { state.loadExtrasCalls += 1; },
+    loadExtras: async snapshot => { state.loadExtrasCalls += 1; state.extras = snapshot; },
     confirm: msg => { state.confirmations.push(String(msg)); return state.confirmResult !== false; },
     api: async (path, opts = {}) => {
       state.calls.push({path, opts, body: opts.body ? JSON.parse(opts.body) : null});
@@ -97,7 +97,7 @@ function manageHarness() {
   };
   context.window = context;
   context.window.agentBridgePanels = {
-    refresh: async () => { state.panelsRefreshed += 1; return true; },
+    refresh: async snapshot => { state.panelsRefreshed += 1; state.panels = snapshot; return true; },
     ready: () => true,
     list: () => [],
     open: () => true,
@@ -206,6 +206,52 @@ test('plugin management actions send exact bodies, toast variants and refresh pa
   buttonFor(offRow2, '启用').click();
   await new Promise(r => setTimeout(r, 0));
   assert.ok(h.state.toasts.some(t => t.includes('加载失败')));
+});
+
+test('plugin details and both destructive prompts explain the affected operations', async () => {
+  const h = manageHarness();
+  const studio = {plugin: 'creative_studio', name: '创作台', operation: '出图'};
+  const impacts = [studio, {...studio, capability: 'run.submit'}, {...studio, operation: '重试'},
+    ...Array.from({length: 10}, (_, i) => ({plugin: 'tool' + i, operation: '批处理'}))];
+  const dependencies = [{provider: 'run', capability: 'run.submit', operation: '出图', available: false},
+    {provider: 'previz', operation: '构图', available: true}];
+  h.setCatalog([pluginItem({id: 'run', impacts}), pluginItem({id: 'creative_studio', dependencies})]);
+  await h.mgr.load();
+  const box = h.get('pluginManageBox');
+  const run = rowFor(box, 'run');
+  h.state.confirmResult = false;
+  const before = h.state.calls.length;
+  for (const action of ['关闭', '卸载']) {
+    buttonFor(run, action).click();
+    const message = h.state.confirmations.at(-1);
+    assert.match(message, /创作台 \(creative_studio\) · 出图、重试/);
+    assert.match(message, /另有 1 个插件/);
+    assert.doesNotMatch(message, /tool9/);
+  }
+  assert.equal(h.state.calls.length, before);
+  buttonFor(run, '查看').click();
+  const body = h.get('pluginDetailBody');
+  assert.match(body.textContent, /停用影响.*tool9/);
+  h.get('pluginDetailDialog').close();
+  buttonFor(rowFor(box, 'creative_studio'), '查看').click();
+  assert.match(body.textContent, /缺少依赖出图 · run \/ run.submit/);
+  assert.match(body.textContent, /功能依赖构图 · previz/);
+});
+
+test('one catalog refresh supplies both panels and status after a mutation', async () => {
+  const h = manageHarness();
+  h.setCatalog([pluginItem()]);
+  assert.equal(await h.mgr.load(), true);
+  const fresh = {catalog: [], plugins: [], panels: [], local_admin: true};
+  h.setHandler(path => path === '/api/plugins' ? fresh : {id: 'alpha', enabled: false});
+  h.state.calls.length = 0;
+  buttonFor(rowFor(h.get('pluginManageBox'), 'alpha'), '关闭').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.state.calls.map(x => x.path), ['/api/plugins/disable', '/api/plugins']);
+  assert.equal(h.state.panels, fresh);
+  assert.equal(h.state.extras, fresh);
+  assert.equal(await h.mgr.reloadCatalog(), true);
+  assert.equal(h.state.calls.length, 3);
 });
 
 test('plugin management detail dialog, focus, filter, errors and busy lock', async () => {
@@ -416,6 +462,27 @@ test('panel.js exposes refresh/ready and refresh keeps old list on failure and c
   assert.equal(oldEntry.removed, true);
   assert.equal(h.get('panelGroup').hidden, true);
   assert.equal(h.settingsCalls.at(-1).localAdmin, false);
+});
+
+test('a catalog snapshot keeps panel validation and wins over a delayed fetch', async () => {
+  let resolveBoot, fetches = 0;
+  const h = panelHarness([() => {
+    fetches++;
+    return new Promise(done => { resolveBoot = done; });
+  }]);
+  const api = h.context.agentBridgePanels;
+  const item = {id: 'alpha', title: 'Alpha', url: '/plugin/alpha/'};
+  const panels = [item, item, {id: 'other', url: '/plugin/alpha/'}];
+  assert.equal(await api.refresh({panels, local_admin: false}), true);
+  resolveBoot({ok: true, json: async () => ({panels: [], local_admin: true})});
+  await new Promise(setImmediate);
+  assert.equal(fetches, 1);
+  assert.deepEqual(Array.from(api.list(), p => p.id), ['alpha']);
+  assert.equal(h.settingsCalls.at(-1).localAdmin, false);
+  h.setFetch({ok: true, json: async () => ({panels: [], local_admin: true})});
+  assert.equal(await api.refresh({panels: 'broken'}), true);
+  assert.equal(h.settingsCalls.at(-1).localAdmin, true);
+  assert.equal(api.list().length, 0);
 });
 
 test('panel.js rejects bad payloads, parents plugins fallback, prefers empty panels, and handles deep link/current removal', async () => {

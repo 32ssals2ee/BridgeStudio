@@ -3,7 +3,7 @@
 从可信发行渠道取得所需 ZIP 和独立的 `SHA256SUMS`，在下载目录执行下方命令并按文件名逐一核对摘要。匹配后解压到新的本地 NTFS 目录。不要覆盖正在使用的实例，也不要在网络共享、压缩包内部或链接目录中运行维护工具。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.21.8-*.zip
+Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.30.0-*.zip
 ```
 
 便携用户只需选择 Windows ZIP；开发者按需另取源码 ZIP。浏览器可直接打开包根的 `00-使用与维护手册.html`。第一次使用先看[从一张图开始](user.md)；需要本地助手时看[AI 指南](../FOR_AI.md)。
@@ -40,7 +40,7 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.21.8-*.zip
 .\runtime\python.exe -I -B -X utf8 py/main.py --version
 ```
 
-应显示 `agent-bridge 0.21.8`。
+应显示 `agent-bridge 0.30.0`。
 
 ## 导入 ComfyUI 工作流
 
@@ -100,6 +100,6 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -I -B -X utf8 py/main.py web --host 127.0.0.1 --open
 ```
 
-源码声明 Python 3.10+；基础依赖（`requests` 与 `Pillow`）见 `requirements.txt` / `pyproject.toml`；完整回归需要 Node.js 和 Windows x64 桌面构建环境。
+源码声明 Python 3.10+；基础依赖（`requests`、`Pillow` 与 `cryptography`）见 `requirements.txt` / `pyproject.toml`；完整回归需要 Node.js 和 Windows x64 桌面构建环境。
 
 首次使用建议保持离线，先用一张自备测试图完成扫描、取消和确认入库，再配置外部服务。查看[用户手册](user.md)了解图库、工作流和任务操作。

@@ -6,5 +6,18 @@
   "min_framework_version": "0.21.8",
   "entry": "plugin.py",
   "description": "多页写词、角色、AI 修订、区域与漫画分镜、本地反推和出图记录",
-  "group": "extension"
+  "group": "extension",
+  "uses": [
+    {"provider": "run", "capability": "run.submit", "operation": "提交页面出图任务"},
+    {"provider": "queue", "operation": "在任务中心核对未知回执"},
+    {"provider": "workflow", "operation": "选择出图工作流"},
+    {"provider": "gallery", "operation": "从图库选图或查看出图结果"},
+    {"provider": "previz", "operation": "预演构图并提取镜头和区域"},
+    {"provider": "tag_library", "capability": "tag_library.search", "operation": "通过创作助手搜索图鉴"},
+    {"provider": "tag_library", "operation": "从图鉴选取标签"},
+    {"provider": "prompt", "operation": "预览随机池和衣橱提示词"},
+    {"provider": "extractor", "operation": "从提示词工作台读取素材"},
+    {"provider": "intake", "operation": "从画风档案读取素材"},
+    {"provider": "preset", "operation": "读取提示词和 LoRA 预设"}
+  ]
 }

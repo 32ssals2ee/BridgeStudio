@@ -16,7 +16,7 @@
 
 ## 面板能打开，但插件提示缺少依赖
 
-面板本身只使用 Python 标准库，但插件（如出图、LoRA、入库）需要 `requests` 与 `Pillow`。在源码虚拟环境执行 `pip install -r requirements.txt` 或 `pip install -e .`；Windows 便携包已带运行时。安装后重启面板再检查设置页的插件错误。
+面板本身只使用 Python 标准库，但插件（如出图、LoRA、入库）需要 `requests` 与 `Pillow`，BridgeShare 加解密还需要 `cryptography`。在源码虚拟环境执行 `pip install -r requirements.txt` 或 `pip install -e .`；Windows 便携包已带运行时。安装后重启面板再检查设置页的插件错误。
 
 ## 端口被占用或想换端口
 
