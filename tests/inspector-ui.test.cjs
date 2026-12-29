@@ -261,6 +261,62 @@ test('a late image upload never overwrites a newer selection or a replaced graph
   }
 });
 
+test('prompt tabs switch between NL, raw JSON and legacy reports without stale copies', async () => {
+  const node = makeNode('1');
+  node.addDOMWidget = () => ({});
+  node.widgets.push({name: 'positive_view'}, {name: 'negative_view'});
+  const {runtime, api, context} = loadRuntime({nodes: [node]});
+  let read, copied;
+  context.AbortController = AbortController;
+  context.setTimeout = fn => { read = fn; };
+  context.navigator = {clipboard: {async writeText(text) { copied = text; }}};
+  context.document.createElement = tag => ({
+    tag, children: [], style: {}, append(...children) { this.children.push(...children); },
+    appendChild(child) { this.children.push(child); }, setAttribute(key, value) { this[key] = value; },
+    addEventListener(name, fn) { this['on' + name] = fn; },
+    set textContent(value) { this.children = []; this.text = value; },
+    get textContent() { return this.text; },
+  });
+  runtime.mount(node);
+  const button = label => node.__imiTabs.children.find(el => el.textContent === label);
+  async function select(image, report) {
+    node.widget.value = image;
+    api.fetchApi = async () => ({ok: true, json: async () => ({ok: true, ...report})});
+    runtime.onWidgetChanged(node, 'image');
+    await read();
+  }
+  async function check(label, text) {
+    assert.match(button(label).className, /active/);
+    assert.equal(node.__imiBody.children[0].textContent, text);
+    assert.equal(button('复制').title, `复制「${label}」全文`);
+    await button('复制').onclick();
+    assert.equal(copied, text);
+    assert.equal(node.__imiStatus.textContent, `已复制「${label}」`);
+  }
+  await select('nl.png', {prompt_kind: 'nl', positive: 'sun', negative: 'rain'});
+  button('负向提示词').onclick();
+  await check('负向提示词', 'rain');
+  const raw = '  {\n "items" : [], "caption": "<鸟>"\n}\n';
+  await select('json.png', {prompt_kind: 'json', positive: raw, negative: 'unused'});
+  assert.equal(button('正向提示词'), undefined);
+  assert.equal(button('负向提示词'), undefined);
+  await check('提示词', raw);
+  await select('legacy.png', {metadata: {prompt_kind: 'json'}, positive: 'old', negative: 'blur'});
+  assert.equal(button('提示词'), undefined);
+  await check('正向提示词', 'old');
+  button('负向提示词').onclick();
+  await check('负向提示词', 'blur');
+
+  context.crypto = {subtle: {digest: async () => Uint8Array.of(1)}};
+  runtime.onExecuted(node, {request_signature: ['01'], sections: [JSON.stringify({
+    prompt_kind: 'json', positive: raw, bridge_share: 'BS04',
+  })]});
+  await flush();
+  assert.equal(button('负向提示词'), undefined);
+  assert.equal(node.__imiDownloads.encrypted.disabled, true);
+  await check('提示词', raw);
+});
+
 test('mounted download row respects report format, keeps recipes read-only and resets on selection', async () => {
   const node = makeNode('1');
   node.widget.value = 'dir/source.png [input]';
@@ -290,21 +346,21 @@ test('mounted download row respects report format, keeps recipes read-only and r
   await read();
   const {original, encrypted, label, recipe} = node.__imiDownloads;
   const [info, row] = node.__imiWrap.children[2].children;
-  assert.equal(info.children[0].textContent, 'BridgeShare v0.2.1 · Local');
+  assert.equal(info.children[0].textContent, 'BridgeShare v0.2.2 · Local');
   assert.equal(runtime.version, '3.7');
   assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
   assert.equal(recipe.hidden, false);
-  assert.equal(label.textContent, '正向词可见 · BridgeStudio 解密');
+  assert.equal(label.textContent, '提示词可见 · BridgeStudio 解密');
   assert.equal(original.disabled, false);
   await original.onclick();
   assert.deepEqual(calls, [['/image_meta_inspector/share', 'POST', {image: node.widget.value, action: 'original'}]]);
   assert.deepEqual(downloads, ['source.png']);
-  for (format of ['BS03', 'BS01', 'BS02']) {
+  for (format of ['BS04', 'BS03', 'BS01', 'BS02']) {
     node.widget.value = format + '.png';
     runtime.onWidgetChanged(node, 'image');
-    assert.equal(label.textContent, '正向词可见 · BridgeStudio 解密');
+    assert.equal(label.textContent, '提示词可见 · BridgeStudio 解密');
     await read();
-    assert.equal(label.textContent, format === 'BS03' ? '已解密 · 完整配方已读取' : `旧版 · ${format}`);
+    assert.equal(label.textContent, ['BS04', 'BS03'].includes(format) ? '已解密 · 完整配方已读取' : `旧版 · ${format}`);
     assert.equal(original.disabled, true);
     assert.equal(encrypted.disabled, true);
     assert.equal(recipe.hidden, false);
@@ -316,7 +372,7 @@ test('mounted download row respects report format, keeps recipes read-only and r
     dialog.children[3].onclick();
     await task;
   }
-  assert.deepEqual(calls.slice(1).map(c => c[2].action), ['preview', 'preview', 'preview']);
+  assert.deepEqual(calls.slice(1).map(c => c[2].action), ['preview', 'preview', 'preview', 'preview']);
   assert.deepEqual(downloads, ['source.png']);
 });
 

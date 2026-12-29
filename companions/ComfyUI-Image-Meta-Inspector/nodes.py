@@ -184,6 +184,7 @@ def build_report(
     lora_rows = P.lora_rows(report)
     lora_text = lora_tags or lora_rows  # 保持单行可粘贴；clip 明细不混进该框
 
+    report["prompt_kind"] = "json" if bridge_share.is_json_prompt(report.get("positive")) else "nl"
     category = P.category_line(report)
     missing = "\n".join(report.get("missing") or [])
     overview = category + (("\n缺失模型:\n" + missing) if missing else "")
@@ -192,6 +193,7 @@ def build_report(
         overview += "\nclip 权重明细: " + detail
 
     built = {
+        "prompt_kind": report["prompt_kind"],
         "positive": report.get("positive") or "",
         "negative": report.get("negative") or "",
         "category": category,
@@ -856,7 +858,12 @@ def request_allowed(request) -> bool:
     return True
 
 
-_SHARE_NOTICE = "仅正向提示词公开；配方已加密，但密钥在公开仓库中，任何人都能解密。导出前请检查敏感信息。"
+_SHARE_NOTICE = "仅提示词以明文显示；配方已加密，但密钥在公开仓库中，任何人都能解密。导出前请检查敏感信息。"
+
+
+def _recipe_preview(text, recipe):
+    key = "prompt_text" if bridge_share.is_json_prompt(text) else "positive"
+    return json.dumps({key: text, **recipe}, ensure_ascii=False, indent=2)
 
 
 def share_png(payload: dict) -> dict | bytes:
@@ -885,9 +892,9 @@ def share_png(payload: dict) -> dict | bytes:
             if action != "preview":
                 raise ValueError
             version = bridge_share.version(raw)
-            notice = _SHARE_NOTICE if version == "BS03" else "旧版分享图未加密，仅支持只读预览。"
+            notice = _SHARE_NOTICE if version in ("BS03", "BS04") else "旧版分享图未加密，仅支持只读预览。"
             return {"ok": True, "shared": True, "bridge_share": version, "notice": notice,
-                    "preview": json.dumps({"positive": tags[bridge_share.PUBLIC], **recipe}, ensure_ascii=False, indent=2)}
+                    "preview": _recipe_preview(tags[bridge_share.PUBLIC], recipe)}
     positive, reason = P.share_positive(tags["prompt"])
     if reason:
         raise FrameworkError("ambiguous_positive", reason)
@@ -898,7 +905,7 @@ def share_png(payload: dict) -> dict | bytes:
     if not recipe:
         raise ValueError
     return {"ok": True, "content_id": digest, "notice": _SHARE_NOTICE,
-            "preview": json.dumps({"positive": positive, **recipe}, ensure_ascii=False, indent=2)}
+            "preview": _recipe_preview(positive, recipe)}
 
 
 def register_routes() -> None:
@@ -976,6 +983,7 @@ def register_routes() -> None:
             return web.json_response({"ok": False, "error": "元数据解析失败，详见 ComfyUI 控制台日志"}, status=500)
         return web.json_response({
             "ok": True,
+            "prompt_kind": built["prompt_kind"],
             **({"bridge_share": built["bridge_share"]} if "bridge_share" in built else {}),
             "summary": built["summary"],
             "category": built["category"],
@@ -1219,6 +1227,7 @@ class ImageMetaInspector:
         built = build_report(image, extra_metadata, prompt_chars)
 
         sections = json.dumps({
+            "prompt_kind": built["prompt_kind"],
             **({"bridge_share": built["bridge_share"]} if "bridge_share" in built else {}),
             "overview": built["overview"],
             "positive": built["positive"],

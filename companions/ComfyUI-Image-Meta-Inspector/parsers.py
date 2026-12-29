@@ -1457,9 +1457,10 @@ def _input_text(nodes: dict[str, dict] | None, value: Any, role: str = "positive
 
 
 def _anima_assemble_prompt(ins: dict, nodes: dict[str, dict] | None,
-                           seen: set[str] | None, depth: int, role: str = "positive") -> str:
-    main = _input_text(nodes, ins.get("main"), role, seen, depth).strip().rstrip(",")
-    sup = _input_text(nodes, ins.get("supplement"), role, seen, depth).strip().rstrip(",")
+                           seen: set[str] | None, depth: int, role: str = "positive",
+                           flags: dict[str, bool] | None = None) -> str:
+    main = _input_text(nodes, ins.get("main"), role, seen, depth, flags).strip().rstrip(",")
+    sup = _input_text(nodes, ins.get("supplement"), role, seen, depth, flags).strip().rstrip(",")
     mode = str(ins.get("mode") or "追加到末尾")
     if mode == "仅透传 main" or not sup:
         return main
@@ -1499,7 +1500,7 @@ def _custom_prompt_node(ctype: str, ins: dict, role: str, nodes: dict[str, dict]
     if ctype == "BuildJsonPromptIdeogram":
         return _ideogram4_prompt_from_core(ins, nodes, seen, depth, flags)
     if ctype in ("AnimaMossPromptAssemble", "AnimaV6PromptAssemble"):
-        return _anima_assemble_prompt(ins, nodes, seen, depth, role)
+        return _anima_assemble_prompt(ins, nodes, seen, depth, role, flags)
     if ctype == "Flux3KleinBBox_EditUtils":
         return _flux3_bbox_editutils_prompt(ins)
 
@@ -1516,6 +1517,20 @@ def _layout_input(inputs, negative=False):
         if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
             return value.strip()
     return ""
+
+
+# 普通读图可尝试合并未知节点的输入，分享则只信任明确的文本、编码、合并与条件传递语义。
+# 专用构建器由 _custom_prompt_node 处理；不要按类名片段、输入数量或选择器数值猜分支。
+_SHARE_PROMPT_NODES = {
+    "CLIPTextEncode", "CLIPTextEncodeSDXL", "CLIPTextEncodeSDXLRefiner", "CLIPTextEncodeSD3",
+    "CLIPTextEncodeFlux", "CLIPTextEncodeHunyuanDiT", "TextEncodeQwenImageEdit", "TextEncodeQwenImageEditPlus",
+    "PrimitiveString", "PrimitiveStringMultiline", "String Literal", "CR Text", "DF_Text_Box",
+    "WeiLinPromptUIWithoutLora", "WeiLinPromptUI", "promptComposerTextMultiple", "K2EditorialBuilder",
+    "JoinStringMulti", "JoinStrings", "StringConcatenate", "Text Concatenate", "StringConcatenateNode",
+    "ConditioningCombine", "ConditioningConcat", "ConditioningSetArea", "ConditioningSetAreaPercentage",
+    "ConditioningSetMask", "ConditioningSetTimestepRange", "FluxGuidance", "FluxDisableGuidance",
+    "ControlNetApply", "ControlNetApplyAdvanced", "InpaintModelConditioning", "ReferenceLatent", "Reroute",
+}
 
 
 def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = None, depth: int = 0,
@@ -1543,6 +1558,8 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
     ins = node.get("inputs") or {}
 
     if "ConditioningZeroOut" in ctype:
+        if flags is not None:
+            flags["positive_zeroed"] = True
         for val in ins.values():
             if _is_link(val):
                 sub, z = _collect_text(nodes, val, seen, depth + 1, flags, role)
@@ -1554,6 +1571,9 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
     if built:
         segs.append(built.strip())
         return segs, zeroed
+
+    if flags is not None and ctype not in _SHARE_PROMPT_NODES:
+        flags["unknown_branch"] = True
 
     low = ctype.lower()
     layout = _layout_input(ins, role == "negative")
@@ -1589,7 +1609,8 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
         if not kind:
             continue
         chunk = val.strip()
-        if chunk.startswith(("{", "[")):
+        # A literal CLIP prompt is already the model input, not a plugin text wrapper.
+        if chunk.startswith(("{", "[")) and not (ctype == "CLIPTextEncode" and key == "text" and role == "positive"):
             parsed = _json_prompt_text(chunk, role)
             if parsed:
                 chunk = parsed
@@ -1627,7 +1648,13 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
         if role != "negative" and "negative" in low_key:
             continue
         if _is_link(val):
-            sub, z = _collect_text(nodes, val, seen, depth + 1, flags, role)
+            # 控制输入不决定正向分支；若面板从中捞到了文字，也不能将其公开。
+            control = key in ("control_net", "mask", "strength", "guidance", "start_percent", "end_percent")
+            child_flags = {} if control and flags is not None else flags
+            sub, z = _collect_text(nodes, val, seen, depth + 1, child_flags, role)
+            if control and flags is not None and sub:
+                flags["unknown_branch"] = True
+                flags.update(child_flags)
             segs += sub
             zeroed = zeroed or z
     return segs, zeroed
@@ -2065,6 +2092,11 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
     pos_flags: dict[str, bool] = {}
     if final_id:
         fb = bindings[final_id]
+        guider = (nodes[final_id].get("inputs") or {}).get("guider")
+        if _is_link(guider) and (nodes.get(guider[0]) or {}).get("class_type") not in (
+            "BasicGuider", "CFGGuider", "DualCFGGuider",
+        ):
+            pos_flags["unknown_branch"] = True
         pos_segs: list[str] = []
         for link in (fb.get("pos_links") or []):
             sub, _ = _collect_text(nodes, link, flags=pos_flags)
@@ -2159,6 +2191,10 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
     share_block_reason = ""
     if len(sampler_ids) > 1:
         share_block_reason = "暂不支持分享多采样器工作流，无法唯一确定应公开的正向词。"
+    elif pos_flags.get("positive_zeroed"):
+        share_block_reason = "正向条件经过置零，不会公开上游提示词。"
+    elif pos_flags.get("unknown_branch"):
+        share_block_reason = "无法确认正向分支的实际输出，不会公开推测文本或草稿。"
     elif not positive or graph_fallback or pos_flags.get("temp_str_fallback"):
         share_block_reason = "无法从采样器确认正向词，不会公开推测文本或编辑器草稿。"
     return {
@@ -2582,7 +2618,7 @@ def category_line(report: dict[str, Any]) -> str:
         bits.append("无 LoRA")
     if report.get("stages"):
         bits.append(f"{report['stages']} 段采样")
-    if report.get("negative_zeroed"):
+    if report.get("negative_zeroed") and report.get("prompt_kind") != "json":
         bits.append("无负向" if report.get("negative_note") == "no_negative" else "负向清零")
     return " · ".join(str(b) for b in bits if b)
 
@@ -2633,22 +2669,24 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
         lines.append("LoRA：无")
     positive = report.get("positive") or ""
     lines.append("")
-    lines.append(f"正向（{len(positive)} 字符）：")
+    title = "提示词" if report.get("prompt_kind") == "json" else "正向"
+    lines.append(f"{title}（{len(positive)} 字符）：")
     if positive:
         text = positive if prompt_chars <= 0 or len(positive) <= prompt_chars else positive[:prompt_chars] + " …"
         lines.extend("  " + ln for ln in text.split("\n"))
     else:
         lines.append("  (未记录)")
-    negative = report.get("negative") or ""
-    no_negative = report.get("negative_note") == "no_negative"
-    lines.append("")
-    lines.append("负向：" + (
-        "(该链路无负向输入)" if no_negative
-        else ("(被清零)" if report.get("negative_zeroed") else (f"{len(negative)} 字符" if negative else "(无)"))
-    ))
-    if negative:
-        shown = negative if prompt_chars <= 0 or len(negative) <= prompt_chars else negative[:prompt_chars] + " …"
-        lines.extend("  " + ln for ln in shown.split("\n"))
+    if report.get("prompt_kind") != "json":
+        negative = report.get("negative") or ""
+        no_negative = report.get("negative_note") == "no_negative"
+        lines.append("")
+        lines.append("负向：" + (
+            "(该链路无负向输入)" if no_negative
+            else ("(被清零)" if report.get("negative_zeroed") else (f"{len(negative)} 字符" if negative else "(无)"))
+        ))
+        if negative:
+            shown = negative if prompt_chars <= 0 or len(negative) <= prompt_chars else negative[:prompt_chars] + " …"
+            lines.extend("  " + ln for ln in shown.split("\n"))
     if report.get("missing"):
         items = [m if len(m) <= 160 else m[:160] + "…" for m in report["missing"][:20]]
         extra = len(report["missing"]) - len(items)

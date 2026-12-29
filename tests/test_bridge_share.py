@@ -41,6 +41,18 @@ class CommunityPNG(unittest.TestCase):
         standalone = ROOT / 'companions' / 'ComfyUI-Image-Meta-Inspector' / 'bridge_share.py'
         self.assertEqual(Path(bs.__file__).read_text('utf8'), standalone.read_text('utf8'))
 
+    def test_json_neutral_wire_label_and_integrity(self):
+        for text in ('{"summary":{"caption":"花  园"},"items":[],"negative":"fog"}',
+                     '[{"bbox":[0,0,3,4],"caption":"rose"}]'):
+            out = bs.encode(original(), text)
+            with Image.open(io.BytesIO(out)) as img:
+                self.assertEqual(img.info, {'Prompt': text})
+            self.assertEqual(bs.version(out), 'BS04')
+            self.assertEqual(bs.decode(out)['prompt'], GRAPH)
+            with self.assertRaises(ValueError):
+                bs.decode(replace(out, b'iTXt', lambda _: bs._chunk(b'iTXt', bs._PREFIX + text.encode())))
+        self.assertEqual(bs.version(bs.encode(original(), '[soft light]')), 'BS03')
+
     def test_roundtrip_and_public_fields(self):
         for mode in ('RGB', 'RGBA'):
             for workflow in (None, UI):

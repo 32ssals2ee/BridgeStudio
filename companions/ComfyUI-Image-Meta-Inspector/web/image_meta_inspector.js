@@ -11,7 +11,7 @@ const RELOAD_PATH = "/image_meta_inspector/reload";
 const PUSH_EVENT = "image_meta_inspector.push";
 const SETTINGS_KEY = "ImageMetaInspector.framework";
 const PANEL_HEIGHT = 274;
-const SHARE_LABEL = 'BridgeShare v0.2.1 · Local';
+const SHARE_LABEL = 'BridgeShare v0.2.2 · Local';
 const STUDIO = 'http://127.0.0.1:8196';
 function studioAddress(raw) {
   if (!raw) return '';
@@ -27,8 +27,8 @@ const META_TAB = "__meta";
 // [后端控件名, 标签名]；这些控件仍然存在，只是被隐藏当数据槽用
 const VIEWS = [
   ["report_view", "概览"],
-  ["positive_view", "正向"],
-  ["negative_view", "负向"],
+  ["positive_view", "正向提示词"],
+  ["negative_view", "负向提示词"],
   ["lora_view", "LoRA"],
   ["settings_view", "参数"],
 ];
@@ -143,11 +143,7 @@ function createRuntime() {
 
   function labelOf(node) {
     const tab = stateOf(node).tab;
-    const found = VIEWS.find(([key]) => key === tab);
-    if (found) return found[1];
-    if (tab === META_TAB) return "元数据";
-    if (tab === INTAKE_TAB) return "入库";
-    return "设置";
+    return tabsFor(node).find(([key]) => key === tab)?.[1] ?? "设置";
   }
 
   function setTab(node, tab) {
@@ -173,13 +169,16 @@ function createRuntime() {
 
   function tabsFor(node) {
     const st = stateOf(node);
-    const tabs = [...VIEWS, [META_TAB, "元数据"]];
+    const tabs = VIEWS.filter(([key]) => !st.jsonPrompt || key !== 'negative_view')
+      .map(view => st.jsonPrompt && view[0] === 'positive_view' ? ['positive_view', '提示词'] : view);
+    tabs.push([META_TAB, "元数据"]);
     if (st.scan) tabs.push([INTAKE_TAB, "入库"]);
     return tabs;
   }
 
   function renderTabs(node) {
     const st = stateOf(node);
+    if (st.jsonPrompt && st.tab === 'negative_view') st.tab = 'positive_view';
     const bar = node.__imiTabs;
     if (!bar) return;
     bar.textContent = "";
@@ -222,7 +221,7 @@ function createRuntime() {
     if (!controls) return;
     const st = stateOf(node), image = currentImage(node);
     const shared = image && st.sharedImage === image;
-    controls.label.textContent = shared ? st.shareNote : '正向词可见 · BridgeStudio 解密';
+    controls.label.textContent = shared ? st.shareNote : '提示词可见 · BridgeStudio 解密';
     controls.recipe.hidden = !image;
     controls.recipe.textContent = shared ? '查看只读配方' : '预览配方';
     controls.recipe.disabled = !!st.sharing;
@@ -231,7 +230,7 @@ function createRuntime() {
 
   function updateShareInfo(node, format) {
     const st = stateOf(node);
-    st.shareNote = format === 'BS03' ? '已解密 · 完整配方已读取'
+    st.shareNote = ['BS03', 'BS04'].includes(format) ? '已解密 · 完整配方已读取'
       : ['BS01', 'BS02'].includes(format) ? `旧版 · ${format}` : '';
     st.sharedImage = st.shareNote ? currentImage(node) : '';
     renderDownloads(node);
@@ -241,7 +240,7 @@ function createRuntime() {
     return new Promise(resolve => {
       const dialog = el('dialog', {style: 'max-width:min(85vw,760px);max-height:85vh'}, [
         el('h3', {text: 'BridgeShare · ' + image}),
-        el('p', {text: shared ? '只读配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '仓库密钥公开，加密源文件不保密。分享此 PNG 会公开整个配方，包括正负提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
+        el('p', {text: shared ? '只读配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '仓库密钥公开，加密源文件不保密。分享此 PNG 会公开整个配方，包括提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
         el('pre', {text: preview, style: 'max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere'}),
         el('button', {text: '关闭', onclick: () => dialog.close()}),
       ]);
@@ -792,6 +791,13 @@ function createRuntime() {
     );
     updateShareInfo(node, data.bridge_share);
     if (!overview && !positive && !negative && !lora && !settings && !stateOf(node).shareNote) return false;
+    const st = stateOf(node);
+    const jsonPrompt = data.prompt_kind === 'json';
+    if (jsonPrompt !== !!st.jsonPrompt) {
+      st.jsonPrompt = jsonPrompt;
+      if (st.note?.startsWith('已复制「')) setStatus(node, '');
+      renderTabs(node);
+    }
     setView(node, "report_view", overview);
     setView(node, "positive_view", positive);
     setView(node, "negative_view", negative);
@@ -813,6 +819,7 @@ function createRuntime() {
     if (token !== node.__metaInspectorToken) return;
     const image = currentImage(node);
     if (!image) {
+      stateOf(node).jsonPrompt = false;
       for (const [name] of VIEWS) setView(node, name, "");
       renderPanel(node);
       return;
@@ -870,6 +877,7 @@ function createRuntime() {
 
   function onWidgetChanged(node, name, delay) {
     if (name === 'image') {
+      stateOf(node).jsonPrompt = false;
       updateShareInfo(node, null);
       invalidateScan(node);
       for (const [key] of VIEWS) setView(node, key, '');
@@ -1059,6 +1067,7 @@ function createRuntime() {
       if (!Array.isArray(values) || values.includes(fields.image)) {
         if (widget && widget.value !== fields.image) {
           widget.value = fields.image;
+          stateOf(node).jsonPrompt = false;
           for (const [key] of VIEWS) setView(node, key, '');
           if (Object.keys(fields).length === 1) scheduleRead(node);
         }

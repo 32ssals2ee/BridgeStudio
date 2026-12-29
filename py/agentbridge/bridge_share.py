@@ -13,7 +13,8 @@ import re
 import struct
 import zlib
 
-VERSION = '0.2.1'
+VERSION = '0.2.2'
+JSON_FORMAT = b'BS04'
 FORMAT = b'BS03'
 # Intentionally public interoperability material. Never put a personal key here.
 # Allocate a new 8-byte identifier on rotation; retain old entries for reading.
@@ -29,7 +30,17 @@ MAX_EXPORT_CHARS = 16_384
 PNG = b'\x89PNG\r\n\x1a\n'
 CHUNK = b'brSg'
 PUBLIC = 'Positive Prompt'
+_JSON_PREFIX = b'Prompt' + bytes(5)
 _PREFIX = PUBLIC.encode() + b'\0\0\0\0\0'
+
+
+def is_json_prompt(text):
+    if not isinstance(text, str) or not text.lstrip().startswith(('{', '[')):
+        return False
+    try:
+        return isinstance(json.loads(text, parse_constant=lambda _: _check(False)), (dict, list))
+    except (ValueError, RecursionError):
+        return False
 
 
 def _check(ok):
@@ -121,6 +132,7 @@ def _image(raw, shared):
     image = bytearray(PNG)
     fields = {}
     packed = None
+    json_field = False
     seen = ended = False
     idat_count = 0
     for kind, value, block in _chunks(raw):
@@ -146,8 +158,10 @@ def _image(raw, shared):
         elif kind in (b'iTXt', b'tEXt', b'zTXt'):
             key, sep, text = value.partition(b'\0')
             if shared:
-                _check(kind == b'iTXt' and value.startswith(_PREFIX) and PUBLIC not in fields)
-                fields[PUBLIC] = value[len(_PREFIX):].decode('utf-8')
+                json_field = value.startswith(_JSON_PREFIX)
+                prefix = _JSON_PREFIX if json_field else _PREFIX
+                _check(kind == b'iTXt' and value.startswith(prefix) and PUBLIC not in fields)
+                fields[PUBLIC] = value[len(prefix):].decode('utf-8')
             elif key in (b'prompt', b'workflow'):
                 name = key.decode('ascii')
                 _check(sep and name not in fields)
@@ -171,6 +185,8 @@ def _image(raw, shared):
             _check(not shared and kind[:1].islower() and kind not in
                    (b'acTL', b'fcTL', b'fdAT', b'tRNS', b'iCCP', b'eXIf',
                     b'gAMA', b'cHRM', b'sRGB', b'cICP', b'mDCV', b'cLLI'))
+    if shared:
+        _check(packed and (packed[:4] == JSON_FORMAT) == json_field)
     from PIL import Image
     with Image.open(io.BytesIO(image)) as im:
         _check(im.mode in ('RGB', 'RGBA'))
@@ -205,7 +221,7 @@ def _read(raw):
     positive = tags.get(PUBLIC)
     _check(positive and len(positive.encode()) <= MAX_BODY and '\0' not in positive)
     version = packed[:4]
-    if version == FORMAT:
+    if version in (FORMAT, JSON_FORMAT):
         _check(len(packed) > 40)
         body = _inflate(_crypt(packed[24:], packed[:24], raw[16:29], positive, decrypt=True))
     else:
@@ -214,8 +230,10 @@ def _read(raw):
         _check(hashlib.sha256(body).digest() == packed[4:36])
     obj = _json(body)
     _check(isinstance(obj, dict))
-    if version in (b'BS02', FORMAT):
-        _check(obj.pop('positive', None) == positive)
+    if version in (b'BS02', FORMAT, JSON_FORMAT):
+        if version == JSON_FORMAT:
+            _check(is_json_prompt(positive))
+        _check(obj.pop('prompt_text' if version == JSON_FORMAT else 'positive', None) == positive)
         _check(obj.pop('ihdr', None) == raw[16:29].hex())
     _validate(obj)
     if version == b'BS01':
@@ -251,6 +269,7 @@ def as_tags(raw: bytes, tags: dict) -> dict:
     if not result:
         return tags
     obj, positive, _ = result
+    # Canonical internal aliases for existing intake clients, not PNG wire labels.
     result = {'prompt': _dump(obj['prompt']), PUBLIC: positive}
     if obj['workflow'] is not None:
         result['workflow'] = _dump(obj['workflow'])
@@ -263,15 +282,17 @@ def _encode(raw, positive):
     image, tags, _, pixels = _image(raw, False)
     obj = dict(prompt=tags.get('prompt'), workflow=tags.get('workflow'), pixels=pixels)
     _validate(obj)
-    obj['positive'] = positive
+    structured = is_json_prompt(positive)
+    obj['prompt_text' if structured else 'positive'] = positive
     obj['ihdr'] = raw[16:29].hex()
     _review(obj)
     body = _dump(obj).encode()
     _check(len(body) <= MAX_BODY)
-    header = FORMAT + WRITE_KEY + os.urandom(12)
+    header = (JSON_FORMAT if structured else FORMAT) + WRITE_KEY + os.urandom(12)
     packed = header + _crypt(zlib.compress(body, 9), header, raw[16:29], positive)
     _check(len(packed) <= MAX_PACKED)
-    image[33:33] = _chunk(b'iTXt', _PREFIX + positive.encode()) + _chunk(CHUNK, packed)
+    prefix = _JSON_PREFIX if structured else _PREFIX
+    image[33:33] = _chunk(b'iTXt', prefix + positive.encode()) + _chunk(CHUNK, packed)
     _check(len(image) <= MAX_FILE)
     return bytes(image)
 

@@ -190,6 +190,23 @@ class InspectorTests(unittest.TestCase):
         write_bytes(self.picture, raw)
         return raw
 
+    def test_json_prompt_has_one_neutral_label(self):
+        # Use a pure ComfyUI source, not the default A1111 parameters fixture.
+        self.raw = self.raw[:33] + self.raw[45 + int.from_bytes(self.raw[33:37], 'big'):]
+        text = '{"summary":{"caption":"a  b"},"items":[{"bbox":[1,2,3,4]}],"negative":"fog"}'
+        self._write_graph({'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': text}},
+                           '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}}})
+        for expected in (None, 'BS04'):
+            report = self.route('report', dict(image=NAME))[1]
+            self.assertEqual((report['prompt_kind'], report['positive'], report.get('bridge_share')),
+                             ('json', text, expected))
+            self.assertIn('提示词（', report['summary'])
+            self.assertNotIn('负向：', report['summary'])
+            preview = self.route('share', dict(image=NAME, action='preview'))[1]
+            self.assertEqual(json.loads(preview['preview'])['prompt_text'], text)
+            if not expected:
+                write_bytes(self.picture, self.route('share', dict(image=NAME, action='encrypted'))[1]['body'])
+
     def test_share_rejects_display_guesses_and_multiple_samplers(self):
         negative = {"class_type": "CLIPTextEncode", "inputs": {"text": "negative only"}}
         sampler = {"class_type": "KSampler", "inputs": {"positive": ["1", 0]}}
@@ -211,6 +228,60 @@ class InspectorTests(unittest.TestCase):
                     self.assertEqual(status, 409, data)
                     self.assertIn(reason, data["error"])
                     self.assertNotIn(display, data["error"])
+
+    def test_share_rejects_unresolved_positive_branches_and_zero_out(self):
+        for kind, inputs, display, reason in (
+            ("ComfySwitchNode", {"switch": False, "on_false": ["a", 0], "on_true": ["b", 0]},
+             "orchid\n\nprivate draft", "分支"),
+            ("CustomRouter", {"left": ["a", 0], "right": ["b", 0]}, "orchid\n\nprivate draft", "分支"),
+            ("Switch", {"input1": ["b", 0], "input2": "", "select": 2}, "private draft", "分支"),
+            ("ConditioningZeroOut", {"conditioning": ["b", 0]}, "private draft", "置零"),
+        ):
+            with self.subTest(kind=kind):
+                graph = {
+                    "a": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid"}},
+                    "b": {"class_type": "CLIPTextEncode", "inputs": {"text": "private draft"}},
+                    "c": {"class_type": kind, "inputs": inputs},
+                    "d": {"class_type": "FluxGuidance", "inputs": {"conditioning": ["c", 0]}},
+                    "e": {"class_type": "KSampler", "inputs": {"positive": ["d", 0]}},
+                }
+                raw = self._write_graph(graph)
+                self.assertEqual(self.node.P.parse_comfy_prompt(graph)["positive"], display)
+                for action in ("preview", "export", "encrypted"):
+                    status, data = self.route("share", dict(image=NAME, action=action, confirmed=True,
+                                                           content_id=hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(status, 409, data)
+                    self.assertIn(reason, data["error"])
+                    self.assertNotIn("private draft", data["error"])
+                self.assertEqual(self.route("share", dict(image=NAME, action="original"))[1]["body"], raw)
+
+    def test_share_keeps_explicit_joins_and_unrelated_switches(self):
+        graph = {
+            "s": {"class_type": "Switch", "inputs": {"input1": ["x", 0], "input2": ["y", 0]}},
+            "a": {"class_type": "PrimitiveString", "inputs": {"value": "orchid"}},
+            "b": {"class_type": "JoinStringMulti", "inputs": {"string_1": ["a", 0], "string_2": "garden"}},
+            "c": {"class_type": "CLIPTextEncode", "inputs": {"text": ["b", 0], "clip": ["s", 0]}},
+            "n": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["c", 0]}},
+            "g": {"class_type": "CFGGuider", "inputs": {"positive": ["c", 0], "negative": ["n", 0],
+                                                       "model": ["s", 0]}},
+            "k": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["g", 0]}},
+        }
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ("orchid garden", ""))
+        graph["a"] = {"class_type": "Switch", "inputs": {"text_1": "orchid", "text_2": "private draft"}}
+        positive, reason = self.node.P.share_positive(json.dumps(graph))
+        self.assertEqual(positive, "")
+        self.assertIn("分支", reason)
+
+    def test_share_distinguishes_control_switch_from_prompt_switch(self):
+        graph = self._prompt_graph("StringConcatenate", {"string_a": ["a", 0], "string_b": "garden"})
+        graph["a"] = {"class_type": "CR Text", "inputs": {"text": "orchid"}}
+        graph["s"] = {"class_type": "Switch", "inputs": {"on_true": 2, "on_false": 3}}
+        graph["f"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["2", 0], "guidance": ["s", 0]}}
+        graph["3"]["inputs"]["positive"] = ["f", 0]
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ("orchid garden", ""))
+        graph["s"]["inputs"]["on_true"] = ["draft", 0]
+        graph["draft"] = {"class_type": "CR Text", "inputs": {"text": "private draft"}}
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph))[0], "")
 
     def test_original_is_a_local_byte_exact_attachment(self):
         request = dict(image=NAME, action="original", extra_metadata='{"prompt":{}}')
