@@ -24,24 +24,31 @@ def api_images(web, q):
     offset = web.integer(q, "offset", 0, 0, 10**6)
     root = config.output_dir()
     scope = output_scope(root)
-    if not root.exists():
-        return web.ok({"count": 0, "offset": offset, "limit": limit, "items": [], "root": str(root), "scope": scope})
-
     rows = web.media_rows(root)
-    favorites = gallery.load_fav()
+    favorites = gallery.load_fav() if rows else set()
     exact = web.first(q, 'file')
-    if exact:
-        rows = [row for row in rows if row['rel'] == exact]
     query = web.first(q, 'q').strip().casefold()
     kind = web.first(q, 'kind')
-    if query:
-        rows = [row for row in rows if query in row['rel'].casefold()]
-    if kind in ('video', 'image'):
-        rows = [row for row in rows if (row['path'].suffix.lower() in web.video_ext) == (kind == 'video')]
-    if web.first(q, 'fav') == '1':
-        rows = [row for row in rows if str(row['path']) in favorites]
+    fav_only = web.first(q, 'fav') == '1'
+    filter_kind = kind in ('image', 'video')
+    if exact or query or filter_kind or fav_only:
+        count, page = 0, []
+        for row in rows:
+            if exact and row['rel'] != exact:
+                continue
+            if query and query not in row['rel'].casefold():
+                continue
+            if filter_kind and (row['path'].suffix.lower() in web.video_ext) != (kind == 'video'):
+                continue
+            if fav_only and str(row['path']) not in favorites:
+                continue
+            if offset <= count < offset + limit:
+                page.append(row)
+            count += 1
+    else:
+        count, page = len(rows), rows[offset:offset + limit]
     items = []
-    for row in rows[offset : offset + limit]:
+    for row in page:
         p: Path = row["path"]
         items.append(
             {
@@ -54,7 +61,7 @@ def api_images(web, q):
                 "url": "/api/image?path=" + urllib.parse.quote(row["rel"]),
             }
         )
-    return web.ok({"count": len(rows), "offset": offset, "limit": limit, "items": items, "root": str(root), "scope": scope})
+    return web.ok({"count": count, "offset": offset, "limit": limit, "items": items, "root": str(root), "scope": scope})
 
 
 def api_favorite(web, q, body):

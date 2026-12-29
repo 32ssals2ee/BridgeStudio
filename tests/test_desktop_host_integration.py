@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from socketserver import BaseServer
 from unittest.mock import Mock, patch
@@ -175,6 +176,59 @@ class HostIntegration(unittest.TestCase):
         with patch.object(config, 'load', return_value={**base_cfg, 'output_dir': str(HOME / 'second')}):
             self.assertNotEqual(original, scope())
         self.assertEqual(scope(), original)
+
+    def test_legacy_gallery_combines_filters_before_paging(self):
+        with tempfile.TemporaryDirectory(dir=HOME) as temp:
+            root = Path(temp)
+            files = [root / name for name in ('Straße.png', 'strasse.JPG', 'strasse.mp4', 'strasse.webp', 'else.png')]
+            for i, path in enumerate(files):
+                path.write_bytes(b'fixture')
+                os.utime(path, (1700000000 + i, 1700000000 + i))
+            favorites = {str(path) for path in files if path != files[3]}
+            with (patch.object(config, 'output_dir', return_value=root),
+                  patch('agentbridge.services.gallery.load_fav', return_value=favorites)):
+                def images(**params):
+                    query = {k: [str(v)] for k, v in params.items()}
+                    return json.loads(server.api_images(query)[2])['data']
+                page = images(kind='image', q=' STRASSE ', fav=1, offset=1, limit=1)
+                self.assertEqual(page['count'], 2)
+                self.assertEqual([r['name'] for r in page['items']], ['Straße.png'])
+                self.assertEqual(images(file='strasse.JPG', kind='video')['count'], 0)
+                self.assertEqual(images(fav=1, kind='video')['count'], 1)
+                self.assertEqual(images(limit=1)['count'], len(files))
+
+    def test_media_scans_share_a_root_and_discard_inflight_cache_after_switch(self):
+        with tempfile.TemporaryDirectory(dir=HOME) as temp, ThreadPoolExecutor(3) as pool:
+            roots = [Path(temp) / name for name in ('left', 'right')]
+            for root in roots:
+                root.mkdir()
+                (root / (root.name + '.png')).write_bytes(b'fixture')
+            started, release = threading.Event(), threading.Event()
+            scan = server.media_files
+            def blocked(root):
+                if root == roots[0]:
+                    started.set()
+                    self.assertTrue(release.wait(10))
+                return scan(root)
+            def switch(root):
+                server._clear_comfy_cache()
+                return scan(root)
+            with patch.object(server, 'media_files', side_effect=blocked) as walker:
+                first = pool.submit(server._media_rows, roots[0])
+                try:
+                    self.assertTrue(started.wait(5))
+                    same = pool.submit(server._media_rows, roots[0])
+                    other = pool.submit(server._media_rows, roots[1])
+                    self.assertEqual(other.result(timeout=5)[0]['rel'], 'right.png')
+                finally:
+                    release.set()
+                self.assertIs(first.result(), same.result())
+                self.assertEqual(walker.call_count, 2)
+                server._clear_comfy_cache()
+                walker.side_effect = switch
+                for _ in range(2):
+                    self.assertEqual(server._media_rows(roots[0])[0]['rel'], 'left.png')
+                self.assertEqual(walker.call_count, 4)
 
     def test_text_projection(self):
         cfg = {'base': {'params': {'quality_prefix': 'light', 'seed': 22, 'other': 'not a prompt'}},

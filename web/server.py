@@ -41,6 +41,7 @@ from agentbridge import tray as tray_mod  # noqa: E402
 from agentbridge.comfy import ComfyClient  # noqa: E402
 from agentbridge.output import CliError  # noqa: E402
 from agentbridge.services import queue_memory, run_api, update  # noqa: E402
+from agentbridge.services.gallery import IMG_EXT, MEDIA_EXT, VIDEO_EXT, media_files  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 API: dict[tuple[str, str], callable] = {}
@@ -64,9 +65,6 @@ COMFY_CURRENT_TTL = 4.0          # 当前任务摘要缓存（不保留完整 gr
 COMFY_STALE_TTL = 30.0           # 上游抖动时最多回退 30s 的旧数据
 MEDIA_INDEX_TTL = 8.0            # 输出目录列表缓存（/api/images、/api/monitor）
 
-IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
-VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov"}
-MEDIA_EXT = IMG_EXT | VIDEO_EXT
 MONITOR_IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 COOKIE_MAX_AGE = 30 * 24 * 3600  # 30 天
 PAIR_TTL = 120                   # 一次性配对码有效期（秒）
@@ -414,38 +412,25 @@ def _comfy_job_state(pid: str) -> dict | None:
 
 
 def _media_rows(root: Path) -> list[dict]:
-    """输出目录的媒体列表：8s 缓存 + 每个文件只 stat 一次。"""
-    try:
-        sig = root.stat().st_mtime_ns
-    except OSError:
-        sig = 0
-    now = time.time()
+    """同一输出目录只允许一次扫描；实例切换清空缓存时，旧请求不会重新发布。"""
+    key = str(root)
     with _media_lock:
-        hit = _media_cache.get(str(root))
-        if hit and hit.get("sig") == sig and now - hit.get("ts", 0.0) < MEDIA_INDEX_TTL:
-            return hit["rows"]
-    rows: list[dict] = []
-    try:
-        for p in root.rglob("*"):
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            if p.suffix.lower() not in MEDIA_EXT:
-                continue
-            try:
-                rel = p.relative_to(root).as_posix()
-            except ValueError:
-                continue
-            rows.append({"path": p, "rel": rel, "mtime": st.st_mtime, "size": st.st_size})
-    except OSError:
-        pass
-    rows.sort(key=lambda r: r["mtime"], reverse=True)
-    with _media_lock:
-        _media_cache[str(root)] = {"ts": time.time(), "sig": sig, "rows": rows}
-    return rows
+        if key not in _media_cache:
+            _media_cache[key] = {"lock": threading.Lock()}
+        entry = _media_cache[key]
+    with entry["lock"]:
+        try:
+            info = root.stat()
+        except OSError:
+            return []
+        signature = info.st_dev, info.st_ino, info.st_mtime_ns
+        if entry.get("sig") == signature and time.monotonic() - entry["ts"] < MEDIA_INDEX_TTL:
+            return entry["rows"]
+        rows = [{"path": path, "rel": path.relative_to(root).as_posix(),
+                 "mtime": st.st_mtime, "size": st.st_size} for path, st in media_files(root)]
+        rows.sort(key=lambda row: row["mtime"], reverse=True)
+        entry.update(ts=time.monotonic(), sig=signature, rows=rows)
+        return rows
 
 
 def route(method: str, path: str):
@@ -1560,21 +1545,14 @@ def api_monitor(q):
     # 空闲时不扫输出目录：以前 current 为空也 rglob 全量，白白烧 I/O。
     latest = []
     if cur:
-        root = config.output_dir()
-        if root.exists():
-            for row in _media_rows(root):
-                p: Path = row["path"]
-                if p.suffix.lower() not in MONITOR_IMG_EXT:
-                    continue
-                latest.append(
-                    {
-                        "name": p.name,
-                        "url": "/api/image?path=" + urllib.parse.quote(row["rel"]),
-                        "mtime": int(row["mtime"]),
-                    }
-                )
-                if len(latest) >= 4:
-                    break
+        for row in _media_rows(config.output_dir()):
+            p: Path = row["path"]
+            if p.suffix.lower() not in MONITOR_IMG_EXT:
+                continue
+            latest.append({"name": p.name, "url": "/api/image?path=" + urllib.parse.quote(row["rel"]),
+                           "mtime": int(row["mtime"])})
+            if len(latest) >= 4:
+                break
 
     return ok({"running": running, "pending": pending, "current": cur, "latest": latest})
 

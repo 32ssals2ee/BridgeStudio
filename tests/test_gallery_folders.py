@@ -530,6 +530,32 @@ class GalleryFolders(unittest.TestCase):
         self.assertTrue(blob.is_file())
         self.assertEqual(undo(item)['kind'], 'video')
 
+    def test_legacy_filtered_page_reuses_stats_and_stable_timestamp_order(self):
+        files = [self.media(name) for name in ('test-B.png', '集/test-A.png', 'test-C.PNG', 'test-D.png',
+                                               'test.txt', 'other.png', 'test-missing.png')]
+        for path in files:
+            os.utime(path, (1700000000, 1700000000))
+        files[-1].unlink()
+        favorites = {str(path) for path in files if path != files[3]}
+        calls = []
+        original_stat = Path.stat
+        def checked(path, *args, **kwargs):
+            calls.append(path)
+            return original_stat(path, *args, **kwargs)
+        config.load.reset_mock()
+        entries = [SimpleNamespace(name=p.name, path=str(p), stat=lambda path=p: checked(path)) for p in files]
+        with (patch.dict(self.cfg, comfy_url='http://127.0.0.1:1/'),
+              patch.object(Path, 'glob', return_value=[self.output]),
+              patch.object(legacy, '_entries', return_value=entries),
+              patch.object(legacy, 'load_fav', return_value=favorites)):
+            page = legacy._scan(self.output, limit=2, offset=1, grep='TEST', fav_only=True)
+        self.assertEqual(calls, files[:3] + [files[-1]])
+        self.assertEqual(config.load.call_count, 1)
+        self.assertEqual([row['filename'] for row in page], ['test-A.png', 'test-C.PNG'])
+        self.assertEqual(page[0]['subfolder'], '集')
+        self.assertEqual(page[0]['url'], 'http://127.0.0.1:1/view?filename=test-A.png&subfolder=%E9%9B%86&type=output')
+        self.assertTrue(all((row['w'], row['h'], row['fav']) == (1, 1, True) for row in page))
+
     def test_restore_destination_appears_during_rename(self):
         p = self.media()
         t = g.recycle(*ref(g.rows()[0]))

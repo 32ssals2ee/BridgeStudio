@@ -6,12 +6,16 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import os
 import shutil
+import stat
+import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 from .. import config, pathsafe
 from ..output import CliError, E_NOT_FOUND, E_PATH_DENIED, emit_ok
@@ -77,20 +81,15 @@ def _fav_file() -> Path:
 
 def load_fav() -> set[str]:
     f = _fav_file()
-    if not f.exists():
-        return set()
     try:
         return {str(x) for x in json.loads(f.read_text(encoding="utf-8"))}
-    except Exception:
+    except (OSError, TypeError, ValueError, RecursionError):
         return set()
 
 
 def save_fav(items: set[str]) -> None:
     f = _fav_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    import os
-    import tempfile
-
     fd, tmp_name = tempfile.mkstemp(prefix=f".{f.stem}-", suffix=".tmp", dir=str(f.parent))
     tmp = Path(tmp_name)
     try:
@@ -103,11 +102,10 @@ def save_fav(items: set[str]) -> None:
                 pass
         os.replace(tmp, f)
     finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def png_size(p: Path) -> tuple[int | None, int | None]:
@@ -117,18 +115,15 @@ def png_size(p: Path) -> tuple[int | None, int | None]:
         if head[:8] != b"\x89PNG\r\n\x1a\n":
             return None, None
         return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
-    except Exception:
+    except OSError:
         return None, None
 
 
-def _item(p: Path, root: Path, fav: set[str]) -> dict:
+def _item(p: Path, root: Path, fav: set[str], st: os.stat_result, base_url: str) -> dict:
     rel = p.relative_to(root)
     sub = str(rel.parent).replace("\\", "/")
     if sub == ".":
         sub = ""
-    st = p.stat()
-    from urllib.parse import urlencode
-
     qs = urlencode({"filename": p.name, "subfolder": sub, "type": "output"})
     w, h = png_size(p)
     return {
@@ -141,21 +136,52 @@ def _item(p: Path, root: Path, fav: set[str]) -> dict:
         "w": w,
         "h": h,
         "fav": str(p) in fav,
-        "url": f"{config.load()['comfy_url'].rstrip('/')}/view?{qs}",
+        "url": f"{base_url}/view?{qs}",
     }
 
 
+def _entries(directory: Path):
+    try:
+        with os.scandir(directory) as entries:
+            yield from entries
+    except OSError:
+        return  # The output directory can disappear between iteration and scan.
+
+
+def _regular_files(entries):
+    for entry in entries:
+        try:
+            # The legacy view only needs size and time, both available directly
+            # in a Windows directory entry. Never use this stat for file IDs.
+            info = entry.stat()
+        except OSError:
+            continue  # The output may be moved or replaced while a job is running.
+        if stat.S_ISREG(info.st_mode):
+            yield Path(entry.path), info
+
+
+def media_files(root: Path, grep: str | None = None, favorites: set[str] | None = None):
+    """Shared output scan for the CLI and the legacy web endpoints."""
+    if favorites is not None and not favorites:
+        return
+    query = (grep or '').lower()
+    # Keep pathlib's recursive directory order to preserve ties on mtime.
+    entries = (entry for directory in root.glob('**/') for entry in _entries(directory)
+               if Path(entry.name).suffix.lower() in MEDIA_EXT
+               and (not query or query in entry.name.lower())
+               and (favorites is None or entry.path in favorites))
+    yield from _regular_files(entries)
+
+
 def _scan(root: Path, limit: int, offset: int = 0, grep: str | None = None, fav_only: bool = False) -> list[dict]:
-    files = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in MEDIA_EXT]
-    if grep:
-        g = grep.lower()
-        files = [p for p in files if g in p.name.lower()]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     fav = load_fav()
-    if fav_only:
-        files = [p for p in files if str(p) in fav]
-    files = files[offset : offset + limit]
-    return [_item(p, root, fav) for p in files]
+    files = media_files(root, grep, fav if fav_only else None)
+    # nlargest is stable for equal times and retains only the requested prefix.
+    page = heapq.nlargest(offset + limit, files, key=lambda row: row[1].st_mtime)[offset:]
+    if not page:
+        return []
+    base_url = config.load()['comfy_url'].rstrip('/')
+    return [_item(p, root, fav, st, base_url) for p, st in page]
 
 
 def _resolve(raw: str) -> Path:
@@ -200,7 +226,7 @@ def run_latest(args) -> int:
 
 def run_info(args) -> int:
     p = _resolve(args.path)
-    d = _item(p, _img_root(), load_fav())
+    d = _item(p, _img_root(), load_fav(), p.stat(), config.load()['comfy_url'].rstrip('/'))
     human = f"{d['filename']}\n{d['w']}x{d['h']}  {d['size']/1024:.0f} KB  {time.strftime('%Y-%m-%d %H:%M', time.localtime(d['mtime']))}\n{d['path']}"
     emit_ok(d, human=human, as_json=not args.human)
     return 0
@@ -265,12 +291,8 @@ def run_rm(args) -> int:
 
 def run_trash_list(args) -> int:
     trash = _trash_dir()
-    files = sorted(trash.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True) if trash.exists() else []
-    items = [
-        {"name": p.name, "size": p.stat().st_size, "mtime": int(p.stat().st_mtime)}
-        for p in files
-        if p.is_file()
-    ]
+    files = sorted(_regular_files(_entries(trash)), key=lambda row: row[1].st_mtime, reverse=True)
+    items = [{"name": p.name, "size": st.st_size, "mtime": int(st.st_mtime)} for p, st in files]
     human = "\n".join(f"{i['name']}  {i['size']/1024:.0f} KB" for i in items) or "（回收站是空的）"
     emit_ok({"count": len(items), "items": items, "root": str(trash)}, human=human, as_json=not args.human)
     return 0
