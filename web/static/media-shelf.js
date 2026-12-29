@@ -265,10 +265,11 @@
     el('shelfToolsToggle').setAttribute('aria-expanded', String(show));
   }
   const menu = el('shelfMenu'), trigger = el('shelfMoreTools');
+  const menuOpen = () => menu?.hidePopover && menu.matches(':popover-open');
   function anchorMenu() {
     const r = trigger.getBoundingClientRect();
-    menu.style.top = Math.round(r.bottom + 6) + 'px';
-    menu.style.right = Math.max(8, win.innerWidth - r.right) + 'px';
+    menu.style.setProperty('--menu-top', Math.round(r.bottom + 6) + 'px');
+    menu.style.setProperty('--menu-right', Math.round(win.innerWidth - r.right) + 'px');
   }
   menu?.addEventListener?.('beforetoggle', e => { if (e.newState === 'open') anchorMenu(); });
   menu?.addEventListener?.('click', e => {
@@ -277,7 +278,7 @@
     menu.hidePopover?.();
     if (btn.id === 'shelfSourceAdd' || btn.id === 'shelfTrash') showTools(true);
   }, true);
-  win.addEventListener('resize', () => { if (menu?.matches?.(':popover-open')) anchorMenu(); });
+  win.addEventListener('resize', () => { if (menuOpen()) anchorMenu(); });
   el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
   el('shelfBatchToggle').onclick = () => { bulkOpen = !bulkOpen; syncSelection(); };
   function setSelecting(value) {
@@ -1190,23 +1191,29 @@
   };
   el('shelfClearSelection').onclick = () => { selected.clear(); syncSelection(); };
   doc.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && active() && selecting && !box.open && !doc.querySelector?.('dialog[open]') && !busy) {
+    // Let the native popover consume Escape and its range control handle arrow keys.
+    if (!active() || menuOpen() || box.open || busy || doc.querySelector?.('dialog[open]')) return;
+    if (e.key === 'Escape' && selecting) {
       e.preventDefault();
       if (marquee) finishMarquee(false); else setSelecting(false);
       return;
     }
-    if (!active() || !rows.length || box.open || busy || trash || e.defaultPrevented ||
-        e.isComposing || e.altKey || e.ctrlKey || e.metaKey || doc.querySelector?.('dialog[open]') ||
+    if (!rows.length || trash || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
         e.target.isContentEditable || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(e.target.tagName)) return;
+    const remove = !e.repeat && shortcutAction(e) === 'delete';
+    if (!remove && !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.code)) return;
     const frames = [...grid.querySelectorAll('.ms-frame')];
     if (!frames.length) return;
     const index = frames.indexOf(doc.activeElement);
-    const cols = frames.filter(f => f.offsetTop === frames[0].offsetTop).length;
+    // Each button is positioned relative to its own figure. Compare the grid items themselves.
+    const firstRow = frames[0].parentElement.offsetTop;
+    const nextRow = frames.findIndex(frame => frame.parentElement.offsetTop !== firstRow);
+    const cols = nextRow < 0 ? frames.length : nextRow;
     const move = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-cols, ArrowDown:cols, Home:-frames.length, End:frames.length}[e.code];
     if (move != null) {
       e.preventDefault();
       frames[Math.max(0,Math.min(frames.length-1,index < 0 && e.code !== 'End' ? 0 : index+move))].focus();
-    } else if (index >= 0 && !e.repeat && shortcutAction(e) === 'delete') {
+    } else if (remove && index >= 0) {
       e.preventDefault();
       const item = rows[index];
       open(item,rows).then(ok => { if (ok && current === item) void recycleCurrent(); });
@@ -1307,17 +1314,21 @@
     if (densityFrame) win.cancelAnimationFrame(densityFrame);
     densityFrame = win.requestAnimationFrame(() => {
       densityFrame = null;
-      const animated = doc.documentElement.dataset.motion === 'on';
-      const old = [];
-      if (animated) for (const {figure} of cards.values()) {
-        const r = figure.getBoundingClientRect();
-        if (r.bottom > 0 && r.top < win.innerHeight) old.push([figure,r]);
-        if (old.length >= 80) break;
+      const visible = [];
+      if (doc.documentElement.dataset.motion === 'on' && active()) {
+        const viewport = results.getBoundingClientRect();
+        for (const {figure} of cards.values()) {
+          const before = figure.getBoundingClientRect();
+          if (before.top >= viewport.bottom || visible.length >= 80) break;
+          if (before.bottom > viewport.top) visible.push({figure,before});
+        }
       }
+      // Batch the new bounds before starting animations to avoid a layout flush per card.
+      const animations = visible.flatMap(({figure}) => figure.getAnimations?.() || []);
+      for (const animation of animations) if (animation.id === 'density') animation.cancel();
       grid.style.setProperty('--ms-width',width);
-      for (const [figure,before] of old) {
-        figure.getAnimations?.().filter(a=>a.id==='density').forEach(a=>a.cancel());
-        const after = figure.getBoundingClientRect();
+      for (const item of visible) item.after = item.figure.getBoundingClientRect();
+      for (const {figure,before,after} of visible) {
         if (after.width) figure.animate?.([{translate:(before.left-after.left)+'px '+(before.top-after.top)+'px',
           scale:String(before.width/after.width),transformOrigin:'top left'},{translate:'0 0',scale:'1',transformOrigin:'top left'}],
           {id:'density',duration:190,easing:'cubic-bezier(.2,.8,.3,1)'});

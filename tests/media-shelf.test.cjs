@@ -480,6 +480,37 @@ test('selection keeps comparison and the current page in sync, workflow titles a
   assert.equal($('shelfCompare').textContent,'双图对比');
 });
 
+test('grid arrows use figure rows and Escape dismisses gallery tools before selection', async () => {
+  const h = harness({items:Array.from({length:6}, (_,i) => row(i+'.png'))});
+  const {$,doc,events} = h;
+  await h.load(true);
+  const frames = $('gal').children.map((figure, i) => {
+    figure.offsetTop = Math.floor(i / 3) * 240;
+    const frame = h.frame(i);
+    frame.offsetTop = 0;
+    frame.focus = () => { doc.activeElement = frame; };
+    return frame;
+  });
+  $('gal').querySelectorAll = selector => selector === '.ms-frame' ? frames : [];
+  const press = code => events.keydown({key:code, code, target:doc.activeElement, preventDefault(){}});
+  frames[1].focus();
+  press('ArrowDown');
+  assert.equal(doc.activeElement, frames[4]);
+  press('ArrowUp');
+  assert.equal(doc.activeElement, frames[1]);
+  $('shelfSelectMode').click();
+  frames[1].click();
+  const menu = $('shelfMenu');
+  menu.matches = selector => selector === ':popover-open' && menu.open;
+  menu.hidePopover = () => { menu.open = false; };
+  menu.open = true;
+  press('Escape');
+  assert.equal(frames[1].ariaPressed, 'true');
+  menu.hidePopover();
+  press('Escape');
+  assert.equal($('shelfSelectMode').ariaPressed, 'false');
+});
+
 test('marquee covers intersecting thumbnails, cancel rolls back, normal mode leaves file drag alone', async()=>{
   const h=harness({items:[row('a.png'),row('b.png'),row('c.png')]});
   const {$}=h, grid=$('gal'), results=$('shelfResults');

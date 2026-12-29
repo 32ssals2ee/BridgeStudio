@@ -1,6 +1,9 @@
 /* Settings, device monitor and desktop title bar. */
 :root:not([data-expert=on]) .expert-only {display:none!important}
-#settingsGroups {order:-2; gap:4px; position:sticky; top:0; background:var(--frost); z-index:4; padding:6px; border:1px solid var(--rim); border-radius:var(--r); backdrop-filter:blur(12px)}
+#settingsGroups {display:flex; flex-wrap:wrap; order:-2; gap:4px; position:sticky; top:0; background:var(--frost); z-index:4; padding:6px; border:1px solid var(--rim); border-radius:var(--r); backdrop-filter:blur(12px)}
+#tab-set .settings-away {display:none!important}
+#comfyLogs .row {margin:10px 0}
+#comfyText, #logExcerpt, #logReply {min-width:0; max-width:100%; font:13px/1.6 Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere}
 #settingsGroups button {font-size:13px;padding:7px 12px;border:none;color:var(--dim);background:transparent}
 #settingsGroups button[aria-pressed=true] {color:var(--accent);background:var(--accent-soft);font-weight:600}
 #experience .preference {display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer;margin-top:16px}

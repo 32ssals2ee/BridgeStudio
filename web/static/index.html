@@ -283,20 +283,24 @@ try{
         <div class="ms-line ms-heading">
           <h2><svg class="ico" aria-hidden="true"><use href="#bi-gal"/></svg>图库</h2>
           <span id="galMeta" role="status"></span>
-          <select class="ms-only" id="shelfSource" aria-label="媒体目录"></select>
-          <input type="search" id="galQuery" placeholder="搜索作品或提示词" aria-label="搜索作品">
-          <button id="galRefresh" type="button">刷新</button>
-          <button id="shelfToolsToggle" class="ms-only" type="button" aria-expanded="false" aria-controls="shelfTools">筛选</button>
-          <button id="shelfSelectMode" class="ms-only" type="button" aria-pressed="false">选择</button>
-          <button id="shelfCompare" class="ms-only" type="button">双图对比</button>
-          <select id="shelfExport" class="ms-only ms-export" aria-label="图库拖出方式" title="按住 Alt 拖动，或长按图片再拖出">
-            <option value="original">拖出 · 原图</option>
-            <option value="share">拖出 · 无数据</option>
-            <option value="encrypted">拖出 · 加密配方</option>
-          </select>
-          <button id="shelfMoreTools" class="ms-only" type="button" popovertarget="shelfMenu" title="视图与目录操作" aria-label="更多图库工具">•••</button>
+          <div class="ms-location">
+            <select class="ms-only" id="shelfSource" aria-label="媒体目录"></select>
+            <input type="search" id="galQuery" placeholder="搜索作品或提示词" aria-label="搜索作品">
+            <button id="galRefresh" type="button" aria-label="刷新" title="刷新"><svg class="ico" aria-hidden="true"><use href="#st-refresh-cw"/></svg><span>刷新</span></button>
+          </div>
+          <div class="ms-commands ms-only">
+            <button id="shelfToolsToggle" type="button" aria-expanded="false" aria-controls="shelfTools"><svg class="ico" aria-hidden="true"><use href="#st-sliders-horizontal"/></svg>筛选</button>
+            <button id="shelfSelectMode" type="button" aria-pressed="false">选择</button>
+            <button id="shelfCompare" type="button">双图对比</button>
+            <select id="shelfExport" class="ms-export" aria-label="图库拖出方式" title="按住 Alt 拖动，或长按图片再拖出">
+              <option value="original">拖出 · 原图</option>
+              <option value="share">拖出 · 无数据</option>
+              <option value="encrypted">拖出 · 加密配方</option>
+            </select>
+            <button id="shelfMoreTools" type="button" popovertarget="shelfMenu" title="视图与目录操作" aria-label="更多图库工具">•••</button>
+          </div>
           <div id="shelfMenu" popover="auto">
-            <label class="ms-only ms-density">缩略图大小<input id="shelfDensity" type="range" min="132" max="320" step="4" value="196" aria-label="缩略图大小"></label>
+            <label class="ms-only ms-density">缩略图大小<input id="shelfDensity" type="range" min="132" max="320" step="4" value="196" aria-label="缩略图大小" autofocus></label>
             <button id="shelfMoveFolder" class="ms-only" type="button">转移整个目录</button>
             <button id="shelfKeysOpen" type="button" title="方向键选择，回车打开，Delete 确认回收">快捷键</button>
             <button id="shelfRename" type="button">目录别名</button>
