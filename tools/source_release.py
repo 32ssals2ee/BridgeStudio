@@ -100,6 +100,7 @@ GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'perspectives-27.md reverse-engineer.md starter_bank.json structure-bank.md user_bank.json')
 GROUPS['docs/images'] = 'studio.png composition.png storyboard.png'
 GROUPS['docs'] += ' screenshots.json'
+GROUPS['tests'] += ' bench_plugin_bus.py'
 
 
 def collect() -> dict[str, bytes]:

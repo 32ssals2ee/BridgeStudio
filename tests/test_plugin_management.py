@@ -12,7 +12,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
 
 ALPHA = '''
 def setup(ctx):
@@ -50,25 +49,28 @@ def _write_plugin(root: Path, pid: str, manifest: dict, code: str | None = ALPHA
 class PluginManageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]))
         import source_release
-        cls._app_tmp = tempfile.TemporaryDirectory(prefix='pm-app-')
-        cls.addClassCleanup(cls._app_tmp.cleanup)
-        cls.app = Path(cls._app_tmp.name) / 'app'
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='pm-app-')))
+        cls.app = work / 'app'
         for rel, content in source_release.collect().items():
             target = cls.app / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
-        cls._env = patch.dict(os.environ)
-        cls._env.start()
-        cls.addClassCleanup(cls._env.stop)
+        stack.enter_context(patch.dict(os.environ))
         for key in list(os.environ):
             if key.startswith(('AGENT_BRIDGE_', 'INTAKE_', 'EXTRACTOR_', 'TAG_LIBRARY_', 'PREVIZ_', 'COMFY', 'PYTHON')):
                 del os.environ[key]
-        home = Path(cls._app_tmp.name) / 'home'
+        home = work / 'home'
         home.mkdir()
         os.environ.update(AGENT_BRIDGE_ROOT=str(cls.app), AGENT_BRIDGE_HOME=str(home))
         sys.path[:0] = [str(cls.app / 'py'), str(cls.app / 'web')]
-        cls.addClassCleanup(sys.path.__delitem__, slice(0, 2))
+        stack.enter_context(patch.dict(sys.modules))
+        for name in list(sys.modules):
+            if name in ('agentbridge', 'server', 'upgrade') or name.startswith(('agentbridge.', 'agentbridge_plugin_', '_ab_candidate_')):
+                del sys.modules[name]
         from agentbridge import config, plugins, worker
         import server
         cls.config, cls.plugins, cls.worker, cls.server = config, plugins, worker, server
@@ -89,6 +91,7 @@ class PluginManageTests(unittest.TestCase):
         self.stack.enter_context(patch.object(self.config, 'CONFIG_PATH', self.home / 'config.json'))
         self.stack.enter_context(patch.object(self.plugins, 'plugins_root', return_value=self.pdir))
         self.stack.enter_context(patch.object(self.plugins, '_loaded', None, create=True))
+        self.stack.enter_context(patch.object(self.plugins, '_capability_index', (None, {})))
         self.stack.enter_context(patch.object(self.plugins, '_errors', [], create=True))
         self.stack.enter_context(patch.object(self.plugins, '_loading', False, create=True))
         self.stack.enter_context(patch.object(self.plugins, '_retiring_failed', set(), create=True))
@@ -194,6 +197,105 @@ class PluginManageTests(unittest.TestCase):
         shutil.rmtree(wrong)
         with contextlib.redirect_stderr(__import__('io').StringIO()):
             self.plugins.discover(refresh=True)
+
+    def test_live_dependencies_follow_exact_provider_and_activation(self):
+        host = self.plugins
+        manifest = dict(id='beta', name='Beta', version='2.1.0', api=2, entry='plugin.py', uses=[
+            dict(provider='alpha', capability='alpha.echo', operation='回显'),
+            dict(provider='alpha', operation='访问面板'),
+            dict(provider='missing', capability='alpha.echo', operation='指定其他来源'),
+            dict(provider='alpha', capability='alpha.no_such_cap', operation='尚未支持'),
+        ])
+        _write_plugin(self.pdir, 'beta', manifest, BETA.replace('beta.value', 'alpha.echo'))
+        self.assertTrue(host.reload_plugin('beta')['loaded'])
+        # No disk manifest reads for loaded rows, including while checking the reverse map.
+        with patch.object(host, '_manifest_info', side_effect=AssertionError('redundant disk read')):
+            snap = {x['id']: x for x in host.snapshot()['catalog']}
+        expected = [dict(plugin='beta', name='Beta', operation='回显', capability='alpha.echo'),
+                    dict(plugin='beta', name='Beta', operation='访问面板', capability='')]
+        self.assertEqual(snap['alpha']['impacts'], expected)
+        self.assertEqual([d['available'] for d in snap['beta']['dependencies']], [True, True, False, False])
+        self.assertEqual(snap['heavy']['dependencies'], [])
+        self.assertEqual([r['plugin'] for r in host.capability_providers('alpha.echo')], ['alpha', 'beta'])
+        with self.assertRaises(self.CliError) as ex:
+            host.call_capability('alpha.echo')
+        self.assertEqual(ex.exception.code, 'capability_ambiguous')
+        self.assertEqual(host.call_capability('alpha.echo', plugin='beta')['result'], 42)
+        host.set_enabled('alpha', False)
+        self.assertFalse(any(d['available'] for d in self._item('beta')['dependencies']))
+        self.assertEqual(self._item('alpha')['impacts'], [])
+        self.assertEqual(host.call_capability('alpha.echo')['plugin'], 'beta')
+        with self.assertRaises(self.CliError) as ex:
+            host.call_capability('alpha.echo', plugin='alpha')
+        self.assertEqual(ex.exception.code, 'capability_not_found')
+        host.set_enabled('alpha', True)
+        self.assertEqual(self._item('alpha')['impacts'], expected)
+        # A broken candidate must not leak either its manifest or its new capability.
+        _write_plugin(self.pdir, 'beta', dict(manifest, uses=[]), BETA + '    raise RuntimeError("test")\n')
+        self.assertTrue(host.reload_plugin('beta')['fallback'])
+        self.assertEqual(self._item('alpha')['impacts'], expected)
+        self.assertEqual(host.capability_providers('beta.value'), [])
+        self.assertEqual(host.call_capability('alpha.echo', plugin='beta')['result'], 42)
+        host.set_enabled('beta', False)
+        self.assertEqual(self._item('alpha')['impacts'], [])
+
+    def test_dependency_hints_are_bounded_and_never_block_activation(self):
+        manifest = dict(id='beta', name='Beta', version='2.1.0', api=2, entry='plugin.py')
+        use = dict(provider='alpha', operation='  读取\n画风  ', capability='alpha.echo')
+        bad = [None, False, {}, dict(use, provider=[]), dict(use, provider='beta'),
+               dict(use, operation=12), dict(use, operation=' '), dict(use, capability=None),
+               dict(use, capability=''), dict(use, capability='alpha.*'), dict(use, provider='a/../b'),
+               dict(use, capability='alpha.'+'z'*128), dict(use, operation='\ud800')]
+        for uses in (None, {}, 'wrong', bad):
+            (self.pdir / 'beta' / 'manifest.json').write_text(json.dumps(dict(manifest, uses=uses)), encoding='utf-8')
+            self.assertFalse(self.plugins.reload_plugin('beta').get('fallback'))
+            self.assertEqual(self._item('beta')['dependencies'], [])
+        uses = [use, use, dict(use, operation='查看 ' + str(self.home) + ' ' + 'x'*120)]
+        uses.extend(dict(use, operation=f'操作{i}') for i in range(80))
+        _write_plugin(self.pdir, 'beta', dict(manifest, uses=uses), BETA)
+        self.assertFalse(self.plugins.reload_plugin('beta').get('fallback'))
+        rows = self._item('beta')['dependencies']
+        self.assertEqual(len(rows), 63)
+        self.assertEqual(rows[0]['operation'], '读取 画风')
+        self.assertLessEqual(len(rows[1]['operation']), 80)
+        self.assertNotIn(str(self.home), rows[1]['operation'])
+
+    def test_capability_index_tracks_replacement_and_late_registration(self):
+        host = self.plugins
+        beta = next(c for c in host.discover() if c.plugin_id == 'beta')
+        beta.register_capability('beta.late', lambda p: 'only this generation', admin_only=True)
+        self.assertEqual(host.call_capability('beta.late')['result'], 'only this generation')
+        with host.request_context('viewer', '127.0.0.1'), self.assertRaises(self.CliError) as ex:
+            host.call_capability('beta.late')
+        self.assertEqual(ex.exception.code, 'forbidden')
+        with patch.object(host, '_loaded', [beta]):
+            self.assertFalse(host.capability_providers('alpha.echo'))
+            self.assertTrue(host.capability_providers('beta.late'))
+        with patch.object(beta, '_capabilities', None):
+            # A keyed lookup should not enumerate context capability arrays.
+            self.assertEqual(host.call_capability('alpha.echo', {'value': 7})['result'], {'value': 7})
+            self.assertTrue(host.capability_providers('beta.late'))
+        host.discover(refresh=True)
+        self.assertEqual(host.capability_providers('beta.late'), [])
+        self.assertEqual(host.call_capability('beta.value')['result'], 42)
+        host.uninstall('beta')
+        self.assertEqual(host.capability_providers('beta.value'), [])
+
+    def test_capability_signature_cache_tracks_handler_identity(self):
+        host = self.plugins
+        beta = next(c for c in host.discover() if c.plugin_id == 'beta')
+        cap = next(c for c in beta._capabilities if c['name'] == 'beta.value')
+        with patch.object(host, '_arity', wraps=host._arity) as inspect_arity:
+            for _ in range(3):
+                self.assertEqual(host.call_capability('beta.value')['result'], 42)
+            self.assertEqual(inspect_arity.call_count, 1)
+            with patch.dict(cap, handler=lambda: 'zero args'):
+                self.assertEqual(host.call_capability('beta.value')['result'], 'zero args')
+                self.assertEqual(inspect_arity.call_count, 2)
+            self.assertEqual(host.call_capability('beta.value')['result'], 42)
+            self.assertEqual(inspect_arity.call_count, 3)
+        self.assertNotIn('handler', host.capability_providers('beta.value')[0])
+        self.assertFalse(any('arity' in key for key in cap))
 
     def test_targeted_disable_enable_does_not_touch_other_plugins(self):
         ctxs = {c.plugin_id: c for c in self.plugins.discover()}
@@ -325,6 +427,59 @@ class PluginManageTests(unittest.TestCase):
         self.assertIn('alpha', {c.plugin_id for c in self.plugins.discover()})
         self.assertEqual(self._item('alpha')['status'], 'loaded')
         self.assertEqual(item_before['status'], 'loaded')
+
+    def test_documented_api2_and_bundled_api1_examples(self):
+        guide = (self.app / 'docs/plugin-dev.md').read_text(encoding='utf-8')
+
+        def example(filename, language):
+            section = guide.split(f'`plugins/textsize/{filename}`', 1)[1]
+            return section.split(f'```{language}\n', 1)[1].split('\n```', 1)[0]
+
+        _write_plugin(self.pdir, 'textsize', json.loads(example('manifest.json', 'json')),
+                      example('plugin.py', 'python'))
+        shutil.copytree(self.app / 'plugins/hello', self.pdir / 'hello')
+        paths = {'hello': '/api/hello', 'textsize': '/api/textsize/status'}
+
+        def check_examples():
+            contexts = {c.plugin_id: c for c in self.plugins.discover()}
+            self.assertEqual(contexts['hello'].manifest['api'], 1)
+            self.assertEqual(contexts['textsize'].manifest['api'], 2)
+            self.assertFalse(contexts['textsize']._statics)
+            self.assertFalse(contexts['textsize']._panels)
+            routes = {}
+            for pid, path in paths.items():
+                self.assertEqual(self.plugins.route_owner('GET', path), pid)
+                handlers = [fn for c in self.plugins.discover() for m, p, fn in c._routes
+                            if (m, p) == ('GET', path)]
+                self.assertEqual(len(handlers), 1)
+                routes[pid] = self.plugins.call_route(handlers[0], {})
+            self.assertEqual(routes['hello']['plugin'], 'hello')
+            self.assertEqual(routes['textsize'], {'online': True})
+            providers = self.plugins.capability_providers('textsize.count')
+            self.assertEqual([p['plugin'] for p in providers], ['textsize'])
+            res = self.plugins.call_capability('textsize.count', {'text': ' 雨夜 '}, plugin='textsize')
+            self.assertEqual(res['result'], {'chars': 2})
+            return contexts
+
+        for pid in paths:
+            self.assertTrue(self.plugins.set_enabled(pid, True)['loaded'])
+        before = check_examples()
+        with self.assertRaises(self.CliError) as err:
+            self.plugins.call_capability('textsize.count', {'text': ' '}, plugin='textsize')
+        self.assertEqual(err.exception.code, 'bad_param')
+        for pid in paths:
+            res = self.plugins.reload_plugin(pid)
+            self.assertTrue(res['loaded'])
+            self.assertFalse(res.get('fallback'))
+        after = check_examples()
+        for pid, path in paths.items():
+            self.assertIsNot(before[pid], after[pid])
+            self.plugins.set_enabled(pid, False)
+            self.assertIsNone(self.plugins.route_owner('GET', path))
+        self.assertEqual(self.plugins.capability_providers('textsize.count'), [])
+        with self.assertRaises(self.CliError) as err:
+            self.plugins.call_capability('textsize.count', {'text': '雨夜'}, plugin='textsize')
+        self.assertEqual(err.exception.code, 'capability_not_found')
 
     def test_http_handlers_roles_and_body_shape(self):
         admin = self.plugins.request_context('admin', '127.0.0.1')
@@ -496,6 +651,7 @@ class PluginManageTests(unittest.TestCase):
             with self.assertRaises(self.CliError):
                 self.plugins.set_enabled('alpha', False)
         self.assertNotIn('alpha', {c.plugin_id for c in self.plugins.discover()})
+        self.assertFalse(self.plugins.capability_providers('alpha.echo'))
         item = self._item('alpha')
         self.assertEqual(item['status'], 'error')
         self.assertIn('broken', item['error'])
@@ -513,6 +669,7 @@ class PluginManageTests(unittest.TestCase):
         self.assertEqual(item['error'], '')
         self.assertFalse(any(e.get('dir') == 'alpha' for e in self.plugins._errors))
         self.assertIn('alpha', {c.plugin_id for c in self.plugins.discover()})
+        self.assertEqual(self.plugins.call_capability('alpha.echo', {'value': 8})['result'], {'value': 8})
 
 if __name__ == '__main__':
     import random

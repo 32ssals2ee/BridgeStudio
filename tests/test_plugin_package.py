@@ -15,9 +15,9 @@ import warnings
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
-import plugin_package as pkg
-import source_release as release
+with patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+    import plugin_package as pkg
+    import source_release as release
 
 
 def write(root, name, data):

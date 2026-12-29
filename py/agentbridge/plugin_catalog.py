@@ -126,8 +126,37 @@ def _build_panels(loaded):
     return out
 
 
-def build_catalog(base, loaded, errors, disabled, *, valid_id, safe_dir, read_manifest):
+def _dependencies(pid, uses, provided, valid_id, valid_capability):
+    """可选的功能提示。忽略无效条目，绝不改变插件激活或能力调用规则。"""
+    if not isinstance(uses, list):
+        return []
+    rows = []
+    seen = set()
+    for use in uses[:64]:
+        if not isinstance(use, dict):
+            continue
+        provider = use.get("provider")
+        if not isinstance(provider, str) or not valid_id(provider) or provider == pid:
+            continue
+        cap = use.get("capability", "")
+        if "capability" in use and (not isinstance(cap, str) or len(cap) > 128 or not valid_capability(cap)):
+            continue
+        operation = _short_text(use.get("operation"), 80)
+        if re.search(r"[\ud800-\udfff]", operation):
+            continue
+        key = (provider, cap, operation)
+        if not operation or key in seen:
+            continue
+        seen.add(key)
+        available = provider in provided and (not cap or cap in provided[provider])
+        rows.append(dict(provider=provider, operation=operation, capability=cap, available=available))
+    return rows
+
+
+def build_catalog(base, loaded, errors, disabled, *, valid_id, valid_capability, safe_dir, read_manifest):
     loaded_map = {ctx.plugin_id: ctx for ctx in loaded}
+    provided = {pid: {cap["name"] for cap in ctx._capabilities} for pid, ctx in loaded_map.items()}
+    impacts = {pid: [] for pid in loaded_map}
     errs = {}
     for item in errors:
         if isinstance(item, dict) and isinstance(item.get("dir"), str):
@@ -142,24 +171,19 @@ def build_catalog(base, loaded, errors, disabled, *, valid_id, safe_dir, read_ma
         pid = entry.name
         if not valid_id(pid) or not safe_dir(entry):
             continue
-        directory = Path(entry.path)
+        ctx = loaded_map.get(pid)
         manifest = None
         manifest_err = ""
-        if pid in disabled:
+        # 已加载插件以当前生效版本为准，包括重载失败时保留的版本。
+        if ctx is None:
             try:
-                manifest = read_manifest(directory)
-            except ValueError:
-                manifest = None
-        else:
-            try:
-                manifest = read_manifest(directory)
+                manifest = read_manifest(Path(entry.path))
             except ValueError:
                 manifest_err = "manifest.json 无法读取"
             if manifest is not None:
                 mid = manifest.get("id")
                 if not isinstance(mid, str) or mid != pid:
                     manifest_err = "插件 id 与目录名不一致"
-        ctx = loaded_map.get(pid)
         err_entry = errs.get(pid)
         kind = err_entry.get("kind") if isinstance(err_entry, dict) else ""
         if pid in disabled and ctx is None:
@@ -237,7 +261,15 @@ def build_catalog(base, loaded, errors, disabled, *, valid_id, safe_dir, read_ma
             "settings_count": settings_count,
             "ui_slots": ui_slots,
             "drops": drops,
+            "impacts": impacts.get(pid, []),
+            "dependencies": [],
         }
+        if ctx is not None:
+            item["dependencies"] = _dependencies(pid, meta.get("uses"), provided, valid_id, valid_capability)
+            for dep in item["dependencies"]:
+                if dep["available"]:
+                    impacts[dep["provider"]].append(dict(plugin=pid, name=item["name"],
+                                                         operation=dep["operation"], capability=dep["capability"]))
         out.append(item)
     out.sort(key=lambda x: x["id"])
     return out

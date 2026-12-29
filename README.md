@@ -1,17 +1,17 @@
 <div align="center">
 
-<h1>🌉 Bridge Studio <sub>0.21.8 B+ · UI3.3-RC</sub></h1>
+<h1>🌉 Bridge Studio <sub>V0.30.0</sub></h1>
 
 <p><strong>面向 ComfyUI 的本地创作工作台</strong><br>
 在同一页写提示词、摆镜头、拆分镜，再把选好的页面送到 ComfyUI；图库、提示词、画风、LoRA 与队列也都收进这一个本机工作台。</p>
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Version 0.21.8 B+ UI3.3-RC](https://img.shields.io/badge/version-0.21.8%20UI3.3--RC-2ea44f?style=flat-square)](CHANGELOG.md)
+[![Version 0.30.0](https://img.shields.io/badge/version-0.30.0-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-orange?style=flat-square&logo=creativecommons&logoColor=white)](LICENSE)
-[![tests: 955 Python · 236 JS](https://img.shields.io/badge/tests-955%20Python%20%C2%B7%20236%20JS-6f42c1?style=flat-square)](tests/run_release.py)
+[![tests: 1025 Python · 263 JS](https://img.shields.io/badge/tests-1025%20Python%20%C2%B7%20263%20JS-6f42c1?style=flat-square)](tests/run_release.py)
 [![35 plugins](https://img.shields.io/badge/plugins-35-8b5cf6?style=flat-square)](docs/features.md)
 [![Windows portable | Web UI](https://img.shields.io/badge/Windows-portable%20%7C%20Web%20UI-0078D6?style=flat-square&logo=windows&logoColor=white)](docs/quickstart.md)
-[![Prerelease UI3.3-RC](https://img.shields.io/badge/download-UI3.3--RC%20Prerelease-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.21.8-ui3.3-rc)
+[![Download v0.30.0](https://img.shields.io/badge/download-v0.30.0-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.30.0)
 
 [快速开始](#quickstart) · [核心功能](#features) · [架构](#architecture) · [工作流导入](#workflow-import) · [插件生态](#plugins) · [安全模型](#security) · [文档导航](#docs)
 
@@ -21,7 +21,7 @@
 
 > **一句话定位**：**Studio 负责创作编排与组织提交，ComfyUI 负责生成。** 没有 ComfyUI 也能先离线写词、摆构图、排分镜；需要出图时再连接本机 `127.0.0.1:8188` 的 ComfyUI。
 
-> **下载包含创作中心的当前版本**：请从 [Releases](https://github.com/LeafOwO/BridgeStudio/releases) 选择本次的 **`v0.21.8-ui3.3-rc`（发布候选版）**（[直达下载页](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.21.8-ui3.3-rc)），其中的 `BridgeStudio-v0.21.8-Bplus-UI3.3-RC-win64.zip` 已包含 `plugins/creative_studio` 与新版 UI。Releases 中更早的安装包（如 `v0.21.7`）没有这个入口（注：`v0.21.8-ui3.3-rc` 的双包附件打包于许可变更前，包内仍附原 MIT 文本；仓库 `main` 自本次许可变更提交起的代码适用下方 CC BY-NC 4.0）。
+> **[下载 V0.30.0](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.30.0)**　Windows x64 用户请选择 `BridgeStudio-v0.30.0-win64.zip`，开发者可选 `BridgeStudio-v0.30.0-source.zip`。请用同页的 `SHA256SUMS` 核对下载。升级时先退出旧版、备份数据，再将新版解压到空目录。
 
 > **⚠️ 许可证与来源标注要求（CC BY-NC 4.0）**：本项目自身原创代码自许可证变更提交起采用 **[CC BY-NC 4.0](LICENSE)**（© 2026 LeafOwO）。**严禁商业使用**（不得用于商业产品、收费服务或以营利为主要目的的场景）。**拉取、复制、修改或再分发本仓库代码及其衍生作品，必须显著标注来源与署名**：写明作者 **LeafOwO**、来源仓库 `https://github.com/LeafOwO/BridgeStudio`、许可证 **CC BY-NC 4.0**（附许可证链接）以及是否修改，并保留版权与许可声明。第三方组件继续按其各自许可证授权（见 [THIRD_PARTY.md](THIRD_PARTY.md)）。此前已按 MIT 公开的历史提交与旧 Release 附件仍以当时发布的 MIT 条款为准。
 
@@ -46,12 +46,17 @@ Bridge Studio 是一个**本地优先（local-first）**的工作台：浏览器
 - 🪟 **Windows 桌面与 Web 双入口**：便携包含 WebView2 桌面壳与离线手册（需 .NET Framework 4.8 与 WebView2），点 X 收入托盘、维护页可退出；也可用系统浏览器访问。
 - 📚 **离线可用、可维护**：根目录内置中文离线手册与给 AI 的纯文本指南，文档、测试、发行白名单和卸载器均有独立校验流程。
 
-## ✨ UI3.3 本版要点
+## ✨ 0.30.0 本版要点
+
+- **插件联动**。管理页在关闭或卸载前列出可能受影响的插件与操作。停用出图插件后仍能写稿、保存和导出，再次启用后点击出图即可重新检查。
+- **出图回执**。创作中心记录本地编号、提交时间和核对结果。超时、断线或回执异常时可直接打开任务中心，先查队列和历史，避免重复出图。
+- **提示词工作台 3.0**。在「智能搭配」中选择提示词池或衣橱，批量预览后再确认入队。衣橱可按需查看缩略图、选择多个角色并锁定字段。
+- **多实例与维护**。新增环境管理、节点管理、模型库、控制台和原生界面入口，可在本机管理员面板切换实例并管理依赖和快照。
 
 - **工作流与 LoRA**：把 ComfyUI 画布或 API 格式 JSON 拖入出图参数页（画布转换需运行中的 ComfyUI）。「提示词正文」集中显示主提示词、质量前缀和其他可识别文本段，按节点编号核对落点；模型权重与 CLIP 权重分别调整，共享文本编码器时自动插入的 LoRA 只调整模型，多个模型不串改 CLIP；同名工作流覆盖必须有唯一目标。修改本次出图参数不改写原始工作流。
 - **图库**：按分级目录浏览，两张图拖线对比、全屏看图、快捷键与元数据筛选；选择静态图片开启「分享无数据原图」可生成去元数据 PNG 副本（保存在数据目录 `.state/gallery/Share`；重编码可能改变色彩，不清除水印，也不保证消除所有隐写信息）。
 - **画师与图鉴**：「素材 → 画师与图鉴 → Anima 在线标签库 → 下载并合并」可按需导入社区英文标签（约 30 MiB，**可能含成人标签**，支持代理与离线文件），支持全库搜索；本地译文与衣橱预设独立。
-- **桌面、日志与队列记忆**：点 X 收入托盘，退出走托盘菜单/维护页/顶栏「退出」；状态页区分 CPU 内存与 GPU 显存，提供 ComfyUI 日志查看与经确认的 AI 排障入口；保留 0.21.8 队列任务记忆与未完成一键重跑（最多 100 条，`config.json` 中 `queue_memory_enabled: false` 可关）。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+- **桌面、日志与队列记忆**：点 X 收入托盘，退出走托盘菜单/维护页/顶栏「退出」；状态页区分 CPU 内存与 GPU 显存，提供 ComfyUI 日志查看与经确认的 AI 排障入口；支持队列任务记忆与未完成一键重跑（最多 100 条，`config.json` 中 `queue_memory_enabled: false` 可关）。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 一组画面怎样完成
 
@@ -159,9 +164,9 @@ flowchart LR
 
 ### 方式一：Windows 便携版（推荐）
 
-1. 从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.21.8-ui3.3-rc) 下载 `BridgeStudio-v0.21.8-Bplus-UI3.3-RC-win64.zip` 与附件 `SHA256SUMS`，核对 SHA-256：
+1. 从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.30.0) 下载 `BridgeStudio-v0.30.0-win64.zip` 与附件 `SHA256SUMS`，核对 SHA-256：
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.21.8-Bplus-UI3.3-RC-win64.zip
+   Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.30.0-win64.zip
    ```
 2. 将 ZIP **完整解压到新的空目录**（本地 NTFS 目录）。不要在压缩包内直接运行，不要覆盖正在使用的旧实例，也不要放在网络共享或链接目录。
 3. 双击包内 `Bridge Studio.exe`（需 .NET Framework 4.8 与 Microsoft Edge WebView2 Evergreen Runtime）打开桌面窗口，或运行 `启动面板.cmd` 使用系统浏览器；二者选其一，不要重复启动。桌面窗口点 X 收入托盘，退出请用托盘菜单、设置维护页或顶栏「退出」。
@@ -169,7 +174,7 @@ flowchart LR
    ```powershell
    .\runtime\python.exe -I -B -X utf8 py/main.py --version
    ```
-   本候选版输出 `agent-bridge 0.21.8`（本候选版保留 `0.21.8` 宿主版本号）。
+   正常输出为 `agent-bridge 0.30.0`。
 
 ### 方式二：从当前源码运行
 
@@ -380,8 +385,8 @@ python -I -B -X utf8 tools/build_manual.py
 python -I -B -X utf8 tools/build_manual.py --out "$env:TEMP\bridge-manual-review"
 ```
 
-- 当前发布回归基线：**955 Python tests · 236 JS tests · 73 JS syntax checks**（`feat/kano-absorption-20261228` 实测基线；`main` 基线为 819 Python · 217 JS · 63 JS syntax checks），无跳过；`tests/run_release.py` 会在独立临时目录复制公开源码，清空 `AGENT_BRIDGE_*` 等环境变量后逐套件执行。
-- 完整回归需要 Node.js 与已安装 `requirements.txt` 的 Python；Windows 桌面 `windows-full` 还需匹配的桌面构建与测试环境，未配置桌面构建条件时 `run_release.py` 报告 `standard` profile（本 RC 与本提交实测均为 `standard` profile 全量通过、0 跳过；`windows-full` 桌面实机回归未在本次重跑）。便携运行时为固定 CPython 3.14.7 x64（详见 [docs/release.md](docs/release.md)）。
+- 标准回归覆盖 **1,025 项 Python 测试、263 项 JavaScript 测试和 74 个脚本的语法检查**。`tests/run_release.py` 在独立临时副本中执行各套件，另对插件测试进行同进程正序和逆序检查，重复验证的用例只计一次。
+- 完整回归需要 Node.js 和已安装 `requirements.txt` 的 Python。默认运行 `standard`。Windows 桌面 `windows-full` 另需匹配的 SDK、运行时和隔离测试目录。便携运行时固定为 CPython 3.14.7 x64，准备步骤见[发行指南](docs/release.md)。
 - 单插件开发与约束见 [docs/plugin-dev.md](docs/plugin-dev.md)；新插件必须登记到 `tools/source_release.py` 的公开白名单，并补充正常、拒绝、恢复与回滚测试。
 - 修改行为或文档后，按需同步 `docs/` Markdown、根目录离线手册（`tools/build_manual.py`）与 `tools/source_release.py` 白名单；不要在真实使用中的实例目录里运行构建或测试。
 
@@ -405,5 +410,5 @@ python -I -B -X utf8 tools/build_manual.py --out "$env:TEMP\bridge-manual-review
 ---
 
 <div align="center">
-<sub>🌉 Bridge Studio 0.21.8 B+ · UI3.3-RC　·　Studio 负责创作编排与提交，ComfyUI 负责生成。</sub>
+<sub>🌉 Bridge Studio V0.30.0　·　Studio 负责创作编排与提交，ComfyUI 负责生成。</sub>
 </div>

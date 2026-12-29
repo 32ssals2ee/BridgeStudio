@@ -99,6 +99,111 @@ class MergedHost(unittest.TestCase):
         for path in ('/plugin/civitai_hub/', '/plugin/viewer/', '/static/shelf-reroll.js'):
             self.assertEqual(self.request(path)[0], 200, path)
 
+    def _data(self, path, body=None):
+        status, raw = self.request(path, body)
+        self.assertEqual(status, 200, (path, raw[:300]))
+        return json.loads(raw)['data']
+
+    def _catalog(self):
+        return {row['id']: row for row in self._data('/api/plugins')['catalog']}
+
+    def test_builtin_uses_are_available_and_listed_in_both_directions(self):
+        catalog = self._catalog()
+        expected, actual = [], []
+        for pid, ctx in self.installed.items():
+            uses = ctx.manifest.get('uses', [])
+            self.assertCountEqual(catalog[pid]['dependencies'], [
+                dict(provider=u['provider'], capability=u.get('capability', ''),
+                     operation=u['operation'], available=True) for u in uses
+            ], pid)
+            expected.extend((u['provider'], pid, u.get('capability', ''), u['operation']) for u in uses)
+            actual.extend((pid, i['plugin'], i['capability'], i['operation']) for i in catalog[pid]['impacts'])
+        self.assertCountEqual(actual, expected)
+
+    def test_intake_consumers_degrade_and_recover_without_duplicates(self):
+        from agentbridge import plugins
+        callers = {
+            'extractor': ('/api/extractor/v1/mix/sources', None, 'capability_not_found'),
+            'lora_hub': ('/api/lora_hub/styles', {}, 'unavailable'),
+            'civitai_hub': (HUB + 'libraries', None, 'unavailable'),
+            'qqinbox': ('/api/qqinbox/libraries', None, 'unavailable'),
+            'qqcollect': ('/api/qqcollect/libraries', None, 'unavailable'),
+        }
+        caps = {c['name'] for c in plugins.capabilities() if c['plugin'] == 'intake'}
+        impacts = self._catalog()['intake']['impacts']
+        affected = {(i['plugin'], i['capability']) for i in impacts}
+        for pid in callers:
+            capability = 'asset.source' if pid == 'lora_hub' else 'asset.libraries'
+            self.assertIn((pid, capability), affected)
+
+        def check(available):
+            catalog = self._catalog()
+            self.assertCountEqual(catalog['intake']['impacts'], impacts if available else [])
+            expected = self.installed.keys() if available else self.installed.keys() - {'intake'}
+            self.assertCountEqual([c.plugin_id for c in plugins.discover()], expected)
+            self.assertEqual(sum(p['id'] == 'intake' for p in plugins.panels()), int(available))
+            for name in caps:
+                providers = [p['plugin'] for p in plugins.capability_providers(name)]
+                self.assertEqual(providers.count('intake'), int(available), name)
+            for pid, (path, body, error) in callers.items():
+                with self.subTest(plugin=pid, available=available):
+                    self.assertEqual(catalog[pid]['status'], 'loaded')
+                    deps = [d for d in catalog[pid]['dependencies'] if d['provider'] == 'intake']
+                    self.assertTrue(deps)
+                    for dep in deps:
+                        self.assertIs(dep['available'], available)
+                    if available:
+                        data = self._data(path, body)
+                        self.assertIsInstance(data['items' if pid == 'lora_hub' else 'libraries'], list)
+                    else:
+                        status, raw = self.request(path, body)
+                        self.assertGreaterEqual(status, 400)
+                        self.assertEqual(json.loads(raw)['error']['code'], error)
+
+        check(True)
+        self._data('/api/plugins/disable', {'id': 'intake'})
+        try:
+            check(False)
+        finally:
+            self._data('/api/plugins/enable', {'id': 'intake'})
+        check(True)
+        result = self._data('/api/plugins/reload', {'id': 'intake'})
+        self.assertTrue(result['loaded'])
+        self.assertFalse(result.get('fallback'))
+        check(True)
+
+    def test_run_disabled_preserves_creative_editing(self):
+        from agentbridge import plugins
+        prefix = '/api/creative_studio/'
+        impacts = self._catalog()['run']['impacts']
+        self.assertIn(('creative_studio', 'run.submit'), {(i['plugin'], i['capability']) for i in impacts})
+
+        def check(available):
+            with patch.object(plugins, 'snapshot', side_effect=AssertionError('full plugin scan')):
+                state = self._data(prefix + 'state', {})
+                self.assertIs(self._data(prefix + 'availability', {})['runAvailable'], available)
+            self.assertIs(state['runAvailable'], available)
+            self.assertTrue(state['previzAvailable'])
+            return state
+
+        check(True)
+        with patch.object(plugins, 'capability_providers', return_value=[{'plugin': 'other'}]):
+            check(False)
+        self._data('/api/plugins/disable', {'id': 'run'})
+        try:
+            state = check(False)
+            state['doc']['series'][0]['pages'][0]['sections'][0]['text'] = 'offline'
+            saved = self._data(prefix + 'save', {'doc': state['doc'], 'rev': state['rev']})
+            self.addCleanup(self._data, prefix + 'save', {'rev': saved['rev'], 'restore': state['rev']})
+            self.assertGreater(saved['rev'], state['rev'])
+            self.assertEqual(check(False)['doc'], state['doc'])
+        finally:
+            self._data('/api/plugins/enable', {'id': 'run'})
+        self.assertEqual(check(True)['doc'], state['doc'])
+        self.assertTrue(self._data('/api/plugins/reload', {'id': 'run'})['loaded'])
+        self.assertEqual([p['plugin'] for p in plugins.capability_providers('run.submit')], ['run'])
+        check(True)
+
     def test_route_guards_remain_independent(self):
         from agentbridge import plugins
         routes = {(m, p): f for m, p, f in plugins.all_routes()}

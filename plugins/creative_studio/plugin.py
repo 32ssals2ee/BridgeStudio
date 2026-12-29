@@ -1,4 +1,5 @@
 """Creative Studio. The browser owns review and model authorization."""
+from agentbridge import plugins
 from agentbridge.output import CliError
 from .assistant import Assistant
 from .workspace import Store, require
@@ -31,8 +32,19 @@ def setup(ctx):
         handle.no_store = True
         ctx.register_route('POST', '/api/creative_studio/' + name, handle)
 
+    def availability(_=None):
+        # Jobs.submit explicitly selects run, even if another provider uses the same name.
+        return dict(runAvailable=any(row['plugin'] == 'run'
+                                     for row in plugins.capability_providers('run.submit')))
+
+    def state(p):
+        previz = any(row.get('id') == 'previz' and row['plugin_id'] == 'previz'
+                     for row in plugins.panels())
+        return dict(store.state(p), previzAvailable=previz, **availability())
+
     for name, fn in {
-        'state':store.state, 'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
+        'state':state, 'availability':availability,
+        'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'settings':ai.settings, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
         'submit':jobs.submit, 'jobs':jobs.list, 'refresh':jobs.refresh,
         'models':lambda p:vision.models(store.base), 'inspect':lambda p:vision.inspect(store.base,p)

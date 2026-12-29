@@ -138,9 +138,12 @@ function preview(){
   if(!S.p)return;
   $('preview').textContent=output()||'最终提示词';
   const count=S.s.pages.filter(p=>S.selection.has(p.id)).length;
+  const generate=S.runAvailable===false
+    ?btn('出图 · 缺少 run',()=>send(true),'danger','请在插件管理中启用 run，点击重新检查')
+    :btn(count?'选中出图 · '+count:'本页出图',()=>send(true),'primary');
   $('actions').replaceChildren(btn('工作流',()=>workflowPicker()),btn('复制',async()=>{await navigator.clipboard.writeText(output());notify('已复制');}),
     btn('导出',()=>download(S.p.title+(S.mode==='区域'?'.json':'.txt'),output())),
-    btn('写入创作台',()=>send(false)),btn(count?'选中出图 · '+count:'本页出图',()=>send(true),'primary'));
+    btn('写入创作台',()=>send(false)),generate);
 }
 function editor(){
   const pg=S.p,root=$('editor');root.replaceChildren();
@@ -195,8 +198,20 @@ function storyboard(s,p){
   if(p.rtl)rows.reverse();
   return [M.positive(s,p),...rows.map((x,i)=>[i+1,x.shot,x.character,x.text,x.dialogue].filter(Boolean).join(' '))].join('\n');
 }
+async function checkRun(){
+  const {runAvailable}=await api('availability');
+  if(typeof runAvailable!=='boolean')throw Error('无法确认出图插件状态，请重试');
+  if(runAvailable!==S.runAvailable){S.runAvailable=runAvailable;preview();}
+  if(!runAvailable)throw Error('出图需要 run.submit，请在设置的插件管理中启用 run 后重试。仍可编辑、回填或导出文稿。');
+}
+async function submitPage(payload){
+  const result=await api('submit',payload);
+  if(result.code==='capability_not_found'){S.runAvailable=false;preview();}
+  return result;
+}
 async function send(generating){
   await flush();const rev=S.rev;
+  if(generating)await checkRun();
   const info=await bridge.request('creative.inspect',{}),pg=S.p,s=S.s,mode=S.mode;
   const params=structuredClone(info.params),wf=info.workflow;
   if(mode==='区域'&&params.quality_prefix)throw Error('发送布局前请在创作台清空外部质量前缀');
@@ -218,13 +233,20 @@ async function send(generating){
   });
   const commit=btn('确认提交 '+plan.length+' 页',async()=>{
     commit.disabled=true;
+    try{await checkRun();}catch(e){commit.disabled=false;throw e;}
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
       const now=await bridge.request('creative.inspect',{});
       if(now.workflow!==wf||JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
-      for(const p of plan){
-        const result=await api('submit',p);
+      for(const [i,p] of plan.entries()){
+        const result=await submitPage(p);
         $('body').append(div(p.title+' · '+jobLabel(result.status)));
+        if(result.code==='capability_not_found'){
+          await jobsView();
+          const remaining=plan.length-i-1;
+          notify('出图插件 run 不可用，已停止提交。'+(remaining?'后续 '+remaining+' 页尚未发送。':''));
+          return;
+        }
       }
       await jobsView();
     }catch(e){notify(e.message+'，请先核对出图记录');}
@@ -232,16 +254,41 @@ async function send(generating){
   dialog('出图确认 · '+wf,hint('按页序提交，使用下列参数。真实节点和模型尚未验证。'),
     ...plan.map(x=>el('pre','',x.title+'\n'+JSON.stringify(x.params,null,2))),commit);
 }
+const jobReasons=new Map([
+  ['comfy_timeout','提交超时'],['comfy_down','与 ComfyUI 的连接异常'],
+  ['comfy_http_error','ComfyUI 响应异常'],['capability_failed','出图能力调用异常'],
+  ['invalid_receipt','回执缺少有效的任务编号'],['submit_unknown','提交时发生异常']
+]);
+function jobAdvice(job){
+  if(job.status==='failed' && job.code==='capability_not_found')
+    return '出图能力不可用，请在插件管理中检查 run。';
+  if(job.status!=='uncertain')return '';
+  const reason=jobReasons.get(job.code)||'未确认是否已入队';
+  return reason+'。请先在任务中心核对队列和历史，避免重复提交。';
+}
 const jobLabel=k=>({queued:'已排队',uncertain:'回执未知，请先核对',failed:'未提交',error:'失败',done:'已完成',cancelled:'已取消'})[k]||k;
 async function jobsView(offset=0){
   const {items}=await api('jobs',{offset});
   dialog('出图记录',...items.map(j=>{
+    const advice=jobAdvice(j);
     const line=el('details','',el('summary','',j.title+'  ·  '+jobLabel(j.status)+'  ·  '+j.workflow+'   #'+j.rev),
+      Number.isFinite(j.stamp)?hint('提交时间 '+new Date(j.stamp*1000).toLocaleString()):null,
+      hint('本地记录 '+j.id),
+      advice?div(advice):null,
+      j.status==='uncertain'&&j.stage?hint(j.stage==='receipt'?'核对提交回执时未能确认任务编号':'提交时未能确认结果'):null,
+      Number.isFinite(j.last_checked_at)?hint('最近核对 '+new Date(j.last_checked_at*1000).toLocaleString()):null,
       el('pre','',JSON.stringify(j.params,null,2)));
+    if(j.status==='uncertain')line.append(btn('打开任务中心',()=>bridge.request('creative.jobs',{})));
     if(j.prompt_id)line.append(hint(j.prompt_id),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset);}));
-    if(!j.retry_id&&['failed','error'].includes(j.status))line.append(btn('重试本页',async()=>{
-      if(confirm('确认使用原参数再次提交？')){await api('submit',{id:M.id(),retry:j.id,confirm:true});await jobsView();}
-    }));
+    if(!j.retry_id&&['failed','error'].includes(j.status)){
+      const retry=btn('重试本页',async()=>{
+        if(!confirm('确认使用原参数再次提交？'))return;
+        retry.disabled=true;
+        try{await checkRun();}catch(e){retry.disabled=false;throw e;}
+        await submitPage({id:M.id(),retry:j.id,confirm:true});await jobsView();
+      });
+      line.append(retry);
+    }
     for(const path of j.outputs){const a=el('a','line',path);a.href='/api/image?path='+encodeURIComponent(path);a.target='_blank';a.rel='noopener';line.append(a);}
     line.append(btn('恢复为新页',()=>{modal.close();const p=M.page(j.title+' · 记录');p.sections=[M.section('当时的提示词',j.text||j.params.positive||'')];p.negative=j.params.negative||'';S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');}));
     return line;
@@ -249,10 +296,12 @@ async function jobsView(offset=0){
 }
 function install(r){
   S.doc=r.doc;S.rev=r.rev;S.inbox=r.suggestions||S.inbox;S.selection.clear();
+  if(typeof r.runAvailable==='boolean')S.runAvailable=r.runAvailable;
   go(S.doc.series.find(s=>!s.archived)||S.doc.series[0]);status('已保存 · '+S.rev);
 }
 async function boot(){
-  S.config=await api('settings');await discoverCreativeTools();install(await api('state'));
+  const [config,data]=await Promise.all([api('settings'),api('state')]);
+  S.config=config;await discoverCreativeTools(data);install(data);
   bridge.post('creative.ready',{});
   $('commands').replaceChildren(btn('资料',()=>document.body.classList.toggle('toggleLeft')),
     btn('历史',revisions),btn('出图记录',()=>jobsView()),btn('AI',()=>document.body.classList.toggle('toggleRight')),

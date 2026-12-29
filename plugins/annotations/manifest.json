@@ -6,5 +6,9 @@
   "min_framework_version": "0.17.0",
   "entry": "plugin.py",
   "description": "跨库标记、收藏、定位与按需翻译；原生收藏仍由来源管理。",
-  "author": "agent-bridge"
+  "author": "agent-bridge",
+  "uses": [
+    {"provider": "extractor", "operation": "查看和修改提示词原有收藏"},
+    {"provider": "gallery", "operation": "查看和修改图库原有收藏"}
+  ]
 }

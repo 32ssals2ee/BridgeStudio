@@ -152,3 +152,31 @@ test('BridgeChannel validates origin and source, posts messages and resolves req
   channel.destroy();
   assert.equal(listeners.message.length, 0);
 });
+
+test('the active workshop can open the task center without a workflow or a draft ticket', async () => {
+  const { win, listeners, context } = load();
+  const tabs = [], replies = [];
+  const child = { location: { pathname: '/plugin/creative_studio/' },
+    postMessage(data, target) { assert.equal(target, origin); replies.push(data); } };
+  const frame = { contentWindow: child };
+  let active = 'creative_studio';
+  win.agentBridgePanels = { current: () => active, openTab(tab) { tabs.push(tab); return true; } };
+  Object.assign(context, { location: win.location, state: { sending: true },
+    document: { getElementById: () => frame } });
+  vm.runInNewContext(readFileSync(join(__dirname, '..', 'web', 'static', 'creative-bridge.js'), 'utf8'), context);
+  const request = (action, overrides) => Promise.all(listeners.message.map(fn =>
+    fn({ origin, source: child, data: { type: 'bridge.request', action, id: 7 }, ...overrides })));
+  await request('creative.jobs', { source: {} });
+  await request('creative.jobs', { origin: 'https://other.invalid' });
+  active = 'other';
+  await request('creative.jobs');
+  active = 'creative_studio';
+  assert.deepEqual(tabs, []);
+  assert.deepEqual(replies, []);
+  await request('creative.fill');
+  assert.equal(replies.pop().ok, false);
+  await request('creative.jobs');
+  assert.deepEqual(tabs, ['queue']);
+  assert.equal(replies[0].id, 7);
+  assert.equal(replies[0].ok, true);
+});

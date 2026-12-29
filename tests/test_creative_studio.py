@@ -116,6 +116,80 @@ class Creative(unittest.TestCase):
             self.assertEqual(self.service.submit(self.plan)['status'],'uncertain')
         with self.assertRaises(CliError):
             self.service.submit(dict(id='retry',retry='once',confirm=True))
+        with patch.object(jobs.ComfyClient, 'history') as history, self.assertRaises(CliError):
+            self.service.refresh(self.plan)
+        history.assert_not_called()
+        self.assertNotIn('last_checked_at', self.service.list({})['items'][0])
+
+    def test_job_refresh_without_history_and_after_completion(self):
+        with patch.object(jobs.plugins, 'call_capability', return_value=dict(result=dict(prompt_id='pid'))):
+            old = self.service.submit(self.plan)
+        old.pop('stage')  # Receipts saved before the diagnostic fields were introduced.
+        with self.store.db() as con:
+            self.service.put(con, old)
+        with patch.object(jobs.ComfyClient, 'history', side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.service.refresh(self.plan)
+        self.assertEqual(self.service.list({})['items'][0], old)
+        with patch.object(jobs.ComfyClient, 'history', return_value={}) as history:
+            checked = self.service.refresh(self.plan)
+            history.assert_called_once_with('pid')
+        self.assertEqual(checked['status'], 'queued')
+        self.assertGreater(checked['last_checked_at'], 0)
+        self.assertEqual(self.service.list({})['items'][0], checked)
+        with (patch.object(jobs.ComfyClient, 'history', return_value={'status': {'status_str': 'success'}}),
+              patch.object(jobs.config, 'output_dir', return_value=self.store.base),
+              patch.object(jobs.ComfyClient, 'extract_outputs', return_value=[
+                  dict(path=self.store.base/'ok.png'), dict(path=self.store.base.parent/'outside.png')])):
+            done = self.service.refresh(self.plan)
+        self.assertEqual((done['status'], done['outputs']), ('done', ['ok.png']))
+        with patch.object(jobs.ComfyClient, 'history', return_value={}):
+            latest = self.service.refresh(self.plan)
+        self.assertEqual((latest['status'], latest['outputs']), ('done', ['ok.png']))
+
+    def test_late_history_cannot_overwrite_retry(self):
+        with patch.object(jobs.plugins, 'call_capability', return_value=dict(result=dict(prompt_id='pid'))):
+            self.service.submit(self.plan)
+
+            def late_history(pid):
+                with patch.object(jobs.ComfyClient, 'history', return_value={'status': {'status_str': 'error'}}):
+                    self.assertEqual(self.service.refresh(self.plan)['status'], 'error')
+                self.service.submit(dict(id='next', retry='once', confirm=True))
+                return {'status': {'status_str': 'cancelled'}}
+
+            with patch.object(jobs.ComfyClient, 'history', side_effect=late_history):
+                latest = self.service.refresh(self.plan)
+            self.assertEqual((latest['status'], latest['retry_id']), ('error', 'next'))
+            self.assertEqual(self.service.list({})['items'][1], latest)
+
+    def test_receipt_classification_and_replay(self):
+        for i, (reply, status, stage, code) in enumerate([
+            ({'result': {'prompt_id': 'ok'}}, 'queued', 'receipt', None),
+            (CliError('bad_param', 'private'), 'failed', 'submit', 'bad_param'),
+            (CliError('capability_not_found', 'private'), 'failed', 'submit', 'capability_not_found'),
+            (CliError('comfy_timeout', 'private'), 'uncertain', 'submit', 'comfy_timeout'),
+            (CliError('capability_failed', 'private'), 'uncertain', 'submit', 'capability_failed'),
+            (CliError('private', 'private'), 'uncertain', 'submit', 'submit_unknown'),
+            (TimeoutError('private'), 'uncertain', 'submit', 'comfy_timeout'),
+            (RuntimeError('private'), 'uncertain', 'submit', 'submit_unknown'),
+            ({'result': {}}, 'uncertain', 'receipt', 'invalid_receipt'),
+            ({'result': {'prompt_id': 'private!'}}, 'uncertain', 'receipt', 'invalid_receipt'),
+            (None, 'uncertain', 'receipt', 'invalid_receipt'),
+        ]):
+            with self.subTest(case=i), patch.object(jobs.plugins, 'call_capability') as fn:
+                if isinstance(reply, Exception):
+                    fn.side_effect = reply
+                else:
+                    fn.return_value = reply
+                plan = dict(self.plan, id=f'case{i}', params={})
+                job = self.service.submit(plan)
+                self.assertEqual((job['status'], job['stage'], job.get('code')), (status, stage, code))
+                self.assertNotIn('private', json.dumps(job))
+                self.assertEqual(job, self.service.list({})['items'][0])
+                self.assertEqual(job, self.service.submit(plan))
+                if status == 'uncertain':
+                    with self.assertRaises(CliError):
+                        self.service.submit(dict(id=f'next{i}', retry=plan['id'], confirm=True))
+                fn.assert_called_once()
 
     def test_retry(self):
         with patch.object(jobs.plugins,'call_capability',side_effect=CliError('bad_param','bad')):
