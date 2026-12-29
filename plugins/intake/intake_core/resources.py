@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 
 from . import thumbs
-from .assets import AssetIndex, _describe
 from .errors import CliError
 
 
@@ -25,6 +24,8 @@ def paths(state, settings):
 
 def open_index(state=None, settings=None):
     from . import api
+    from .assets import AssetIndex
+
     state = api.state_dir(state)
     if settings is None:
         settings, _ = api.load_settings(state)
@@ -101,6 +102,8 @@ def read_item(index, key, deleted=False):
 
 
 def public(item):
+    from .assets import _describe
+
     data = dict(item)
     for key in ('prompt', 'style'):
         fields = data.get(key)

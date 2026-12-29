@@ -141,13 +141,28 @@ class Rebuild(unittest.TestCase):
             self.scan_loras.assert_called_once_with(with_meta=False, source='auto')
             models.assert_not_called()
 
+    def test_intake_routes_and_capabilities_share_each_loaded_package(self):
+        import agentbridge_plugin_intake as first
+        self.assertIs(first.api, first.capabilities.core)
+        self.assertIs(first.libraries, first.capabilities.libs)
+        self.assertTrue(self.plugins.reload_plugin('intake')['loaded'])
+        import agentbridge_plugin_intake as second
+        self.assertIsNot(second.api, first.api)
+        self.assertIs(second.api, second.capabilities.core)
+        self.assertIsNot(second.libraries, first.libraries)
+        self.assertIs(second.libraries, second.capabilities.libs)
+        self.addCleanup(self.plugins.set_enabled, 'intake', True)
+        self.plugins.set_enabled('intake', False)
+        self.assertNotIn('agentbridge_plugin_intake.intake_core.api', sys.modules)
+        self.assertFalse(any(path.startswith('/api/intake/') for _, path, _ in self.plugins.all_routes()))
+
     def test_lora_warnings_are_unique_across_sampling_stages(self):
         self.scan_loras.return_value = ['Brush.pt']
         meta = {'ok': True, 'warnings': ['prior'], 'groups': [
             {'loras': [{'name': 'Ink'}, {'name': 'Paper', 'active': False}]},
             {'loras': [{'name': 'art/INK.safetensors'}, {'name': 'brush'}]},
         ]}
-        with patch('intake_core.api.scan', return_value=meta):
+        with patch('agentbridge_plugin_intake.intake_core.api.scan', return_value=meta):
             result = self.call('intake/scan', {})
         self.assertEqual(result['missing_loras'], ['Ink'])
         self.assertEqual(result['warnings'], ['prior', '本地缺少 LoRA：Ink'])
@@ -155,7 +170,7 @@ class Rebuild(unittest.TestCase):
     def test_scan_skips_disabled_loras_and_unknown_inventory(self):
         rows = [{'name': 'off', 'active': False}]
         meta = {'ok': True, 'groups': [{'loras': rows}], 'warnings': []}
-        with patch('intake_core.api.scan', return_value=meta):
+        with patch('agentbridge_plugin_intake.intake_core.api.scan', return_value=meta):
             self.call('intake/scan', {})
             self.scan_loras.assert_not_called()
             rows.append({'name': 'active'})
@@ -168,7 +183,7 @@ class Rebuild(unittest.TestCase):
             self.assertEqual(result['warnings'], [])
 
     def test_cached_upload_thumbnail(self):
-        from intake_core import thumbs
+        from agentbridge_plugin_intake.intake_core import thumbs
         info = self.scan(12)
         self.assertTrue(info['upload'])
         try:
@@ -184,7 +199,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.call('intake/thumb', h=digest)[2][8:12], b'WEBP')
 
     def test_style_uses_indexed_preview(self):
-        from intake_core.errors import CliError
+        from agentbridge_plugin_intake.intake_core.errors import CliError
         saved = self.call('intake/import', {'data_b64': base64.b64encode(picture(14)).decode(),
                                             'targets': ['style'], 'slug': 'studio-test'})['asset']
         item, = self.call('intake/styles')['items']
@@ -224,7 +239,7 @@ class Rebuild(unittest.TestCase):
         data = self.call('intake/assets', id=a['id'])
         self.assertNotIn('storage_key', str(data))
         self.assertEqual(data['style']['groups'][0]['loras'][0]['clip_weight'], 0.5)
-        from intake_core import thumbs
+        from agentbridge_plugin_intake.intake_core import thumbs
         try:
             image = thumbs.pillow_image()
         except ImportError:

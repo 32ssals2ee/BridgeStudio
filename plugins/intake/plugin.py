@@ -14,21 +14,15 @@ argparse / query / body 的参数适配、CLI 输出（JSON / 人话）、错误
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from pathlib import Path
 
-_PLUGIN_DIR = Path(__file__).resolve().parent
-if str(_PLUGIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_DIR))
+from agentbridge import config as framework_config
+from agentbridge.output import emit_ok
 
-# 先 import agentbridge：让 intake_core.errors 在框架模式下选中框架的 CliError。
-from agentbridge import config as framework_config  # noqa: E402
-from agentbridge.output import emit_ok  # noqa: E402
-
-from intake_core import api, availability, importer, libraries, node_push  # noqa: E402
-from intake_core.errors import CliError  # noqa: E402
+from .intake_core import api, availability, importer, libraries
+from .intake_core.errors import CliError
 
 _CTX = None
 
@@ -37,15 +31,8 @@ _CTX = None
 # 路径解析：CLI > env > 默认（实现在 api，这里只做 argparse 适配）
 # --------------------------------------------------------------------------- #
 
-def _as_path(value) -> Path | None:
-    text = str(value or "").strip()
-    return Path(text) if text else None
-
-
 def _arg_path(args, name: str) -> Path | None:
-    if args is None:
-        return None
-    return _as_path(getattr(args, name, None))
+    return api._as_path(getattr(args, name, None))
 
 
 def _state_of(args=None) -> Path:
@@ -105,21 +92,9 @@ def _add_json(parser) -> None:
     parser.add_argument("--json", action="store_true", help="输出 JSON（默认）；与 --human 二选一")
 
 
-def _int_value(raw, default: int) -> int:
-    return api.int_value(raw, default)
-
-
-def _parse_targets(raw, lib_ids=None) -> list[str]:
-    return api.parse_targets(raw, lib_ids)
-
-
-def _truthy(value) -> bool:
-    return api.truthy(value)
-
-
 def _register_legacy_opt(explicit, settings: dict) -> bool:
     """CLI 未给 `--register-legacy` 时读 settings.register_legacy（N4）。"""
-    return bool(explicit) or _truthy((settings or {}).get("register_legacy"))
+    return bool(explicit) or api.truthy((settings or {}).get("register_legacy"))
 
 
 def _libs_human(libs: list[dict]) -> str:
@@ -154,15 +129,6 @@ def _import_human(result: dict) -> str:
     return "\n".join(lines) or "没有可导入的目标。"
 
 
-def _error_text(error: BaseException) -> str:
-    """与 importer 同形状的 `code: message`（无 code 时退回异常文本）。"""
-    code = str(getattr(error, "code", "") or "")
-    message = str(getattr(error, "message", "") or error)
-    if code and message and message != code:
-        return f"{code}: {message}"
-    return code or message or type(error).__name__
-
-
 def _log_import_failure(state: Path, source, targets, error: BaseException) -> None:
     """源解析阶段的失败也落一行 `<state>/imports.jsonl`（F4：每次调用都有一行）。
 
@@ -175,7 +141,7 @@ def _log_import_failure(state: Path, source, targets, error: BaseException) -> N
                 "source": str(source or ""),
                 "targets": [str(item) for item in (targets or [])],
                 "ok": False,
-                "error": _error_text(error),
+                "error": importer._error_text(error),
                 "results": [],
             },
         )
@@ -235,7 +201,7 @@ def _cmd_import(args) -> int:
     vault = _vault_of(args, settings)
     registry = _registry_path_of(state, args)
     libs = libraries.load_registry(registry, vault)
-    targets = _parse_targets(args.to, [lib.get("id") for lib in libs])
+    targets = api.parse_targets(args.to, [lib.get("id") for lib in libs])
     if not targets:
         raise CliError(
             "bad_param",
@@ -330,8 +296,8 @@ def _cmd_prompts(args) -> int:
             if q in entry["p"].casefold() or q in entry["n"].casefold()
         ]
     total = len(entries)
-    offset = max(0, _int_value(getattr(args, "offset", 0), 0))
-    limit = max(1, _int_value(getattr(args, "limit", 50), 50))
+    offset = max(0, api.int_value(getattr(args, "offset", 0), 0))
+    limit = max(1, api.int_value(getattr(args, "limit", 50), 50))
     page = entries[offset:offset + limit]
     payload = {"items": page, "total": total}
     return _emit(args, payload, human=f"{len(page)} / {total} 条提示词（库 {lib.get('id', '')}）。")
@@ -349,7 +315,7 @@ def _cmd_thumb(args) -> int:
 def _cmd_viewer(args) -> int:
     state = _state_of(args)
     settings, _settings_path = _settings_of(state, args)
-    exe = _arg_path(args, "viewer_exe") or _as_path(settings.get("viewer_exe"))
+    exe = _arg_path(args, "viewer_exe") or api._as_path(settings.get("viewer_exe"))
     data = api.viewer_open(exe) if getattr(args, "open", False) else api.viewer_status(exe)
     if data.get("running"):
         human = f"查看器在跑：{data.get('url')}"
@@ -608,6 +574,8 @@ def _api_push_node(query, body) -> dict:
     ctx = _CTX
     if ctx is not None and hasattr(ctx, "can_write") and not ctx.can_write():
         raise CliError("forbidden", "只读账号不能把内容推到 ComfyUI 节点。")
+    from .intake_core import node_push
+
     comfy_url = str(framework_config.load().get("comfy_url") or "http://127.0.0.1:8188")
     return node_push.push_to_node(body, comfy_url)
 
@@ -749,8 +717,7 @@ def _local_route(handler):
 
 
 def _register_routes(ctx) -> None:
-    from intake_core import resources
-    resources.routes(ctx)
+    api.resources.routes(ctx)
     ctx.register_route("GET", "/api/intake/libraries", _local_route(_api_libraries))
     ctx.register_route("POST", "/api/intake/libraries", _local_route(_api_libraries))
     ctx.register_route("POST", "/api/intake/scan", _local_route(_api_scan))
