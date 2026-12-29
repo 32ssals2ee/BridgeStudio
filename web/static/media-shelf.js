@@ -873,6 +873,7 @@
   }
 
   function clearStage() {
+    pointer = null;
     if (confirmState) closeConfirm(false);
     win.ShelfReroll?.clear();
     cancelWipe();
@@ -947,12 +948,11 @@
     if (zoom === 1 && !pair?.actual) actual(); else fit();
   };
   stageView.onpointerdown = e => {
-    if (e.button !== 0 || el('shelfZoom').hidden || e.target.closest('button,input') || e.altKey) return;
+    if (pointer || e.button !== 0 || e.altKey || el('shelfZoom').hidden || e.target.closest('button,input')) return;
     activatePane(e);
     if (pair && !pair.line.hidden && (!pair.follow || zoom === 1) && Math.abs(e.clientX - pair.line.getBoundingClientRect().left) < 22) {
       pointer = {id:e.pointerId, wipe:true};
     } else {
-      if (!pair && zoom <= 1 && e.pointerType === 'mouse') return;
       pointer = {id:e.pointerId, x:e.clientX-dx, y:e.clientY-dy};
     }
     e.preventDefault(); stageView.setPointerCapture(e.pointerId);
@@ -992,7 +992,9 @@
       }
     }
   };
-  stageView.onpointerup = stageView.onpointercancel = stageView.onlostpointercapture = () => { pointer = null; };
+  stageView.onpointerup = stageView.onpointercancel = stageView.onlostpointercapture = e => {
+    if (pointer?.id === e.pointerId) pointer = null;
+  };
 
   async function copyPhoto(photo) {
     if (!navigator.clipboard?.write || !win.ClipboardItem) throw Error('需要本机安全页面和剪贴板权限');
@@ -1210,9 +1212,9 @@
     if (versioned(item)) drag(original, item);
     else if (item.kind === 'image') original.draggable = false;
     el('shelfCopyImage').hidden = item.kind !== 'image';
-    original.onload = () => { if (stage.firstElementChild === original && zoom === 1) fit(); };
     if (original.hidden) stage.dataset.unavailable = '无法预览';
     el('shelfZoom').hidden = item.kind !== 'image';
+    // Fit once. A late image load must not recenter a preview the user has already panned.
     scale(1);
     if (!box.open) box.showModal();
     el('shelfDetailScroll').scrollTop = 0;
@@ -1255,7 +1257,6 @@
       pair.images.forEach(release); pair = null;
       box.classList.remove('ms-compare'); stageView.classList.remove('side');
     }
-    pointer = null;
     clearStage(); stopPreview();
     if (box.open) box.close();
   }

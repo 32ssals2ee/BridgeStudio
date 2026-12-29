@@ -527,6 +527,33 @@ test('move dialog distinguishes selected refs from confirmed unfiltered folder s
   assert.deepEqual(payloads[1],{action:'move',confirm:true,target_scope:'B',target_rel:'',
     scope:'A',folder:'',snapshot:'page',count:135});
 });
+test('preview pans at fit and below fit, leaving Alt-drag to file export', async () => {
+  const h = harness(), {$} = h;
+  await h.load(true);
+  await h.frame(0).click();
+  const stage = $('shelfLightboxStage'), image = stage.firstElementChild;
+  const captures = [];
+  stage.setPointerCapture = id => captures.push(id);
+  const start = {pointerId:3, button:0, pointerType:'mouse', clientX:200, clientY:150,
+    target:{closest:() => null}, preventDefault(){}};
+  const end = {...start, clientX:280, clientY:110};
+  stage.onpointerdown({...start, altKey:true});
+  stage.onpointermove(end);
+  assert.deepEqual(captures, []);
+  assert.ok(image.style.transform.includes('translate3d(0px,0px,0)'));
+  for (const factor of [1, 0.75]) {
+    if (factor < 1) $('shelfZoomOut').click();
+    stage.onpointerdown(start);
+    stage.onpointercancel({...start, pointerId:4});
+    stage.onpointermove(end);
+    stage.onpointerup(end);
+    image.onload?.();
+    assert.equal(image.style.transform, 'translate(-50%, -50%) translate3d(80px,-40px,0) scale(' + factor + ')');
+    $('shelfZoomReset').click();
+    assert.ok(image.style.transform.endsWith('translate3d(0px,0px,0) scale(1)'));
+  }
+  assert.deepEqual(captures, [3, 3]);
+});
 test('zoomed photo follows full pointer distance and stops on release',async()=>{
   const h=harness(),{$}=h;
   await h.load(true);await h.frame(0).click();
