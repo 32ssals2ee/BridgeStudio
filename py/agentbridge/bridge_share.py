@@ -276,13 +276,15 @@ def version(raw: bytes) -> str | None:
     return result[2] if result else None
 
 
-def as_tags(raw: bytes, tags: dict) -> dict:
+def as_tags(raw: bytes, tags: dict, *, include_version: bool = False) -> dict:
     result = _checked(_read, raw)
     if not result:
         return tags
-    obj, positive, _ = result
+    obj, positive, verified_version = result
     # Canonical internal aliases for existing intake clients, not PNG wire labels.
     result = {'prompt': _dump(obj['prompt']), PUBLIC: positive}
+    if include_version:
+        result['bridge_share_version'] = verified_version
     if obj['workflow'] is not None:
         result['workflow'] = _dump(obj['workflow'])
     return result

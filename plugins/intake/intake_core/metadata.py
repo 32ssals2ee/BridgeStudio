@@ -208,7 +208,7 @@ def parse_png_text(data: bytes):
             if any(kind == b'brSg' for kind, _ in _png_chunks(data)):
                 raise ValueError('BridgeShare unavailable') from None
         else:
-            tags = as_tags(bytes(data), out)
+            tags = as_tags(bytes(data), out, include_version=True)
             if 'Positive Prompt' in tags:
                 out.update(tags)
                 return out
@@ -1567,6 +1567,8 @@ def parse_bytes(data: bytes) -> dict:
     if prompt_text or workflow_text:
         try:
             if _parse_comfy(prompt_text, workflow_text, result, text.get('Positive Prompt', '')):
+                if 'bridge_share_version' in text:
+                    result['bridge_share_version'] = text['bridge_share_version']
                 return result
         except Exception as error:  # noqa: BLE001
             _warn(result, "comfy_parse_failed:%s" % type(error).__name__)

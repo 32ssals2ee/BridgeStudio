@@ -119,6 +119,14 @@
     return item;
   }
 
+  function scanLabel(meta, source) {
+    const version = meta?.bridge_share_version;
+    if (!meta?.ok) return source;
+    if (version === 'BS03' || version === 'BS04') return source + ' · 已解密';
+    if (version === 'BS01' || version === 'BS02') return source + ' · 旧版未加密';
+    return source;
+  }
+
   // 只改变展示，不重写 JSON 或丢弃另存的负向条件。
   function promptFields(data) {
     const text = data.positive;
@@ -185,7 +193,7 @@
   }
 
   return {
-    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields,
+    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields, scanLabel,
     detectMode: detectMode,
     buildRunParams: buildRunParams,
     withToken: withToken

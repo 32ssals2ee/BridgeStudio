@@ -35,7 +35,7 @@ function handleFile(file) {
     scanState = { meta: null, upload: '', path: '', name: '' };
     setStatus(
       ingestStatus,
-      '文件 ' + fmtBytes(file.size) + ' 超过 11 MiB：请复制到图库目录后用路径方式。',
+      '文件 ' + fmtBytes(file.size) + ' 超过 8 MiB，无法解析。',
       'warn'
     );
     return;
@@ -224,7 +224,7 @@ function renderScan(meta, name) {
   if (!meta) return;
   scanCard.hidden = false;
   clear(scanBody);
-  scanSource.textContent = sourceLabel(meta.source);
+  scanSource.textContent = LOGIC.scanLabel(meta, sourceLabel(meta.source));
   var thumbUrl = localPreview || String(meta.thumb_url || '');
   if (thumbUrl) {
     var preview = el('div', 'scan-preview');

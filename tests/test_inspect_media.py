@@ -199,6 +199,18 @@ class ImageTests(unittest.TestCase):
                             self.assertEqual(result['sampler']['seed'], 17)
                         self.assertEqual(shared['groups'], source['groups'])
 
+    def test_scan_version_requires_verified_community_png(self):
+        graph = self.conditioning_graph('ControlNetApplyAdvanced', 0)
+        for public, version in [('boat', 'BS03'), ('{"caption":"boat"}', 'BS04')]:
+            raw = self.shared(graph, public)
+            meta = media.metadata.parse_bytes(media.validate_image_bytes(raw))
+            self.assertEqual(meta['bridge_share_version'], version)
+            self.assertEqual(meta['source'], 'comfyui')
+        plain = png(chunk(b'tEXt', b'bridge_share_version\0BS04'),
+                    chunk(b'tEXt', b'prompt\0' + json.dumps(graph).encode()))
+        self.assertNotIn('bridge_share_version', media.metadata.parse_bytes(plain))
+        self.assertNotIn('bridge_share_version', media.metadata.parse_bytes(raw[:-12]))
+
     def test_bridge_share_fail_closed_and_graph_limits(self):
         graph = {'1': {'class_type': 'KSampler', 'inputs': {}}}
         public = chunk(b'iTXt', b'Positive Prompt\0\0\0\0\0unverified')

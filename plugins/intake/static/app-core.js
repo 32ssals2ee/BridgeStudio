@@ -13,7 +13,7 @@
  */
 
 var TOKEN_KEY = 'intake.token';
-var MAX_BYTES = 11 * 1024 * 1024;
+var MAX_BYTES = 8 * 1024 * 1024;
 var LOGIC = window.IntakeLogic;
 var POLL_INTERVAL = 2000;
 var POLL_LIMIT = 300;              /* 2s * 300 = 10 分钟，超过就停手等用户决定 */
