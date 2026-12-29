@@ -150,7 +150,8 @@ def summary(permissions: dict | None, trusted: bool) -> dict:
     return {
         "declared": permissions is not None,
         "trusted": bool(trusted),
-        "permissions": permissions or {},
+        "permissions": {key: list(value) if isinstance(value, list) else value
+                        for key, value in (permissions or {}).items()},
     }
 
 

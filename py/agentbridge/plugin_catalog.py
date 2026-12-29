@@ -6,12 +6,15 @@ import re
 import urllib.parse
 from pathlib import Path
 
+from . import permissions
+
+_CONTROLS = re.compile(r"[\x00-\x1f\x7f]")
+
 
 def _clean_text(value, limit, fallback="", *, scrub=False):
     if not isinstance(value, str):
         return fallback
-    text = re.sub(r"\s+", " ", value)
-    text = re.sub(r"[\x00-\x1f\x7f]", "", text).strip()
+    text = _CONTROLS.sub("", " ".join(value.split())).strip()
     if scrub:
         text = _scrub_paths(text)
     if limit and len(text) > limit:
@@ -20,7 +23,10 @@ def _clean_text(value, limit, fallback="", *, scrub=False):
 
 
 def _short_text(value, limit=80):
-    text = _clean_text(value, 0, "", scrub=True)
+    return _ellipsize(_clean_text(value, 0, scrub=True), limit)
+
+
+def _ellipsize(text, limit):
     if limit and len(text) > limit:
         text = text[:max(0, limit - 1)] + "\u2026"
     return text
@@ -39,6 +45,8 @@ _PATH_PATTERNS = (
 def _scrub_paths(text):
     if not isinstance(text, str):
         return ""
+    if "/" not in text and "\\" not in text:
+        return text
     saved = []
 
     def stash(match):
@@ -91,30 +99,41 @@ def _safe_int(value, default=1, lo=0, hi=9999):
     return value if lo <= value <= hi else default
 
 
-def _summary_item(ctx):
-    manifest = ctx.manifest if isinstance(ctx.manifest, dict) else {}
+def _metadata(pid, manifest):
     name = manifest.get("name")
     if not isinstance(name, str) or not name.strip():
-        name = ctx.plugin_id
-    item = {
-        "id": ctx.plugin_id,
-        "name": _short_text(name, 80),
-        "version": _clean_text(manifest.get("version"), 32, "", scrub=True),
-        "api": _safe_int(manifest.get("api"), 1, 0, 9999),
-        "description": _clean_text(manifest.get("description"), 300, "", scrub=True),
+        name = pid
+    return {
+        "id": pid,
+        "name": _short_text(name),
+        "version": _clean_text(manifest.get("version"), 32, scrub=True),
+        "api": _safe_int(manifest.get("api")),
+        "description": _clean_text(manifest.get("description"), 300, scrub=True),
         "group": _plugin_group(manifest),
-        "commands": len(ctx._commands),
-        "routes": len(ctx._routes),
-        "panels": [dict(p) for p in ctx._panels],
-        "hooks": {k: len(v) for k, v in ctx._hooks.items()},
     }
-    if ctx._worker is not None:
-        item.update({"execution": "process", "worker": ctx._worker.status()})
-    return item
 
 
-def _build_summary(loaded):
-    return [_summary_item(ctx) for ctx in loaded]
+def _build_summary(loaded, catalog=()):
+    rows = {row["id"]: row for row in catalog}
+    out = []
+    for ctx in loaded:
+        row = rows.get(ctx.plugin_id)
+        if row is None:
+            meta = ctx.manifest if isinstance(ctx.manifest, dict) else {}
+            item = _metadata(ctx.plugin_id, meta)
+        else:
+            item = {key: row[key] for key in ("id", "name", "version", "api", "description", "group")}
+        item.update({
+            "commands": len(ctx._commands),
+            "routes": len(ctx._routes),
+            "panels": [dict(p) for p in ctx._panels],
+            "hooks": {k: len(v) for k, v in ctx._hooks.items()},
+        })
+        if ctx._worker is not None:
+            item["execution"] = "process"
+            item["worker"] = dict(row["worker"]) if row is not None else ctx._worker.status()
+        out.append(item)
+    return out
 
 
 def _build_panels(loaded):
@@ -164,7 +183,7 @@ def build_catalog(base, loaded, errors, disabled, *, valid_id, valid_capability,
     out = []
     try:
         with os.scandir(base) as it:
-            entries = sorted(list(it), key=lambda e: e.name)
+            entries = sorted(it, key=lambda e: e.name)
     except OSError:
         entries = []
     for entry in entries:
@@ -206,41 +225,32 @@ def build_catalog(base, loaded, errors, disabled, *, valid_id, valid_capability,
                 error_text = _public_error(err_entry.get("error"))
             else:
                 error_text = "插件尚未加载，请刷新"
-        meta = ctx.manifest if ctx is not None and isinstance(ctx.manifest, dict) else (manifest if isinstance(manifest, dict) else {})
-        name = meta.get("name")
-        if not isinstance(name, str) or not name.strip():
-            name = pid
-        description = _clean_text(meta.get("description"), 300, "", scrub=True)
-        summary = _short_text(meta.get("description") if isinstance(meta.get("description"), str) else "", 80)
+        meta = ctx.manifest if ctx is not None else manifest
+        if not isinstance(meta, dict):
+            meta = {}
         panels = []
         if ctx is not None:
             for p in ctx._panels:
                 panels.append({"id": _clean_text(p.get("id"), 64, "", scrub=True),
                                "title": _clean_text(p.get("title"), 40, "", scrub=True)})
-        from . import permissions as _perm
-        trusted = _perm.is_trusted(pid)
+        trusted = permissions.is_trusted(pid)
         if ctx is not None:
-            perm_info = _perm.summary(ctx.permissions, trusted)
+            perm_info = permissions.summary(ctx.permissions, trusted)
             settings_count = len(ctx.settings_schema or [])
             ui_slots = len(ctx._ui_slots)
             drops = len(ctx._drops)
         else:
-            raw_perms = meta.get("permissions") if isinstance(meta, dict) else None
+            raw_perms = meta.get("permissions")
             perm_info = {"declared": isinstance(raw_perms, dict), "trusted": trusted, "permissions": {}}
-            raw_settings = meta.get("settings") if isinstance(meta, dict) else None
+            raw_settings = meta.get("settings")
             settings_count = len(raw_settings) if isinstance(raw_settings, list) else 0
             ui_slots = 0
             drops = 0
-        item = {
-            "id": pid,
-            "name": _short_text(name, 80),
-            "version": _clean_text(meta.get("version"), 32, "", scrub=True),
-            "summary": summary,
-            "description": description,
-            "author": _short_text(meta.get("author"), 80),
+        item = _metadata(pid, meta)
+        item.update({
+            "summary": _ellipsize(item["description"], 80),
+            "author": _short_text(meta.get("author")),
             "homepage": _safe_homepage(meta.get("homepage")),
-            "group": _plugin_group(meta),
-            "api": _safe_int(meta.get("api"), 1, 0, 9999),
             "min_framework_version": _clean_text(meta.get("min_framework_version"), 24, "", scrub=True),
             "execution": "process" if meta.get("execution") == "process" else "inprocess",
             "status": status,
@@ -263,7 +273,7 @@ def build_catalog(base, loaded, errors, disabled, *, valid_id, valid_capability,
             "drops": drops,
             "impacts": impacts.get(pid, []),
             "dependencies": [],
-        }
+        })
         if ctx is not None:
             item["dependencies"] = _dependencies(pid, meta.get("uses"), provided, valid_id, valid_capability)
             for dep in item["dependencies"]:
@@ -271,5 +281,4 @@ def build_catalog(base, loaded, errors, disabled, *, valid_id, valid_capability,
                     impacts[dep["provider"]].append(dict(plugin=pid, name=item["name"],
                                                          operation=dep["operation"], capability=dep["capability"]))
         out.append(item)
-    out.sort(key=lambda x: x["id"])
     return out

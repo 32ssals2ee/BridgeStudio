@@ -226,25 +226,15 @@ _retiring_failed: set = set()
 
 
 from .plugin_catalog import (
-    _clean_text,
-    _short_text,
-    _PROTECT_URL,
-    _PATH_PATTERNS,
-    _scrub_paths,
-    _safe_homepage,
-    _public_error,
-    _plugin_group,
-    _safe_int,
-    _summary_item,
-    _build_summary,
     _build_panels,
+    _build_summary,
+    _clean_text,
+    _public_error,
+    _safe_homepage,
+    _scrub_paths,
     build_catalog,
 )
 
-def _build_catalog(base, loaded, errors, disabled):
-    return build_catalog(base, loaded, errors, disabled, valid_id=_PLUGIN_ID.match,
-                         valid_capability=CAP_NAME_RE.fullmatch, safe_dir=_dir_entry_safe,
-                         read_manifest=_manifest_info)
 
 def _disabled_ids():
     raw = config.load().get("disabled_plugins")
@@ -351,7 +341,7 @@ def _manifest_info(directory):
         if len(raw) > _MANIFEST_LIMIT:
             raise ValueError()
         data = json.loads(raw.decode("utf-8-sig"))
-    except Exception:
+    except (OSError, ValueError, RecursionError):
         raise ValueError("manifest.json 无法读取") from None
     if not isinstance(data, dict):
         raise ValueError("manifest.json 无法读取")
@@ -1224,7 +1214,7 @@ def discover(refresh: bool = False) -> list[PluginContext]:
             if state == "ok":
                 try:
                     with os.scandir(base) as it:
-                        entries = sorted(list(it), key=lambda e: e.name)
+                        entries = sorted(it, key=lambda e: e.name)
                 except OSError:
                     entries = []
             for entry in entries:
@@ -1572,17 +1562,25 @@ def uninstall(plugin_id: str) -> dict:
         return {"id": plugin_id, "removed": True, "archive": archive_name, "warnings": warnings}
 
 
+def _catalog_locked(loaded, errors):
+    state, base = _plugins_root_state()
+    if state != "ok":
+        if state == "unsafe":
+            print("[plugins] 插件目录不可信，快照为空", file=sys.stderr)
+        return None
+    return build_catalog(base, loaded, errors, set(_disabled_ids()), valid_id=_PLUGIN_ID.match,
+                         valid_capability=CAP_NAME_RE.fullmatch, safe_dir=_dir_entry_safe,
+                         read_manifest=_manifest_info)
+
+
 def snapshot() -> dict:
     discover()
     with _discover_lock:
-        state, base = _plugins_root_state()
-        if state != "ok":
-            if state == "unsafe":
-                print("[plugins] 插件目录不可信，快照为空", file=sys.stderr)
+        loaded = _loaded or ()
+        errors = _errors
+        catalog = _catalog_locked(loaded, errors)
+        if catalog is None:
             return {"plugins": [], "panels": [], "errors": [], "catalog": []}
-        loaded = list(_loaded or [])
-        errors = list(_errors)
-        disabled = set(_disabled_ids())
         errors_out = []
         for item in errors:
             if not isinstance(item, dict):
@@ -1603,9 +1601,8 @@ def snapshot() -> dict:
             elif cat == "permission":
                 entry["repair"] = "在 manifest.json 声明对应 permissions（fs/http/git/python/shell 等）。"
             errors_out.append(entry)
-        catalog = _build_catalog(base, loaded, errors, disabled)
         return {
-            "plugins": _build_summary(loaded),
+            "plugins": _build_summary(loaded, catalog),
             "panels": _build_panels(loaded),
             "errors": errors_out,
             "catalog": catalog,
@@ -1613,7 +1610,9 @@ def snapshot() -> dict:
 
 
 def catalog() -> list[dict]:
-    return snapshot()["catalog"]
+    discover()
+    with _discover_lock:
+        return _catalog_locked(_loaded or (), _errors) or []
 
 
 def is_local_admin_context() -> bool:
@@ -1628,7 +1627,6 @@ def restart_worker(plugin_id: str) -> None:
             if ctx.plugin_id == plugin_id and ctx._worker is not None:
                 ctx._worker.restart()
                 return
-    from .output import CliError
     raise CliError("not_found", f"未加载进程插件 {plugin_id}")
 
 
@@ -1662,12 +1660,7 @@ def all_statics() -> list[tuple[str, Path]]:
 
 
 def panels() -> list[dict]:
-    out = []
-    for ctx in discover():
-        for panel in ctx._panels:
-            out.append({"plugin_id": ctx.plugin_id, **panel})
-    out.sort(key=lambda p: (int(p.get("order", 100)), p.get("plugin_id", ""), p.get("id", "")))
-    return out
+    return _build_panels(discover())
 
 
 def _arity(handler: Callable) -> int:
@@ -1704,15 +1697,23 @@ def _entries(name=None, plugin=None):
 
 
 def _describe(ctx, cap):
-    return dict(plugin=ctx.plugin_id, plugin_name=ctx.manifest.get('name', ctx.plugin_id),
-                path_keys=list(cap['path_keys']), **{key: cap[key] for key in (
-                    'name', 'title', 'kind', 'scope', 'admin_only', 'description', 'payload', 'result')})
+    return {
+        "plugin": ctx.plugin_id,
+        "plugin_name": ctx.manifest.get("name", ctx.plugin_id),
+        "path_keys": list(cap["path_keys"]),
+        "name": cap["name"],
+        "title": cap["title"],
+        "kind": cap["kind"],
+        "scope": cap["scope"],
+        "admin_only": cap["admin_only"],
+        "description": cap["description"],
+        "payload": cap["payload"],
+        "result": cap["result"],
+    }
 
 
 def capabilities(kind: str | None = None) -> list[dict]:
     """列出所有插件注册的能力（不含 handler）。kind 非法时报 bad_param。"""
-    from .output import CliError
-
     if kind is not None and kind not in CAP_KINDS:
         raise CliError("bad_param", f"能力 kind 不支持：{kind!r}")
     out = [_describe(ctx, cap) for ctx, cap in _entries() if not kind or cap['kind'] == kind]
@@ -1721,13 +1722,13 @@ def capabilities(kind: str | None = None) -> list[dict]:
 
 def capability_providers(name: str) -> list[dict]:
     providers = [_describe(ctx, cap) for ctx, cap in _entries(str(name or ''))]
-    return sorted(providers, key=lambda item: item['plugin'])
+    if len(providers) > 1:
+        providers.sort(key=lambda item: item['plugin'])
+    return providers
 
 
 def call_capability(name: str, payload: dict | None = None, plugin: str | None = None) -> dict:
     """调用插件能力：校验权限/作用域，返回 `{plugin, name, result}`。"""
-    from .output import CliError
-
     payload = {} if payload is None else payload
     if not isinstance(payload, dict):
         raise CliError("bad_param", "能力 payload 必须是 JSON 对象")

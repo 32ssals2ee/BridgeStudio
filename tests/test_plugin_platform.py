@@ -165,6 +165,8 @@ class PluginPlatformTests(unittest.TestCase):
         self.assertEqual(items["gallery"]["permissions"]["trusted"], True)
         self.assertEqual(items["gallery"]["permission_warning"], "")
         self.assertFalse(permissions.is_trusted("viewer"))
+        alpha["permissions"]["permissions"]["fs"].append("write")
+        self.assertFalse(self.by_id["alpha"].facade.has("fs", "write"))
 
     def test_settings_schema_validation_and_persistence(self):
         bad_schemas = [

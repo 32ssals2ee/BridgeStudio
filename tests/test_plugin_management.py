@@ -154,6 +154,9 @@ class PluginManageTests(unittest.TestCase):
     def test_catalog_snapshot_and_cleaning_rules(self):
         snap = self.plugins.snapshot()
         self.assertEqual({x['id'] for x in snap['catalog']}, {'alpha', 'beta', 'heavy'})
+        self.assertEqual(snap['plugins'], self.plugins.summary())
+        self.assertEqual(snap['catalog'], self.plugins.catalog())
+        self.assertEqual(snap['panels'], self.plugins.panels())
         alpha = self._item('alpha')
         self.assertEqual(alpha['homepage'], 'https://example.com/alpha')
         self.assertEqual(alpha['status'], 'loaded')
