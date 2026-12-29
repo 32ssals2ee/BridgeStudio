@@ -16,7 +16,7 @@ GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py',
     'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js',
     '.github/workflows': 'offline.yml',
-    '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
+    '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md AGENTS.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
     'bin': 'agent.cmd comfyctl.cmd comfyctl-web.cmd galleryctl.cmd promptctl.cmd upgrade.cmd 允许手机访问.cmd',
     'docs': 'README.md quickstart.md user.md features.md maintenance.md troubleshooting.md agent-gateway.md plugin-dev.md workers.md release.md upgrade.md ai-upgrade.md previz.md plugin-management.md workflow-adaptation.md kano-absorption.md',
     'py': 'main.py',

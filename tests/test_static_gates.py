@@ -1,9 +1,13 @@
-"""Static release gates for CSP, bounded decompression, SQLite timeouts and DOM sinks."""
+"""Static release gates. Use --base REV in a checkout to check new exception handlers."""
 from __future__ import annotations
 
+import ast
+from collections import Counter
+from functools import cache
 from pathlib import Path
 from posixpath import normpath
 import re
+import subprocess
 import sys
 import unittest
 
@@ -12,11 +16,92 @@ sys.path.insert(0, str(ROOT / "tools"))
 import source_release  # noqa: E402
 
 
+@cache
 def _files():
     return source_release.collect()
 
 
+def _broad(exc):
+    if isinstance(exc, ast.Tuple):
+        return any(map(_broad, exc.elts))
+    return exc is None or ast.unparse(exc) in {
+        'Exception', 'BaseException', 'builtins.Exception', 'builtins.BaseException',
+    }
+
+
+def _silent_handlers(files):
+    empty = {'pass', '...', 'continue', 'break', 'return', 'return None', 'return False',
+             'return 0', "return ''", "return b''", 'return ()', 'return []', 'return {}',
+             'return set()', 'return list()', 'return tuple()', 'return dict()'}
+
+    def walk(node, scope):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope += (node.name,)
+        if (isinstance(node, ast.ExceptHandler) and _broad(node.type)
+                and len(node.body) == 1 and ast.unparse(node.body[0]) in empty):
+            # Ignore formatting, line shifts and moves across files. Count duplicate handlers separately.
+            yield (scope, ast.unparse(node)), node.lineno
+        for child in ast.iter_child_nodes(node):
+            yield from walk(child, scope)
+
+    for name, data in files.items():
+        if b'except' in data:
+            for key, line in walk(ast.parse(data, filename=name), ()):
+                yield key, f'{name}:{line}'
+
+
+def _new_silent_handlers(before, after):
+    existing = Counter(key for key, _ in _silent_handlers(before))
+    for key, location in _silent_handlers(after):
+        if existing[key]:
+            existing[key] -= 1
+        else:
+            yield location
+
+
+def _check_changes(base):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=ROOT)
+
+    # --no-renames gives exactly one path per status, including each side of a move.
+    delta = git('diff', '--name-status', '--no-renames', '-z', base, '--', '*.py', ':!tests/*')
+    changes = iter(delta.decode('utf-8').split('\0'))
+    before, after = {}, {}
+    for status, name in zip(changes, changes):
+        if status != 'A':
+            before[name] = git('show', f'{base}:{name}')
+        if status != 'D':
+            after[name] = (ROOT / name).read_bytes()
+    issues = list(_new_silent_handlers(before, after))
+    if issues:
+        raise SystemExit('新增宽异常静默处理，请捕获具体异常或报告错误：\n' + '\n'.join(issues))
+
+
 class StaticGateTests(unittest.TestCase):
+    def test_silent_handlers_reject_new_and_duplicate_branches(self):
+        for clause in ('except: pass', 'except Exception as exc: return []',
+                       'except (OSError, BaseException): return {}', 'except builtins.Exception: return None'):
+            branch = f'    try: load()\n    {clause}\n'.encode()
+            code = b'def read():\n' + branch
+            with self.subTest(clause=clause):
+                self.assertEqual(list(_new_silent_handlers({}, {'x.py': code})), ['x.py:3'])
+                self.assertEqual(list(_new_silent_handlers({'x.py': code}, {'x.py': code + branch})), ['x.py:5'])
+
+    def test_silent_handlers_allow_recovery_reporting_and_moves(self):
+        before = {'old.py': b'try: clean()\nexcept Exception: pass'}
+        after = {'new.py': b'''
+try:
+    clean()
+except Exception:
+    pass
+try: read()
+except FileNotFoundError: pass
+except Exception as exc: raise ReadError() from exc
+try: close()
+except Exception as exc: report(exc)
+'''}
+        self.assertEqual(list(_new_silent_handlers(before, after)), [])
+
     def test_every_plugin_page_has_csp_and_no_inline_script(self):
         files = _files()
         pages = [name for name in files if name.startswith("plugins/") and name.endswith("/static/index.html")]
@@ -171,4 +256,7 @@ class StaticGateTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--base':
+        _check_changes(sys.argv[2])
+    else:
+        unittest.main()
