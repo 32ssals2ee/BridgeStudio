@@ -36,7 +36,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 <p>便携用户只需选择 Windows ZIP；开发者按需另取源码 ZIP。浏览器可直接打开包根的 <code>00-使用与维护手册.html</code>。第一次使用先看<a href="#use">从一张图开始</a>；需要本地助手时看<a href="#ai">AI 指南</a>。</p>
 <h3 id="start-3">本机打开与登录</h3>
 <p>默认只监听回环地址，Web 端口为 <code>8196</code>。在运行 Studio 的电脑上直接打开 <code>http://127.0.0.1:8196/</code>。桌面窗口本身不显示端口；需要核对实际端口时，查看实例 <code>config.json</code> 的 <code>web_port</code>，或运行 <code>Bridge Studio.exe --status</code>（独立后台会在输出中给出 <code>port=</code>），<code>启动面板.cmd</code> / Python 前台启动还会在终端打印本机与局域网地址。服务端看到回环来源，且 <code>Host</code> 为 <code>127.0.0.1</code>、<code>localhost</code> 或 <code>[::1]</code> 并匹配实际监听端口时，普通直连页面默认建立管理员会话，不用输入令牌。更改端口后，地址栏也要使用新端口。</p>
-<p>管理员 token 仍可用于显式认证。首次启动若没有可用身份，Studio 会生成 token 并写入本实例的 <code>config.json</code>，不在终端显示。未带有效会话或凭据直接调用受保护 API 不会自动登录。局域网（LAN）和反向代理访问需要认证。</p>
+<p>管理员 token 仍可用于显式认证。首次启动若没有可用身份，Studio 会生成 token 并写入本实例的 <code>config.json</code>，不在终端显示。本机直连的 Image Meta Inspector 3.8 可免登录探测、扫描、入库、读写标签并唤起已有桌面窗口。普通 API 客户端仍须认证。监听非回环地址（包括 0.0.0.0）后，网页和节点都需要验证。</p>
 <p><strong>Windows 后台运行与托盘入口</strong>　后台模式仅保留图标，不发送气泡或悬浮提示。纯后台启动（<code>Bridge Studio.exe --start</code>）会自动在通知区域添加 Bridge Studio 托盘图标；<code>启动面板.cmd</code> / <code>bin\comfyctl-web.cmd</code> 默认带 <code>--tray</code>，手动运行 <code>py/main.py web --tray</code> 也可启用（不传则不加）。单击或双击托盘图标会用默认浏览器打开当前实例的面板地址；右键菜单可「打开程序所在目录」或「退出后台服务」。通知区域图标被折叠时，可在 Windows 任务栏设置中把它设为显示；托盘仅在 Windows 生效，启动失败不影响 Web 服务本身。</p>
 <p><strong>共享电脑或使用反向代理时，先关闭自动登录。</strong> 在本实例的 <code>config.json</code> 中设置以下字段，保留已有其他字段。首次使用可在启动前创建配置；已运行的实例需要完全退出并重启 Studio，单独刷新网页不会生效。</p>
 <div class="lang">json</div><pre><code>{
@@ -103,7 +103,11 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 </ul>
 <p>例如同一张图既是“构图参考”又是“材质参考”，先确认已有资源记录，再核对两处集合引用。兼容导出失败时先检查统一库，别把整张图重交一遍。细节见<a href="#intake">画风档案库</a>与<a href="#view">查看器</a>。</p>
 <h3 id="use-4">整理图库与找回误操作</h3>
-<p>勾选两张图片并打开「双图对比」。擦除模式可拖动分割线，也可点「跟随鼠标」，再点「锁定位置」暂停跟随。并排模式中，在各自画面上滚轮缩放、拖动平移，互不影响。点 A 或 B 可单独查看，切换布局或交换图片会重置缩放。</p>
+<p>图片区独立滚动，顶部操作栏始终可用。点缩略图在大窗口预览，点「全屏」进入沉浸模式，Esc 先退出全屏，再按一次关闭。可在「设置 → 界面动效」选择关闭或跟随系统。</p>
+<p>点「选择」或「双图对比」进入选择模式，点整张缩略图勾选或取消。按住鼠标左键拉框可追加选择，靠近图片区上下边缘可滚动。每批最多 100 项。按住 Alt 可拖出文件。点「退出选择」清空勾选并恢复预览。</p>
+<p>选两张图片后点「双图对比」。默认擦除线跟随鼠标，可点「锁定位置」后拖动分割线。「叠化」通过滑杆调节 B 图不透明度，初始为 50%。「并排」允许两边独立缩放和平移。还可闪切、单看 A 或 B、交换图片或展开参数差异。</p>
+<p>点「移动所选」可把勾选的文件移到已登记的媒体目录。先选目标库，再点子目录或输入新路径，留空表示根目录。点「转移整个目录」会用当前目录快照，包含子目录及未加载的图片和视频，忽略筛选。移动子目录时保留该级目录名，移动根目录时保留内部层级。确认前核对数量和目标。若快照过期，请刷新重试。同名文件和已变化的文件会跳过，工作流 JSON、其他文件及空目录留在原处。按路径关联的收藏、标签和补录不会迁移。</p>
+<p>角标「工作流」来自图片记录的工作流标题。「匹配」表示节点和连线与某个内置模板一致，不保证参数相同。没有足够信息时显示 ComfyUI 来源和可识别的模型。旧索引可点「继续构建索引」逐批更新。</p>
 <p>先选目录，再加筛选条件。没有结果时先清空搜索、标签和媒体类型，再检查文件是否被移入回收站。补录参数前先看原始值：勾选字段再保存是手工覆盖，勾选后留空可能清空该值；取消勾选并保存可恢复自动值。</p>
 <p>批量标签有追加、移除和替换三种模式。只加一个标签时用追加，替换会改变原有集合。先选两张副本看结果，再扩大选择。误回收时进入“回收站”，确认原位置和选中数量，选择“恢复所选”。如果原路径已占用，先留好两份文件，按提示解决冲突。回收站不是备份，程序卸载器也不负责恢复媒体。</p>
 <p>在图库打开作品详情后可使用快捷键：默认小键盘 ←/→ 切换上一张/下一张，小键盘 ↑/↓ 放大/缩小，Delete 将当前作品移入回收站（会先在弹层内二次确认，按回车确认、Esc 取消）。收藏/取消收藏、适应窗口和关闭查看器默认不绑定按键，可点右上角齿轮进入「设置 → 图库快捷键」录制或清除，也可恢复默认；没有小键盘的笔记本可把翻页/缩放录制到方向键、<code>+</code>/<code>-</code>/<code>0</code> 等未占用按键（浏览器/系统保留键会被拒绝）。快捷键只保存在当前浏览器。扩展坞或输入框获得焦点时不会触发图库快捷键。</p>
@@ -510,7 +514,8 @@ $a.Hash -eq $b.Hash</code></pre>
 <p>默认只监听回环，<code>local_auto_login</code> 默认开启。适合只有可信使用者的个人电脑：从这台电脑直接打开页面时，若连接来源是回环地址，唯一的 <code>Host</code> 是 <code>127.0.0.1</code>、<code>localhost</code> 或 <code>[::1]</code>，并与实际监听端口匹配，默认建立管理员会话，无需输入令牌。HTTP 默认端口 80 可省略。回环只能说明请求来自这台电脑，不能证明操作的是哪个人。</p>
 <ul>
 <li>局域网（LAN）和反向代理访问需要认证。出现 <code>Forwarded</code>、<code>Via</code>、<code>X-Real-IP</code> 或 <code>X-Forwarded-*</code> 等代理标记时不会自动签发管理员会话；跨站来源也不符合直连条件。</li>
-<li>显式认证优先。管理员 token 仍然有效；带 <code>Authorization</code> 或查询参数 <code>t</code> 的请求不会回退到自动登录。一次性配对按原角色签发会话，<code>viewer</code> 不会因本机访问升级为管理员。匿名访问受保护 API 不享受页面免登录。</li>
+<li>显式认证优先。管理员 token 仍然有效；带 <code>Authorization</code> 或查询参数 <code>t</code> 的请求不会回退到自动登录。一次性配对按原角色签发会话，<code>viewer</code> 不会因本机访问升级为管理员。普通 API 请求不享受页面免登录。</li>
+<li><strong>本机节点直连</strong>。仅监听回环且启用自动登录时，Image Meta Inspector 可直接探测、临时扫描、入库、查询单项、设置标签和唤起本实例已有的桌面窗口。请求必须来自回环且匹配实际 Host 和端口。带浏览器来源、Cookie 或转发标记的请求不能使用此通道。客户端标记只用于区分请求，任何本机进程均可模仿。此通道不签发会话，不开放其他 API。监听任意非回环地址时，网页和节点都停用自动登录。</li>
 <li><strong>共享电脑或反代部署必须显式设置 <code>local_auto_login=false</code> 并重启 Studio</strong>。如果代理从回环连接、清除转发标记并将 <code>Host</code> 改成匹配的回环主机和端口，Studio 无法区分它和本机直连。不能只依赖代理标记做隔离。</li>
 </ul>
 <p>在对应实例的 <code>config.json</code> 中使用布尔值 <code>false</code>（不是字符串）；保留其他字段，停止独立后台后再重启，使用新浏览器会话核对登录页。设置示例见<a href="#start">快速开始</a>。不要把实际配置、令牌或含凭据的 URL 发到聊天、截图或日志中。</p>
@@ -984,7 +989,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li><strong>黑名单与特别关心</strong>：在面板填写黑名单 QQ（逗号分隔）后，这些 QQ 发来的文字与图片在接收时直接拒绝，且已有待审行按当前黑名单隐藏；特别关心 QQ 会在列表显示 ★ 并可勾选「只看特别关心」单独查看。设置保存在 <code>.state/qqinbox/filters.json</code>，无需重启采集。</li>
 <li><strong>发送者 QQ</strong>：适配器在带签名的 <code>text</code> / <code>image_b64</code> / <code>unavailable</code> 事件中附带数字 <code>sender</code>（QQ 号），接收端校验格式；黑名单与特别关心都按此 QQ 判断。适配器与采集箱需一起升级到 0.21.6 配套版本。</li>
 </ul>
-<p>待审项保存在内存。复核文本、图片身份和目标库后才交给入库插件；可只保存文字或小预览。普通例图不等同于带生成信息的原图。停服或重载之前处理尚需保留的候选，重启后不要假定它们仍在。</p></section><section id="inspector"><a class="back" href="#home">回到首页 ↑</a><h2>Image Meta Inspector 3.7 · 保存与读图</h2><p><strong>只想看收到的图？</strong> 打开 BridgeStudio → 画风档案库 → 选择文件，选未压缩转发的 PNG 原文件。解析不等于入库，核对后再选库确认。不需要安装 ComfyUI 节点。</p>
+<p>待审项保存在内存。复核文本、图片身份和目标库后才交给入库插件；可只保存文字或小预览。普通例图不等同于带生成信息的原图。停服或重载之前处理尚需保留的候选，重启后不要假定它们仍在。</p></section><section id="inspector"><a class="back" href="#home">回到首页 ↑</a><h2>Image Meta Inspector 3.8 · 保存与读图</h2><p><strong>只想看收到的图？</strong> 打开 BridgeStudio → 画风档案库 → 选择文件，选未压缩转发的 PNG 原文件。解析不等于入库，核对后再选库确认。不需要安装 ComfyUI 节点。</p>
 <p><strong>在 ComfyUI 里用？</strong> 一个组件提供两个节点。安装后双击画布搜索 <code>BridgeStudio</code>：</p>
 <ul>
 <li><strong>新图</strong>：将「保存图像 · BridgeStudio」接到 VAE 解码后，默认只留普通图。需要分享再选「普通 + 加密」。</li>
@@ -994,7 +999,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <p>将仓库 <code>companions/ComfyUI-Image-Meta-Inspector</code> 整个目录复制到 ComfyUI 的 <code>custom_nodes</code>。加密与解密需要在运行该 ComfyUI 的 Python 环境安装 <code>cryptography</code>，例如在该环境执行 <code>python -m pip install cryptography</code>。仅更新 Studio 不会更新外部节点。</p>
 <p>已有同名安装先备份，保持 Python 文件与 <code>web</code> 子目录同版，避免同时加载两个副本。保存工作后在空闲时重启该实例，刷新画布。若搜索别名不可用，请分别搜索 <code>Image Meta Inspector</code> 和 <code>保存图像 · BridgeStudio</code>。</p>
 <p>本组件为 Bridge Studio 项目原创并随仓库分发，遵循仓库根目录的 <a href="LICENSE">CC BY-NC 4.0 许可</a>：独立转发时请保留署名 <strong>LeafOwO</strong>、来源仓库链接 <code>https://github.com/LeafOwO/BridgeStudio</code>、许可链接与修改说明；禁止商业使用。</p>
-<p>选择图片后可解析元数据并在本地分类。可粘贴或拖入图片直接作为输入，也可复制当前原图；解析支持 MOSS Layout / Flux3 / Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、<code>widgets_values_named</code> 工作流和常见 LoRA 加载器与栈字段。接入 Studio 时，使用当前实例的回环地址与界面授权，先临时扫描，核对图片和目标集合，再明确确认写入。切换图片后重新扫描，不沿用旧的确认结果。连不上时先检查实例、端口、登录和 <code>intake</code> 插件状态；不要把访问令牌存进共享工作流。节点面板路由默认只接受本机回环同源请求，Studio 地址也限制为本机回环（如确需局域网可在受控环境设置 <code>IMAGE_META_INSPECTOR_ALLOW_REMOTE=1</code> 并自行加访问控制）。</p>
+<p>选择图片后可解析元数据并在本地分类。可粘贴或拖入图片直接作为输入，也可复制当前原图；解析支持 MOSS Layout / Flux3 / Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、<code>widgets_values_named</code> 工作流和常见 LoRA 加载器与栈字段。点「打开 Studio」优先唤起当前实例的桌面窗口，没有窗口时用系统浏览器打开画风档案库。新版 Studio 仅监听回环且启用本机自动登录时无需填写令牌。显式关闭自动登录或开放网络监听时仍需验证。连接后先临时扫描，核对图片和目标集合，再明确确认写入。切换图片后重新扫描，不沿用旧的确认结果。连不上时先检查实例、端口、登录和 <code>intake</code> 插件状态；不要把访问令牌存进共享工作流。节点面板路由默认只接受本机回环同源请求，Studio 地址也限制为本机回环（如确需局域网可在受控环境设置 <code>IMAGE_META_INSPECTOR_ALLOW_REMOTE=1</code> 并自行加访问控制）。</p>
 <p>### 保存图像 · BridgeStudio（BridgeStudioSaveImage）</p>
 <p>将 VAE 解码或分块解码的 IMAGE 接到本节点，不必再并联原生 SaveImage。新节点默认只保存「普通源文件」。可选「加密源文件」或「普通 + 加密」，已有工作流沿用已选模式。无需连接 Studio。选择「普通 + 加密」时一次采样、每张保存两份，预览加密版。例：前缀 <code>album/画稿</code> → <code>output/album/画稿_00001_.png</code> 和 <code>output/album/BridgeStudio/画稿_00001_encrypted.png</code>。支持 <code>%batch_num%</code>，已有文件不覆盖。BridgeStudio 子目录专供加密版。</p>
 <p>只分享 <code>_encrypted.png</code>。加密只认当前图像可追溯到唯一活动采样器的生成配方，不读取 LoadImage 文件里的配方；旧图请用读图节点。禁用元数据、无法确认来源或超出协议限制时，仅加密模式不写普通图；双份模式保留普通图（禁用元数据时不附配方），从失败张起停止加密，批次结束报错并列出数量。磁盘或目录错误会中断保存。</p>
