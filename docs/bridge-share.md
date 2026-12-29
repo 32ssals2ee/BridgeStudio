@@ -26,7 +26,7 @@ BridgeStudio、Inspector 与 BridgeShare 分别维护版本号。应用版本变
 
 ## 分支版升级
 
-内置更新器检查的是上游正式发行版，版本号更高不代表包含 BridgeShare。需要继续读写加密图时，先备份配置、图库和旧程序，在新目录安装明确包含 BridgeShare 的版本，按升级指南迁移数据。ComfyUI 端的 Inspector 节点需另行更新。用一张旧加密图确认能解密，再切换到新目录；不要直接覆盖旧版。
+Bridge Studio 从 v0.31.1 起内置 BridgeShare。若使用此前的分支版，请先备份配置、图库和旧程序，在新目录安装正式版，按[升级指南](upgrade.md)迁移数据。ComfyUI 端的 Inspector 节点需另行更新。用一张旧分享图确认能读出配方，再切换到新目录。
 
 ## 操作
 

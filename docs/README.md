@@ -1,4 +1,4 @@
-# Bridge Studio 0.31.0 文档
+# Bridge Studio 0.31.1 文档
 
 Windows 安装版、便携版和源码包均自带[离线阅读版](../00-使用与维护手册.html)和[AI 纯文本版](../01-给AI的操作与维护指南.txt)。网页仓库可按下面的任务直接打开 Markdown。
 
@@ -9,6 +9,7 @@ Windows 安装版、便携版和源码包均自带[离线阅读版](../00-使用
 - [按症状排障和反馈模板](troubleshooting.md)
 - [安装与快速开始](quickstart.md)
 - [用户手册](user.md)
+- [BridgeShare PNG 分享与接收](bridge-share.md)
 - [升级、恢复与保留数据卸载](upgrade.md)
 - [隐私与安全](../SECURITY.md)
 - [AI 使用约定](../FOR_AI.md) · [Agent 协议](agent-gateway.md) · [给 AI 的工作流适配与优化](workflow-adaptation.md)

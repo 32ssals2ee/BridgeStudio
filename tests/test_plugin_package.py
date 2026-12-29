@@ -202,6 +202,13 @@ class PluginPackageTests(unittest.TestCase):
         self.untouched()
 
     def test_incompatible_host_api_and_manifest(self):
+        # These plugins import studio_sweep and workflow_inputs from the host.
+        for pid in ('studio', 'toolflow'):
+            with self.subTest(plugin=pid):
+                meta = pkg._describe(pid, payload(self.source, pid))
+                with self.assertRaisesRegex(ValueError, 'too old'):
+                    pkg._compatible(meta, ('0.31.0', 2))
+                pkg._compatible(meta, (self.version, 2))
         pkg.install_package(self.new, self.host)
         version, _ = release.checked_source()
         major, minor, patch = map(int, version.split('.'))

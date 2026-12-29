@@ -22,7 +22,7 @@
 
 | 组件 | 便携版中必须一起保留的材料 |
 |---|---|
-| BridgeShare BS03：cryptography 49.0.0、cffi 2.1.1、pycparser 3.12 | 保留 `runtime/packages/` 下对应的 `.dist-info/licenses/` 目录及其中所有许可文本。 |
+| BridgeShare BS03 / BS04 · cryptography 49.0.0、cffi 2.1.1、pycparser 3.12 | 保留 `runtime/packages/` 下对应的 `.dist-info/licenses/` 目录及其中所有许可文本。 |
 | CPython 3.14.7 x64 及其原生依赖 | `runtime/LICENSE.txt`：PSF License v2、历史许可、微软运行库说明和随附库声明；标准库文件内的专有声明也保留。运行时是按文件选择的子集，导入路径由 `python314._pth` 限定。 |
 | Microsoft.Web.WebView2 SDK 1.0.4370.26 | `desktop/LICENSE.txt` 与 `desktop/NOTICE.txt`；保留 Microsoft 版权、三条款及第三方声明，不使用贡献者名义背书。仅附 Core、WinForms 与 x64 Loader，不附 Evergreen 浏览器运行时。 |
 | Pillow 12.3.0 | MIT-CMU；保留完整 `licenses/LICENSE`，其中包括图像编解码器、字体、色彩等原生组件的独立许可与声明。 |

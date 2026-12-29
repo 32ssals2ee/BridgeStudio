@@ -1,20 +1,20 @@
 <div align="center">
 
-<p><img src="docs/images/ai-craft.png" alt="戴贝雷帽的小狗举着画板，旁边写着「纯天然AI绘制」" width="222" height="178"><br>
+<p><img src="docs/images/ai-craft.png" alt="戴贝雷帽的小狗和「纯天然 AI 绘制」字样" width="222" height="178"><br>
 <strong>百分之百AI匠心制作</strong></p>
 
-<h1>🌉 Bridge Studio <sub>V0.31.0</sub></h1>
+<h1>🌉 Bridge Studio <sub>V0.31.1</sub></h1>
 
 <p><strong>面向 ComfyUI 的本地创作工作台</strong><br>
 在同一页写提示词、摆镜头、拆分镜，再把选好的页面送到 ComfyUI；图库、提示词、画风、LoRA 与队列也都收进这一个本机工作台。</p>
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Version 0.31.0](https://img.shields.io/badge/version-0.31.0-2ea44f?style=flat-square)](CHANGELOG.md)
+[![Version 0.31.1](https://img.shields.io/badge/version-0.31.1-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-orange?style=flat-square&logo=creativecommons&logoColor=white)](LICENSE)
-[![tests: 1045 Python · 267 JS](https://img.shields.io/badge/tests-1045%20Python%20%C2%B7%20267%20JS-6f42c1?style=flat-square)](tests/run_release.py)
+[![tests: 1111 Python · 291 JS](https://img.shields.io/badge/tests-1111%20Python%20%C2%B7%20291%20JS-6f42c1?style=flat-square)](tests/run_release.py)
 [![35 plugins](https://img.shields.io/badge/plugins-35-8b5cf6?style=flat-square)](docs/features.md)
 [![Windows setup + portable | Web UI](https://img.shields.io/badge/Windows-setup%20%2B%20portable%20%7C%20Web%20UI-0078D6?style=flat-square&logo=windows&logoColor=white)](docs/quickstart.md)
-[![Download v0.31.0](https://img.shields.io/badge/download-v0.31.0-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.0)
+[![Download v0.31.1](https://img.shields.io/badge/download-v0.31.1-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.1)
 
 [快速开始](#quickstart) · [核心功能](#features) · [架构](#architecture) · [工作流导入](#workflow-import) · [插件生态](#plugins) · [安全模型](#security) · [文档导航](#docs)
 
@@ -24,7 +24,7 @@
 
 > **一句话定位**：**Studio 负责创作编排与组织提交，ComfyUI 负责生成。** 没有 ComfyUI 也能先离线写词、摆构图、排分镜；需要出图时再连接本机 `127.0.0.1:8188` 的 ComfyUI。
 
-> **[下载 Windows x64 安装包](https://github.com/LeafOwO/BridgeStudio/releases/download/v0.31.0/BridgeStudio-v0.31.0-win64-setup.exe)**　[便携版、源码与 SHA256SUMS](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.0)。已有便携版请先备份并退出托盘后台，再在安装器中选择原版 `Bridge Studio.exe` 所在目录。[查看升级与卸载步骤](docs/upgrade.md)
+> **[下载 Windows x64 安装包](https://github.com/LeafOwO/BridgeStudio/releases/download/v0.31.1/BridgeStudio-v0.31.1-win64-setup.exe)**　[便携版、源码与 SHA256SUMS](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.1)。已有便携版请先备份并退出托盘后台，再在安装器中选择原版 `Bridge Studio.exe` 所在目录。[查看升级与卸载步骤](docs/upgrade.md)
 
 > **⚠️ 许可证与来源标注要求（CC BY-NC 4.0）**：本项目自身原创代码自许可证变更提交起采用 **[CC BY-NC 4.0](LICENSE)**（© 2026 LeafOwO）。**严禁商业使用**（不得用于商业产品、收费服务或以营利为主要目的的场景）。**拉取、复制、修改或再分发本仓库代码及其衍生作品，必须显著标注来源与署名**：写明作者 **LeafOwO**、来源仓库 `https://github.com/LeafOwO/BridgeStudio`、许可证 **CC BY-NC 4.0**（附许可证链接）以及是否修改，并保留版权与许可声明。第三方组件继续按其各自许可证授权（见 [THIRD_PARTY.md](THIRD_PARTY.md)）。此前已按 MIT 公开的历史提交与旧 Release 附件仍以当时发布的 MIT 条款为准。
 
@@ -49,7 +49,14 @@ Bridge Studio 是一个**本地优先（local-first）**的工作台：浏览器
 - 🪟 **Windows 桌面与 Web 双入口**：便携包含 WebView2 桌面壳与离线手册（需 .NET Framework 4.8 与 WebView2），点 X 收入托盘、维护页可退出；也可用系统浏览器访问。
 - 📚 **离线可用、可维护**：根目录内置中文离线手册与给 AI 的纯文本指南，文档、测试、发行白名单和卸载器均有独立校验流程。
 
-## ✨ 0.31.0 本版要点
+## ✨ 0.31.1 本版要点
+
+- **多张参考图和独立种子**　为不同节点选图、交换同类输入，固定其中一项种子，让其他阶段逐张递增。已有工作流可用副本重新导入并核对映射。
+- **LoRA 权重对照**　选一个启用的 LoRA，输入 2 至 8 个模型权重。预览后整批预检，生成结果支持双图比较、带标注拼图和回填草稿。[查看操作步骤](docs/user.md)
+- **BridgeShare PNG**　ComfyUI 可同时保存普通图和分享图，Studio 可以读取配方。自然语言正向词或完整 JSON 公开可见，仓库共享密钥也公开。请勿写入私密内容。[使用说明](docs/bridge-share.md)
+- **生成与维护**　修复批量提交和同批任务状态刷新。缺失模型会保留原名并提示改选。创作中心支持按模型调节思考强度，模型库可从回收站恢复文件。
+
+### 安装与创作基础
 
 - **Windows 安装与升级**。双击安装包即可为当前用户安装，在开始菜单启动。下次安装自动定位已登记的目录，可升级或修复缺失文件。Windows「已安装的应用」支持卸载，个人资料原位保留。
 - **原生词库与配方**。在「素材 → 提示词工作台 → 智能搭配」中编辑角色、服装和其他字段，设置相对权重、互斥与依赖规则，按顺序组合配方。原生搭配可离线使用。
@@ -170,15 +177,15 @@ flowchart LR
 
 ### Windows 一键安装与升级
 
-下载 `BridgeStudio-v0.31.0-win64-setup.exe`，按[发布页](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.0)的 `SHA256SUMS` 核对后双击。点击「立即安装」，从开始菜单打开 Bridge Studio。安装只对当前用户生效，无需管理员权限。安装包未签名，需要 .NET Framework 4.8，桌面窗口还需要 WebView2。
+下载 `BridgeStudio-v0.31.1-win64-setup.exe`，按[发布页](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.1)的 `SHA256SUMS` 核对后双击。点击「立即安装」，从开始菜单打开 Bridge Studio。安装只对当前用户生效，无需管理员权限。安装包未签名，需要 .NET Framework 4.8，桌面窗口还需要 WebView2。
 
 已有安装版时，退出托盘后台后运行新版安装包，点击「升级或修复」。首次从便携版升级请点「选择目录」，选原来 `Bridge Studio.exe` 所在的目录。请先备份，改过的程序文件或无法核实的旧版清单会阻止升级。Windows「设置 → 应用 → 已安装的应用」可以卸载程序，个人数据留在原目录。详见[安装和升级](docs/upgrade.md)。
 
 ### Windows 便携版
 
-1. 从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.0) 下载 `BridgeStudio-v0.31.0-win64.zip` 与附件 `SHA256SUMS`，核对 SHA-256：
+1. 从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.31.1) 下载 `BridgeStudio-v0.31.1-win64.zip` 与附件 `SHA256SUMS`，核对 SHA-256：
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.31.0-win64.zip
+   Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.31.1-win64.zip
    ```
 2. 将 ZIP **完整解压到新的空目录**（本地 NTFS 目录）。不要在压缩包内直接运行，不要覆盖正在使用的旧实例，也不要放在网络共享或链接目录。
 3. 双击包内 `Bridge Studio.exe`（需 .NET Framework 4.8 与 Microsoft Edge WebView2 Evergreen Runtime）打开桌面窗口，或运行 `启动面板.cmd` 使用系统浏览器；二者选其一，不要重复启动。桌面窗口点 X 收入托盘，退出请用托盘菜单、设置维护页或顶栏「退出」。
@@ -186,11 +193,11 @@ flowchart LR
    ```powershell
    .\runtime\python.exe -I -B -X utf8 py/main.py --version
    ```
-   正常输出为 `agent-bridge 0.31.0`。
+   正常输出为 `agent-bridge 0.31.1`。
 
 ### 从当前源码运行
 
-**使用 BridgeShare 的分支用户**：内置更新器指向上游正式版，升级前先确认目标版本支持加密图，见[分支版升级说明](docs/bridge-share.md)。
+**使用 BridgeShare 的分支用户**　v0.31.1 已内置分享图读取。ComfyUI 端的 Inspector 和保存节点需另行更新，见[分支版升级说明](docs/bridge-share.md)。
 
 要求 Python `3.10+`（建议 `3.12`），完整回归另需 Node.js。在源码根目录打开 PowerShell：
 
@@ -247,9 +254,9 @@ python -m venv .venv
 | [`run`](plugins/run/manifest.json) | 出图 | 1.1.0 | 提交 / 等待 / 一步到位，四种出图模式 |
 | [`setup`](plugins/setup/manifest.json) | 首次设置 | 1.1.0 | 自动探测 ComfyUI、批量导入工作流并生成字段表 |
 | [`status`](plugins/status/manifest.json) | 状态与电源 | 1.2.0 | 环境体检、本机管理员后台启动 ComfyUI、释放显存 |
-| [`studio`](plugins/studio/manifest.json) | 创作工作台 | 1.0.0 | 工作流字段、预检、队列、历史与参考图 |
+| [`studio`](plugins/studio/manifest.json) | 创作工作台 | 1.1.0 | 工作流字段、预检、队列、历史与参考图 |
 | [`style`](plugins/style/README.md) | 工作流配方 | 1.2.0 | 工作流配方（参数快照）：LoRA 栈 + 提示词/参数一键切换，支持继承、局部覆盖、撤销与从画风档案生成 |
-| [`toolflow`](plugins/toolflow/README.md) | 工作流工具台 | 0.7.0 | 工作流导入/分析/字段编辑/运行/插件能力联动 |
+| [`toolflow`](plugins/toolflow/README.md) | 工作流工具台 | 0.8.0 | 工作流导入/分析/字段编辑/运行/插件能力联动 |
 | [`workflow`](plugins/workflow/manifest.json) | 工作流 | 1.1.0 | 列工作流、看参数表、导入 UI 格式 json、整理元数据与依赖清单 |
 | [`env_manager`](plugins/env_manager/manifest.json) | 环境管理 | 1.0.0 | 环境体检、依赖安装、加速组件候选、环境快照回滚与可复现配方 |
 | [`node_manager`](plugins/node_manager/manifest.json) | 节点管理 | 1.0.0 | 自定义节点扫描/安装/启停/更新/回滚、启动日志诊断与依赖冲突扫描 |
@@ -399,7 +406,7 @@ python -I -B -X utf8 tools/build_manual.py
 python -I -B -X utf8 tools/build_manual.py --out "$env:TEMP\bridge-manual-review"
 ```
 
-- 标准回归覆盖 **1,045 项 Python 测试、267 项 JavaScript 测试和 75 个脚本的语法检查**。`tests/run_release.py` 在独立临时副本中执行各套件，另对插件测试进行同进程正序和逆序检查，重复验证的用例只计一次。
+- 标准回归覆盖 **1,111 项 Python 测试、291 项 JavaScript 测试和 76 个脚本的语法检查**。`tests/run_release.py` 在独立临时副本中执行各套件，另对插件测试进行同进程正序和逆序检查，重复验证的用例只计一次。
 - 完整回归需要 Node.js 和已安装 `requirements.txt` 的 Python。默认运行 `standard`。Windows 桌面 `windows-full` 另需匹配的 SDK、运行时和隔离测试目录。便携运行时固定为 CPython 3.14.7 x64，准备步骤见[发行指南](docs/release.md)。
 - 单插件开发与约束见 [docs/plugin-dev.md](docs/plugin-dev.md)；新插件必须登记到 `tools/source_release.py` 的公开白名单，并补充正常、拒绝、恢复与回滚测试。
 - 修改行为或文档后，按需同步 `docs/` Markdown、根目录离线手册（`tools/build_manual.py`）与 `tools/source_release.py` 白名单；不要在真实使用中的实例目录里运行构建或测试。
@@ -424,5 +431,5 @@ python -I -B -X utf8 tools/build_manual.py --out "$env:TEMP\bridge-manual-review
 ---
 
 <div align="center">
-<sub>🌉 Bridge Studio V0.31.0　·　Studio 负责创作编排与提交，ComfyUI 负责生成。</sub>
+<sub>🌉 Bridge Studio V0.31.1　·　Studio 负责创作编排与提交，ComfyUI 负责生成。</sub>
 </div>
