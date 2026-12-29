@@ -218,6 +218,14 @@ class ImageTests(unittest.TestCase):
         graph['5']['inputs'] = {'string_a': 'cat', 'string_b': '"}'}
         check('{"subject":"cat"}')
 
+        graph['2']['inputs']['text'] = ['5', 0]
+        graph['4'] = {'class_type': 'CR Text', 'inputs': {'text': 'blue '}}
+        graph['5']['inputs'] = {'string_a': ['4', 0], 'string_b': 'eyes', 'delimiter': ''}
+        check('blue eyes')
+        graph['4']['inputs']['text'] = ' eyes'
+        graph['5']['inputs'] = {'string_a': 'blue', 'string_b': ['4', 0], 'delimiter': ''}
+        check('blue eyes')
+
     def test_bridge_share_conditioning_matches_source_png(self):
         for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
             for slot in (0, 1):

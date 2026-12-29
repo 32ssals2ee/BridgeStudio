@@ -811,8 +811,8 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
             parts.append(piece)
         return _done(delimiter.join(parts))
 
-    if lowered.startswith("primitivestring") or lowered in ("string", "stringliteral"):
-        value = inputs.get("value")
+    if lowered.startswith("primitivestring") or lowered in ("string", "stringliteral", "cr text"):
+        value = inputs.get("text" if lowered == "cr text" else "value")
         if isinstance(value, str):
             return _done(value)
         linked = _link(value, nodes)
