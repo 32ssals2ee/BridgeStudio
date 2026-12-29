@@ -50,6 +50,7 @@
     fav.setAttribute('aria-pressed', String(favorite));
     fav.title = favorite ? '取消收藏' : '收藏工作流';
     var chips = document.querySelectorAll('#wfChips .chip');
+    var hasOrder = false;
     for (var i = 0; i < chips.length; i++) {
       var chip = chips[i];
       var id = chip.getAttribute('data-id');
@@ -67,9 +68,25 @@
       if (meta.tags && meta.tags.length) title.push('标签：' + meta.tags.join('、'));
       if (meta.note) title.push('备注：' + meta.note);
       if (meta.cover) title.push('封面：' + meta.cover);
-      if (meta.order != null) title.push('排序：' + meta.order);
-      if (chip.dataset.baseTitle === undefined) chip.dataset.baseTitle = chip.title;
+      if (meta.order != null) {
+        title.push('排序：' + meta.order);
+        hasOrder = true;
+      }
+      if (chip.dataset.baseTitle === undefined) {
+        chip.dataset.baseTitle = chip.title;
+        chip.dataset.baseIndex = String(i);
+      }
       chip.title = title.join('\n') || chip.dataset.baseTitle;
+    }
+    if (hasOrder) {
+      // Preserve the host order for ties, including after a second edit. Only move nodes
+      // when needed because the same observer handles list rebuilds and selection changes.
+      var ordered = Array.from(chips).sort(function (a, b) {
+        var left = metaCache[a.dataset.id]?.order ?? Infinity;
+        var right = metaCache[b.dataset.id]?.order ?? Infinity;
+        return left === right ? a.dataset.baseIndex - b.dataset.baseIndex : left - right;
+      });
+      if (ordered.some((chip, index) => chip !== chips[index])) el('wfChips').replaceChildren(...ordered);
     }
     applyFilter();
   }

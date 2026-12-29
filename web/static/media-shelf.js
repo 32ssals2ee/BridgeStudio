@@ -1191,14 +1191,15 @@
   };
   el('shelfClearSelection').onclick = () => { selected.clear(); syncSelection(); };
   doc.addEventListener('keydown', e => {
-    // Let the native popover consume Escape and its range control handle arrow keys.
-    if (!active() || menuOpen() || box.open || busy || doc.querySelector?.('dialog[open]')) return;
+    // The navigation drawer can rebuild its buttons before Escape bubbles to the document.
+    if (e.defaultPrevented || e.isComposing || !active() || menuOpen() || box.open || busy ||
+        doc.querySelector?.('dialog[open]') || e.composedPath?.().some(node => node.tagName === 'NAV')) return;
     if (e.key === 'Escape' && selecting) {
       e.preventDefault();
       if (marquee) finishMarquee(false); else setSelecting(false);
       return;
     }
-    if (!rows.length || trash || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
+    if (!rows.length || trash || e.altKey || e.ctrlKey || e.metaKey ||
         e.target.isContentEditable || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(e.target.tagName)) return;
     const remove = !e.repeat && shortcutAction(e) === 'delete';
     if (!remove && !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.code)) return;

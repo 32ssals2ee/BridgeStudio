@@ -507,6 +507,9 @@ test('grid arrows use figure rows and Escape dismisses gallery tools before sele
   press('Escape');
   assert.equal(frames[1].ariaPressed, 'true');
   menu.hidePopover();
+  const search = new Element('input'), nav = new Element('nav');
+  events.keydown({key:'Escape', target:search, composedPath:() => [search,nav,doc], preventDefault(){}});
+  assert.equal(frames[1].ariaPressed, 'true');
   press('Escape');
   assert.equal($('shelfSelectMode').ariaPressed, 'false');
 });

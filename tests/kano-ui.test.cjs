@@ -92,6 +92,51 @@ test('kano extras exposes workflow cover, order, trash and filter controls', () 
   assert.ok(!/\binnerHTML\s*=/.test(text));
 });
 
+test('workflow chooser honors saved and edited order while retaining host ties, selection and filters', async () => {
+  const elements = new Map();
+  function element() {
+    return {
+      dataset: {}, value: '', title: '', addEventListener() {}, setAttribute() {},
+      getAttribute() { return this.dataset.id; },
+      querySelector() { return this.star; },
+      appendChild(child) {
+        if (child.id) elements.set(child.id, child);
+        else this.star = child;
+      }
+    };
+  }
+  function get(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  }
+  let chips = ['default', 'b', 'c', 'd', 'e'].map(id => ({...element(), dataset: {id}, textContent: id}));
+  const ids = () => chips.filter(c => !c.hidden).map(c => c.dataset.id);
+  get('wfChips').replaceChildren = (...items) => { chips = items; };
+  const document = {getElementById: get, createElement: element, querySelector: () => null, querySelectorAll: () => chips};
+  const window = {state: {wf: 'd'}, prompt: () => '0'};
+  const meta = {b: {order: 3, favorite: true}, c: {order: 3}, d: {favorite: true}};
+  const fetch = async (url, opts) => {
+    if (opts.body) {
+      const {workflow, changes} = JSON.parse(opts.body);
+      Object.assign(meta[workflow], changes);
+      return {ok: true, json: async () => ({data: {meta: meta[workflow]}})};
+    }
+    return {ok: true, json: async () => ({data: {meta}})};
+  };
+  vm.runInNewContext(readFileSync(join(root, 'web/static/kano-extras.js'), 'utf8'), {window, document, fetch});
+  await settleUi();
+  assert.deepEqual(ids(), ['b', 'c', 'default', 'd', 'e']);
+  get('wfFavFilter').onclick();
+  assert.deepEqual(ids(), ['b', 'd']);
+  await get('wfOrderEdit').onclick();
+  assert.deepEqual(ids(), ['d', 'b']);
+  assert.equal(window.state.wf, 'd');
+  get('wfFavFilter').onclick();
+  window.prompt = () => '3';
+  await get('wfOrderEdit').onclick();
+  assert.deepEqual(ids(), ['b', 'c', 'd', 'default', 'e']);
+});
+
 test('WebUI waits for readiness, opens only the host action and loads the selected log', async () => {
   const nodes = {}, pending = [], opened = [], logs = [];
   const element = () => ({value: '', append() {}, replaceChildren() {}});
