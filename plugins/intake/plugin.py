@@ -27,7 +27,7 @@ if str(_PLUGIN_DIR) not in sys.path:
 from agentbridge import config as framework_config  # noqa: E402
 from agentbridge.output import emit_ok  # noqa: E402
 
-from intake_core import api, importer, libraries, node_push  # noqa: E402
+from intake_core import api, availability, importer, libraries, node_push  # noqa: E402
 from intake_core.errors import CliError  # noqa: E402
 
 _CTX = None
@@ -439,12 +439,30 @@ def _api_libraries(query, body=None) -> dict:
     return api.libraries(query, body)
 
 
+def _with_lora_status(result, references) -> dict:
+    if not references:
+        return result
+    inventory = _load_loras()
+    result["lora_checked"] = inventory is not None
+    if inventory is not None:
+        _, names = inventory
+        missing = [name for key, name in references.items() if key not in names]
+        result["missing_loras"] = missing
+        if missing:
+            result.setdefault("warnings", []).append("本地缺少 LoRA：" + "、".join(missing))
+    return result
+
+
 def _api_scan(query, body) -> dict:
-    return api.scan(body, token=_q(query, "t"))
+    meta = api.scan(body, token=_q(query, "t"))
+    references = availability.active_lora_names(meta) if meta.get("ok") else {}
+    return _with_lora_status(meta, references)
 
 
 def _api_import(query, body) -> dict:
-    return api.import_images(body)
+    result = api.import_images(body)
+    references = result.pop("lora_references", {})
+    return _with_lora_status(result, references)
 
 
 def _api_styles(query) -> dict:
@@ -456,43 +474,44 @@ def _api_styles(query) -> dict:
 
 
 _INVENTORY_TTL = 60.0
-_INVENTORY_CACHE = {"ts": 0.0, "loras": None, "models": None}
-_INVENTORY_LOCK = threading.Lock()
 
 
-def _framework_inventory():
-    """取本机 LoRA / 底模清单（60s 缓存，single-flight）。
+def _cached_inventory(load):
+    """每种清单独立加锁，图库和入库扫描无需等待底模清单。"""
+    lock = threading.Lock()
+    expires = 0.0
+    result = None
 
-    空清单按「清单不可用」处理：`scan_loras()` 在管理器不可用/无 LoRA 时都返回 []，
-    `models.inventory()` 在 ComfyUI 与本地目录都不可达时返回 `{"folders":[]}`；
-    把空值当成“本机一个都没有”会把所有画风误判为缺项，所以这里统一降级为 None。
-    """
-    now = time.time()
-    if now - float(_INVENTORY_CACHE.get("ts") or 0.0) < _INVENTORY_TTL:
-        return _INVENTORY_CACHE.get("loras"), _INVENTORY_CACHE.get("models")
-    with _INVENTORY_LOCK:
-        now = time.time()
-        if now - float(_INVENTORY_CACHE.get("ts") or 0.0) < _INVENTORY_TTL:
-            return _INVENTORY_CACHE.get("loras"), _INVENTORY_CACHE.get("models")
-        loras = models = None
-        try:
-            from agentbridge.services import lora as lora_svc
+    def get():
+        nonlocal expires, result
+        with lock:
+            if time.monotonic() >= expires:
+                try:
+                    result = load()
+                except Exception:  # 清单不可用时继续解析；画风检查仍可使用档案标记。
+                    result = None
+                expires = time.monotonic() + _INVENTORY_TTL
+            return result
 
-            found = lora_svc.scan_loras(with_meta=False, source="auto")
-            if isinstance(found, list) and found:
-                loras = found
-        except Exception:  # noqa: BLE001 - 清单失败退回 md 的 local 标记
-            loras = None
-        try:
-            from agentbridge.services import models as model_svc
+    return get
 
-            found = model_svc.inventory()
-            if isinstance(found, dict) and found.get("folders"):
-                models = found
-        except Exception:  # noqa: BLE001
-            models = None
-        _INVENTORY_CACHE.update(ts=now, loras=loras, models=models)
-        return loras, models
+
+@_cached_inventory
+def _load_loras():
+    from agentbridge.services import lora as lora_svc
+
+    items = lora_svc.scan_loras(with_meta=False, source="auto")
+    # 空清单也可能表示管理器不可用。仅在有有效条目时判断缺失。
+    names = frozenset(row["norm"] for row in availability.lora_entries(items))
+    return (items, names) if names else None
+
+
+@_cached_inventory
+def _load_models():
+    from agentbridge.services import models as model_svc
+
+    found = model_svc.inventory()
+    return found if isinstance(found, dict) and found.get("folders") else None
 
 
 def _api_style_check(query) -> dict:
@@ -502,7 +521,9 @@ def _api_style_check(query) -> dict:
         raise CliError("forbidden", "只读账号不能执行画风资源检查。")
     file = _q(query, "file")
     path = _q(query, "path")
-    loras, models = _framework_inventory()
+    inventory = _load_loras()
+    loras = inventory[0] if inventory else None
+    models = _load_models()
     return api.style_check(file, path, local_loras=loras, local_models=models)
 
 

@@ -183,6 +183,56 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(self.server.send_sync.call_args.args[0], "image_meta_inspector.push")
         self.http.assert_not_called()
 
+    def test_report_skips_pixels_and_unused_catalogs_but_reads_trailing_text(self):
+        n = self.node
+        chunk = n.bridge_share._chunk
+        header = struct.pack(">IIBBBBB", 1024, 512, 8, 2, 0, 0, 0)
+        data = (self.raw[:8] + chunk(b"IHDR", header)
+                + chunk(b"IDAT", zlib.compress(bytes((1024 * 3 + 1) * 512), 0))
+                + chunk(b"tEXt", b"bridge_share_version\0BS03")
+                + chunk(b"tEXt", b"parameters\0paper boat\nSteps: 20") + chunk(b"IEND", b""))
+        write_bytes(self.picture, data)
+        stream = io.BytesIO(data)
+        with patch("builtins.open", return_value=stream) as opened, \
+                patch.object(stream, "read", wraps=stream.read) as read, \
+                patch.object(n.folder_paths, "get_filename_list") as scan:
+            result = n.build_report(NAME)
+        opened.assert_called_once()
+        self.assertLess(sum(call.args[0] for call in read.call_args_list), 1024)
+        scan.assert_not_called()
+        self.assertEqual(result["positive"], "paper boat")
+        self.assertIn("1024×512", result["category"])
+        self.assertNotIn("bridge_share", result)
+
+    def test_panel_execution_and_change_detection_only_read_metadata(self):
+        n = self.node
+        params = "orchid <lora:style/Ink.v2.safetensors:0.5:0.3>\nSteps: 20, Model: landscape"
+        with patch.object(n.folder_paths, "get_filename_list", side_effect=AssertionError("catalog access")) as scan:
+            status, panel = self.route("report", {"image": NAME, "extra_metadata": params})
+            signature = n.ImageMetaInspector.IS_CHANGED(NAME, params)
+            self.assertNotEqual(signature, n.ImageMetaInspector.IS_CHANGED(NAME, params, 200))
+            executed = n.ImageMetaInspector().inspect(NAME, params)["result"]
+        scan.assert_not_called()
+        self.http.assert_not_called()
+        self.assertEqual(status, 200)
+        self.assertEqual(panel["positive"], "orchid")
+        self.assertEqual(panel["settings"]["base_model"], "landscape")
+        self.assertEqual(panel["lora_tags"], "<lora:Ink.v2:0.5>")
+        self.assertEqual(panel["lora_tags_path"], "<lora:style/Ink.v2:0.5>")
+        self.assertEqual(panel["lora_rows"], "Ink.v2:0.5:0.3")
+        self.assertEqual(executed[4:7], (panel["lora_tags"], panel["lora_tags_path"], panel["lora_rows"]))
+        self.assertEqual((panel["missing"], executed[10]), ("", ""))
+        self.assertIn("1 LoRA", panel["overview"])
+        self.assertNotRegex(panel["overview"] + panel["summary"] + executed[9], "缺失|本地|✅|❌")
+        detail = json.loads(executed[11])
+        self.assertEqual(detail["missing"], [])
+        self.assertNotIn("found", detail["loras"][0])
+        self.assertNotIn("local_path", detail["loras"][0])
+        legacy = n.P.analyze_metadata({"parameters": params}, lora_index={"ink.v2": "local/Ink.v2.pt"},
+                                      model_index={"landscape": "model/landscape.pt"})
+        self.assertEqual(n.P.lora_tags(legacy, with_path=True), panel["lora_tags_path"])
+        self.assertNotIn("base_model_local", legacy)
+
     def _saver(self):
         from PIL import Image
         stack = ExitStack()
@@ -609,7 +659,11 @@ class InspectorTests(unittest.TestCase):
         self.assertNotIn(b"paper boat", shared)
         self.assertEqual(self.node.P.read_png_text(shared)["Positive Prompt"], "orchid")
         write_bytes(self.picture, shared)
-        self.assertEqual(self.node.build_report(NAME)["positive"], "orchid")
+        codec = self.node.bridge_share
+        with patch.object(codec, "_image", wraps=codec._image) as verify:
+            result = self.node.build_report(NAME)
+        self.assertEqual((result["positive"], result["bridge_share"]), ("orchid", "BS03"))
+        verify.assert_called_once()
         status, detail = self.route('share', dict(image=NAME, action='preview'))
         self.assertEqual(status, 200)
         self.assertTrue(detail['shared'])

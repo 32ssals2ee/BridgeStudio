@@ -10,13 +10,14 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import math
 import os
 import re
 import struct
 import zlib
-from typing import Any
+from typing import Any, BinaryIO
 
 # <lora:name:0.8> / <lora:name:0.8:0.6> / <lyco:name:0.5>
 LORA_TAG_RE = re.compile(
@@ -278,64 +279,47 @@ def _apply_png_text_chunk(ctype: bytes, chunk: bytes, out: dict[str, str], budge
     out[key.decode("latin1")] = _decode_text(raw)
 
 
-def read_png_text(data: bytes) -> dict[str, str]:
+def _read_png(fh: BinaryIO, head: bytes) -> tuple[dict[str, str], tuple[int, int] | None, str | None]:
+    """跳过像素块，同时读取 IDAT 前后的文本块。仅在遇到分享块时读取整图。"""
     out: dict[str, str] = {}
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        return out
-    i = 8
+    if head[:8] != b"\x89PNG\r\n\x1a\n":
+        return out, None, None
+    fh.seek(8)
     budget = [MAX_PNG_TEXT_BYTES]
-    chunks = 0
-    while i + 8 <= len(data) and chunks < 8192:
-        chunks += 1
-        length, ctype = struct.unpack_from(">I4s", data, i)
+    for _ in range(8192):
+        header = fh.read(8)
+        if len(header) < 8:
+            break
+        length, ctype = struct.unpack(">I4s", header)
         if ctype == b"brSg":
             from . import bridge_share
-            return bridge_share.as_tags(data, out)
+            fh.seek(0)
+            raw = fh.read(bridge_share.MAX_FILE + 1)
+            # 版本只取自同一次完整校验的返回值，不能信任普通 tEXt 的同名键。
+            tags = bridge_share.as_tags(raw, {}, include_version=True)
+            version = tags.pop("bridge_share_version", None)
+            return tags if version else out, png_size(raw), version
         if ctype == b"IEND":
             break
-        if budget[0] > 0 and length <= 32 * 1024 * 1024 and ctype in (b"tEXt", b"iTXt", b"zTXt"):
-            try:
-                _apply_png_text_chunk(ctype, data[i + 8:i + 8 + length], out, budget)
-            except Exception:  # 坏块不影响其余元数据
-                pass
-        i += 12 + length
-    return out
+        if budget[0] <= 0 or length > 32 * 1024 * 1024 or ctype not in (b"tEXt", b"iTXt", b"zTXt"):
+            fh.seek(length + 4, 1)
+            continue
+        chunk = fh.read(length)
+        fh.seek(4, 1)  # CRC
+        try:
+            _apply_png_text_chunk(ctype, chunk, out, budget)
+        except Exception:  # 坏块不影响其余元数据
+            pass
+    return out, png_size(head), None
+
+
+def read_png_text(data: bytes) -> dict[str, str]:
+    return _read_png(io.BytesIO(data), data[:24])[0]
 
 
 def read_png_text_file(path: str) -> dict[str, str]:
-    """流式扫 PNG 块：跳过 IDAT，tEXt 落在 IDAT 之后也能读到。"""
-    out: dict[str, str] = {}
-    budget = [MAX_PNG_TEXT_BYTES]
-    chunks = 0
     with open(path, "rb") as fh:
-        if fh.read(8) != b"\x89PNG\r\n\x1a\n":
-            return out
-        while chunks < 8192:
-            chunks += 1
-            head = fh.read(8)
-            if len(head) < 8:
-                break
-            length = struct.unpack(">I", head[:4])[0]
-            ctype = head[4:8]
-            if ctype == b"brSg":
-                from . import bridge_share
-                fh.seek(0)
-                return bridge_share.as_tags(fh.read(bridge_share.MAX_FILE + 1), out)
-            if ctype == b"IEND":
-                break
-            if budget[0] <= 0 or ctype not in (b"tEXt", b"iTXt", b"zTXt"):
-                fh.seek(length + 4, 1)
-                continue
-            if length > 32 * 1024 * 1024:  # 单块上限，防超大 tEXt 撑爆内存
-                fh.seek(length + 4, 1)
-                continue
-            chunk = fh.read(length)
-            fh.seek(4, 1)  # CRC
-            try:
-                _apply_png_text_chunk(ctype, chunk, out, budget)
-            except Exception:
-                pass
-    return out
+        return _read_png(fh, fh.read(24))[0]
 
 
 def png_size(data: bytes) -> tuple[int, int] | None:
@@ -463,17 +447,22 @@ def read_generic_text(path: str) -> dict[str, str]:
     return out
 
 
-def load_metadata(path: str) -> tuple[dict[str, str], tuple[int, int] | None]:
-    """返回 (元数据键值, 图像尺寸)。PNG 走流式扫块，不整块读入内存。"""
+def load_metadata_with_version(path: str) -> tuple[dict[str, str], tuple[int, int] | None, str | None]:
+    """返回元数据、尺寸和经过校验的 BridgeShare 版本。"""
     with open(path, "rb") as fh:
-        head = fh.read(33)
-    if head[:8] == b"\x89PNG\r\n\x1a\n":
-        return read_png_text_file(path), png_size(head)
+        head = fh.read(24)
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return _read_png(fh, head)
     meta = read_generic_text(path)
     size = None
     if "__size__" in meta:
         w, h = meta.pop("__size__").split("x")
         size = (int(w), int(h))
+    return meta, size, None
+
+
+def load_metadata(path: str) -> tuple[dict[str, str], tuple[int, int] | None]:
+    meta, size, _ = load_metadata_with_version(path)
     return meta, size
 
 
@@ -2547,17 +2536,6 @@ def parse_comfy_workflow(workflow: dict, filename_hint: str | None = None) -> di
 
 # ---------------------------------------------------------------- 汇总与分类
 
-def _match_local(name: str, index: dict[str, str] | None) -> str | None:
-    if not index or not name:
-        return None
-    normalized = name.strip().replace("\\", "/")
-    stem = strip_model_ext(os.path.basename(normalized))
-    for key in (normalized.lower(), stem.lower(), os.path.splitext(os.path.basename(normalized))[0].lower()):
-        if key in index:
-            return index[key]
-    return None
-
-
 def _family(base_model: str | None, clip_types: list[str]) -> str:
     low = (base_model or "").lower()
     for needle, family in FAMILY_RULES:
@@ -2595,6 +2573,7 @@ def analyze_metadata(
     model_index: dict[str, str] | None = None,
     extra_metadata: str = "",
 ) -> dict[str, Any]:
+    """从图片还原提示词、LoRA 和生成参数。兼容旧调用传入的索引参数，解析时忽略。"""
     meta = dict(meta or {})
     if extra_metadata.strip():
         extra = extra_metadata.strip()
@@ -2658,8 +2637,6 @@ def analyze_metadata(
             "negative_note": None, "loras": [], "settings": {}, "samplers": [], "models": [],
             "clips": [], "vaes": [], "notes": ["无可用元数据"], "raw_settings": {},
         }
-    elif not _strip_lora_tags(parsed.get("positive") or ""):
-        pass  # 交给下面的元数据块回退
 
     # 插件自带的提示词块（K2-Editorial 的 k2ed_prompt / Anima 的 anima_v4_prompt…）：
     # 图里只有质量词前缀时也用它，条件是明显更长。
@@ -2691,14 +2668,15 @@ def analyze_metadata(
             chunk_positive, chunk_key = text, key
             break
 
+    graph_positive = _strip_lora_tags(parsed.get("positive") or "")
     if parsed.get("source") != "a1111":
-        graph_positive = _strip_lora_tags(parsed.get("positive") or "")
         if chunk_positive and not graph_positive.startswith(("{", "[")) and (not graph_positive or len(chunk_positive) > len(graph_positive) * 1.5):
             parsed = dict(parsed)
             parsed["positive"] = chunk_positive
+            graph_positive = _strip_lora_tags(chunk_positive)
             notes.append(f"提示词取自元数据块 {chunk_key}")
 
-    # LoRA 去重 + 本地核对
+    # LoRA 去重
     seen: set[str] = set()
     loras: list[dict[str, Any]] = []
     for entry in parsed.get("loras", []):
@@ -2706,13 +2684,7 @@ def analyze_metadata(
         if not key or key in seen:
             continue
         seen.add(key)
-        local = _match_local(entry["name"], lora_index)
-        entry = dict(entry)
-        entry["found"] = bool(local)
-        entry["local_path"] = local
-        if local and entry.get("model_weight") is None:
-            entry["model_weight"] = 1.0
-        loras.append(entry)
+        loras.append(dict(entry))
 
     settings = dict(parsed.get("settings") or {})
     width = size[0] if size else settings.get("width")
@@ -2724,28 +2696,11 @@ def analyze_metadata(
 
     models = list(parsed.get("models") or [])
     base_model = models[0] if models else None
-    base_local = _match_local(base_model, model_index) if base_model else None
     clip_types = [c.get("type") for c in parsed.get("clips") or [] if c.get("type")]
     family = _family(base_model, clip_types)
 
-    missing = [f"LoRA: {l['name']}" for l in loras if not l["found"]]
-    if base_model and model_index and not base_local:
-        missing.append(f"模型: {base_model}")
-
-    other_loras: list[dict[str, Any]] = []
-    for entry in parsed.get("other_loras") or []:
-        local = _match_local(entry["name"], lora_index)
-        item = dict(entry)
-        item["found"] = bool(local)
-        item["local_path"] = local
-        other_loras.append(item)
-
+    other_loras = [dict(entry) for entry in parsed.get("other_loras") or []]
     all_notes = list(parsed.get("notes") or []) + notes
-    if base_model:
-        all_notes.append(f"底模：{base_model}" + ("（本地已找到）" if base_local else "（本地未找到）"))
-    if loras:
-        found = sum(1 for l in loras if l["found"])
-        all_notes.append(f"LoRA {len(loras)} 个，本地 {found} 个")
     if other_loras:
         shown = [l["name"] if len(l["name"]) <= 60 else l["name"][:60] + "…" for l in other_loras[:8]]
         all_notes.append(f"另有 {len(other_loras)} 个 LoRA 在其他分支（未计入 lora_tags）：" + ", ".join(shown))
@@ -2754,7 +2709,7 @@ def analyze_metadata(
             all_notes.append("该链路没有 negative 输入（如 BasicGuider），负向不参与采样")
         else:
             all_notes.append("负向被 ConditioningZeroOut 清零（CFG=1 时等同无效）")
-    if not _strip_lora_tags(parsed.get("positive") or ""):
+    if not graph_positive:
         if loras:
             all_notes.append("正向提示词只含 LoRA 标签，已全部拆到 lora_tags")
         else:
@@ -2771,7 +2726,7 @@ def analyze_metadata(
         "megapixels": round((width * height) / 1e6, 2) if width and height else None,
         "orientation": _orientation(width, height),
         "source": parsed.get("source"),
-        "positive": _strip_lora_tags(parsed.get("positive") or ""),
+        "positive": graph_positive,
         "positive_raw": parsed.get("positive") or "",
         "negative": _strip_lora_tags(parsed.get("negative") or ""),
         "negative_raw": parsed.get("negative") or "",
@@ -2782,13 +2737,12 @@ def analyze_metadata(
         "stages": stages,
         "models": models,
         "base_model": base_model,
-        "base_model_local": base_local,
         "family": family,
         "clips": parsed.get("clips") or [],
         "vaes": parsed.get("vaes") or [],
         "loras": loras,
         "other_loras": other_loras,
-        "missing": missing,
+        "missing": [],
         "raw_settings": parsed.get("raw_settings") or {},
         "notes": all_notes,
         "meta_keys": sorted(k for k in meta if k not in ("__size__",)),
@@ -2819,10 +2773,12 @@ def lora_tags(report: dict[str, Any], with_path: bool = False) -> str:
     parts = []
     for entry in report.get("loras") or []:
         name = entry["name"]
-        if with_path and entry.get("local_path"):
-            name = strip_model_ext(entry["local_path"])
-        else:
-            name = strip_model_ext(os.path.basename(name.replace("\\", "/")))
+        # 路径版沿用图片内的相对路径。绝对路径与上级目录只输出文件名。
+        normalized = name.replace("\\", "/")
+        if (not with_path or normalized.startswith("/") or re.match(r"^[a-zA-Z]:", normalized)
+                or ".." in normalized.split("/")):
+            name = os.path.basename(normalized)
+        name = strip_model_ext(name)
         parts.append(f"<lora:{name}:{_fmt_weight(entry.get('model_weight'))}>")
     return " ".join(parts)
 
@@ -2844,13 +2800,9 @@ def category_line(report: dict[str, Any]) -> str:
     source = SOURCE_LABEL.get(report.get("source") or "none", str(report.get("source")))
     width, height = report.get("width"), report.get("height")
     size_txt = f"{report.get('orientation')} {width}×{height}" if width and height else report.get("orientation")
-    found = sum(1 for l in report.get("loras") or [] if l.get("found"))
     total = len(report.get("loras") or [])
     bits = [source, size_txt, report.get("family") or "未知"]
-    if total:
-        bits.append(f"{total} LoRA ({found} 本地)")
-    else:
-        bits.append("无 LoRA")
+    bits.append(f"{total} LoRA" if total else "无 LoRA")
     if report.get("stages"):
         bits.append(f"{report['stages']} 段采样")
     if report.get("negative_zeroed") and report.get("prompt_kind") != "json":
@@ -2866,8 +2818,7 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
         f"分类：{category_line(report)}",
         f"元数据字段：{', '.join(report.get('meta_keys') or []) or '(无)'}",
         "",
-        f"底模：{report.get('base_model') or '(未记录)'}"
-        + (" · 本地 ✅" if report.get("base_model_local") else (" · 本地 ❌" if report.get("base_model") else "")),
+        f"底模：{report.get('base_model') or '(未记录)'}",
     ]
     clip_txt = ", ".join(f"{c.get('name')} [{c.get('type')}]" for c in report.get("clips") or [] if c.get("name"))
     vae_txt = ", ".join(str(v) for v in report.get("vaes") or [] if v)
@@ -2892,13 +2843,12 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
     loras = report.get("loras") or []
     if loras:
         lines.append("")
-        lines.append(f"LoRA（{len(loras)}，本地 {sum(1 for l in loras if l.get('found'))}）：")
+        lines.append(f"LoRA（{len(loras)}）：")
         for idx, entry in enumerate(loras, 1):
-            flag = "✅" if entry.get("found") else "❌"
             name = entry["name"]
             if len(name) > 80:
                 name = name[:80] + "…"
-            lines.append(f"  {idx:>2}. {name}  {_fmt_weight(entry.get('model_weight'))}  {flag}")
+            lines.append(f"  {idx:>2}. {name}  {_fmt_weight(entry.get('model_weight'))}")
     else:
         lines.append("")
         lines.append("LoRA：无")
@@ -2922,11 +2872,6 @@ def summary(report: dict[str, Any], prompt_chars: int = 600) -> str:
         if negative:
             shown = negative if prompt_chars <= 0 or len(negative) <= prompt_chars else negative[:prompt_chars] + " …"
             lines.extend("  " + ln for ln in shown.split("\n"))
-    if report.get("missing"):
-        items = [m if len(m) <= 160 else m[:160] + "…" for m in report["missing"][:20]]
-        extra = len(report["missing"]) - len(items)
-        lines.append("")
-        lines.append("缺失：" + "; ".join(items) + (f" …（另 {extra} 项）" if extra > 0 else ""))
     if report.get("notes"):
         lines.append("")
         lines.append("解析备注：")

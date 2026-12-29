@@ -7,6 +7,8 @@
 - **新图**：将「保存图像 · BridgeStudio」接到 VAE 解码后，默认只留普通图。需要分享再选「普通 + 加密」。
 - **已有图**：在 `Image Meta Inspector` 选普通 ComfyUI PNG，点「下载加密源文件」；选加密 PNG 则自动解密，点「查看只读配方」。本地保存和读取无需配置 Studio 连接。
 
+拖图时节点只读图片里的提示词、LoRA 名称与权重、采样参数等元数据。「LoRA 串(路径)」沿用图中记录的相对路径。旧工作流的「缺失模型」输出保留原位置并返回空字符串。BridgeStudio 在图库解析或扫描入库时核对已启用的 LoRA，缺项只作提示，仍可入库。
+
 ### 安装到 ComfyUI
 
 将仓库 `companions/ComfyUI-Image-Meta-Inspector` 整个目录复制到 ComfyUI 的 `custom_nodes`。加密与解密需要在运行该 ComfyUI 的 Python 环境安装 `cryptography`，例如在该环境执行 `python -m pip install cryptography`。仅更新 Studio 不会更新外部节点。
