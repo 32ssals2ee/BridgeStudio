@@ -861,7 +861,7 @@ _SHARE_NOTICE = "仅正向提示词公开；配方已加密，但密钥在公开
 
 def share_png(payload: dict) -> dict | bytes:
     image, action = payload.get("image"), payload.get("action")
-    if not isinstance(image, str) or not image or action not in ("preview", "export", "original"):
+    if not isinstance(image, str) or not image or action not in ("preview", "export", "original", "encrypted"):
         raise ValueError
     with open(_resolve_input_image(image), "rb") as fh:
         raw = fh.read(bridge_share.MAX_FILE + 1)
@@ -892,7 +892,7 @@ def share_png(payload: dict) -> dict | bytes:
     if reason:
         raise FrameworkError("ambiguous_positive", reason)
     shared = bridge_share.encode(raw, positive)
-    if action == "export":
+    if action in ("export", "encrypted"):
         return shared
     recipe = bridge_share.decode(shared)
     if not recipe:

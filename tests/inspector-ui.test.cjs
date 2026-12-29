@@ -290,10 +290,11 @@ test('mounted download row respects report format, keeps recipes read-only and r
   await read();
   const {original, encrypted, label, recipe} = node.__imiDownloads;
   const [info, row] = node.__imiWrap.children[2].children;
-  assert.equal(info.children[0].textContent, 'BridgeShare v0.2.0 · Local');
+  assert.equal(info.children[0].textContent, 'BridgeShare v0.2.1 · Local');
   assert.equal(runtime.version, '3.7');
   assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
-  assert.equal(recipe.hidden, true);
+  assert.equal(recipe.hidden, false);
+  assert.match(label.textContent, /普通读图只见正向词.*米米桥可读完整配方/);
   assert.equal(original.disabled, false);
   await original.onclick();
   assert.deepEqual(calls, [['/image_meta_inspector/share', 'POST', {image: node.widget.value, action: 'original'}]]);
@@ -301,7 +302,7 @@ test('mounted download row respects report format, keeps recipes read-only and r
   for (format of ['BS03', 'BS01', 'BS02']) {
     node.widget.value = format + '.png';
     runtime.onWidgetChanged(node, 'image');
-    assert.equal(label.textContent, '');
+    assert.match(label.textContent, /普通读图只见正向词/);
     await read();
     assert.equal(label.textContent, format === 'BS03' ? '已解密 · 完整配方已读取' : `旧版 · ${format}`);
     assert.equal(original.disabled, true);
@@ -319,8 +320,8 @@ test('mounted download row respects report format, keeps recipes read-only and r
   assert.deepEqual(downloads, ['source.png']);
 });
 
-test('encrypted download requires reviewing the server recipe and an unchanged selection', async () => {
-  for (const action of ['cancel', 'accept', 'changed', 'shared']) {
+test('one click encrypts locally; preview is optional and changing selection cancels download', async () => {
+  for (const action of ['preview', 'accept', 'changed', 'shared']) {
     const node = makeNode('1');
     node.widget.value = 'original.png';
     const {runtime, context, api} = loadRuntime({nodes: [node]});
@@ -341,25 +342,19 @@ test('encrypted download requires reviewing the server recipe and an unchanged s
               blob: async () => new Blob(['png'], {type: 'image/png'})};
     };
     assert.equal(calls.length, 0);
-    const task = runtime.exportShare(node);
+    const view = action === 'shared' || action === 'preview';
+    const task = runtime.exportShare(node, view ? 'recipe' : 'encrypted');
+    if (action === 'changed') node.widget.value = 'other.png';
     await flush();
-    assert.deepEqual(calls, [{image: 'original.png', action: 'preview'}]);
-    if (action === 'shared') {
-      assert.match(dialog.children[1].textContent, /仅展示数据/);
+    assert.deepEqual(calls, [{image: 'original.png', action: view ? 'preview' : 'encrypted'}]);
+    if (view) {
+      assert.match(dialog.children[1].textContent, action === 'shared' ? /仅展示数据/ : /仓库密钥公开.*不保密/);
+      assert.equal(dialog.children[2].textContent, '<private>');
       assert.equal(dialog.children.length, 4);
       dialog.children[3].onclick();
-      await task;
-      assert.equal(calls.length, 1);
-      assert.equal(downloads.length, 0);
-      continue;
-    }
-    assert.match(dialog.children[1].textContent, /仓库密钥公开.*不保密.*公开整个配方.*隐私/);
-    assert.equal(dialog.children[2].textContent, '<private>');
-    if (action === 'changed') node.widget.value = 'other.png';
-    dialog.children[action === 'cancel' ? 3 : 4].onclick();
+    } else assert.equal(dialog, undefined);
     await task;
     if (action === 'accept') {
-      assert.deepEqual(calls[1], {image: 'original.png', action: 'export', confirmed: true, content_id: 'id'});
       assert.match(downloads[0], /^BridgeShare-\d+\.png$/);
     } else {
       assert.equal(calls.length, 1);

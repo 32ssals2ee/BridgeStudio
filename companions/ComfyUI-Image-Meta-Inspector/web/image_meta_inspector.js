@@ -11,7 +11,7 @@ const RELOAD_PATH = "/image_meta_inspector/reload";
 const PUSH_EVENT = "image_meta_inspector.push";
 const SETTINGS_KEY = "ImageMetaInspector.framework";
 const PANEL_HEIGHT = 274;
-const SHARE_LABEL = 'BridgeShare v0.2.0 · Local';
+const SHARE_LABEL = 'BridgeShare v0.2.1 · Local';
 const STUDIO = 'http://127.0.0.1:8196';
 function studioAddress(raw) {
   if (!raw) return '';
@@ -222,8 +222,9 @@ function createRuntime() {
     if (!controls) return;
     const st = stateOf(node), image = currentImage(node);
     const shared = image && st.sharedImage === image;
-    controls.label.textContent = shared ? st.shareNote : '';
-    controls.recipe.hidden = !shared;
+    controls.label.textContent = shared ? st.shareNote : '加密图：普通读图只见正向词 · 米米桥可读完整配方';
+    controls.recipe.hidden = !image;
+    controls.recipe.textContent = shared ? '查看只读配方' : '预览配方';
     controls.recipe.disabled = !!st.sharing;
     controls.original.disabled = controls.encrypted.disabled = !image || !!st.sharing || !!shared;
   }
@@ -236,18 +237,17 @@ function createRuntime() {
     renderDownloads(node);
   }
 
-  function confirmShare(image, preview, shared) {
+  function showRecipe(image, preview, shared) {
     return new Promise(resolve => {
       const dialog = el('dialog', {style: 'max-width:min(85vw,760px);max-height:85vh'}, [
         el('h3', {text: 'BridgeShare · ' + image}),
         el('p', {text: shared ? '只读配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '仓库密钥公开，加密源文件不保密。分享此 PNG 会公开整个配方，包括正负提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
         el('pre', {text: preview, style: 'max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere'}),
-        el('button', {text: shared ? '关闭' : '取消', onclick: () => dialog.close()}),
-        !shared && el('button', {text: '确认公开配方并下载新文件', onclick: () => dialog.close('download')}),
+        el('button', {text: '关闭', onclick: () => dialog.close()}),
       ]);
       dialog.addEventListener('close', () => {
         dialog.remove();
-        resolve(dialog.returnValue === 'download');
+        resolve();
       });
       document.body.appendChild(dialog);
       dialog.showModal();
@@ -258,8 +258,7 @@ function createRuntime() {
     const image = currentImage(node), st = stateOf(node);
     if (!image || st.sharing || node.isUploading) return;
     const original = mode === 'original';
-    const readOnly = mode === 'recipe' || st.sharedImage === image;
-    if (original && readOnly) return;
+    if (mode !== 'recipe' && st.sharedImage === image) return;
     const current = () => node.__imi === st && graphNodes().includes(node) && currentImage(node) === image && !node.isUploading;
     async function post(data) {
       const res = await api.fetchApi('/image_meta_inspector/share', {
@@ -272,20 +271,14 @@ function createRuntime() {
     st.sharing = true;
     renderDownloads(node);
     try {
-      let request = {action: 'original'};
-      if (!original) {
-        const {preview, content_id, shared} = await (await post({action: 'preview'})).json();
+      if (mode === 'recipe') {
+        const {preview, shared} = await (await post({action: 'preview'})).json();
         if (!current()) return;
-        if (!preview) throw Error('未收到分享预览');
-        if (shared) {
-          await confirmShare(image, preview, true);
-          return;
-        }
-        if (readOnly || !content_id) throw Error('配方状态已变化，请重新读图');
-        if (!await confirmShare(image, preview) || !current()) return;
-        request = {action: 'export', confirmed: true, content_id};
+        if (!preview) throw Error('未收到配方预览');
+        await showRecipe(image, preview, shared);
+        return;
       }
-      const blob = await (await post(request)).blob();
+      const blob = await (await post({action: original ? 'original' : 'encrypted'})).blob();
       if (!current() || st.sharedImage === image) return;
       if (blob.type !== 'image/png' || !blob.size) throw Error('未收到 PNG');
       const link = document.createElement('a');
@@ -1162,7 +1155,7 @@ function createRuntime() {
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
     const original = el('button', {class: 'imi-btn', text: '下载普通源文件', title: '下载原始普通 PNG，保留原有元数据',
       onclick: () => exportShare(node, 'original')});
-    const encrypted = el('button', {class: 'imi-btn', text: '下载加密源文件', title: '先预览完整配方。仓库密钥公开，不保密',
+    const encrypted = el('button', {class: 'imi-btn', text: '下载加密源文件', title: '仅保存到本机，不上传。仓库密钥公开，任何人都能读取完整配方。',
       onclick: () => exportShare(node)});
     const recipe = el('button', {class: 'imi-btn', text: '查看只读配方', onclick: () => exportShare(node, 'recipe')});
     const label = el('span', {class: 'ok', role: 'status'});

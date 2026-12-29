@@ -13,7 +13,7 @@ import re
 import struct
 import zlib
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 FORMAT = b'BS03'
 # Intentionally public interoperability material. Never put a personal key here.
 # Allocate a new 8-byte identifier on rotation; retain old entries for reading.
