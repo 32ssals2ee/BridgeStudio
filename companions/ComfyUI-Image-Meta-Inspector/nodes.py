@@ -863,7 +863,9 @@ def share_png(payload: dict) -> dict | bytes:
                 raise ValueError
             return {"ok": True, "shared": True, "preview": json.dumps(
                 {"positive": tags[bridge_share.PUBLIC], **recipe}, ensure_ascii=False, indent=2)}
-    positive = P.analyze_metadata({"prompt": tags["prompt"]}, path=image)["positive"]
+    positive, reason = P.share_positive(tags["prompt"])
+    if reason:
+        raise FrameworkError("ambiguous_positive", reason)
     shared = bridge_share.encode(raw, positive)
     if action == "export":
         return shared

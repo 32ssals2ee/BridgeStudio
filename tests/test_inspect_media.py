@@ -190,7 +190,10 @@ class ImageTests(unittest.TestCase):
         self.assertFalse(inspect_media(image_payload(ordinary))['matched'])
         invalid = png(public, chunk(b'brSg', b'bad'), chunk(b'tEXt', b'parameters\0' + PARAMS.encode()))
         self.assertFalse(media.metadata.parse_bytes(invalid)['ok'])
-        for raw in (invalid, self.shared(graph, 'x' * 16385),
+        # Simulate a legacy writer without the current export cap; intake must still reject it.
+        with patch('agentbridge.bridge_share.MAX_EXPORT_CHARS', 16385):
+            oversized = self.shared(graph, 'x' * 16385)
+        for raw in (invalid, oversized,
                     self.shared({str(i): graph['1'] for i in range(33)})):
             with self.assertRaises(CliError):
                 media.validate_image_bytes(raw)

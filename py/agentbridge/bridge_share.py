@@ -16,6 +16,7 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_BODY = 2 * 1024 * 1024
 MAX_PACKED = 1024 * 1024
 MAX_PIXELS = 16_000_000
+MAX_EXPORT_CHARS = 16_384
 PNG = b'\x89PNG\r\n\x1a\n'
 CHUNK = b'brSg'
 PUBLIC = 'Positive Prompt'
@@ -111,14 +112,20 @@ def _image(raw, shared):
     image = bytearray(PNG)
     fields = {}
     packed = None
-    seen = False
+    seen = ended = False
+    idat_count = 0
     for kind, value, block in _chunks(raw):
+        if seen and kind != b'IDAT':
+            ended = True
         if kind == b'IHDR':
             _check(len(value) == 13)
             w, h, depth, color = struct.unpack_from('>IIBB', value)
             _check(0 < w*h <= MAX_PIXELS and depth == 8 and color in (2, 6))
             image.extend(block)
         elif kind == b'IDAT':
+            idat_count += 1
+            _check(not ended and idat_count + 4 <= 8192)
+            _check(not shared or (packed is not None and PUBLIC in fields))
             seen = True
             image.extend(block)
         elif kind == b'IEND':
@@ -145,11 +152,16 @@ def _image(raw, shared):
                     _check(text.startswith(b'\0'))
                     text = _inflate(text[1:])
                 _check(len(text) <= MAX_BODY)
-                fields[name] = _json(text)
+                try:
+                    fields[name] = _json(text)
+                except UnicodeDecodeError:
+                    _check(kind != b'iTXt')
+                    fields[name] = _json(text.decode('latin-1').encode('utf-8'))
         else:
             # Refuse animation, transparency keys, color profiles and EXIF rotation.
             _check(not shared and kind[:1].islower() and kind not in
-                   (b'acTL', b'fcTL', b'fdAT', b'tRNS', b'iCCP', b'eXIf'))
+                   (b'acTL', b'fcTL', b'fdAT', b'tRNS', b'iCCP', b'eXIf',
+                    b'gAMA', b'cHRM', b'sRGB', b'cICP', b'mDCV', b'cLLI'))
     from PIL import Image
     with Image.open(io.BytesIO(image)) as im:
         _check(im.mode in ('RGB', 'RGBA'))
@@ -211,7 +223,7 @@ def as_tags(raw: bytes, tags: dict) -> dict:
 
 def _encode(raw, positive):
     _check(isinstance(positive, str) and positive.strip() and '\0' not in positive)
-    _check(len(positive.encode()) <= MAX_BODY)
+    _check(len(positive) <= MAX_EXPORT_CHARS)
     image, tags, _, pixels = _image(raw, False)
     obj = dict(prompt=tags.get('prompt'), workflow=tags.get('workflow'), pixels=pixels)
     _validate(obj)

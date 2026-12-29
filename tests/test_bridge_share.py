@@ -60,6 +60,25 @@ class CommunityPNG(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bs.encode(out, TEXT)
 
+    def test_export_limits_and_source_text(self):
+        src = original()
+        for kind in (b'tEXt', b'zTXt'):
+            graph = {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'café'}}}
+            text = json.dumps(graph, ensure_ascii=False).encode('latin-1')
+            payload = text if kind == b'tEXt' else b'\0' + zlib.compress(text)
+            raw = replace(src, b'zTXt', lambda _: bs._chunk(kind, b'prompt\0' + payload))
+            self.assertEqual(bs.decode(bs.encode(raw, 'café'))['prompt'], graph)
+        bs.encode(src, '花' * 16384)
+        with self.assertRaises(ValueError):
+            bs.encode(src, '花' * 16385)
+        with self.assertRaises(ValueError):
+            bs.encode(src[:33] + bs._chunk(b'gAMA', (60000).to_bytes(4, 'big')) + src[33:], TEXT)
+        out = bs.encode(src, TEXT)
+        block = next(b for k, _, b in bs._chunks(out) if k == bs.CHUNK)
+        stripped = replace(out, bs.CHUNK, lambda _: b'')
+        with self.assertRaises(ValueError):
+            bs.decode(stripped[:-12] + block + stripped[-12:])
+
     def test_legacy_rgb(self):
         img = Image.new('RGB', (12, 10), 'blue')
         data = json.dumps(dict(pixels=hashlib.sha256(img.tobytes()).hexdigest(),

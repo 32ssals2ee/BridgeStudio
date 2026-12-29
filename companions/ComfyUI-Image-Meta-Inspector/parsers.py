@@ -2155,8 +2155,15 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
         notes.append("提示词取自全图最长文本字段（该工作流由节点自带采样）")
     if pos_flags.get("temp_str_fallback"):
         notes.append("提示词取自提示词编辑器的 temp_str 缓存（可能与成图不一致，请核对）")
+    # 面板保留推断结果；分享必须能从唯一的活动采样器追到正向正文。
+    share_block_reason = ""
+    if len(sampler_ids) > 1:
+        share_block_reason = "暂不支持分享多采样器工作流，无法唯一确定应公开的正向词。"
+    elif not positive or graph_fallback or pos_flags.get("temp_str_fallback"):
+        share_block_reason = "无法从采样器确认正向词，不会公开推测文本或编辑器草稿。"
     return {
         "source": "comfy-api",
+        "share_block_reason": share_block_reason,
         "positive": positive,
         "negative": negative,
         "negative_zeroed": zeroed,
@@ -2185,6 +2192,20 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
 
 
 # ---------------------------------------------------------------- ComfyUI UI 图
+
+def share_positive(prompt: str) -> tuple[str, str]:
+    """仅从原始 API 图提取可公开正向词，返回正文与拒绝原因。"""
+    graph = _load_json(prompt)
+    if not graph:
+        raise ValueError
+    try:
+        parsed = parse_comfy_prompt(graph)
+    except (LookupError, OverflowError) as exc:
+        raise ValueError("Invalid ComfyUI prompt") from exc
+    if parsed["share_block_reason"]:
+        return "", parsed["share_block_reason"]
+    return _strip_lora_tags(parsed["positive"]), ""
+
 
 def parse_comfy_workflow(workflow: dict, filename_hint: str | None = None) -> dict[str, Any]:
     raw_nodes = [n for n in (workflow.get("nodes") or []) if isinstance(n, dict)]

@@ -183,12 +183,40 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(self.server.send_sync.call_args.args[0], "image_meta_inspector.push")
         self.http.assert_not_called()
 
-    def test_share_preview_and_download(self):
-        graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid <lora:ink:0.75>"}}}
+    def _write_graph(self, graph):
         text = b"prompt\0" + json.dumps(graph).encode()
         block = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
         raw = self.raw[:33] + block + self.raw[33:]
         write_bytes(self.picture, raw)
+        return raw
+
+    def test_share_rejects_display_guesses_and_multiple_samplers(self):
+        negative = {"class_type": "CLIPTextEncode", "inputs": {"text": "negative only"}}
+        sampler = {"class_type": "KSampler", "inputs": {"positive": ["1", 0]}}
+        draft = {"class_type": "WeiLinPromptUIWithoutLora", "inputs": {"temp_str": '[{"text":"draft"}]'}}
+        for graph, display, reason in (
+            ({"1": negative}, "negative only", "无法从采样器"),
+            ({"1": negative, "2": {"class_type": "KSampler", "inputs": {"negative": ["1", 0]}},
+              "3": {"class_type": "Note", "inputs": {"text": "unconnected private note"}}},
+             "unconnected private note", "无法从采样器"),
+            ({"1": draft, "2": sampler}, "draft", "无法从采样器"),
+            ({"1": negative, "2": sampler, "3": sampler}, "negative only", "多采样器"),
+        ):
+            with self.subTest(display=display, reason=reason):
+                raw = self._write_graph(graph)
+                self.assertEqual(self.node.P.analyze_metadata({"prompt": json.dumps(graph)})["positive"], display)
+                for action in ("preview", "export"):
+                    status, data = self.route("share", dict(image=NAME, action=action, confirmed=True,
+                                                           content_id=hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(status, 409, data)
+                    self.assertIn(reason, data["error"])
+                    self.assertNotIn(display, data["error"])
+
+    def test_share_preview_and_download(self):
+        graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid <lora:ink:0.75>"}},
+                 "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0], "negative": ["3", 0]}},
+                 "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "a much longer negative prompt"}}}
+        raw = self._write_graph(graph)
         request = dict(image=NAME, action="preview", extra_metadata="ignored", positive="ignored")
         status, data = self.route("share", request)
         self.assertEqual(status, 200, data)
