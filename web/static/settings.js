@@ -1,8 +1,11 @@
 // ---------- 插件 / 网络 ----------
 // 分组由 manifest 的 group 字段驱动（core / 缺省 extension），未来新插件自动归组。
-async function loadExtras(){
+let extrasSeq=0;
+async function loadExtras(snapshot){
+  const seq=++extrasSeq;
   try{
-    const p=await api('/api/plugins');
+    const p=Array.isArray(snapshot?.plugins) ? snapshot : await api('/api/plugins');
+    if(seq!==extrasSeq)return;
     const box=$('#pluginBox');
     box.replaceChildren();
     const plugins = Array.isArray(p.plugins) ? p.plugins : [];
@@ -46,9 +49,13 @@ async function loadExtras(){
       line.textContent=`${failure.dir}：${failure.error}`;box.append(line);
     }
     if(!box.childElementCount)box.textContent='没有插件';
-  }catch(e){ $('#pluginBox').textContent=`读取插件信息失败：${e.message}`; }
+  }catch(e){
+    if(seq!==extrasSeq)return;
+    $('#pluginBox').textContent=`读取插件信息失败：${e.message}`;
+  }
   try{
     const n=await api('/api/net');
+    if(seq!==extrasSeq)return;
     $('#netBox').innerHTML=`<div class="kv"><span>手机地址</span><span>${esc(n.url)}</span></div>
       <div class="hint">点右上角 📱 出二维码，手机扫码直接进（一次性配对，2 分钟有效）。</div>`;
   }catch(e){}
