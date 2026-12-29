@@ -818,7 +818,7 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
     save_idx = 0
     for nid, node in api.items():
         cls = str(node.get("class_type") or "")
-        if cls not in ("SaveImage", "SaveImageKJ", "SaveImageLM"):
+        if cls not in ("SaveImage", "SaveImageKJ", "SaveImageLM", "BridgeStudioSaveImage"):
             continue
         val = _inputs(node).get("filename_prefix")
         if not isinstance(val, str):

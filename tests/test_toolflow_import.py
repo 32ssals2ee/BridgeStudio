@@ -677,6 +677,20 @@ class ToolflowImportTests(unittest.TestCase):
         self.assertEqual(result["graph"]["4"]["inputs"]["seed"], 42)
         self.assertEqual(result["warnings"], [])
 
+    def test_bridge_save_preserves_both_output_prefixes(self):
+        from toolflow_core import analyzer
+        graph = {
+            "1": {"class_type": "SaveImage", "inputs": {"filename_prefix": "standard"}},
+            "2": {"class_type": "BridgeStudioSaveImage", "inputs": {"filename_prefix": "shared"}},
+            "3": {"class_type": "BridgeStudioSaveImage", "inputs": {"filename_prefix": ["4", 0]}},
+            "4": {"class_type": "PrimitiveString", "inputs": {"value": "linked"}},
+        }
+        result = analyzer.analyze(graph, None, [], [], {})
+        prefixes = {f["key"]: (f["node"], f["default"]) for f in result["prompts"]["fields"]
+                    if f["input"] == "filename_prefix"}
+        self.assertEqual(prefixes, {"filename_prefix": ("1", "standard"),
+                                    "filename_prefix_2": ("2", "shared")})
+
     def test_analyzer_infers_video_workflow_fields(self):
         from toolflow_core import analyzer
         graph = {

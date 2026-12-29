@@ -177,6 +177,22 @@ class SetupFlowTests(unittest.TestCase):
                           fields['negative']['type']), ('4', 'text', 'textarea'))
         self.assertTrue(any('上游' in n for n in auto['notes']))
 
+    def test_bridge_save_keeps_main_branch_with_independent_preview(self):
+        graph = {
+            '1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'rain'}},
+            '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0], 'seed': 0, 'steps': 15}},
+            '3': {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}},
+            '4': {'class_type': 'BridgeStudioSaveImage', 'inputs': {'images': ['3', 0]}},
+            '5': {'class_type': 'LoadImage', 'inputs': {'image': 'ref.png'}},
+            '6': {'class_type': 'PreviewImage', 'inputs': {'images': ['5', 0]}},
+            '7': {'class_type': 'KSampler', 'inputs': {'seed': 99}},
+        }
+        auto = setup.auto_fields(graph)
+        self.assertEqual(auto['prompt_slot'], 'positive')
+        fields = {f['key']: f['node'] for f in auto['fields']}
+        self.assertEqual((fields['positive'], fields['seed'], fields['steps']), ('1', '2', '2'))
+        self.assertNotIn('7', fields.values())
+
     def test_auto_fields_infers_video_workflow_controls(self):
         graph = {
             '1': {'class_type': 'VHS_LoadVideo', 'inputs': {
