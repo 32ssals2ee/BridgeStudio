@@ -320,6 +320,8 @@ def _api_error(reply, status=0) -> FrameworkError:
 def _framework_http(method: str, url: str, token: str = "", payload: dict | None = None,
                     timeout: float = FRAMEWORK_TIMEOUT) -> dict:
     headers = {"Accept": "application/json"}
+    if token or not _remote_enabled():
+        headers["X-Bridge-Client"] = "image-meta-inspector"
     body = None
     if payload is not None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -592,9 +594,34 @@ def _asset_action(payload: dict, *, edit: bool) -> dict:
             **_fields(data, "id", "tags", "changed", "collections", "preview_ready")}
 
 
+def _remote_enabled():
+    return str(os.environ.get(ALLOW_REMOTE_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _open_studio(payload):
+    if _remote_enabled():
+        return {"activated": False}
+    base = framework_base(payload)
+    try:
+        result = _framework_http("POST", base + "/api/desktop/activate", payload={}, timeout=12)
+        if result.get("activated") is True:
+            return {"activated": True}
+    except FrameworkError:
+        pass
+    # Use the system browser for a direct top-level navigation. Never pass a token
+    # or a user-supplied path to the browser, or open a tab on a remote server.
+    import webbrowser
+    try:
+        return {"activated": bool(webbrowser.open_new_tab(base + "/#panel=intake"))}
+    except (OSError, webbrowser.Error):
+        return {"activated": False}
+
+
 def framework_action(payload: dict | None = None) -> dict:
     payload = payload or {}
     action = str(payload.get("action") or "probe").strip().lower()
+    if action == "open":
+        return _open_studio(payload)
     if action == "probe":
         return framework_probe(payload)
     if action == "scan":
@@ -603,14 +630,14 @@ def framework_action(payload: dict | None = None) -> dict:
         return framework_import(payload)
     if action in ("asset", "tags"):
         return _asset_action(payload, edit=action == "tags")
-    raise FrameworkError("bad_param", "只支持 probe / scan / import / asset / tags。")
+    raise FrameworkError("bad_param", "只支持 open / probe / scan / import / asset / tags。")
 
 
 # --------------------------------------------------------------------------- #
 # 反向推送（框架 → 节点）：LoraManager 那种「面板里点一下，工作流里的节点就变」
 # --------------------------------------------------------------------------- #
 
-NODE_VERSION = "3.7"
+NODE_VERSION = "3.8"
 WS_PUSH_EVENT = "image_meta_inspector.push"
 
 # 别名 → 面板字段。框架（intake）和自己的 CLI 都能直接丢过来。
@@ -678,7 +705,7 @@ def module_info() -> dict:
         "node_type": "ImageMetaInspector",
         "version": NODE_VERSION,
         "ws_event": WS_PUSH_EVENT,
-        "framework_actions": ["probe", "scan", "import", "asset", "tags"],
+        "framework_actions": ["open", "probe", "scan", "import", "asset", "tags"],
         "push_fields": sorted(set(PUSH_FIELD_ALIASES.values())),
         "routes": [
             "GET  /image_meta_inspector/hello",
@@ -812,7 +839,7 @@ def request_allowed(request) -> bool:
     hostname = _request_hostname(host)
     if not hostname:
         return False
-    allow_remote = str(os.environ.get(ALLOW_REMOTE_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
+    allow_remote = _remote_enabled()
     if allow_remote:
         import hmac as _hmac
 

@@ -375,7 +375,21 @@ test('mounted download row respects report format, keeps recipes read-only and r
   assert.deepEqual(studio.children[1].children.map(b => b.textContent), ['打开 Studio ↗', '扫描入库']);
   assert.notEqual(node.__imiConnection, node.__imiStatus);
   assert.equal(studio.children[0].children.at(-1).textContent, '连接设置');
-  assert.equal(runtime.version, '3.7');
+  assert.equal(runtime.version, '3.8');
+  const previousFetch = api.fetchApi, opened=[];
+  let activated = true;
+  context.open = url => opened.push(url);
+  api.fetchApi = async (path,init) => {
+    assert.equal(path,'/image_meta_inspector/framework');
+    assert.equal(JSON.parse(init.body).action,'open');
+    return {ok:true,json:async()=>({ok:true,data:{activated}})};
+  };
+  await studio.children[1].children[0].onclick();
+  assert.deepEqual(opened,[]);
+  activated=false;
+  await studio.children[1].children[0].onclick();
+  assert.deepEqual(opened,['http://127.0.0.1:8196/#panel=intake']);
+  api.fetchApi = previousFetch;
   assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
   assert.equal(recipe.hidden, false);
   assert.equal(label.textContent, '提示词可见 · BridgeStudio 解密');

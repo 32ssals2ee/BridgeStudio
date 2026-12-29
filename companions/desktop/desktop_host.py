@@ -9,6 +9,9 @@ import os
 from pathlib import Path
 import re
 import sys
+import mmap
+import uuid
+from contextlib import ExitStack
 import threading
 
 
@@ -182,6 +185,31 @@ def _watch(fd: int, background: bool) -> None:
     _thread.interrupt_main()
 
 
+def _activate_window(name):
+    """Use Desktop.cs RequestActivation's per-instance handshake. Never start a new process."""
+    prefix = 'Local\\' + name
+    try:
+        with ExitStack() as stack:
+            wake = win.OpenEventW(0x0002, False, prefix + '-activate')  # EVENT_MODIFY_STATE
+            if not wake:
+                return False
+            stack.callback(win.CloseHandle, wake)
+            gate = win.CreateMutexW(0, False, prefix + '-activation-gate')
+            stack.callback(win.CloseHandle, gate)
+            if win.WaitForSingleObject(gate, 5000) not in (win.WAIT_OBJECT_0, win.WAIT_ABANDONED_0):
+                return False
+            stack.callback(win.ReleaseMutex, gate)
+            nonce = uuid.uuid4()
+            reply = win.CreateEventW(0, False, False, prefix + '-ready-' + nonce.hex)
+            stack.callback(win.CloseHandle, reply)
+            with mmap.mmap(-1, 16, tagname=prefix + '-request') as slot:
+                slot[:] = nonce.bytes_le  # Guid.ToByteArray()
+                win.SetEvent(wake)
+                return win.WaitForSingleObject(reply, 5000) == win.WAIT_OBJECT_0
+    except OSError:
+        return False
+
+
 def run() -> int:
     if not sys.stdin or sys.stdin.isatty() or not sys.stdout:
         return 2
@@ -198,6 +226,8 @@ def run() -> int:
     _silence(2)
     from agentbridge import __version__, config
     from agentbridge.cli import main
+    from agentbridge.services import web
+    web.activate_desktop = lambda: _activate_window(name)
 
     try:
         port = int(config.load().get('web_port', 8196))

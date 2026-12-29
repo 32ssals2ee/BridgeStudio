@@ -8,6 +8,9 @@ from pathlib import Path
 
 from .. import config
 
+# Installed only by the Windows companion. A standalone web server has no window.
+activate_desktop = None
+
 
 def register(sub, root):
     p = sub.add_parser("web", help="启动 Web 面板（手机可访问）")

@@ -38,7 +38,7 @@ class HostTests(unittest.TestCase):
         cls.loaded = {ctx.plugin_id:ctx for ctx in plugins.discover()}
         assert not plugins.errors(), plugins.errors()
 
-    def _local_request(self, path='/', headers=None, peer='127.0.0.1', method='GET'):
+    def _local_request(self, path='/', headers=None, peer='127.0.0.1', method='GET', body=None):
         from http.client import HTTPConnection
         from http.server import HTTPServer
         from threading import Thread
@@ -57,7 +57,7 @@ class HostTests(unittest.TestCase):
                 headers = dict(headers or {})
                 if headers.get('Host') in ('localhost', '[::1]'):
                     headers['Host'] += ':' + str(web.server_port)
-                conn.request(method, path, headers=headers)
+                conn.request(method, path, body=body, headers=headers)
                 reply = conn.getresponse()
                 return reply.status, reply.headers, reply.read()
             finally:
@@ -78,6 +78,32 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(self.server._session_role(token), 'admin')
         self.assertEqual(self._local_request('/api/workflows')[0], 401)
         self.assertEqual(self._local_request('/login', {'Origin': 'https://example.invalid'}, method='POST')[0], 403)
+
+    def test_inspector_local_access_is_scoped_and_disabled_for_network_listeners(self):
+        from agentbridge.services import web
+        headers = {'X-Bridge-Client': 'image-meta-inspector', 'Content-Type': 'application/json'}
+        def activate(**other):
+            return self._local_request('/api/desktop/activate', {**headers, **other}, method='POST')
+        with patch.object(web, 'activate_desktop', return_value=True) as wake:
+            status, response, body = activate()
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)['data']['activated'])
+            self.assertNotIn('Set-Cookie', response)
+            status, _, _ = self._local_request('/api/intake/scan', headers, method='POST',
+                body=json.dumps(dict(name='test.png', data_b64='invalid', temporary=True)))
+            self.assertNotIn(status, (401, 403, 500))
+            self.assertEqual(self._local_request('/api/intake/assets', headers, method='POST',
+                body=json.dumps(dict(action='trash', id=1)))[0], 403)
+            self.assertEqual(self._local_request('/api/workflows', headers)[0], 401)
+            for extra in ({'Sec-Fetch-Site':'same-origin'}, {'Authorization':'Bearer invalid'},
+                          {'Via':'proxy'}, {'X-Bridge-Client':'other'}):
+                self.assertNotEqual(activate(**extra)[0], 200)
+            with patch.object(self.server.Handler, 'local_auto_login', False):
+                self.assertNotEqual(activate()[0], 200)
+            wake.assert_called_once()
+        handler = self.server.Handler.__new__(self.server.Handler)
+        handler.server = SimpleNamespace(server_address=('0.0.0.0', 8196))
+        self.assertFalse(handler._local_auto_login())
 
     def test_local_entry_rejects_remote_host_forwarding_and_cross_site(self):
         cases = [{'Host': 'example.invalid'}, {'Host': '192.0.2.2'}, {'Host': 'localhost:invalid'},

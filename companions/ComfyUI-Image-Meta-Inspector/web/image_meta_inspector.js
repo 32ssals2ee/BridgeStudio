@@ -3,7 +3,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const NODE_TYPE = "ImageMetaInspector";
-const VERSION = "3.7";
+const VERSION = "3.8";
 const RUNTIME_KEY = "__imiRuntime";
 const REPORT_PATH = "/image_meta_inspector/report";
 const FRAMEWORK_PATH = "/image_meta_inspector/framework";
@@ -461,6 +461,18 @@ function createRuntime() {
     return data.data;
   }
 
+  async function openStudio(node) {
+    if (node.__imiOpening) return;
+    node.__imiOpening = true;
+    try {
+      const result = await frameworkCall({ action: 'open' });
+      if (result?.activated) return;
+    } catch { /* Older companions only support browser navigation. */ }
+    finally { node.__imiOpening = false; }
+    const base = loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO;
+    window.open(base + '/#panel=intake', '_blank', 'noopener,noreferrer');
+  }
+
   async function runProbe(node, force = false) {
     const settings = loadSettings(), original = node.__imi;
     const now = Date.now();
@@ -583,16 +595,17 @@ function createRuntime() {
     const tokenInput = el("input", {
       class: "imi-input",
       type: "password",
-      placeholder: '输入 Studio 令牌 · 不跟随浏览器登录', autocomplete: 'off', 
+      placeholder: '已启用访问验证时填写', autocomplete: 'off',
       value: cfg.token || "",
       title: "Studio 令牌（仅当前页面有效，不进工作流）",
     });
     baseInput.addEventListener('input', () => { tokenInput.value = ''; });
     return el("div", { class: "imi-meta" }, [
       el("div", { class: "imi-line dim", text: "连接 BridgeStudio 以使用资源库。读图和下载无需连接。" }),
-      el("div", { class: "imi-line dim", text: "只记住地址 · 令牌仅在当前页面有效" }),
+      el("div", { class: "imi-line dim", text: "本机直连默认免登录。远程或受保护的实例需要令牌。" }),
       el("div", { class: "imi-row" }, [el("label", { text: "地址" }), baseInput]),
-      el("div", { class: "imi-row" }, [el("label", { text: "令牌" }), tokenInput]),
+      ...(cfg.token || stateOf(node).probe?.needs_token ?
+        [el("div", { class: "imi-row" }, [el("label", { text: "令牌" }), tokenInput])] : []),
       el("div", { class: "imi-row" }, [
         el("button", {
           class: "imi-btn primary",
@@ -1181,8 +1194,8 @@ function createRuntime() {
     const status = el('div', { class: 'imi-status', role: 'status', 'aria-live': 'polite' });
     const upload = el('button', { class: 'imi-btn primary', text: '扫描入库', title: '临时扫描，确认后才写入资源库',
       onclick: () => stateOf(node).scan ? setTab(node, INTAKE_TAB) : doScan(node) });
-    const openBtn = el('button', { class: 'imi-btn', text: '打开 Studio ↗', title: '打开画风档案库，手动选择 PNG 原文件',
-      onclick: () => window.open((loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO) + '/#panel=intake', '_blank', 'noopener,noreferrer') });
+    const openBtn = el('button', { class: 'imi-btn', text: '打开 Studio ↗', title: '优先唤起桌面 Studio，未运行时打开网页版',
+      onclick: () => openStudio(node) });
     const gear = el('button', { class: 'imi-btn', text: '连接设置', title: '配置 BridgeStudio 地址和令牌，或重载节点',
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
     const original = el('button', {class: 'imi-btn', text: '下载普通源文件', title: '下载原始普通 PNG，保留原有元数据',
@@ -1240,7 +1253,7 @@ function createRuntime() {
       showNative(getWidget(node, "prompt_chars"));
       try {
         const btn = node.addWidget('button', '打开 Studio 入库', null,
-          () => window.open(loadSettings().base || STUDIO, '_blank', 'noopener,noreferrer'), { serialize: false });
+          () => openStudio(node), { serialize: false });
         if (btn) {
           btn.serialize = false;
           btn.__imiFallbackButton = true;
