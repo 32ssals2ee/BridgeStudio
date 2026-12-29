@@ -230,6 +230,40 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(result['groups'][0]['loras'][0]['model_weight'], 0.0)
             self.preview(result, (160, 60))
 
+    @staticmethod
+    def conditioning_graph(kind, slot):
+        return {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'paper boat'}},
+                '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'fog'}},
+                '3': {'class_type': kind, 'inputs': {'positive': ['1', 0], 'negative': ['2', 0]}},
+                '4': {'class_type': 'KSampler', 'inputs': {'positive': ['3', slot],
+                                                           'negative': ['3', 1 - slot], 'seed': 17}}}
+
+    def test_comfy_conditioning_output_slots(self):
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            for slot in (0, 1):
+                with self.subTest(kind=kind, slot=slot):
+                    result = inspect_media(drawing(self.conditioning_graph(kind, slot)))
+                    self.assertEqual((result['positive'], result['negative']),
+                                     ('fog', 'paper boat') if slot else ('paper boat', 'fog'))
+
+    def test_comfy_chained_conditioning_and_unusable_slots(self):
+        graph = self.conditioning_graph('ControlNetApplyAdvanced', 0)
+        graph['5'] = {'class_type': 'InpaintModelConditioning',
+                      'inputs': {'positive': ['3', 1], 'negative': ['3', 0]}}
+        sampler = graph['4']['inputs']
+        sampler.update(positive=['5', 0], negative=['5', 1])
+        result = inspect_media(drawing(graph))
+        self.assertEqual((result['positive'], result['negative']), ('fog', 'paper boat'))
+        for bad in (['5', 2], ['5', -1], ['5', True], ['missing', 0]):
+            with self.subTest(link=bad):
+                sampler['positive'] = bad
+                result = inspect_media(drawing(graph))
+                self.assertEqual((result['positive'], result['negative']), ('', 'paper boat'))
+        sampler['positive'] = ['5', 0]
+        graph['3']['inputs']['negative'] = ['3', 1]
+        with self.assertRaises(CliError):
+            inspect_media(drawing(graph))
+
     def test_comfy_graph_and_lora_only(self):
         graph = {'1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': 'base.safetensors'}},
                  '2': {'class_type': 'LoraLoader', 'inputs': {'model': ['1', 0], 'lora_name': 'ink',

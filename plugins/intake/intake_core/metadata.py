@@ -697,6 +697,29 @@ MAX_TEXT_STEPS = 4096
 MAX_TEXT_OUTPUT = 1024 * 1024
 
 
+def _conditioning_source(nodes: dict, link, res: dict):
+    """双路条件节点按实际输出槽选源，不能按采样器端口名猜测。"""
+    seen = set()
+    while (key := _link(link, nodes)) is not None:
+        node = nodes[key]
+        if node.get('class_type') not in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            return key
+        if key in seen:
+            _warn(res, 'text_cycle')
+            return None
+        if len(seen) >= MAX_DEPTH:
+            _warn(res, 'text_depth_exceeded')
+            return None
+        seen.add(key)
+        slot = link[1]
+        inputs = node.get('inputs')
+        if (type(slot) is not int or slot not in (0, 1) or not isinstance(inputs, dict)
+                or node.get('_mode') in (2, 4)):
+            return None
+        link = inputs.get(('positive', 'negative')[slot])
+    return None
+
+
 def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int = 0,
                   _state: dict | None = None) -> str:
     """从 conditioning 节点回溯提示词文本。
@@ -1082,8 +1105,8 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict, public_positiv
     first_sampler = order[0] if order else None
     if first_sampler:
         inputs = (nodes.get(first_sampler) or {}).get("inputs") or {}
-        positive_id = _link(inputs.get("positive"), nodes)
-        negative_id = _link(inputs.get("negative"), nodes)
+        positive_id = _conditioning_source(nodes, inputs.get("positive"), res)
+        negative_id = _conditioning_source(nodes, inputs.get("negative"), res)
         res["positive"] = _collect_text(nodes, positive_id, res)
         res["negative"] = _collect_text(nodes, negative_id, res)
         res["sampler"] = _sampler_fields(inputs)
