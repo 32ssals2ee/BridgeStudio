@@ -11,19 +11,21 @@ ASSISTANT = '01-给AI的操作与维护指南.txt'
 # Stable fragment names let a support reply point to one specific chapter.
 PAGES = [
     ('使用', 'start', '安装与首次登录', 'docs/quickstart.md'),
-    ('使用', 'use', '从看图到生成', 'docs/user.md'),
-    ('使用', 'features', '功能与插件速查', 'docs/features.md'),
-    ('使用', 'creative-studio', '创作工坊 B+', 'plugins/creative_studio/README.md'),
+    ('使用', 'use', '图库、参数与生成', 'docs/user.md'),
+    ('使用', 'features', '插件速查与智能搭配', 'docs/features.md'),
+    ('使用', 'creative-studio', '创作中心与分镜', 'plugins/creative_studio/README.md'),
     ('使用', 'previz-guide', '构图预演（试验版）', 'docs/previz.md'),
+    ('维护', 'desktop', 'Windows 桌面与后台', 'companions/desktop/README.md'),
     ('维护', 'care', '停机、备份与迁移', 'docs/maintenance.md'),
     ('维护', 'fix', '按症状排障', 'docs/troubleshooting.md'),
     ('维护', 'restore', '更新、卸载与恢复', 'docs/upgrade.md'),
+    ('维护', 'plugin-manage', '插件管理与恢复', 'docs/plugin-management.md'),
     ('维护', 'security', '隐私与登录安全', 'SECURITY.md'),
     ('AI 助手', 'ai', '交给 AI 的操作指南', 'FOR_AI.md'),
     ('AI 助手', 'workflow-adapt', '工作流适配与优化', 'docs/workflow-adaptation.md'),
     ('AI 助手', 'protocol', '标准流协议与错误', 'docs/agent-gateway.md'),
-    ('扩展', 'intake', '入库与去重', 'plugins/intake/README.md'),
-    ('扩展', 'style', '画风与覆盖', 'plugins/style/README.md'),
+    ('扩展', 'intake', '画风档案库与去重', 'plugins/intake/README.md'),
+    ('扩展', 'style', '工作流配方', 'plugins/style/README.md'),
     ('扩展', 'workflow', '工作流工具台', 'plugins/toolflow/README.md'),
     ('扩展', 'lora', 'LoRA 中心', 'plugins/lora_hub/README.md'),
     ('扩展', 'tag-library', '画师与图鉴', 'plugins/tag_library/README.md'),
@@ -32,11 +34,11 @@ PAGES = [
     ('扩展', 'qqcollect', '群聊采集器（独立版，试验版）', 'plugins/qqcollect/README.md'),
     ('扩展', 'inbox', '群聊采集箱（AstrBot 版）', 'plugins/qqinbox/README.md'),
     ('扩展', 'inspector', 'ComfyUI 保存与读图', 'companions/ComfyUI-Image-Meta-Inspector/README.md'),
-    ('扩展', 'bridge-share', '加密 PNG 分享与接收', 'docs/bridge-share.md'),
+    ('扩展', 'bridge-share', 'BridgeShare 分享与接收', 'docs/bridge-share.md'),
     ('扩展', 'bot', 'AstrBot 适配器', 'companions/astrbot_plugin_studio_inbox/README.md'),
-    ('开发', 'desktop', '桌面端与维护工具', 'companions/desktop/README.md'),
     ('开发', 'plugins', '插件开发', 'docs/plugin-dev.md'),
-    ('开发', 'plugin-manage', '插件管理', 'docs/plugin-management.md'),
+    ('开发', 'hello', 'API 1 兼容示例', 'plugins/hello/README.md'),
+    ('开发', 'kano', 'Kano 功能对照', 'docs/kano-absorption.md'),
     ('开发', 'workers', '独立进程', 'docs/workers.md'),
     ('开发', 'ai-upgrade', '给 AI 的版本升级', 'docs/ai-upgrade.md'),
     ('开发', 'build', '构建与回归', 'docs/release.md'),
@@ -99,6 +101,8 @@ def chapter(key, path):
             else:
                 raise ValueError('Unclosed code fence in ' + path)
             blocks.append('<div class="lang">' + ESC(line[3:]) + '</div><pre><code>' + ESC('\n'.join(code)) + '</code></pre>')
+        elif line.startswith('### '):
+            blocks.append('<h4>' + inline(line[4:], path) + '</h4>')
         elif line.startswith('## '):
             anchor = key + '-' + str(len(sub) + 1)
             title = inline(line[3:], path)
@@ -164,12 +168,12 @@ def render():
 <header><small>BRIDGE STUDIO　/　{version}　·　离线文档</small><h1>使用与维护手册</h1>
 <p>本地整理素材、保存配方、检查工作流，再按需连接 ComfyUI。阅读本页无需启动程序或登录。按 Ctrl + F 搜索症状或命令。</p>
 <div class="cards">
-<a href="#start"><strong>第一次使用</strong><span>选包、解压、启动与登录设置</span></a>
-<a href="#use"><strong>日常创作</strong><span>从一张图到入库、预检与重抽</span></a>
+<a href="#start"><strong>第一次使用</strong><span>安装、登录与连接 ComfyUI</span></a>
+<a href="#use"><strong>日常创作</strong><span>临时看图、入库、预检与重抽</span></a>
 <a href="#care"><strong>维护与迁移</strong><span>停机、备份、升级和回退</span></a>
 <a href="#fix"><strong>遇到问题</strong><span>白屏、空库、缺参数或没有回执</span></a>
 <a href="#ai"><strong>交给 AI</strong><span>只读查询、授权范围和结果核对</span></a>
-<a href="#build"><strong>开发与发行</strong><span>插件维护、双包构建和隔离验收</span></a>
+<a href="#build"><strong>开发与发行</strong><span>插件维护、源码包、便携版与安装器</span></a>
 </div><p><a href="#contents" style="color:white">全部章节</a>　<a href="#restore" style="color:white">卸载与恢复</a>　<a href="#features" style="color:white">插件速查</a></p></header>
 {''.join(chapters)}</main></body></html>\n'''
     text = read('FOR_AI.md').strip() + '\n\n' + read('docs/agent-gateway.md').strip()
