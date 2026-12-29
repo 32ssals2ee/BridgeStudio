@@ -54,7 +54,7 @@ GROUPS = {
     'companions/astrbot_plugin_studio_inbox': 'main.py bridge.py _conf_schema.json metadata.yaml README.md',
     'plugins/intake': 'capabilities.py standalone.py README.md',
     'plugins/intake/intake_core': '__init__.py api.py api_ingest.py api_catalog.py api_export.py assets.py contribution.py inspect_media.py availability.py errors.py importer.py libraries.py lib_io.py lib_md.py lib_dedupe.py lib_registry.py lib_styles.py style_render.py lib_prompts.py metadata.py node_push.py resources.py thumbs.py',
-    'plugins/extractor': 'mix.py',
+    'plugins/extractor': 'mix.py mix_drafts.py',
     'plugins/extractor/terminal_core': '__init__.py errors.py importers.py jsonio.py normalize.py render.py scan.py store.py store_core.py store_volumes.py store_search.py store_settings.py store_migrate.py',
     'plugins/toolflow/toolflow_core': '__init__.py analyzer.py api.py assets.py bridge.py cli.py editor.py errors.py format.py importer.py recipes.py runner.py store.py uiconvert.py',
     'plugins/style': 'service.py README.md',
@@ -72,7 +72,7 @@ GROUPS = {
     'plugins/tag_library/data': 'taxonomy.json static_tag_data.seed.json general_card_registry.seed.json',
     'plugins/tag_library/static': 'index.html app.css logic.js app.js',
     'plugins/intake/static': 'index.html app.css app.js app-core.js app-ingest.js app-styles.js app-gen.js app-gallery.js app-manage.js logic.js',
-    'plugins/extractor/static': 'index.html app.css app.js app-core.js app-render.js app-actions.js app-import.js app-pick.js app-wardrobe.js core.js',
+    'plugins/extractor/static': 'index.html app.css app.js app-core.js app-render.js app-actions.js app-import.js app-pick.js app-wardrobe.js app-native.js core.js',
     'plugins/toolflow/static': 'index.html app.css app.js',
     'plugins/viewer': 'README.md',
     'plugins/viewer/static': 'index.html app.css app.js',
@@ -82,7 +82,7 @@ GROUPS = {
     'plugins/civitai_hub/tests': 'test_assets_link.py test_buzz.py test_client.py test_daily.py test_generate.py test_http.py test_media.py test_proxy.py',
 }
 GROUPS['tests'] += ' test_group_files.py test_release_privacy.py test_instances.py test_gitmirror.py test_tasks_downloads.py test_plugin_platform.py test_workflow_gallery_extra.py test_console_webui.py test_update_notes.py test_node_ops.py test_model_hub.py test_env_ops.py kano-ui.test.cjs'
-GROUPS['py/agentbridge/services'] += ' prompt_sources.py prompt_tuning.py'
+GROUPS['py/agentbridge/services'] += ' prompt_sources.py prompt_tuning.py prompt_native.py prompt_library.py'
 GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
 GROUPS['tests'] += ' inspector-ui.test.cjs'

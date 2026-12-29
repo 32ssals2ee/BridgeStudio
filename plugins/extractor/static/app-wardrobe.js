@@ -7,7 +7,7 @@ function wardMatches(row, group, terms) {
   return terms.every(term => haystack.includes(term));
 }
 
-function wardImages(list, api) {
+function wardImages(list, api, identity = () => ({})) {
   let observer, pending = new Map(), running = false, revision = 0;
   function stop() {
     revision++;
@@ -24,7 +24,7 @@ function wardImages(list, api) {
       observer?.unobserve(node);
     }
     try {
-      const {images} = await api('thumbnails', {kind:batch[0][1].kind, ids:batch.map(([, row]) => row.id)});
+      const {images} = await api('thumbnails', {...identity(), kind:batch[0][1].kind, ids:batch.map(([, row]) => row.id)});
       if (current !== revision) return;
       for (const [node, row] of batch) {
         const src = images[row.id];
@@ -57,11 +57,18 @@ function wardImages(list, api) {
   return {stop, watch};
 }
 
-function bindWardrobe(api, reset, reroll) {
+function fieldChanges(before, after) {
+  const old = new Map(before.fields.map(x => [x.key, x.value]));
+  return after.fields.filter(x => old.get(x.key) !== x.value)
+    .map(x => x.label + '：' + (old.get(x.key) || '空') + ' → ' + (x.value || '空'));
+}
+
+function bindWardrobe(api, reset, reroll, onTune) {
   const directory = $('#wardDirectory'), search = $('#wardSearch'), group = $('#wardGroup');
   const list = $('#wardList'), count = $('#wardCount'), back = $('#wardBack'), next = $('#wardNext');
   const thumbs = $('#wardThumbs'), multi = $('#wardMulti'), apply = $('#wardApply'), chips = $('#wardChips');
-  const images = wardImages(list, api);
+  let directoryId;
+  const images = wardImages(list, api, () => ({directory_id:directoryId}));
   const labels = {characters:'角色', scenes:'场景', outfits:'服装'};
   const pageSize = 24;
   let category = '', rows = [], page = 0, revision = 0, roles = [], draft = [], scene;
@@ -159,6 +166,11 @@ function bindWardrobe(api, reset, reroll) {
     try {
       const data = await api('directory', {kind});
       if (id !== revision || !directory.open) return;
+      if (directoryId && directoryId !== data.directory_id) {
+        clear();
+        $('#wardHint').textContent = '衣橱实例或版本已变化，已清空旧选择。';
+      }
+      directoryId = data.directory_id;
       rows = data.items;
       draft = roles.map(r => rows.find(x => x.id === r.id)).filter(Boolean);
       const groups = [...new Set(rows.map(x => x.group).filter(Boolean))].sort((a,b) => a.localeCompare(b,'zh'));
@@ -200,19 +212,39 @@ function bindWardrobe(api, reset, reroll) {
   }
   tune.onchange = clearTuning;
   $('#wardReset').onclick = () => { clearTuning(); reset(); };
-  $('#wardReroll').onclick = reroll;
+  $('#wardReroll').onclick = () => reroll(false);
+  $('#wardPartial').onclick = () => reroll(true);
+  const rowsFor = () => [...fields.querySelectorAll('.ward-field')];
+  function setLocks(action, group) {
+    for (const row of rowsFor()) {
+      if (group && row.dataset.group !== group) continue;
+      const lock = row.querySelector('.field-lock'), select = row.querySelector('select');
+      if (action === 'weights') select.value = '1';
+      else if (action === 'pick') row.querySelector('.field-pick').checked = !lock?.checked;
+      else if (lock) {
+        lock.checked = action === 'invert' ? !lock.checked : action === 'all';
+        lock.onchange();
+      }
+    }
+    onTune();
+  }
+  for (const button of $('#wardTools').children) button.onclick = () => setLocks(button.dataset.lock);
+  function partial() {
+    return {id:snapshot, fields:rowsFor().filter(r => r.querySelector('.field-pick').checked).map(r => r.dataset.key)};
+  }
   function options(single) {
     const out = {};
     if (roles.length === 1) out.character = roles[0].id;
     if (roles.length > 1) out.characters = roles.map(x => x.id);
     if (scene) out.scene = scene.id;
+    if (roles.length || scene) out.directory_id = directoryId;
     if (!tune.checked) return out;
     if (single) out.tune = true;
     const keys = [], weights = {};
-    for (const row of fields.children) {
+    for (const row of rowsFor()) {
       const key = row.dataset.key;
       const weight = Number(row.querySelector('select').value);
-      if (row.querySelector('input')?.checked) keys.push(key);
+      if (row.querySelector('.field-lock')?.checked) keys.push(key);
       else if (weight !== 1) weights[key] = weight;
     }
     if (keys.length) out.locks = {id:snapshot, fields:keys};
@@ -224,34 +256,50 @@ function bindWardrobe(api, reset, reroll) {
     if (!data) return;
     snapshot = data.id;
     panel.hidden = false;
+    let last = null;
     for (const {key, label, value} of data.fields) {
+      const group = data.groups?.[key] || '其他';
+      if (last !== group) {
+        fields.appendChild(el('div', {class:'mix-tools'}, el('strong', {text:group}),
+          el('button', {class:'btn', type:'button', text:'选整段', onclick:() => setLocks('pick',group)}),
+          el('button', {class:'btn', type:'button', text:'锁整段', onclick:() => setLocks('all',group)})));
+        last = group;
+      }
       const isLocked = previous.locks?.fields.includes(key);
-      const row = el('div', {class:'ward-field', dataset:{key}});
+      const row = el('div', {class:'ward-field', dataset:{key,group}});
       const weight = el('select', {'aria-label':label + '权重'});
       for (const n of [0, 0.5, 1, 1.5, 2, 2.5, 3]) weight.add(new Option(n + '×', n));
       weight.value = String(previous.weights?.[key] ?? 1);
       const title = el('label', {title:value || '本次未抽到该字段'});
+      const pick = el('input', {type:'checkbox', class:'field-pick', 'aria-label':'重抽'+label,
+        checked:!isLocked && previous.reroll?.fields.includes(key)});
       if (value) {
-        const lock = el('input', {type:'checkbox', checked:isLocked, 'aria-label':'锁定' + label});
-        lock.onchange = () => { if (lock.checked) weight.value = '1'; weight.disabled = lock.checked; };
+        const lock = el('input', {type:'checkbox', class:'field-lock', checked:isLocked, 'aria-label':'锁定' + label});
+        lock.onchange = () => {
+          if (lock.checked) { weight.value = '1'; pick.checked = false; }
+          weight.disabled = pick.disabled = lock.checked;
+        };
+        lock.onchange();
         title.appendChild(lock);
       }
       title.append(' ' + label, el('small', {text:value || '未抽到'}));
-      row.append(title, weight);
+      row.append(title, el('label', {class:'pick-label'}, pick, ' 重抽'), weight);
       fields.appendChild(row);
     }
   }
   function sync(busy) {
-    for (const row of fields.children) {
-      row.querySelector('select').disabled = busy || !!row.querySelector('input')?.checked;
+    for (const row of rowsFor()) {
+      const locked = busy || !!row.querySelector('.field-lock')?.checked;
+      row.querySelector('select').disabled = row.querySelector('.field-pick').disabled = locked;
     }
   }
   function clear() {
+    directoryId = undefined;
     roles = [];
     scene = null;
     tune.checked = thumbs.checked = false;
     clearTuning();
     selectionChanged();
   }
-  return {clear, options, showTuning, sync};
+  return {clear, clearTuning, options, partial, showTuning, sync};
 }
