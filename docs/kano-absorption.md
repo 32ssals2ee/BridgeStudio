@@ -1,8 +1,8 @@
-# Kano 吸收功能一览（2026-12-28）
+# Kano 功能对照与测试入口
 
-按《Kano 功能审计与 Bridge Studio 吸收清单》实现的 23 项（K-01..K-23）。所有功能独立重写，不包含 Kano 代码或文案。新增 5 个顶层插件后共 35 个插件（15 个 `group: core` 核心底座 + 20 个扩展工作台；manifest 未写 `group` 的按既有规则默认归入扩展工作台）。
+本表沿用 2026-12-28 功能审计的 K-01 至 K-23，便于从需求编号查实现与测试。功能由本项目独立重写。当前宿主按 `manifest.json` 的 `group: core` 识别 15 个核心模块，另有 19 个扩展。未写分组时归入扩展。[插件与使用入口](features.md)
 
-## 实现状态
+## 需求、实现和限制
 
 | 编号 | 功能 | 实现落点 | 状态 |
 |---|---|---|---|
@@ -34,16 +34,16 @@
 
 - 会写用户目录的功能（环境包安装、节点管理、模型整理、快照恢复、文件编辑、本地插件包）默认只读；写操作要求本机管理员（管理员角色 + 回环来源 + 同源浏览器会话）、显式 `confirm`、通过任务中心执行或遵循确认流程，可取消且保留备份/备份目录。
 - 模型下载仅允许写入当前实例 `models` 范围（或显式 `download_dirs`），使用 `.part` 临时文件与 SHA-256 校验后再原子改名；取消清理临时文件；含凭据的 URL 查询参数只脱敏落盘，重启后不拿脱敏地址重试；不记录请求头与凭据。
-- 新插件默认按最严格权限处理；未声明 `permissions` 的新/外装插件会加载告警且门面拒绝高风险调用。原有 30 个内置插件视为可信以保持兼容（这是披露与门面校验，不是操作系统沙箱）。
+- 新插件默认按最严格权限处理；未声明 `permissions` 的新/外装插件会加载告警且门面拒绝高风险调用。兼容名单以 `py/agentbridge/permissions.py` 的 `TRUSTED_BUILTINS` 为准。权限披露与门面校验只覆盖宿主接口，插件代码仍有所在进程的系统权限。
 - 本地插件包严格校验 zip 条目（含目录条目）：拒绝路径遍历、绝对路径、反斜杠、符号链接/特殊文件、重复名、加密条目、超限与非法清单；预装/内置插件 id 永久保留，不可通过本地包覆盖或替换；插件注册表/备份/暂存在全局状态目录跨实例共享。
 - Git 镜像只接受无凭据 http(s) 地址；本地仓库 origin 保持上游；镜像失败按设置回退。
 - 快照/配方只保存版本元数据，不复制模型/输出；配方导出拒绝本机绝对路径与凭据字段。
 
-## 测试
+## 离线回归入口
 
-新增离线自动化测试：
+按修改范围先运行相关套件，发行前再跑完整回归。
 
 - Python：`tests/test_instances.py`、`test_gitmirror.py`、`test_tasks_downloads.py`、`test_plugin_platform.py`、`test_workflow_gallery_extra.py`、`test_console_webui.py`、`test_update_notes.py`、`test_env_ops.py`、`test_node_ops.py`、`test_model_hub.py`
 - JavaScript：`tests/kano-ui.test.cjs`
 
-完整回归：`python -I -B -X utf8 tests/run_release.py`；源码白名单校验：`python tools/source_release.py --check`。
+完整回归：`python -I -B -X utf8 tests/run_release.py`；源码白名单校验：`python -I -B -X utf8 tools/source_release.py --check`。

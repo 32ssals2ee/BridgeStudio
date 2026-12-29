@@ -1,24 +1,27 @@
-# Bridge Studio 0.31.1 文档
+# Bridge Studio 0.32.0 文档
 
-Windows 安装版、便携版和源码包均自带[离线阅读版](../00-使用与维护手册.html)和[AI 纯文本版](../01-给AI的操作与维护指南.txt)。网页仓库可按下面的任务直接打开 Markdown。
+安装版、便携版和源码包根目录都提供[离线手册](../00-使用与维护手册.html)和[给 AI 的纯文本指南](../01-给AI的操作与维护指南.txt)。用浏览器打开手册后可按 Ctrl + F 搜索界面按钮、错误码或文件名。
 
-- [35 个顶层插件速查（15 核心底座 + 20 扩展工作台）](features.md)
-- [Kano 吸收功能一览（K-01..K-23）](kano-absorption.md)
-- [构图预演（试验版）用户指南](previz.md)
-- [日常维护、备份与迁移](maintenance.md)
-- [按症状排障和反馈模板](troubleshooting.md)
-- [安装与快速开始](quickstart.md)
-- [用户手册](user.md)
-- [BridgeShare PNG 分享与接收](bridge-share.md)
-- [升级、恢复与保留数据卸载](upgrade.md)
-- [隐私与安全](../SECURITY.md)
-- [AI 使用约定](../FOR_AI.md) · [Agent 协议](agent-gateway.md) · [给 AI 的工作流适配与优化](workflow-adaptation.md)
-- [插件开发](plugin-dev.md) · [独立进程插件](workers.md)
-- [插件管理维护表](plugin-management.md)
-- [构图预演插件说明（试验版）](../plugins/previz/README.md)
-- [构建测试与发行](release.md) · [给 AI 的版本升级指南](ai-upgrade.md)
-- [变更记录](../CHANGELOG.md) · [第三方许可](../THIRD_PARTY.md)
+## 使用 Studio
 
-组件：[画风档案库](../plugins/intake/README.md) · [工作流配方](../plugins/style/README.md) · [工作流](../plugins/toolflow/README.md) · [LoRA 中心](../plugins/lora_hub/README.md) · [Civitai 中心](../plugins/civitai_hub/README.md) · [群聊采集器（独立版）](../plugins/qqcollect/README.md) · [采集箱（AstrBot 版）](../plugins/qqinbox/README.md) · [画师与图鉴](../plugins/tag_library/README.md) · [构图预演（试验版）](../plugins/previz/README.md)。
+| 我想做什么 | 说明 |
+|---|---|
+| 安装、登录或改用浏览器 | [快速开始](quickstart.md) · [Windows 桌面与托盘](../companions/desktop/README.md) |
+| 查看原图、入库、复用参数或重抽 | [用户手册](user.md) · [画风档案库](../plugins/intake/README.md) |
+| 组织文稿、构图或分格 | [创作中心](../plugins/creative_studio/README.md) · [构图预演](previz.md) · [预演插件与自动化](../plugins/previz/README.md) |
+| 抽词、选标签或保存参数 | [提示词工作台与智能搭配](features.md) · [画师与图鉴](../plugins/tag_library/README.md) · [工作流配方](../plugins/style/README.md) |
+| 导入工作流、查节点或选模型 | [工作流工具台](../plugins/toolflow/README.md) · [工作流适配](workflow-adaptation.md) · [LoRA 中心](../plugins/lora_hub/README.md) |
+| 在 ComfyUI 保存、读图与分享 | [节点安装与输出](../companions/ComfyUI-Image-Meta-Inspector/README.md) · [BridgeShare](bridge-share.md) |
+| 从站点或群聊整理素材 | [Civitai 中心](../plugins/civitai_hub/README.md) · [独立采集器](../plugins/qqcollect/README.md) · [采集箱](../plugins/qqinbox/README.md) · [AstrBot 适配器](../companions/astrbot_plugin_studio_inbox/README.md) |
 
-独立安装项：[Windows 桌面](../companions/desktop/README.md) · [ComfyUI 节点](../companions/ComfyUI-Image-Meta-Inspector/README.md) · [AstrBot 适配器](../companions/astrbot_plugin_studio_inbox/README.md)。
+## 维护实例
+
+- [按症状排障与反馈](troubleshooting.md) · [停止后台、备份与迁移](maintenance.md) · [升级、回退和保留数据卸载](upgrade.md)
+- [隐私、认证和安全报告](../SECURITY.md) · [34 个插件速查](features.md) · [插件启停、重试与恢复](plugin-management.md)
+- [本机 AI 操作范围](../FOR_AI.md) · [标准流协议与错误码](agent-gateway.md)
+
+## 开发与发行
+
+- [插件开发与回归](plugin-dev.md) · [API 1 示例](../plugins/hello/README.md) · [独立进程](workers.md) · [Kano 功能对照 K-01 至 K-23](kano-absorption.md)
+- [版本同步](ai-upgrade.md) · [构建、测试与发行](release.md) · [变更记录](../CHANGELOG.md)
+- [项目许可](../LICENSE) · [第三方组件与再分发](../THIRD_PARTY.md)

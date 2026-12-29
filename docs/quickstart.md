@@ -1,30 +1,34 @@
-# 安装与快速开始
+# 安装与首次启动
 
-## Windows x64 安装包
+已有旧版先[退出托盘后台并备份](maintenance.md)，再按[升级指南](upgrade.md)选择升级或迁移。第一次安装从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases) 取得所需附件和同一版本的 `SHA256SUMS`。
 
-1. 在 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases) 下载以 `-win64-setup.exe` 结尾的附件。用 PowerShell 执行 `Get-FileHash .\BridgeStudio-*-win64-setup.exe`，按文件名核对该版 `SHA256SUMS`。如该版本只有 ZIP，可按下节使用便携版。
-2. 首次安装双击后点「立即安装」，完成后从开始菜单打开 Bridge Studio。程序默认放在 `%LOCALAPPDATA%\Programs\Bridge Studio`。无需管理员权限或单独安装 Python。安装程序需要 .NET Framework 4.8，桌面窗口还需要 WebView2。
-3. 已有旧版请先[备份并退出后台](maintenance.md)。首次升级便携版点「选择目录」，选含原版 `Bridge Studio.exe` 的目录。以后运行新版安装包会自动定位该目录，点「升级或修复」即可。升级规则及停机要求见[升级与卸载](upgrade.md)。
+| 附件 | 适用场景 | 解压或安装后的入口 |
+|---|---|---|
+| `BridgeStudio-v0.32.0-win64-setup.exe` | Windows x64 日常使用，按当前用户安装 | 开始菜单中的 Bridge Studio |
+| `BridgeStudio-v0.32.0-win64.zip` | 便携使用或单独试用 | `BridgeStudio` 目录下的 `Bridge Studio.exe` 或 `启动面板.cmd` |
+| `BridgeStudio-v0.32.0-source.zip` | 用自己的 Python 环境运行、开发或测试 | `agent-bridge` 目录下的 `py/main.py` |
 
-## ZIP 下载
-
-从可信发行渠道取得所需 ZIP 和独立的 `SHA256SUMS`，在下载目录执行下方命令并按文件名逐一核对摘要。匹配后解压到新的本地 NTFS 目录。不要覆盖正在使用的实例，也不要在网络共享、压缩包内部或链接目录中运行维护工具。
+在下载目录打开 PowerShell，按文件名逐项核对 SHA-256。摘要不符时重新核对下载来源和版本。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.31.1-*.zip
+Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.32.0-*
 ```
 
-便携用户只需选择 Windows ZIP；开发者按需另取源码 ZIP。浏览器可直接打开包根的 `00-使用与维护手册.html`。第一次使用先看[从一张图开始](user.md)；需要本地助手时看[AI 指南](../FOR_AI.md)。
+## 安装 Windows 版
 
-## 本机打开与登录
+1. **安装包**。双击安装器，点「立即安装」。默认安装到 `%LOCALAPPDATA%\Programs\Bridge Studio`，当前用户即可安装。**便携包**。完整解压到新的本机可写 NTFS 目录，保持 EXE、`runtime`、`desktop` 和 `MANIFEST.json` 同处一份副本。维护工具需要本机目录，避开网络共享、压缩包内部和目录联接。
+2. 在程序根目录运行下方版本命令，应显示 `agent-bridge 0.32.0`。Windows 包自带 Python。安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需要 Microsoft Edge WebView2 Evergreen Runtime。
+3. 共享电脑或使用反向代理的用户先按下一节设置登录。个人电脑可从开始菜单或 `Bridge Studio.exe` 打开。想用系统浏览器时，选择 `启动面板.cmd`。同一实例只启动一次。
 
-默认只监听回环地址，Web 端口为 `8196`。在运行 Studio 的电脑上直接打开 `http://127.0.0.1:8196/`。桌面窗口本身不显示端口；需要核对实际端口时，查看实例 `config.json` 的 `web_port`，或运行 `Bridge Studio.exe --status`（独立后台会在输出中给出 `port=`），`启动面板.cmd` / Python 前台启动还会在终端打印本机与局域网地址。服务端看到回环来源，且 `Host` 为 `127.0.0.1`、`localhost` 或 `[::1]` 并匹配实际监听端口时，普通直连页面默认建立管理员会话，不用输入令牌。更改端口后，地址栏也要使用新端口。
+```powershell
+.\runtime\python.exe -I -B -X utf8 py/main.py --version
+```
 
-管理员 token 仍可用于显式认证。首次启动若没有可用身份，Studio 会生成 token 并写入本实例的 `config.json`，不在终端显示。本机直连的 Image Meta Inspector 3.8 可免登录探测、扫描、入库、读写标签并唤起已有桌面窗口。普通 API 客户端仍须认证。监听非回环地址（包括 0.0.0.0）后，网页和节点都需要验证。
+## 选择登录方式
 
-**Windows 后台运行与托盘入口**　后台模式仅保留图标，不发送气泡或悬浮提示。纯后台启动（`Bridge Studio.exe --start`）会自动在通知区域添加 Bridge Studio 托盘图标；`启动面板.cmd` / `bin\comfyctl-web.cmd` 默认带 `--tray`，手动运行 `py/main.py web --tray` 也可启用（不传则不加）。单击或双击托盘图标会用默认浏览器打开当前实例的面板地址；右键菜单可「打开程序所在目录」或「退出后台服务」。通知区域图标被折叠时，可在 Windows 任务栏设置中把它设为显示；托盘仅在 Windows 生效，启动失败不影响 Web 服务本身。
+默认只监听本机回环。直连网页来自回环、`Host` 为 `127.0.0.1`、`localhost` 或 `[::1]` 且端口与实际监听一致时，页面默认建立管理员会话。本机直连的 Image Meta Inspector 3.8 在此条件下也能探测、扫描、入库、管理标签和唤起桌面。普通 API 客户端需要认证。
 
-**共享电脑或使用反向代理时，先关闭自动登录。** 在本实例的 `config.json` 中设置以下字段，保留已有其他字段。首次使用可在启动前创建配置；已运行的实例需要完全退出并重启 Studio，单独刷新网页不会生效。
+**共享电脑或反向代理**请在首次启动前于实例根目录创建 `config.json`，已有文件只改对应字段。运行中更改配置需完全退出 Studio 再启动。若本机代理去掉转发标记并重写为匹配的回环 Host，服务端可能把代理视作本机直连。
 
 ```json
 {
@@ -32,77 +36,30 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.31.1-*.zip
 }
 ```
 
-如果同机代理去掉转发标记，又把 `Host` 改写为回环主机和实际监听端口，服务端无法区分它和本机直连。已有配置中的显式 `false` 会继续生效。更多说明见[隐私与安全](../SECURITY.md)。
+首次启动缺少可用身份时，Studio 会将新管理员 token 写入该实例的 `config.json`。需要显式登录时在本机查看并保管令牌。终端输出只用于核对地址和端口。[隐私与认证](../SECURITY.md)
 
-### 需要局域网访问时
+## 确认打开的是哪一份 Studio
 
-便携版桌面窗口（`Bridge Studio.exe`）固定使用回环监听，适合个人本机；`启动面板.cmd` 与 `py/main.py web` 会遵循 `config.json` 的 `web_host`（默认 `127.0.0.1`）。确认需要手机/局域网访问后，在本实例 `config.json` 设置 `"web_host": "0.0.0.0"`、保留或收紧 `web_allowed_cidrs`，用 `启动面板.cmd` 启动；需要 Windows 防火墙放行时以管理员运行 `tools\harden_firewall.ps1 -Apply`（只创建受限规则并提示人工核对旧规则）。局域网与反向代理访问仍必须携带认证，HTTP 本身不加密，不要暴露到公网。
+- 默认网页地址为 `http://127.0.0.1:8196/`。改过端口时以 `config.json` 的 `web_port`、前台启动终端或桌面服务状态中的 `port=` 为准。桌面窗口本身不显示端口。
+- 在 Windows 包根的 PowerShell 运行 `& '.\Bridge Studio.exe' --status | Out-Host` 检查桌面服务。关闭窗口会收到托盘，右键图标可打开程序所在目录或「退出后台服务」。[桌面服务和托盘](../companions/desktop/README.md)
+- 浏览器可直接打开包根 `00-使用与维护手册.html`。想先体验本地功能，请把一张保留参数的测试图拖进「图库」，打开详情，核对后关闭。确认需要保存时再选库入库。[从一张图开始](user.md)
 
-## Windows 便携版
+## 第一次连接 ComfyUI
 
-完整解压后打开 `Bridge Studio.exe`。需要 .NET Framework 4.8；桌面窗口需要 Microsoft Edge WebView2 Evergreen Runtime。也可以运行 `启动面板.cmd` 使用系统浏览器。不要拆分 EXE、`runtime` 或 `desktop` 目录。
+1. 在 ComfyUI 中跑通一个简单工作流，记下实际地址、模型名和输出目录。常用地址为 `http://127.0.0.1:8188/`。Studio 的 `8196` 端口用于管理界面。
+2. 打开首次设置或「创作 → 出图参数 → 配置工作流」。扫描常用位置，或输入包含 `main.py` 和 `comfy/` 的目录后点「扫描此目录」。若目标未出现，直接选择文件。
+3. 可以选内置模板，也可在工作流工具台勾选、输入路径、粘贴或拖入 JSON。先点「预览（不写入）」，核对提示词槽、模型、参考图和种子，再点「导入并写入」。UI 画布图需要在线读取 `/object_info`。[格式、模板与扫描范围](../plugins/toolflow/README.md)
+4. 在创作台选中工作流，检查实际模型名，把次数和每批张数设为 1。点「预检」，处理缺失项。需要实际出图时再点「生成」。在「任务中心」记录编号并核对输出文件。[缺模型、空库和回执排障](troubleshooting.md)
 
-版本检查：
+## 局域网访问
 
-```powershell
-.\runtime\python.exe -I -B -X utf8 py/main.py --version
-```
+桌面入口固定回环监听。确需局域网访问时，在实例 `config.json` 设置 `"web_host": "0.0.0.0"`，按可信网段收紧 `web_allowed_cidrs`。用 `启动面板.cmd` 或 `py/main.py web` 启动，从另一台设备使用终端打印的局域网地址和实际端口登录。非回环监听下网页和节点均需验证。
 
-应显示 `agent-bridge 0.31.1`。
+Windows 防火墙需要放行时，核对端口后用管理员 PowerShell 执行 `.\tools\harden_firewall.ps1 -Apply`，另行检查原有规则。HTTP 明文传输，服务仅用于受信网络。
 
-## 导入 ComfyUI 工作流
+## 从源码运行
 
-首次设置向导与工作流工具台都可以扫描或手动指定 ComfyUI 目录；扫描会自动查找常见位置以及 `Downloads`、`Desktop`、`Documents` 等用户目录下嵌套的 ComfyUI（有深度与时间上限），也可以在向导里输入目录后点「扫描此目录」。
-
-工作流来源支持列表勾选、本机 `.json` 路径、粘贴文本，以及直接选择或拖入一个或多个 `.json` 文件。工作流 id 可以留空，由文件名自动生成合法 id。工具台把「预览（不写入）」与「导入并写入」分开，重复的工作流会显示 `duplicate` 提示。
-
-公开包内置五张工作流，均位于 `workflows/_builtin/`：`moss`（MOSS-Image）、`anima`（Anima）与 `krea2`（Krea-2 Turbo）三张仅用 ComfyUI 核心节点的最小文生图工作流；`mimi_moss_k2`（MIMI · MOSS+K2 日用整理版，支持双采/MOSS 单采/K2 单采，不含个人 LoRA 配置；依赖 ComfyUI-KJNodes https://github.com/kijai/ComfyUI-KJNodes 与 ComfyUI-Easy-Use https://github.com/yolain/ComfyUI-Easy-Use ，缺包时预检会列出缺失节点）；以及 `mimi_moss_k2_native`（同一工作流的全 ComfyUI 原生节点版，零自定义节点依赖，用核心 `StringConcatenate` 拼接质量前缀）。模型文件按对应官方模板命名时可直接预检/生成；本机文件名不同时，在创作台对应模型下拉中选择实际文件即可。`workflows/custom/` 下的同名工作流会覆盖内置版本。
-
-工作流扫描的默认地址包括框架基础工作流目录、ComfyUI 的默认用户工作流目录（`user/default/workflows`、其它 profile 与旧版 `workflows/`）以及未配置 `comfy_dir` 时常见/检测到的 ComfyUI 位置，并递归扫描嵌套子文件夹；扫描受文件数、字节、目录数、深度和时间预算限制，超过时界面会提示列表可能不完整。需要把含第三方节点的工作流改成核心节点适配版时，参考[给 AI 的工作流适配与优化指南](workflow-adaptation.md)。
-
-UI 格式工作流需要 ComfyUI 在线以读取 `object_info` 做转换；缺少自定义节点、子图等复杂结构会以 `missing_classes` / `unsupported` 报告，不会静默猜测。导入后在创作台核对提示词槽位、字段映射和默认值，再运行预检。
-
-## 保留数据卸载
-
-**安装版**在 Windows「设置 → 应用 → 已安装的应用」找到 Bridge Studio，选择「卸载」，核对目录和预览后确认。安装器只移除能校验的程序文件、安装登记和它创建且未改动的快捷方式。保留配置、资料、修改项、清单和卸载器。重新使用时运行安装包并选择原目录。
-
-### 便携版卸载与恢复
-
-程序根目录的 **卸载 Bridge Studio.exe** 是独立 x64 .NET Framework 4.8 工具，不依赖 Python、WebView、网络或提权。双击后先显示实际包根、待处理文件数量、大小、清单摘要和保留项，确认后才移动程序文件；用户配置、`.state`、库、素材、工作流、外置目录、非随包插件和被修改文件保留。
-
-要卸载前，先阅读[备份与停机](maintenance.md)，必要时在包外另存本页。以下 PowerShell 命令在便携包根执行，预览和确认分开。只在方向、目标和文件列表都正确时继续；`COUNT=0` 时没有票据，停止操作。票据五分钟内有效，不要分享。
-
-只读预览：
-
-```powershell
-& '.\卸载 Bridge Studio.exe' --dry-run | Out-Host
-```
-
-预览输出包含绑定包身份和一次性确认票据。正式操作必须使用同一次预览票据：
-
-```powershell
-$ticket = Read-Host '输入本次预览 TICKET= 后的值'
-& '.\卸载 Bridge Studio.exe' --apply $ticket | Out-Host
-```
-
-需要恢复程序时，先在原目录单独预览，再按新输出确认，不能使用卸载票据：
-
-```powershell
-& '.\卸载 Bridge Studio.exe' --restore --dry-run | Out-Host
-```
-
-确认恢复目标无误且本次预览输出了票据后，才执行：
-
-```powershell
-$restoreTicket = Read-Host '输入本次恢复预览 TICKET= 后的值'
-& '.\卸载 Bridge Studio.exe' --restore --apply $restoreTicket | Out-Host
-```
-
-票据绑定当前用户、包根、版本、清单和计划摘要，过期、重复、变更或跨副本使用都会拒绝。操作前关闭本副本桌面、后台和命令行；占用、链接、哈希异常或无法核实进程时不写入。中断后不要手工猜测，重新运行预览；同一根目录下的 `.bridge-undo-短包标识` 备份长期保留并占用空间，不要删除或运行其中代码。
-
-程序文件移动完成后，卸载器自身和 `MANIFEST.json` 保留。卸载不删除整个目录，也不清理用户数据。重装时把同版可信便携包解压到新的目录；原目录可按备份和恢复流程处理。
-
-## 源码方式
+需要 Python 3.10+。在源码根目录运行以下命令。`requirements.txt` 包含 `requests`、`Pillow` 与 `cryptography`，Windows 以外系统改用虚拟环境的 `bin/python`。
 
 ```powershell
 python -m venv .venv
@@ -112,6 +69,4 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -I -B -X utf8 py/main.py web --host 127.0.0.1 --open
 ```
 
-源码声明 Python 3.10+；基础依赖（`requests`、`Pillow` 与 `cryptography`）见 `requirements.txt` / `pyproject.toml`；完整回归需要 Node.js 和 Windows x64 桌面构建环境。
-
-首次使用建议保持离线，先用一张自备测试图完成扫描、取消和确认入库，再配置外部服务。查看[用户手册](user.md)了解图库、工作流和任务操作。
+关闭网页后，前台服务仍在运行。停机时回到对应终端结束该服务。完整标准回归还需 Node.js，桌面构建和 Windows 验收另需配套环境。[发行说明](release.md)
