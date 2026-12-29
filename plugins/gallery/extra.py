@@ -60,6 +60,7 @@ def _flatten(detail: dict) -> dict[str, tuple[str, str]]:
     put("positive", "正向提示词", detail.get("positive") or manual.get("positive") or auto.get("positive"))
     put("negative", "反向提示词", detail.get("negative") or manual.get("negative") or auto.get("negative"))
     put("workflow_name", "工作流", auto.get("workflow_name"))
+    put("workflow_match", "工作流匹配", auto.get("workflow_match"))
     put("model", "模型", auto.get("model"))
     loras = auto.get("loras")
     if isinstance(loras, list) and loras:

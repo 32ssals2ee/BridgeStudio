@@ -1,6 +1,7 @@
 """只读媒体标签，投影为 transferEdit 参数；不解码帧、不执行工作流、不访问插件状态。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -494,6 +495,25 @@ def _swarmui_loras(raw):
     return out
 
 
+def workflow_identity(graph):
+    """A saved UI workflow can retain its ID across edits. Also require the same node inventory."""
+    uid = _text(graph.get('id'), 36).lower()
+    nodes = graph.get('nodes')
+    if (not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', uid)
+            or not uid.strip('0-') or not isinstance(nodes, list) or not 0 < len(nodes) <= _MAX_NODES):
+        return ''
+    kinds = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            return ''
+        key = _text(_id(node.get('id')), 128)
+        kind = _text(node.get('type'), 128)
+        if not key or not kind or key in kinds:
+            return ''
+        kinds[key] = kind
+    return hashlib.sha256(json.dumps([uid, kinds], sort_keys=True).encode()).hexdigest()
+
+
 def _workflow_name(workflow):
     # ComfyUI 常把执行图放在 prompt，界面图和标题另存为 workflow。
     # 不把图内节点标题、自由文本或本机路径当成工作流名。
@@ -531,6 +551,10 @@ def _parse(fields, png, *, details=False):
                     if title:
                         result.pop('workflow_match', None)
                         result['workflow_name'] = title
+                    elif not details and not result.get('workflow_match'):
+                        identity = workflow_identity(workflow) or workflow_identity(nested) or workflow_identity(graph)
+                        if identity:
+                            result['workflow_identity'] = identity
                     return result
     for key in ('parameters', 'comment', 'description'):
         result = _a1111(fields.get(key), details=details)

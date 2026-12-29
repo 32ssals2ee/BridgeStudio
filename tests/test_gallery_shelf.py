@@ -110,6 +110,35 @@ class GalleryShelfTests(unittest.TestCase):
         write()
         self.assertFalse(self.first()['workflow_match'])
 
+    def test_local_workflow_match_tracks_renames_and_rejects_ambiguity(self):
+        base = self.output.parent
+        folder = base / 'user' / 'default' / 'workflows' / 'nested'
+        folder.mkdir(parents=True)
+        graph = dict(id='0be97bc1-0ea9-4372-b3b0-406a7c8bef1c',
+                     nodes=[dict(id=16, type='KSampler'), dict(id=19, type='SaveImage')])
+        tags = PngImagePlugin.PngInfo()
+        tags.add_text('prompt', json.dumps({'16': {'class_type': 'KSampler', 'inputs': {'seed': 41}}}))
+        tags.add_text('workflow', json.dumps(graph))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+        path = folder / '双采样.json'
+        graph['nodes'].reverse()
+        path.write_text(json.dumps(graph))
+        original = config.path
+        with patch.object(config, 'path', side_effect=lambda k: base if k == 'comfy_dir' else original(k)):
+            item = self.first()
+            self.assertEqual(item['workflow_match'], '双采样')
+            path = path.rename(folder / '改名.json')
+            auto = self.get('detail', **ref(item))['auto']
+            self.assertEqual(auto['workflow_match'], '改名')
+            self.assertNotIn('workflow_identity', auto)
+            copy = folder / 'copy.json'
+            copy.write_bytes(path.read_bytes())
+            self.assertFalse(self.first()['workflow_match'])
+            copy.unlink()
+            graph['nodes'][0]['type'] = 'PreviewImage'
+            path.write_text(json.dumps(graph))
+            self.assertFalse(self.first()['workflow_match'])
+
     def test_workflow_name_is_independent_of_model_and_prompt(self):
         tags = PngImagePlugin.PngInfo()
         tags.add_text('prompt', json.dumps({'1': {'class_type': 'KSampler', 'inputs': {'seed': 123}}}))

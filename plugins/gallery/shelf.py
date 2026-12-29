@@ -9,15 +9,16 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from urllib.parse import urlencode
 
-from agentbridge import config, plugins, sqlite_util
+from agentbridge import config, pathsafe, plugins, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 def _json_object(raw, fallback):
     if not raw:
@@ -212,6 +213,65 @@ def _parse(db, keys):
     return auto
 
 
+@lru_cache(maxsize=512)
+def _local_identity(path, version):
+    folders._file(path, version)
+    with path.open('rb') as fh:
+        if folders.version_for(os.fstat(fh.fileno())) != version:
+            raise OSError('workflow changed')
+        raw = fh.read(4194305)
+    if len(raw) > 4194304:
+        return ''
+    try:
+        graph = json.loads(raw.decode('utf-8-sig'))
+    except (ValueError, RecursionError):
+        return ''
+    return metadata.workflow_identity(graph) if isinstance(graph, dict) else ''
+
+
+def _resolve_workflows(rows):
+    """Resolve display names only for the local shelf. Never derive paths from media tags."""
+    pending = [(row, row.pop('workflow_identity', None)) for row in rows]
+    if not any(key for _, key in pending):
+        return
+    base = config.path('comfy_dir')
+    if not base:
+        return
+    root = base / 'user' / 'default' / 'workflows'
+    names = {}
+    remaining, budget = 1024, 64 * 1024 * 1024
+    try:
+        folders._directory(root)
+        stack = [root]
+        while stack:
+            folder = stack.pop()
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0:
+                        return
+                    path = folder / entry.name
+                    st = os.lstat(path)
+                    if folders._linked(st) or entry.name.startswith('.'):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(path)
+                    elif (path.suffix.lower() == '.json' and folders._regular(st)
+                          and st.st_size <= 4194304 and not pathsafe.is_sensitive_path(path)):
+                        budget -= st.st_size
+                        if budget < 0:
+                            return
+                        key = _local_identity(path, folders.version_for(st))
+                        title = metadata._text(path.stem, 160)
+                        if key:
+                            names[key] = title if key not in names and title.isprintable() else ''
+    except (OSError, CliError, ValueError, RecursionError):
+        return
+    for row, key in pending:
+        if isinstance(key, str) and names.get(key):
+            row['workflow_match'] = names[key]
+
+
 def _sources():
     return {entry['scope']: entry for entry in folders.sources()}
 
@@ -389,6 +449,7 @@ def listing(q):
             page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
     if not (term or tag):
         marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
+    _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']]['default'], fav, marks, auto, manual)
              for row, fav, auto, manual in page]
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
@@ -413,6 +474,7 @@ def detail(q):
     st = folders.metadata_path(*keys).stat()
     row = dict(scope=keys[0], relative=keys[1], version=keys[2], name=path.name, size=st.st_size,
                mtime=int(st.st_mtime), kind='json' if path.suffix.lower() == '.json' else 'video' if path.suffix.lower() in gallery.VIDEO_EXT else 'image')
+    _resolve_workflows([auto])
     return dict(_decorate(row, source['default'], fav, marks, auto, manual, full=True), annotations=enabled)
 
 
