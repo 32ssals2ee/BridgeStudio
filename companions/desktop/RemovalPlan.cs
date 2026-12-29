@@ -1,14 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Security.Principal;
 using System.Text;
-using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace BridgeRemoval
@@ -34,90 +30,27 @@ namespace BridgeRemoval
         internal string Summary, Digest, Ticket, Details;
         internal int Count { get { return actions.Count; } }
         internal int Result { get { return kept.Count == 0 ? 0 : 5; } }
-        internal static readonly string Root = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        readonly string Root, executable;
+        readonly MaintenanceGate gate;
         static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
-        internal RemovalPlan() { files = new RemovalFiles(Root); }
+        internal RemovalPlan(string executable)
+        {
+            this.executable = executable;
+            Root = Path.GetDirectoryName(executable);
+            files = new RemovalFiles(Root);
+            gate = new MaintenanceGate(Root);
+        }
         public void Dispose() { files.Dispose(); }
         static void Check(bool ok, string message) { RemovalFiles.Require(ok, message); }
         static string Hash(string value) { return RemovalFiles.Hash(Utf8.GetBytes(value)); }
-        static string UserSid()
-        {
-            using (var user = WindowsIdentity.GetCurrent()) return user.User.Value;
-        }
-        static string Instance { get { return "BridgeStudio-" + Hash((Root + "\\").ToUpperInvariant() + "|" + UserSid()).ToUpperInvariant(); } }
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern bool WaitNamedPipe(string name, uint timeout);
-
-        internal static int Exclusive(Func<int> action)
-        {
-            using (var gate = new Mutex(false, @"Global\" + Instance + "-startup"))
-            {
-                bool entered;
-                try { entered = gate.WaitOne(0); }
-                catch (AbandonedMutexException) { entered = true; }
-                Check(entered, "本副本正在启动或维护，请稍后重试。");
-                try { return action(); }
-                finally { gate.ReleaseMutex(); }
-            }
-        }
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern bool QueryFullProcessImageName(Microsoft.Win32.SafeHandles.SafeProcessHandle process,
-                                                      uint flags, StringBuilder path, ref uint length);
-
-        internal static string ProcessImage(int pid)
-        {
-            // PROCESS_QUERY_LIMITED_INFORMATION only. No module enumeration or fallback on failure.
-            using (var process = OpenProcess(0x1000, false, pid))
-            {
-                var path = new StringBuilder(32768);
-                uint length = (uint)path.Capacity;
-                Check(!process.IsInvalid && QueryFullProcessImageName(process, 0, path, ref length)
-                      && length > 0 && length < path.Capacity && Path.IsPathRooted(path.ToString()),
-                      "无法核实相关进程的运行位置，已停止。请检查进程状态后重新预览。");
-                return Path.GetFullPath(path.ToString());
-            }
-        }
-
-        static void Idle()
-        {
-            const string message = "请先关闭本副本的桌面、独立后台和命令行，然后重试。";
-            Mutex gui;
-            if (Mutex.TryOpenExisting(@"Local\" + Instance, out gui)) { gui.Dispose(); throw new IOException(message); }
-            bool pipe = WaitNamedPipe(@"\\.\pipe\" + Instance, 1);
-            int error = Marshal.GetLastWin32Error();
-            Check(!pipe && error == 2, message);
-            foreach (string name in new[] { "Bridge Studio", "python", "pythonw" })
-                foreach (Process p in Process.GetProcessesByName(name))
-                    using (p)
-                    {
-                        string path;
-                        try
-                        {
-                            path = ProcessImage(p.Id);
-                        }
-                        catch (IOException)
-                        {
-                            bool exited = false;
-                            try { exited = p.HasExited; } catch { exited = false; }
-                            if (exited) continue;
-                            // 受保护的系统/其他用户 python 进程无法读取镜像路径，它不可能是本副本的进程；跳过。
-                            continue;
-                        }
-                        Check(!path.StartsWith(Root + "\\", StringComparison.OrdinalIgnoreCase), message);
-                    }
-        }
-
-        internal void Scan(bool undo)
+        internal void Scan(bool undo, bool installed = false)
         {
             restore = undo;
-            Idle();
+            gate.Idle();
             string rootId = files.PinDirectory(Root, false);
-            Check(String.Equals(Assembly.GetExecutingAssembly().Location, Path.Combine(Root, Self), StringComparison.Ordinal),
+            Check(String.Equals(executable, Path.Combine(Root, Self), StringComparison.Ordinal),
                   "请在原便携包根目录运行未改名的卸载程序。");
             string template;
             using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("BridgeRemoval.Map"), Utf8))
@@ -135,7 +68,7 @@ namespace BridgeRemoval
             identity = Hash(Schema + "\n" + expected);
             instance = Hash(Root.ToUpperInvariant() + "\n" + rootId + "\n" + identity);
             vault = Path.Combine(Root, ".bridge-undo-" + identity.Substring(0, 20));
-            vaultId = files.PinDirectory(vault, true);
+            vaultId = installed ? null : files.PinDirectory(vault, true);
             marker = Path.Combine(vault, "identity.txt");
             if (vaultId != null)
                 Check(files.Control(marker, 512).SequenceEqual(Utf8.GetBytes(instance + ":" + vaultId)),
@@ -177,7 +110,8 @@ namespace BridgeRemoval
                 "待" + verb + " " + Count + " 个程序文件（" + (actions.Sum(x => x.Length) / 1048576.0).ToString("F1") +
                 " MiB），其中插件文件 " + actions.Count(x => x.Name.StartsWith("plugins/")) + " 个；变更或缺失 " + kept.Count + " 个。\r\n" +
                 "保留：配置、.state、库、工作流、用户文件、非随包插件、修改项、卸载器和清单。\r\n" +
-                "同卷备份（长期保留，不释放磁盘空间）：" + vault + "\r\n计划摘要：" + Digest;
+                (installed ? "将移除上述程序文件、开始菜单入口和安装登记。重新安装请运行安装包。" :
+                    "同卷备份（长期保留，不释放磁盘空间）：" + vault) + "\r\n计划摘要：" + Digest;
             Details = String.Join("\r\n", kept.Concat(actions.Select(x => verb + "：" + x.Name)));
         }
 
@@ -186,6 +120,16 @@ namespace BridgeRemoval
             if (name == "Bridge Studio.exe") return 0;
             if (name == "runtime/python.exe" || name == "py/main.py" || name.EndsWith(".cmd")) return 1;
             return 2;
+        }
+
+        // Interactive installed-app removal holds the scanned handles through confirmation.
+        internal void Uninstall()
+        {
+            Check(!restore && Registration.Owns(Root), "安装登记已变化，请重新检查。");
+            gate.Idle();
+            foreach (Item item in actions)
+                files.Discard(item.Stream, item.From, item.Id, item.Digest);
+            Registration.Remove(Root);
         }
 
         internal string Preview()
@@ -216,7 +160,7 @@ namespace BridgeRemoval
             string record = Path.Combine(vault, nonce.ToString("N") + ".txn");
             Check(record.Length < 248 && marker.Length < 248, "事务路径过长，请使用较短的安装目录。");
             files.CheckSpace();
-            Idle();
+            gate.Idle();
             if (vaultId == null)
             {
                 vaultId = files.NewDirectory(vault);

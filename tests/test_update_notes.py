@@ -93,6 +93,24 @@ class UpdateNotesTests(unittest.TestCase):
             data = update._release_details({"assets": [source, windows]})
             self.assertEqual(data["download_url"], source["browser_download_url"])
 
+    def test_installer_requires_matching_release_and_windows(self):
+        base = update.PROJECT_URL + "/releases/download/v0.31.0/"
+        def asset(suffix):
+            name = "BridgeStudio-v0.31.0-" + suffix
+            return dict(name=name, browser_download_url=base + name)
+        source, portable, setup = map(asset, ("source.zip", "win64.zip", "win64-setup.exe"))
+        def pick(*items):
+            return update._release_details(dict(tag_name="v0.31.0", assets=list(items)))["download_url"]
+        with patch.object(sys, "platform", "win32"):
+            self.assertEqual(pick(source, portable, setup), setup["browser_download_url"])
+            self.assertEqual(pick(setup, portable), setup["browser_download_url"])
+            for bad in (asset("other.exe"), dict(setup, browser_download_url=base + "other.exe"),
+                        dict(setup, browser_download_url=setup["browser_download_url"].replace("0.31", "0.30"))):
+                self.assertEqual(pick(source, bad, portable), portable["browser_download_url"])
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(pick(setup, source, portable), source["browser_download_url"])
+        self.assertNotIn("覆盖程序目录", "".join(update.MANUAL_UPDATE_STEPS))
+
     def test_unreachable_keeps_plain_error_and_empty_notes(self):
         with patch.object(update.urllib.request, "urlopen", side_effect=OSError("offline")):
             data = update.check_now(timeout=2.0)

@@ -10,12 +10,14 @@ namespace BridgeRemoval
 {
     static class Removal
     {
+        static readonly string Executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        static readonly string Root = System.IO.Path.GetDirectoryName(Executable);
         const string Title = "Bridge Studio · 保留数据卸载与恢复";
 
         [STAThread]
         static int Main(string[] args)
         {
-            bool ui = args.Length == 0;
+            bool ui = args.Length == 0 || args.SequenceEqual(new[] { "--installed" });
             try
             {
                 if (ui)
@@ -30,7 +32,11 @@ namespace BridgeRemoval
                     Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
                     Console.SetError(new System.IO.StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
                 }
-                return RemovalPlan.Exclusive(delegate { return Run(args); });
+                return new MaintenanceGate(Root).Exclusive(delegate {
+                    if (ui && (args.Length != 0 || Registration.Owns(Root)))
+                        return Installed();
+                    return Run(args);
+                });
             }
             catch (Exception ex)
             {
@@ -38,6 +44,20 @@ namespace BridgeRemoval
                 if (ui) MessageBox.Show(text, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 else Console.Error.WriteLine(text);
                 return 1;
+            }
+        }
+
+        static int Installed()
+        {
+            RemovalFiles.Require(Registration.Owns(Root), "没有匹配此目录的安装记录。");
+            using (var plan = new RemovalPlan(Executable))
+            {
+                plan.Scan(false, true);
+                if (!Confirm(plan, false, true)) return 0;
+                plan.Uninstall();
+                MessageBox.Show("已卸载 Bridge Studio。用户数据、修改项、卸载器和清单保留在原目录。\r\n" +
+                    Root, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return plan.Result;
             }
         }
 
@@ -62,7 +82,7 @@ namespace BridgeRemoval
             string ticket;
             if (ui || preview)
             {
-                using (var plan = new RemovalPlan())
+                using (var plan = new RemovalPlan(Executable))
                 {
                     plan.Scan(restore);
                     if (preview)
@@ -78,7 +98,7 @@ namespace BridgeRemoval
                 }
             }
             else ticket = options[1];
-            using (var plan = new RemovalPlan())
+            using (var plan = new RemovalPlan(Executable))
             {
                 plan.Scan(restore);
                 plan.Commit(ticket);
@@ -91,7 +111,7 @@ namespace BridgeRemoval
             }
         }
 
-        static bool Confirm(RemovalPlan plan, bool restore)
+        static bool Confirm(RemovalPlan plan, bool restore, bool installed = false)
         {
             using (var form = new Form { Text = Title, StartPosition = FormStartPosition.CenterScreen,
                        ClientSize = new Size(820, 550), MinimumSize = new Size(630, 430), AutoScaleMode = AutoScaleMode.Dpi })
@@ -101,7 +121,7 @@ namespace BridgeRemoval
                 var panel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(6), FlowDirection = FlowDirection.RightToLeft };
                 var cancel = new Button { Text = "取消", Width = 100, Height = 32, DialogResult = DialogResult.Cancel };
                 var apply = new Button { Text = restore ? "确认恢复程序" : "确认卸载，保留数据", Width = 190, Height = 32,
-                    Enabled = plan.Count > 0, DialogResult = DialogResult.OK };
+                    Enabled = installed || plan.Count > 0, DialogResult = DialogResult.OK };
                 panel.Controls.Add(cancel);
                 panel.Controls.Add(apply);
                 form.Controls.Add(text);

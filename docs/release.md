@@ -1,4 +1,4 @@
-# 维护者指南：从干净源码到可核验的两个包
+# 维护者指南：从干净源码构建源码包、便携包与安装器
 
 这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读[日常维护](maintenance.md)。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。
 
@@ -33,6 +33,7 @@ $sdk = Read-Host '已核验的平铺 WebView2 SDK 目录'
 $out = Read-Host '源码外独立空目录'
 $sourceZip = Join-Path $out 'BridgeStudio-v0.30.0-source.zip'
 $portableZip = Join-Path $out 'BridgeStudio-v0.30.0-win64.zip'
+$setup = Join-Path $out 'BridgeStudio-v0.30.0-win64-setup.exe'
 & $py -I -B -X utf8 tools/build_manual.py
 if ($LASTEXITCODE) { throw '请同步离线手册' }
 & $py -I -B -X utf8 tools/source_release.py --check
@@ -41,14 +42,32 @@ if ($LASTEXITCODE) { throw '源码白名单检查失败' }
 if ($LASTEXITCODE) { throw 'standard 测试失败' }
 & $py -I -B -X utf8 tools/source_release.py --out $sourceZip
 if ($LASTEXITCODE) { throw '源码归档失败' }
-& $py -I -B -X utf8 tools/portable.py --python-home $pythonHome --packages $packages --webview-sdk $sdk --out $portableZip
+& $py -I -B -X utf8 tools/portable.py --python-home $pythonHome --packages $packages --webview-sdk $sdk --out $portableZip --setup $setup
 if ($LASTEXITCODE) { throw '便携构建失败' }
 & $py -I -B -X utf8 tools/verify_release.py $sourceZip $portableZip
 if ($LASTEXITCODE) { throw '归档核验失败' }
-Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip
+$check = Start-Process -FilePath $setup -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
+if ($check.ExitCode) { throw '安装包核验失败' }
+Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip,$setup
 ```
 
 单独交付源码时，可从可信的同版本源码树执行 `python -I -B -X utf8 tools/verify_release.py <源码包路径>` 核对源码与清单。只传一个参数不验证 Windows 便携包。对外发布两个包时仍须按上面的双参数命令验收。
+
+## Windows 安装器
+
+`--setup` 可选。编译器只内嵌刚从公开白名单和运行时锁生成的完整 ZIP。`--verify` 离线核对内嵌 ZIP 与逐文件摘要，退出码应为 0。它无法证明安装器来源，上传前还需独立核对发行文件。使用 `BridgeStudio-v版本号-win64-setup.exe` 命名，并与 ZIP 一起列入 `SHA256SUMS`。设置页只优先选择匹配发布标签、名称和下载地址的安装器。
+
+发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 `BridgeStudio/MANIFEST.json` 的原始字节 SHA-256，按 ZIP 文件名加入 `companions/desktop/portable-manifests.json`。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。
+
+使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和单独的临时 HKCU 项中调用确认按钮使用的计划，检查同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
+
+```powershell
+$previous = Read-Host '已核实的旧版便携 ZIP 路径'
+$setupTests = Join-Path $out 'setup-tests'
+New-Item -ItemType Directory -Path $setupTests -ErrorAction Stop | Out-Null
+& $py -I -B -X utf8 tests/installer_smoke.py $setup $portableZip $setupTests $previous
+if ($LASTEXITCODE) { throw '安装器验收失败' }
+```
 
 ## 在两个新解包目录验收
 
