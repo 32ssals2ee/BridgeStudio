@@ -16,6 +16,8 @@ from agentbridge import plugins, registry
 from agentbridge.output import CliError, E_COMFY_DOWN, E_VALIDATION
 from agentbridge.services import prompt_sources, run_api, workflow as workflows
 
+from . import mix_drafts
+
 _LIMIT = 50
 _TTL = 900
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
@@ -201,22 +203,27 @@ def _prepare(workflow, params):
     return run_api.prepare_submission(workflow, params, dry_run=True, remote=plugins.current_remote())
 
 
-def _draw_prompts(options):
+def _body_key(item):
+    return _LORA.sub('', item['text']).strip(' ,，\n')
+
+
+def _draw_prompts(options, exclude=()):
     """仅本机预览调用，确认时只读取服务端保存的结果。"""
     count = _count(options)
     source = options.get('source')
-    if source not in ('pool', 'wardrobe'):
-        raise CliError('bad_param', '请选择本地池或衣橱 V6。')
+    if not isinstance(source, str) or source not in prompt_sources.SOURCES:
+        raise CliError('bad_param', '请选择可用的提示词来源。')
     seed = options['seed']
     if not re.fullmatch(r'[0-9]{1,16}', seed) or int(seed) > prompt_sources.MAX_SEED:
         raise CliError('bad_param', '抽词种子应为 0 到 9007199254740991 的整数。')
-    if source == 'wardrobe' and options.get('pool'):
-        raise CliError('bad_param', '衣橱抽取不使用本地池。')
-    selectors = {k: options[k] for k in ('character', 'characters', 'scene', 'weights', 'locks') if k in options}
-    if source != 'wardrobe' and selectors:
-        raise CliError('bad_param', '选角、场景和微调仅限衣橱来源。')
+    if source != 'pool' and options.get('pool'):
+        raise CliError('bad_param', '当前来源不使用本地池。')
+    keys = ('character', 'characters', 'scene', 'directory_id', 'weights', 'locks', 'recipe', 'revision', 'picks')
+    selectors = {k: options[k] for k in keys if k in options}
+    if selectors.keys() - prompt_sources.SOURCES[source][1]:
+        raise CliError('bad_param', '当前来源不支持这些选项。')
     directory_cache = {}
-    draws, seen = [], set()
+    draws, seen = [], set(exclude)
     # 限制重复抽取成本，特别是需要两次 HTTP 请求的衣橱。
     deadline = time.monotonic() + 25
     for attempt in range(count + min(3 * count, 50)):
@@ -229,8 +236,8 @@ def _draw_prompts(options):
             item = prompt_sources.preview({**request, **selectors}, directory_cache=directory_cache)
         else:
             item = prompt_sources.preview(request)
-        key = _LORA.sub('', item['text']).strip(' ,，\n')
-        if options.get('unique', True) and key in seen:
+        key = _body_key(item)
+        if key in exclude or (options.get('unique', True) and key in seen):
             continue
         seen.add(key)
         draws.append(item)
@@ -241,18 +248,68 @@ def _draw_prompts(options):
     raise CliError('empty_source', f'本次只抽到 {len(draws)} 条不同正文，请减少张数或允许重复。')
 
 
+def _edit_draws(options, draws, action, indices):
+    if (not isinstance(indices, list) or not indices or len(indices) > len(draws)
+            or any(type(i) is not int or not 0 <= i < len(draws) for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise CliError('bad_param', '请勾选有效且不重复的预览项。')
+    selected = sorted(indices)
+    if action in ('remove', 'keep'):
+        rows = [d for i, d in enumerate(draws) if (i in selected) == (action == 'keep')]
+        if not rows:
+            raise CliError('bad_param', '请至少保留一项。')
+        return rows
+    if action == 'copy':
+        if options.get('unique', True):
+            raise CliError('bad_param', '当前要求正文不重复，请关闭去重并重新预览后再复制。')
+        if len(draws) + len(selected) > _LIMIT:
+            raise CliError('bad_param', '复制后不能超过 50 项。')
+        for i in selected:
+            draws.append(dict(draws[i], _sample=secrets.randbits(32), _locked=False))
+        return draws
+    if action in ('lock', 'unlock'):
+        for i in selected:
+            draws[i]['_locked'] = action == 'lock'
+        return draws
+    if any(draws[i]['_locked'] for i in selected):
+        raise CliError('bad_param', '选中项已锁定，请先解锁。')
+    if action == 'style':
+        if options.get('no_style'):
+            raise CliError('bad_param', '工作流默认画风不可重抽。')
+        styles, _ = _pool(options, 'style')
+        for i in selected:
+            alternatives = [sid for sid in styles if sid != draws[i]['_style']]
+            if not alternatives:
+                raise CliError('empty_source', '当前画风库没有其他候选。')
+            draws[i]['_style'] = secrets.choice(alternatives)
+    elif action == 'prompt':
+        if options.get('_frozen'):
+            raise CliError('bad_param', '恢复的草稿不保存微调锁定凭据，请重新单抽后再生成新正文。')
+        original = {_body_key(d) for d in draws}
+        fresh = _draw_prompts(dict(options, count=len(selected), seed=str(secrets.randbits(32))), original)
+        for i, item in zip(selected, fresh):
+            draws[i] = dict(item, _sample=draws[i]['_sample'], _style=draws[i]['_style'], _locked=False)
+    else:
+        raise CliError('bad_param', '未知的编辑操作。')
+    return draws
+
+
 def _compose_draws(options, draws, prepared_jobs=None):
     workflow = options['workflow']
     spec = registry.get(workflow)
     rng = random.Random(options['seed'])
     styles, scope = ([], None) if options.get('no_style') else _pool(options, 'style')
-    jobs, cache = [], {}
+    jobs, cache, seen = [], {}, set()
     for item in draws:
-        sid = rng.choice(styles) if styles else None
+        if '_sample' not in item:
+            item.update(_style=rng.choice(styles) if styles else None, _sample=rng.randrange(2**32), _locked=False)
+        sid = item['_style']
+        if sid is not None and sid not in styles:
+            raise CliError('stale_preview', '原画风不再可用，请重新预览。')
         if sid is not None and sid not in cache:
             cache[sid] = _scoped_source(scope, id=sid)
         data = cache.get(sid, {'style': {}})
-        params = _fields(spec, {'positive': item['text']}, data['style'], rng.randrange(2**32),
+        params = _fields(spec, {'positive': item['text']}, data['style'], item['_sample'],
                          not styles or options.get('include_style_text', True))
         if not styles:
             # 保留工作流原有栈，避免空画风覆盖默认 LoRA。
@@ -266,8 +323,11 @@ def _compose_draws(options, draws, prepared_jobs=None):
                       summary=item['summary'], version=item.get('version'), real_level=item.get('real_level'),
                       selection=item.get('selection', {}))
         style = _origin(data, options, 'style') if styles else {'models': [], 'source': '工作流默认'}
+        key = _body_key(item)
         jobs.append(dict(scope=scope, prompt_asset=None, style_asset=sid, sources=dict(prompt=origin, style=style),
+                         locked=item['_locked'], duplicate=key in seen, sample_seed=item['_sample'],
                          positive=params[spec['prompt_slot']], params=params, graph_hash=_digest(prepared['graph'])))
+        seen.add(key)
     return dict(workflow=workflow, seed=options['seed'], jobs=jobs)
 
 
@@ -417,7 +477,8 @@ def register(ctx):
         draws = None
         if generated:
             allowed = {'workflow', 'source', 'pool', 'count', 'seed', 'style_library', 'style_tag',
-                       'unique', 'include_style_text', 'no_style', 'character', 'characters', 'scene', 'weights', 'locks'}
+                       'unique', 'include_style_text', 'no_style', 'character', 'characters', 'scene', 'directory_id',
+                       'weights', 'locks', 'recipe', 'revision', 'picks'}
             if (options.keys() - allowed or
                     any(type(options.get(k, False)) is not bool for k in ('unique', 'include_style_text', 'no_style')) or
                     any(not isinstance(options.get(k, ''), str) or len(options.get(k, '')) > 512
@@ -428,23 +489,119 @@ def register(ctx):
                 raise CliError('bad_param', '请选择工作流。')
             registry.get(workflow)
             draws = _draw_prompts(options)
+            if 'recipe' in options:
+                options['revision'] = draws[0]['selection']['revision']
             result = _compose_draws(options, draws)
         else:
             result = _compose(options)
+        return issue(options, draws, result, target)
+
+    def issue(options, draws, result, target, previous=None):
+        if target != run_api.submission_target():
+            raise CliError('stale_preview', '当前实例已切换，请重新预览。')
+        if draws is not None and len(json.dumps(draws, ensure_ascii=False).encode()) > 1024 * 1024:
+            raise CliError('bad_param', '预览正文过大，请减少张数。')
         ticket = secrets.token_hex(16)
+        digest = _digest(result)
         with guard:
             now = time.monotonic()
             for key in list(pending):
                 if pending[key].expires <= now:
                     pending.pop(key)
+            if previous is not None:
+                old_id, old = previous
+                if pending.get(old_id) is not old:
+                    raise CliError('stale_preview', '预览已使用或过期，请重新预览。')
+                pending.pop(old_id)
             if len(pending) >= 128:
                 pending.pop(next(iter(pending)))
-            if generated:
+            if draws is not None:
                 active = [k for k, v in pending.items() if v.draws is not None]
                 if len(active) >= 16:
                     pending.pop(active[0])
-            pending[ticket] = _Preview(now + _TTL, options, _digest(result), plugins.current_remote(), draws, target)
+            pending[ticket] = _Preview(now + _TTL, options, digest, plugins.current_remote(), draws, target)
+        if draws is not None:
+            result = dict(result, editing=dict(source=options['source'], unique=options.get('unique', True),
+                                               no_style=options.get('no_style', False),
+                                               frozen=options.get('_frozen', False)))
         return dict(result, preview_id=ticket, submitted=False)
+
+    def get_draw(ticket):
+        with guard:
+            saved = pending.get(ticket)
+            if (not saved or saved.draws is None or saved.expires <= time.monotonic()
+                    or saved.remote != plugins.current_remote()):
+                raise CliError('stale_preview', '预览已使用或过期，请重新预览。')
+        return saved
+
+    def edit(payload, *, generated):
+        if set(payload) != {'preview_id', 'action', 'indices'} or not isinstance(payload['preview_id'], str):
+            raise CliError('bad_param', '仅接受预览凭据、操作和行号。')
+        ticket = payload['preview_id']
+        saved = get_draw(ticket)
+        if payload['action'] == 'discard' and payload['indices'] == []:
+            with guard:
+                if pending.pop(ticket, None) is not saved:
+                    raise CliError('stale_preview', '预览已使用或过期，请重新预览。')
+            return dict(discarded=True)
+        if saved.target != run_api.submission_target():
+            raise CliError('stale_preview', '当前实例已切换，请重新预览。')
+        # 不在锁内访问上游。旧票据仅在全部操作成功且未被其他请求消费时交换。
+        options, draws = deepcopy(saved.options), deepcopy(saved.draws)
+        before = _compose_draws(options, draws)
+        if _digest(before) != saved.digest:
+            raise CliError('stale_preview', '资源或工作流已变化，请重新预览。')
+        draws = _edit_draws(options, draws, payload['action'], payload['indices'])
+        options['count'] = len(draws)
+        result = _compose_draws(options, draws)
+        return issue(options, draws, result, saved.target, (ticket, saved))
+
+    def drafts(payload, *, generated):
+        action = payload.get('action')
+        target = run_api.submission_target()
+        path = ctx.state_dir('extractor') / 'mix-drafts.sqlite3'
+        if action == 'list' and len(payload) == 1:
+            return mix_drafts.store(path, target, action)
+        if (action == 'save' and set(payload) == {'action', 'preview_id', 'indices'}
+                and isinstance(payload['preview_id'], str) and isinstance(payload['indices'], list)):
+            ticket = payload['preview_id']
+            saved = get_draw(ticket)
+            if saved.target != target:
+                raise CliError('stale_preview', '当前实例已切换，请重新预览。')
+            options, draws = deepcopy(saved.options), deepcopy(saved.draws)
+            result = _compose_draws(options, draws)
+            if _digest(result) != saved.digest:
+                raise CliError('stale_preview', '资源或工作流已变化，请重新预览。')
+            if payload['indices']:
+                draws = _edit_draws(options, draws, 'keep', payload['indices'])
+                options['count'] = len(draws)
+                result['jobs'] = [j for i, j in enumerate(result['jobs']) if i in payload['indices']]
+                # 保留原样本和画风，子集中的重复标记须按新顺序重算。
+                seen = set()
+                for item, job in zip(draws, result['jobs']):
+                    job['duplicate'] = _body_key(item) in seen
+                    seen.add(_body_key(item))
+            if options.pop('locks', None):
+                options['_frozen'] = True
+            snapshot = dict(options=options, draws=draws, digest=_digest(result),
+                            texts=[job['positive'] for job in result['jobs']])
+            if get_draw(ticket) is not saved or run_api.submission_target() != target:
+                raise CliError('stale_preview', '预览已变化，请重试。')
+            return mix_drafts.store(path, target, action, snapshot=snapshot)
+        key = payload.get('id')
+        if (action not in ('remove', 'restore', 'texts') or set(payload) != {'action', 'id'}
+                or not isinstance(key, str) or not re.fullmatch('[a-f0-9]{32}', key)):
+            raise CliError('bad_param', '请检查草稿操作及标识。')
+        data = mix_drafts.store(path, target, action, key=key)
+        if action == 'remove':
+            return data
+        if action == 'texts':
+            return dict(texts=data['texts'])
+        options, draws = data['options'], data['draws']
+        result = _compose_draws(options, draws)
+        if _digest(result) != data['digest']:
+            raise CliError('stale_preview', '资源或工作流已变化，无法恢复原批次。仍可在创作中心读取正文。')
+        return issue(options, draws, result, target)
 
     def history_path():
         return ctx.state_dir('extractor') / 'mix-history.jsonl'
@@ -568,7 +725,8 @@ def register(ctx):
         return handler
 
     # 与既有离线 mix.preview 能力分离，避免远端和网关触发衣橱调用。
-    for action, fn in [('draw-preview', preview), ('draw-submit', submit)]:
+    for action, fn in [('draw-preview', preview), ('draw-edit', edit), ('draw-submit', submit),
+                       ('draw-drafts', drafts)]:
         ctx.register_route('POST', '/api/extractor/v1/mix/' + action, local_route(fn))
 
     ctx.register_route('GET', '/api/extractor/v1/mix/sources',

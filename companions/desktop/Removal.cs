@@ -10,13 +10,13 @@ namespace BridgeRemoval
 {
     static class Removal
     {
-        static readonly string Executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
-        static readonly string Root = System.IO.Path.GetDirectoryName(Executable);
         const string Title = "Bridge Studio · 保留数据卸载与恢复";
 
         [STAThread]
         static int Main(string[] args)
         {
+            string executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string root = System.IO.Path.GetDirectoryName(executable);
             bool ui = args.Length == 0 || args.SequenceEqual(new[] { "--installed" });
             try
             {
@@ -32,10 +32,10 @@ namespace BridgeRemoval
                     Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
                     Console.SetError(new System.IO.StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
                 }
-                return new MaintenanceGate(Root).Exclusive(delegate {
-                    if (ui && (args.Length != 0 || Registration.Owns(Root)))
-                        return Installed();
-                    return Run(args);
+                return new MaintenanceGate(root).Exclusive(delegate {
+                    if (Registration.Owns(root) || args.FirstOrDefault() == "--installed")
+                        return Installed(executable, args);
+                    return Run(executable, args);
                 });
             }
             catch (Exception ex)
@@ -47,21 +47,34 @@ namespace BridgeRemoval
             }
         }
 
-        static int Installed()
+        static int Installed(string executable, string[] args)
         {
-            RemovalFiles.Require(Registration.Owns(Root), "没有匹配此目录的安装记录。");
-            using (var plan = new RemovalPlan(Executable))
+            var options = args.Skip(args.FirstOrDefault() == "--installed" ? 1 : 0).ToArray();
+            bool preview = options.SequenceEqual(new[] { "--dry-run" });
+            if (options.Length != 0 && !preview)
+            {
+                Console.Error.WriteLine("安装版仅支持 --dry-run 预览。卸载请双击并确认，修复请重新运行安装包。");
+                return 2;
+            }
+            using (var plan = new RemovalPlan(executable))
             {
                 plan.Scan(false, true);
+                if (preview)
+                {
+                    Console.WriteLine(plan.Summary);
+                    Console.WriteLine(plan.Details);
+                    Console.WriteLine("COUNT=" + plan.Count);
+                    return plan.Result;
+                }
                 if (!Confirm(plan, false, true)) return 0;
                 plan.Uninstall();
                 MessageBox.Show("已卸载 Bridge Studio。用户数据、修改项、卸载器和清单保留在原目录。\r\n" +
-                    Root, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    System.IO.Path.GetDirectoryName(executable), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return plan.Result;
             }
         }
 
-        static int Run(string[] args)
+        static int Run(string executable, string[] args)
         {
             bool ui = args.Length == 0;
             bool restore = !ui && args[0] == "--restore";
@@ -82,7 +95,7 @@ namespace BridgeRemoval
             string ticket;
             if (ui || preview)
             {
-                using (var plan = new RemovalPlan(Executable))
+                using (var plan = new RemovalPlan(executable))
                 {
                     plan.Scan(restore);
                     if (preview)
@@ -98,7 +111,7 @@ namespace BridgeRemoval
                 }
             }
             else ticket = options[1];
-            using (var plan = new RemovalPlan(Executable))
+            using (var plan = new RemovalPlan(executable))
             {
                 plan.Scan(restore);
                 plan.Commit(ticket);

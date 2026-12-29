@@ -20,7 +20,14 @@ $reg = $assembly.GetType('BridgeRemoval.Registration', $true)
 $reg.GetField('Key','NonPublic,Static').SetValue($null,$env:TEST_KEY)
 $reg.GetField('Shortcut','NonPublic,Static').SetValue($null,$env:TEST_LINK)
 $flags = [Reflection.BindingFlags]'NonPublic,Instance'
-if ($env:TEST_OP -ne 'remove') {
+if ($env:TEST_OP -in 'preview','portable') {
+    $type = $assembly.GetType('BridgeRemoval.Removal', $true)
+    $argsForEntry = New-Object 'object[]' 2
+    $argsForEntry[0] = $env:TEST_BINARY
+    $argsForEntry[1] = [string[]]@('--dry-run')
+    if ($env:TEST_OP -eq 'portable') { $argsForEntry[1] = [string[]]@('--apply','invalid') }
+    exit $type.GetMethod('Installed',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,$argsForEntry)
+} elseif ($env:TEST_OP -ne 'remove') {
     $type = $assembly.GetType('BridgeRemoval.SetupPlan', $true)
     $plan = [Activator]::CreateInstance($type,$true)
     $script:step = 0
@@ -69,7 +76,7 @@ class SetupTests(unittest.TestCase):
             pass
 
     def start(self, action='install'):
-        binary = self.root / REMOVE if action == 'remove' else SETUP
+        binary = self.root / REMOVE if action in ('remove', 'preview', 'portable') else SETUP
         env = dict(os.environ, TEST_BINARY=str(binary), TEST_ROOT=str(self.root), TEST_OP=action,
                    TEST_KEY=self.key, TEST_LINK=str(self.link), TMP=str(self.work), TEMP=str(self.work))
         shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -141,6 +148,28 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(changed.read_bytes(), b'local changes')
         self.assertEqual(self.link.read_bytes(), b'changed by user')
         self.retained(keep)
+
+    def test_installed_preview_and_preflight(self):
+        self.apply()
+        keep = self.seeded()
+        preview = self.apply('preview')
+        self.assertIn('COUNT=', preview)
+        self.assertNotIn('TICKET=', preview)
+        self.assertNotIn('.bridge-undo-', preview)
+        self.assertIn('--dry-run', self.apply('portable', error=True))
+        with self.link.open('rb'):
+            self.apply('remove', error=True)
+        self.installed()
+        for target in (self.link, self.root / 'web/server.py'):
+            target.chmod(0o444)
+            try:
+                self.apply('remove', error=True)
+                self.installed()
+            finally:
+                target.chmod(0o666)
+        self.apply('remove')
+        self.retained(keep)
+        self.assertFalse(self.link.exists())
 
     def test_unknown_root_manifest_and_downgrade(self):
         keep = self.seeded()

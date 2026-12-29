@@ -181,6 +181,12 @@ namespace BridgeRemoval
                     "移动后核验失败，已停止。请保留程序备份和日志。");
         }
 
+        internal void CheckDiscard(FileStream stream, string path)
+        {
+            Require((Inspect(stream.SafeFileHandle, path, false).Attributes & (uint)FileAttributes.ReadOnly) == 0,
+                    "只读文件无法移除，未开始卸载。请先检查文件属性：" + path);
+        }
+
         // Delete only a still-exclusive, verified program file, never a directory or a path lookup.
         internal void Discard(FileStream stream, string path, string id, string digest)
         {

@@ -68,8 +68,15 @@ namespace BridgeRemoval
             {
                 if (File.Exists(Shortcut))
                 {
-                    RemovalFiles.Require((string)k.GetValue("ShortcutSHA256") == RemovalFiles.Hash(File.ReadAllBytes(Shortcut)),
-                                         "已保留同名的开始菜单快捷方式。");
+                    string expected = k.GetValue("ShortcutSHA256") as string;
+                    const string kept = "已保留同名的开始菜单快捷方式。";
+                    RemovalFiles.Require(expected != null, kept);
+                    using (var files = new RemovalFiles(Path.GetDirectoryName(Shortcut)))
+                    {
+                        string id;
+                        var existing = files.Read(Shortcut, false, false, out id);
+                        RemovalFiles.Require(RemovalFiles.Hash(existing) == expected, kept);
+                    }
                     return;
                 }
                 string temp = Path.Combine(Path.GetDirectoryName(Shortcut), Guid.NewGuid().ToString("N") + ".lnk");
@@ -85,24 +92,54 @@ namespace BridgeRemoval
             }
         }
 
-        internal static void Remove(string root)
+        // Hold an owned shortcut through confirmation, just like the program files.
+        // A busy or read-only shortcut must not be discovered after deleting the app.
+        internal sealed class RemovalEntry : IDisposable
         {
-            RemovalFiles.Require(Owns(root), "安装登记已变化。");
-            using (var k = Registry.CurrentUser.OpenSubKey(Key))
+            readonly string root, manifest;
+            RemovalFiles files;
+            FileStream link;
+            string id, digest;
+            internal string Note = "没有需移除的开始菜单快捷方式。";
+
+            internal RemovalEntry(string root, string manifest)
             {
-                string expected = k.GetValue("ShortcutSHA256") as string;
-                if (expected != null && File.Exists(Shortcut))
-                {
-                    using (var files = new RemovalFiles(Path.GetDirectoryName(Shortcut)))
-                    {
-                        string id;
-                        var link = files.Read(Shortcut, true, true, out id);
-                        if (link != null && RemovalFiles.Hash(link) == expected)
-                            files.Discard(link, Shortcut, id, expected);
-                    }
-                }
+                this.root = root;
+                this.manifest = manifest;
             }
-            Registry.CurrentUser.DeleteSubKey(Key);
+
+            internal void CheckOwner()
+            {
+                RemovalFiles.Require(Receipt(root) == manifest, "安装登记与程序清单不符，请先运行安装包修复。");
+            }
+
+            internal void Scan()
+            {
+                CheckOwner();
+                using (var k = Registry.CurrentUser.OpenSubKey(Key))
+                    digest = k.GetValue("ShortcutSHA256") as string;
+                if (digest == null || !File.Exists(Shortcut)) return;
+                files = new RemovalFiles(Path.GetDirectoryName(Shortcut));
+                var current = files.Read(Shortcut, true, true, out id);
+                if (current == null) return;
+                if (RemovalFiles.Hash(current) != digest)
+                {
+                    Note = "已修改的开始菜单快捷方式将保留。";
+                    return;
+                }
+                files.CheckDiscard(current, Shortcut);
+                link = current;
+                Note = "将移除安装器创建的开始菜单快捷方式。";
+            }
+
+            internal void Remove()
+            {
+                CheckOwner();
+                if (link != null) files.Discard(link, Shortcut, id, digest);
+                Registry.CurrentUser.DeleteSubKey(Key);
+            }
+
+            public void Dispose() { if (files != null) files.Dispose(); }
         }
     }
 }

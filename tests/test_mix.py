@@ -311,8 +311,181 @@ class MixTests(unittest.TestCase):
             self.assertEqual(len(self.draw_preview(unique=False)['jobs']), 2)
         self.new_client.assert_not_called()
 
+    def edit_draw(self, batch, action, indices, **extra):
+        return self.call('extractor/v1/mix/draw-edit', dict(preview_id=batch['preview_id'], action=action,
+                                                          indices=indices, **extra))
+
+    def test_edit_preserves_unselected_jobs_and_replaces_ticket(self):
+        batch = self.draw_preview(source='native', count=3)
+        changed = self.edit_draw(batch, 'style', [1])
+        self.assertEqual(changed['jobs'][0], batch['jobs'][0])
+        self.assertNotEqual(changed['jobs'][1]['style_asset'], batch['jobs'][1]['style_asset'])
+        self.assertEqual(changed['jobs'][1]['sources']['prompt'], batch['jobs'][1]['sources']['prompt'])
+        with self.assertRaises(self.error):
+            self.draw_send(batch)
+        updated = self.edit_draw(changed, 'prompt', [0, 1])
+        self.assertEqual(changed['jobs'][2], updated['jobs'][2])
+        for i in range(2):
+            old, new = changed['jobs'][i], updated['jobs'][i]
+            self.assertEqual(old['style_asset'], new['style_asset'])
+            self.assertEqual(old['sample_seed'], new['sample_seed'])
+            self.assertNotEqual(old['positive'], new['positive'])
+        single = self.edit_draw(updated, 'keep', [2])
+        self.assertEqual(single['jobs'], batch['jobs'][2:])
+        self.new_client.assert_not_called()
+        with patch.object(self.mix.prompt_sources, 'preview') as draw:
+            self.assertEqual(self.draw_send(single)['queued'], 1)
+            draw.assert_not_called()
+        with self.assertRaises(self.error):
+            self.edit_draw(single, 'prompt', [0])
+
+    def test_edit_rejects_bad_input_and_never_consumes_on_failure(self):
+        batch = self.draw_preview(source='native', no_style=True, unique=False)
+        for rows in ([], [0, 0], [False], [2], [-1], '0'):
+            with self.assertRaises(self.error):
+                self.edit_draw(batch, 'prompt', rows)
+        with self.assertRaises(self.error):
+            self.edit_draw(batch, 'prompt', [0], params={'caption': 'fake'})
+        for action in ('remove', 'style', 'unknown'):
+            with self.assertRaises(self.error):
+                self.edit_draw(batch, action, [0, 1])
+        locked = self.edit_draw(batch, 'lock', [0])
+        with self.assertRaisesRegex(self.error, '锁定'):
+            self.edit_draw(locked, 'prompt', [0, 1])
+        copied = self.edit_draw(locked, 'copy', [0])
+        self.assertTrue(copied['jobs'][2]['duplicate'])
+        self.assertFalse(copied['jobs'][2]['locked'])
+        shrunk = self.edit_draw(copied, 'remove', [1])
+        self.assertEqual(len(shrunk['jobs']), 2)
+        self.assertFalse(self.edit_draw(shrunk, 'unlock', [0])['jobs'][0]['locked'])
+        self.new_client.assert_not_called()
+
+    def test_edit_checks_target_drift_origin_and_concurrent_consumption(self):
+        batch = self.draw_preview(source='native')
+        with patch.object(self.run_api, 'submission_target', return_value=('changed', 'other')):
+            with self.assertRaisesRegex(self.error, '切换'):
+                self.edit_draw(batch, 'prompt', [1])
+        with self.assertRaises(self.error):
+            self.edit_draw(self.preview(), 'keep', [0])
+        with self.assertRaises(self.error):
+            self.edit_draw(batch, 'copy', [0])
+        original = self.mix._edit_draws
+        def concurrent(*args):
+            with patch.object(self.mix, '_edit_draws', original):
+                self.edit_draw(batch, 'keep', [0])
+            return original(*args)
+        with patch.object(self.mix, '_edit_draws', side_effect=concurrent), self.assertRaisesRegex(self.error, '过期'):
+            self.edit_draw(batch, 'remove', [0])
+        self.new_client.assert_not_called()
+
+    def test_discard_does_not_submit_or_redraw(self):
+        batch = self.draw_preview(source='native')
+        with patch.object(self.mix.prompt_sources, 'preview') as draw:
+            self.assertTrue(self.edit_draw(batch, 'discard', [])['discarded'])
+            with self.assertRaisesRegex(self.error, '过期'):
+                self.draw_send(batch)
+            draw.assert_not_called()
+        self.new_client.assert_not_called()
+
+    def draft(self, action, **extra):
+        return self.call('extractor/v1/mix/draw-drafts', dict(action=action, **extra))
+
+    def test_draft_restart_restore_without_redraw_or_queue(self):
+        batch = self.draw_preview(source='native', recipe='_all', picks={'subject': 'o1'}, count=3)
+        batch = self.edit_draw(batch, 'lock', [1])
+        saved = self.draft('save', preview_id=batch['preview_id'], indices=[2, 1])
+        self.assertEqual(self.draft('list')['items'][0]['count'], 2)
+        self.assertEqual(self.draft('texts', **saved)['texts'], [j['positive'] for j in batch['jobs'][1:]])
+        self.plugins.discover(refresh=True)
+        self.routes = {(m, p): h for m, p, h in self.plugins.all_routes()}
+        import agentbridge_plugin_extractor.mix as reloaded
+        with patch.object(reloaded, '_source', side_effect=self.fake_source), \
+                patch.object(reloaded.prompt_sources, 'preview') as draw:
+            restored = self.draft('restore', **saved)
+            self.assertNotEqual(restored['preview_id'], batch['preview_id'])
+            self.assertEqual(restored['jobs'], batch['jobs'][1:])
+            self.assertFalse(restored['submitted'])
+            self.new_client.assert_not_called()
+            with self.assertRaises(self.error):
+                self.draw_send(batch)
+            with self.assertRaises(self.error):
+                self.draw_send(restored, confirm=False)
+            self.assertEqual(self.draw_send(restored)['queued'], 2)
+            with self.assertRaises(self.error):
+                self.draw_send(restored)
+            draw.assert_not_called()
+        self.assertTrue(self.draft('remove', **saved)['removed'])
+        with self.assertRaises(self.error):
+            self.draft('restore', **saved)
+
+    def test_draft_duplicate_subset_rebases_flags_and_rejects_corruption(self):
+        import sqlite3
+        batch = self.draw_preview(source='native', unique=False, no_style=True, count=1)
+        copied = self.edit_draw(batch, 'copy', [0])
+        self.assertTrue(copied['jobs'][1]['duplicate'])
+        saved = self.draft('save', preview_id=copied['preview_id'], indices=[1])
+        restored = self.draft('restore', **saved)
+        self.assertEqual(restored['jobs'], [dict(copied['jobs'][1], duplicate=False)])
+        path = self.config.state_dir('extractor') / 'mix-drafts.sqlite3'
+        db = sqlite3.connect(path)
+        try:
+            with db:
+                db.execute('UPDATE drafts SET payload=?', (b'{}',))
+        finally:
+            db.close()
+        for action in ('restore', 'texts'):
+            with self.assertRaisesRegex(self.error, '校验'):
+                self.draft(action, **saved)
+        self.new_client.assert_not_called()
+
+    def test_draft_rejects_forgery_target_and_style_drift(self):
+        batch = self.draw_preview(source='native')
+        opts = dict(preview_id=batch['preview_id'], indices=[])
+        for extra in (dict(text='forged'), dict(indices=[False]), dict(preview_id=self.preview()['preview_id'])):
+            with self.assertRaises(self.error):
+                self.draft('save', **dict(opts, **extra))
+        saved = self.draft('save', **opts)
+        with self.assertRaises(self.error):
+            self.draft('restore', **saved, confirm=True)
+        with patch.object(self.run_api, 'submission_target', return_value=('changed', 'other')):
+            self.assertEqual(self.draft('list')['items'], [])
+            for action in ('restore', 'texts', 'remove'):
+                with self.assertRaises(self.error):
+                    self.draft(action, **saved)
+        self.records[batch['jobs'][0]['style_asset']]['style']['positive'] = 'different'
+        with self.assertRaisesRegex(self.error, '变化'):
+            self.draft('restore', **saved)
+        self.assertEqual(self.draft('texts', **saved)['texts'][0], batch['jobs'][0]['positive'])
+        self.new_client.assert_not_called()
+
+    def test_draft_locked_values_without_tuning_token_and_whole_preflight(self):
+        item = self.mix.prompt_sources.preview(dict(source='native', seed=3, tune=True, weights={'subject': 2}))
+        token = item['tuning']['id']
+        batch = self.draw_preview(source='native', locks=dict(id=token, fields=['subject']))
+        saved = self.draft('save', preview_id=batch['preview_id'], indices=[])
+        path = self.config.state_dir('extractor') / 'mix-drafts.sqlite3'
+        for secret in (token, batch['preview_id']):
+            self.assertNotIn(secret.encode(), path.read_bytes())
+        restored = self.draft('restore', **saved)
+        self.assertTrue(restored['editing']['frozen'])
+        with self.assertRaisesRegex(self.error, '锁定'):
+            self.edit_draw(restored, 'prompt', [0])
+        self.loras.clear()
+        with self.assertRaisesRegex(self.error, '整批未提交'):
+            self.draw_send(restored)
+        self.client.submit.assert_not_called()
+
+    def test_native_recipe_drift_blocks_only_redraw(self):
+        batch = self.draw_preview(source='native', recipe='portrait', seed='90')
+        doc = self.call('prompt/v1/native-library', {})
+        doc['book']['fields'][0]['weight'] = 0
+        self.call('prompt/v1/native-library', doc)
+        with self.assertRaisesRegex(self.error, '变更'):
+            self.edit_draw(batch, 'prompt', [1])
+        self.assertEqual(self.draw_send(batch)['queued'], 2)
+
     def test_draw_routes_are_local_only(self):
-        for path in ('draw-preview', 'draw-submit'):
+        for path in ('draw-preview', 'draw-edit', 'draw-submit', 'draw-drafts'):
             fn = self.routes['POST', '/api/extractor/v1/mix/' + path]
             self.assertTrue(fn.local_browser_only and fn.no_store)
             for role, peer in [('viewer', 'localhost'), ('admin', '203.0.113.3')]:

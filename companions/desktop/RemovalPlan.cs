@@ -22,6 +22,7 @@ namespace BridgeRemoval
         const string Manifest = "MANIFEST.json";
         const string Schema = "BridgeRemoval/1";
         readonly RemovalFiles files;
+        Registration.RemovalEntry entry;
         readonly List<Item> actions = new List<Item>();
         readonly List<string> kept = new List<string>();
         readonly StringBuilder snapshot = new StringBuilder();
@@ -41,7 +42,11 @@ namespace BridgeRemoval
             files = new RemovalFiles(Root);
             gate = new MaintenanceGate(Root);
         }
-        public void Dispose() { files.Dispose(); }
+        public void Dispose()
+        {
+            if (entry != null) entry.Dispose();
+            files.Dispose();
+        }
         static void Check(bool ok, string message) { RemovalFiles.Require(ok, message); }
         static string Hash(string value) { return RemovalFiles.Hash(Utf8.GetBytes(value)); }
 
@@ -61,6 +66,12 @@ namespace BridgeRemoval
             string expected = template.Replace(new string('#', 64), selfHash);
             Check(files.Control(Path.Combine(Root, Manifest), 2097152).SequenceEqual(Utf8.GetBytes(expected)),
                   "本包清单与卸载器不匹配。请使用原包提供的配套文件。");
+            if (installed)
+            {
+                Check(!undo, "安装版请运行安装包恢复程序。");
+                entry = new Registration.RemovalEntry(Root, Hash(expected));
+                entry.Scan();
+            }
             var meta = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(expected);
             var map = (Dictionary<string, object>)meta["files"];
             Check((string)meta["profile"] == "portable-win" && (string)map[Self] == selfHash && map.Remove(Self)
@@ -94,6 +105,7 @@ namespace BridgeRemoval
                 if (backup != null) Check(observed == hash, "备份校验异常：" + name);
                 if (observed != hash) { kept.Add("已修改，原位保留：" + name); continue; }
                 if (restore != (backup != null)) continue;
+                if (installed) files.CheckDiscard(input, local);
                 if (restore) files.PinDirectory(Path.GetDirectoryName(local), false);
                 actions.Add(new Item { Name = name, From = restore ? saved : local, To = restore ? local : saved,
                     Id = lid ?? sid, Stream = input, Length = input.Length, Digest = hash });
@@ -110,7 +122,7 @@ namespace BridgeRemoval
                 "待" + verb + " " + Count + " 个程序文件（" + (actions.Sum(x => x.Length) / 1048576.0).ToString("F1") +
                 " MiB），其中插件文件 " + actions.Count(x => x.Name.StartsWith("plugins/")) + " 个；变更或缺失 " + kept.Count + " 个。\r\n" +
                 "保留：配置、.state、库、工作流、用户文件、非随包插件、修改项、卸载器和清单。\r\n" +
-                (installed ? "将移除上述程序文件、开始菜单入口和安装登记。重新安装请运行安装包。" :
+                (installed ? "将移除上述程序文件和安装登记。" + entry.Note + "重新安装请运行安装包。" :
                     "同卷备份（长期保留，不释放磁盘空间）：" + vault) + "\r\n计划摘要：" + Digest;
             Details = String.Join("\r\n", kept.Concat(actions.Select(x => verb + "：" + x.Name)));
         }
@@ -125,11 +137,12 @@ namespace BridgeRemoval
         // Interactive installed-app removal holds the scanned handles through confirmation.
         internal void Uninstall()
         {
-            Check(!restore && Registration.Owns(Root), "安装登记已变化，请重新检查。");
+            Check(!restore && entry != null, "请重新预览安装版卸载计划。");
+            entry.CheckOwner();
             gate.Idle();
             foreach (Item item in actions)
                 files.Discard(item.Stream, item.From, item.Id, item.Digest);
-            Registration.Remove(Root);
+            entry.Remove();
         }
 
         internal string Preview()

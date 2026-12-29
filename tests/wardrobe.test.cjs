@@ -55,3 +55,11 @@ test('thumbnail queue waits for visibility, limits batches and ignores a stale r
   assert.equal(slots[2].src, undefined);
   assert.equal(pending.length, 2);
 });
+
+test('field comparison tracks new and cleared values by ID, not position', () => {
+  const {ctx} = setup();
+  const before = {fields:[{key:'a',value:'dawn'},{key:'b',value:''},{key:'c',value:'same'}]};
+  const after = {fields:[{key:'b',label:'天气',value:'mist'},{key:'a',label:'时间',value:''},
+    {key:'c',label:'其他',value:'same'}]};
+  assert.deepEqual(Array.from(ctx.fieldChanges(before, after)), ['天气：空 → mist','时间：dawn → 空']);
+});
