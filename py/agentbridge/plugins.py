@@ -641,6 +641,13 @@ class PluginStore:
         return self._read()
 
 
+def _active_services():
+    # 刷新时同一提供者可能有两代服务，后续插件只应拿到最新注册的一代。
+    active = {ctx.plugin_id: ctx for ctx in _loaded or ()}
+    return {(svc, owner.plugin_id): provider for (svc, owner), provider in _services.items()
+            if owner.plugin_id in active and (_loading or active[owner.plugin_id] is owner)}
+
+
 class PluginContext:
     def __init__(self, plugin_id: str, root: Path, manifest: dict, *,
                  permissions_decl: dict | None = None, settings_schema: list[dict] | None = None,
@@ -780,8 +787,11 @@ class PluginContext:
                     if svc == name and owner.plugin_id == provider_plugin:
                         return provider
                 raise KeyError(f"没有插件 {provider_plugin} 提供服务 {name}")
-            matches = [provider for (svc, owner), provider in _services.items()
-                       if svc == name and owner in (_loaded or ())]
+            if _loading:
+                matches = [provider for (svc, _), provider in _active_services().items() if svc == name]
+            else:
+                matches = [provider for (svc, owner), provider in _services.items()
+                           if svc == name and owner in (_loaded or ())]
             if not matches:
                 raise KeyError(f"没有插件提供服务 {name}")
             if len(matches) > 1:
@@ -790,10 +800,7 @@ class PluginContext:
 
     def list_services(self) -> list[dict]:
         with _discover_lock:
-            loaded = set(_loaded or ())
-            return sorted(({"name": svc, "plugin": owner.plugin_id}
-                           for svc, owner in _services if owner in loaded),
-                          key=lambda x: (x["name"], x["plugin"]))
+            return [{"name": svc, "plugin": pid} for svc, pid in sorted(_active_services())]
 
     def emit(self, event: str, payload: dict | None = None) -> int:
         event = str(event or "")

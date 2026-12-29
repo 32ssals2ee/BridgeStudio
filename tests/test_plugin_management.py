@@ -269,9 +269,19 @@ def setup(ctx):
             active = tasks.list_tasks(plugin='beta', include_done=False)
             self.assertEqual([t['id'] for t in active if not t['cancel_requested']], [old['task']])
 
-            _write_plugin(self.pdir, 'beta', manifest, code)
+            _write_plugin(self.pdir, 'beta', manifest, code + '    ctx.provide_service("beta.extra", True)\n')
+            _write_plugin(self.pdir, 'later', dict(manifest, id='later'), """
+def setup(ctx):
+    service = ctx.consume_service("beta.svc")
+    services = ctx.list_services()
+    ctx.register_route("GET", "/api/later/current", lambda: (service, services))
+""")
             new = next(c for c in host.discover(refresh=True) if c.plugin_id == 'beta')
             state = new.consume_service('beta.svc')
+            route = next(fn for _, path, fn in host.all_routes() if path == '/api/later/current')
+            selected, services = host.call_route(route, {})
+            self.assertIs(selected, state)
+            self.assertEqual(services, new.list_services())
             self.assertTrue(old['retired'])
             self.assertEqual(tasks.wait(old['task'], 2)['status'], 'cancelled')
             self.assertFalse(tasks.get(state['task'])['cancel_requested'])
