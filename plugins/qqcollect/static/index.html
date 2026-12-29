@@ -50,6 +50,8 @@
   </nav>
 
   <section id="viewGallery" class="view">
+    <div id="recipeScope" class="toolbar" hidden><button id="backRecipes" type="button">← 返回配方</button>
+      <strong id="recipeName"></strong><span class="muted">本组全部记录，含同图副本</span></div>
     <div class="toolbar">
       <select id="groupFilter" aria-label="按群筛选"><option value="">全部群</option></select>
       <input id="searchInput" type="search" placeholder="搜索提示词 / 发送者 / LoRA / 文件名" aria-label="搜索">
@@ -109,10 +111,13 @@
 
   <section id="viewRecipes" class="view" hidden>
     <div class="toolbar">
-      <span class="muted">按底模 + LoRA 组合聚合当前图库</span>
+      <strong>按配方分组</strong><span id="recipeGroup" class="chip"></span>
+      <span class="muted">按底模与启用的 LoRA 顺序分组，权重另计。缺底模或无 LoRA 时再区分提示词。</span>
       <button id="recipesRefresh" type="button">刷新</button>
     </div>
+    <p class="muted">同组不等于同画风。点击样图选择要保存的配方，确认后才会写入画风库。</p>
     <div id="recipesList" class="cards"></div>
+    <div class="pager"><button id="recipePrev" type="button">上一页</button><span id="recipePage"></span><button id="recipeNext" type="button">下一页</button></div>
   </section>
 
   <section id="viewStats" class="view" hidden>

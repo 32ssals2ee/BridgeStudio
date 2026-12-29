@@ -1,6 +1,8 @@
 """缩略图生成：Pillow 惰性导入，失败不影响原图入库。"""
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 import threading
 from pathlib import Path
@@ -8,6 +10,24 @@ from pathlib import Path
 MAX_PIXELS = 16_000_000
 MAX_SIDE = 480
 _LOCK = threading.Lock()
+
+
+def pixel_key(raw: bytes) -> str | None:
+    """Compare decoded single-frame PNGs, not variable metadata or encryption nonces."""
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        return None
+    try:
+        from PIL import Image
+        with _LOCK, Image.open(io.BytesIO(raw), formats=['PNG']) as im:
+            if (im.mode not in ('RGB', 'RGBA') or raw[24:25] != b'\x08' or im.n_frames != 1
+                    or im.width * im.height > MAX_PIXELS or 'transparency' in im.info):
+                return None
+            h = hashlib.sha256(f'{im.mode}:{im.width}:{im.height}:'.encode())
+            for y in range(0, im.height, 128):
+                h.update(im.crop((0, y, im.width, min(im.height, y + 128))).tobytes())
+            return h.hexdigest()
+    except Exception:
+        return None  # Optional display hint; no impact on collection.
 
 
 def make_thumb(src: Path, dst: Path) -> bool:

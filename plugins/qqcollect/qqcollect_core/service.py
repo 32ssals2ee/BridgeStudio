@@ -358,6 +358,7 @@ class CollectorService(FileJobsMixin):
                     continue
                 if result.get("has_metadata") is True:
                     meta = self._meta_from_inspect(result)
+                    meta["pixel_key"] = thumbs.pixel_key(raw)
                     self.store.update_image_meta(md5, meta)
                     keep += 1
                 else:
@@ -637,6 +638,7 @@ class CollectorService(FileJobsMixin):
             "w": width, "h": height, "time": int(rec.get("time") or 0), "sender": str(rec.get("sender") or ""),
             "sender_qq": str(rec.get("sender_qq") or ""),
         }
+        meta["pixel_key"] = thumbs.pixel_key(data)
         inserted = self.store.insert_image(md5, record, meta)
         if not inserted:
             self._bump(job, "duplicates")
@@ -826,7 +828,9 @@ class CollectorService(FileJobsMixin):
         return out
 
     def list_items(self, *, group="", q="", source="", model="", lora="", favorite=False, bookmarked=False,
-                   from_ms=None, to_ms=None, sort="latest", limit=48, offset=0, special=False) -> dict:
+                   from_ms=None, to_ms=None, sort="latest", limit=48, offset=0, special=False, recipe="") -> dict:
+        if not isinstance(recipe, str) or (recipe and not re.fullmatch(r"[0-9a-f]{64}", recipe)):
+            raise CliError("bad_param", "配方分组无效。")
         if group and not _GROUP.fullmatch(group):
             raise CliError("bad_param", "群号无效。")
         for key, value, cap in (("q", q, 128), ("source", source, 64), ("model", model, 256), ("lora", lora, 256)):
@@ -847,7 +851,7 @@ class CollectorService(FileJobsMixin):
         items, total = self.store.list_images(
             group=group, q=q, source=source, model=model, lora=lora, favorite=favorite,
             bookmarked=bookmarked, from_ms=from_ms, to_ms=to_ms, sort=sort, limit=limit, offset=offset,
-            blacklist=self._blacklist(), starred=self._starred() if special else None,
+            blacklist=self._blacklist(), starred=self._starred() if special else None, recipe=recipe,
         )
         names = self._group_names()
         return {"items": [self._format_item(i, names) for i in items], "total": total, "offset": offset, "limit": limit}
@@ -865,10 +869,12 @@ class CollectorService(FileJobsMixin):
             raise CliError("bad_param", "群号无效。")
         return self.store.facets(group, blacklist=self._blacklist())
 
-    def recipes(self, group: str = "") -> list[dict]:
+    def recipes(self, group: str = "", limit=100, offset=0) -> list[dict]:
+        if not 1 <= limit <= 100 or not 0 <= offset <= 1000000:
+            raise CliError("bad_param", "配方分页无效。")
         if group and not _GROUP.fullmatch(group):
             raise CliError("bad_param", "群号无效。")
-        return self.store.recipes(group, blacklist=self._blacklist())
+        return self.store.recipes(group, blacklist=self._blacklist(), limit=limit, offset=offset)
 
     def stats(self, group: str = "") -> dict:
         if group and not _GROUP.fullmatch(group):

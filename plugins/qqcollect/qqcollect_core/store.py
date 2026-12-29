@@ -1,6 +1,7 @@
 """SQLite 索引：图片、收藏/书签、候选提示词与工作流、群游标、已见消息。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import secrets
@@ -11,7 +12,7 @@ from pathlib import Path
 from agentbridge import sqlite_util
 from agentbridge.output import CliError
 
-_SCHEMA_KEY = "qqcollect.v3"
+_SCHEMA_KEY = "qqcollect.v4"
 _ESCAPE = "\\"
 
 
@@ -45,6 +46,22 @@ def _active_lora_names(meta: dict) -> list[str]:
                 if name and name not in out:
                     out.append(name)
     return out
+
+
+def _recipe_keys(meta: dict, md5: str) -> tuple[str, str]:
+    # A family is not a style identity. Preserve paths, order and repeated loaders.
+    stack = [(str(row['name']).strip(), row.get('model_weight'), row.get('clip_weight'))
+             for group in meta.get('groups') or [] if isinstance(group, dict)
+             for row in group.get('loras') or [] if isinstance(row, dict)
+             and row.get('active', True) and str(row.get('name') or '').strip()]
+    model = str(meta.get('model') or '').strip()
+    names = [entry[0] for entry in stack]
+    # Without a model or an active stack don't equate unrelated text-only styles.
+    family = [model, names] if model and names else [model, names, meta.get('positive') or md5,
+                                                       meta.get('negative') or '']
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, separators=(',', ':')).encode()).hexdigest()
+    return digest(family), digest(stack)
 
 
 class Store:
@@ -145,12 +162,28 @@ class Store:
         db.execute("""CREATE TABLE IF NOT EXISTS file_publications (
             file_pk INTEGER PRIMARY KEY, version TEXT NOT NULL, relative_name TEXT NOT NULL,
             digest TEXT NOT NULL, bytes INTEGER NOT NULL, device TEXT NOT NULL, inode TEXT NOT NULL)""")
-        for table, column, ddl in (("group_files", "sha256", "TEXT NOT NULL DEFAULT ''"),
+        for table, column, ddl in (("images", "recipe_key", "TEXT"),
+                                   ("images", "weight_key", "TEXT"),
+                                   ("images", "pixel_key", "TEXT"),
+                                   ("group_files", "sha256", "TEXT NOT NULL DEFAULT ''"),
                                    ("images", "sender_qq", "TEXT NOT NULL DEFAULT ''"),
                                    ("candidates", "sender_qq", "TEXT NOT NULL DEFAULT ''")):
             columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
             if column not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+        # Existing records only need their stored metadata. Never open old files on startup.
+        db.execute('CREATE INDEX IF NOT EXISTS idx_images_recipe ON images(recipe_key, deleted_at, msg_time DESC)')
+        while True:
+            rows = db.execute('SELECT md5, meta_json FROM images WHERE recipe_key IS NULL LIMIT 128').fetchall()
+            if not rows:
+                break
+            for md5, raw in rows:
+                try:
+                    keys = _recipe_keys(json.loads(raw), md5)
+                except (ValueError, TypeError, AttributeError, RecursionError):
+                    keys = _recipe_keys({}, md5)
+                db.execute('UPDATE images SET recipe_key=?, weight_key=? WHERE md5=?', (*keys, md5))
 
     @contextmanager
     def _db(self, write: bool = False):
@@ -198,14 +231,14 @@ class Store:
             cur = db.execute(
                 """INSERT OR IGNORE INTO images(
                     md5,group_code,file,ext,size,width,height,msg_time,sender,sender_qq,source,category,model,
-                    positive,negative,lora_text,meta_json,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    positive,negative,lora_text,meta_json,created_at,recipe_key,weight_key,pixel_key)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (md5, record["group_code"], record["file"], record["ext"], int(record.get("size") or 0),
                  int(record.get("w") or 0), int(record.get("h") or 0), int(record.get("time") or 0),
                  str(record.get("sender") or ""), str(record.get("sender_qq") or ""),
                  str(meta.get("source") or ""), str(meta.get("category") or ""),
                  model, positive, negative, lora_text,
-                 json.dumps(meta, ensure_ascii=False), now),
+                 json.dumps(meta, ensure_ascii=False), now, *_recipe_keys(meta, md5), meta.get("pixel_key")),
             )
             return cur.rowcount == 1
 
@@ -216,13 +249,16 @@ class Store:
     def list_images(self, *, group: str = "", q: str = "", source: str = "", model: str = "", lora: str = "",
                     favorite: bool = False, bookmarked: bool = False, from_ms: int | None = None,
                     to_ms: int | None = None, sort: str = "latest", limit: int = 48, offset: int = 0,
-                    blacklist: list[str] | None = None, starred: list[str] | None = None):
+                    blacklist: list[str] | None = None, starred: list[str] | None = None, recipe: str = ""):
         where = ["i.deleted_at IS NULL"]
         args: list = []
         if blacklist:
             marks, values = _marks(blacklist)
             where.append(f"i.sender_qq NOT IN ({marks})")
             args.extend(values)
+        if recipe:
+            where.append('i.recipe_key=?')
+            args.append(recipe)
         if starred is not None:
             if not starred:
                 return [], 0
@@ -319,7 +355,8 @@ class Store:
             "total": len(rows), "min_time": min(times) if times else 0, "max_time": max(times) if times else 0,
         }
 
-    def recipes(self, group: str = "", limit: int = 100, blacklist: list[str] | None = None) -> list[dict]:
+    def recipes(self, group: str = "", limit: int = 100, blacklist: list[str] | None = None,
+                offset: int = 0) -> list[dict]:
         args = []
         where = "deleted_at IS NULL"
         if blacklist:
@@ -329,14 +366,32 @@ class Store:
         if group:
             where += " AND group_code=?"
             args.append(group)
+        # Filter before counting AND choosing covers. Keep all originals accessible in the gallery.
         with self._db() as db:
             rows = db.execute(
-                "SELECT model, lora_text, COUNT(*) AS count, MAX(msg_time) AS last_time FROM images WHERE "
-                + where + " GROUP BY model, lora_text ORDER BY count DESC, model, lora_text LIMIT ?",
-                args + [int(limit)],
-            ).fetchall()
-        return [{"model": r["model"] or "未知", "loras": _split_loras(r["lora_text"]),
-                 "count": int(r["count"]), "last_time": int(r["last_time"] or 0)} for r in rows]
+                "SELECT recipe_key, COUNT(*) AS count, MAX(msg_time) AS last_time, "
+                "COUNT(DISTINCT weight_key) AS variants, COUNT(DISTINCT COALESCE(pixel_key,md5)) AS works "
+                "FROM images WHERE " + where + " GROUP BY recipe_key "
+                "ORDER BY works DESC, last_time DESC, recipe_key LIMIT ? OFFSET ?",
+                args + [limit, offset]).fetchall()
+            result = []
+            for row in rows:
+                covers = []
+                seen = set()
+                for item in db.execute(
+                        "SELECT md5, group_code, model, lora_text, COALESCE(pixel_key,md5) AS work "
+                        "FROM images WHERE recipe_key=? AND " + where + " ORDER BY msg_time DESC, md5",
+                        [row['recipe_key'], *args]):
+                    if item['work'] in seen:
+                        continue
+                    seen.add(item['work'])
+                    if not covers:
+                        model, names = item['model'], _split_loras(item['lora_text'])
+                    covers.append(dict(md5=item['md5'], group_code=item['group_code']))
+                    if len(covers) == min(4, row['works']):
+                        break
+                result.append(dict(row, model=model or '未知', loras=names, covers=covers))
+            return result
 
     def stats(self, group: str = "", blacklist: list[str] | None = None) -> dict:
         args = []
@@ -408,9 +463,11 @@ class Store:
         lora_text = _norm_lora_text(_active_lora_names(meta))
         with self._db(True) as db:
             db.execute(
-                "UPDATE images SET source=?, category=?, model=?, positive=?, negative=?, lora_text=?, meta_json=? WHERE md5=?",
+                "UPDATE images SET source=?, category=?, model=?, positive=?, negative=?, lora_text=?, meta_json=?, "
+                "recipe_key=?, weight_key=?, pixel_key=? WHERE md5=?",
                 (str(meta.get("source") or ""), str(meta.get("category") or ""), str(meta.get("model") or ""),
-                 positive, negative, lora_text, json.dumps(meta, ensure_ascii=False), md5),
+                 positive, negative, lora_text, json.dumps(meta, ensure_ascii=False), *_recipe_keys(meta, md5),
+                 meta.get("pixel_key"), md5),
             )
 
     def list_trash(self, group: str = "", blacklist: list[str] | None = None) -> list[dict]:

@@ -99,7 +99,7 @@
     runTargets: null,
     timers: {},
     authStopped: false,
-    statusSeq: 0,
+    statusSeq: 0, recipeSeq: 0, recipeOffset: 0, itemsSeq: 0,
   };
 
   function loadPrefs() {
@@ -331,6 +331,8 @@
 
   // ---------- tabs ----------
   function setTab(name) {
+    if (name !== 'gallery') state.filters.recipe = '';
+    $('recipeScope').hidden = !state.filters.recipe;
     state.tab = name;
     var view = 'gallery';
     if (name === 'prompts') view = 'prompts';
@@ -376,6 +378,7 @@
     var p = new URLSearchParams();
     var f = state.filters;
     if (f.group) p.set('group', f.group);
+    if (f.recipe) p.set('recipe', f.recipe);
     if (f.q) p.set('q', f.q);
     if (f.source) p.set('source', f.source);
     if (f.model) p.set('model', f.model);
@@ -392,10 +395,12 @@
   }
 
   async function loadItems(reset) {
+    var seq = ++state.itemsSeq;
     if (reset) state.offset = 0;
     $('galleryInfo').textContent = '加载中…';
     try {
       var data = await api('items?' + filterParams().toString());
+      if (seq !== state.itemsSeq) return;
       state.items = data.items || [];
       state.total = data.total || 0;
       renderGrid();
@@ -721,9 +726,13 @@
     var data = await api('libraries');
     return (data && data.libraries) || [];
   }
-  async function openIngest(item, candidate) {
+  async function openIngest(item, candidate, styleOnly) {
     try {
       var libraries = await getLibraries();
+      if (styleOnly) {
+        libraries = libraries.filter(function (lib) { return lib.enabled !== false && lib.type === 'style-md'; });
+        if (!libraries.length) return notify('请先在画风档案库中启用画风库。', true);
+      }
       var preview;
       if (candidate) {
         preview = {
@@ -741,6 +750,7 @@
       state.ingest = { mode: candidate ? 'prompt' : 'image', md5: item ? item.md5 : '', candidateId: candidate ? candidate.id : 0,
         meta: preview, open: true };
       $('ingestTitle').textContent = candidate ? ('提示词快捷入库 · #' + candidate.id) : ('快捷入库 · ' + item.md5.slice(0, 8));
+      if (styleOnly) $('ingestTitle').textContent = '收藏画风 · ' + item.md5.slice(0, 8);
       $('ingestPositive').value = preview.positive || '';
       $('ingestNegative').value = preview.negative || '';
       $('ingestModel').value = preview.model || '';
@@ -748,7 +758,7 @@
       $('ingestTags').value = '';
       $('ingestLoraInfo').textContent = 'LoRA：' + (L.flattenLoras(preview).map(L.loraLine).join('；') || '无');
       $('ingestKeep').disabled = !!candidate;
-      $('ingestKeep').checked = !candidate;
+      $('ingestKeep').checked = !candidate && !styleOnly;
       $('ingestStatus').textContent = preview.reason ? ('识别：' + preview.reason) : '';
       var targets = $('ingestTargets');
       clear(targets);
@@ -757,7 +767,7 @@
         if (lib.enabled === false) return;
         var label = el('label', 'check');
         var cb = el('input'); cb.type = 'checkbox'; cb.value = String(lib.id || ''); cb.dataset.lib = '1';
-        if (lib.default) cb.checked = true;
+        if (lib.default || (styleOnly && libraries.length === 1)) cb.checked = true;
         label.appendChild(cb);
         label.appendChild(el('span', '', (lib.name || lib.id) + '（' + (lib.type || '') + '）'));
         targets.appendChild(label);
@@ -1022,40 +1032,77 @@
   }
 
   // ---------- recipes & stats & trash ----------
+  function showRecipe(r) {
+    clearTimeout(state.timers.search);
+    setBatch(false);
+    state.filters = { group: state.filters.group, recipe: r.recipe_key, q: '', source: '', model: '',
+      lora: '', from: '', to: '', sort: 'latest' };
+    ['searchInput', 'sourceFilter', 'modelFilter', 'loraFilter', 'fromInput', 'toInput'].forEach(function (id) { $(id).value = ''; });
+    $('sortSelect').value = 'latest';
+    $('recipeName').textContent = r.model + ' · ' + (r.loras.join(' + ') || '无 LoRA');
+    state.items = []; state.total = 0; state.offset = 0;
+    renderGrid(); renderPager();
+    setTab('gallery');
+  }
+
+  function recipeCard(r) {
+    var row = el('article', 'crow');
+    var head = el('div', 'crow-head');
+    head.appendChild(el('strong', '', r.model));
+    head.appendChild(el('span', 'chip', r.works + ' 张作品'));
+    if (r.loras.length) head.appendChild(el('span', 'chip', r.variants + ' 种权重'));
+    if (r.count > r.works) head.appendChild(el('span', 'chip fav', '同图副本 ' + (r.count - r.works)));
+    row.appendChild(head);
+    var strip = el('div', 'recipe-strip');
+    var selected = r.covers[0];
+    var caption = el('div', 'muted');
+    function choose(item) {
+      selected = item;
+      Array.from(strip.children).forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.md5 === item.md5)); });
+      caption.textContent = '选中 ' + item.md5.slice(0, 8) + ' · ' + groupName(item.group_code) + (r.last_time ? ' · 本组最近 ' + L.formatTime(r.last_time) : '');
+    }
+    r.covers.forEach(function (item) {
+      var b = button('', 'thumb-wrap', '选中样图 ' + item.md5.slice(0, 8), function () { choose(item); });
+      b.dataset.md5 = item.md5;
+      if (state.maskOn && isNsfw(item.group_code)) {
+        b.textContent = '敏感群 · 已遮罩';
+      } else {
+        var img = el('img'); img.alt = b.title; img.loading = 'lazy'; img.src = thumbUrl(item.md5);
+        b.appendChild(img);
+      }
+      strip.appendChild(b);
+    });
+    choose(selected);
+    row.appendChild(strip); row.appendChild(caption);
+    var chips = el('div', 'chips');
+    r.loras.forEach(function (name) { var chip = el('span', 'chip lora', name); chip.title = name; chips.appendChild(chip); });
+    if (!r.loras.length) chips.appendChild(el('span', 'chip', '无 LoRA'));
+    row.appendChild(chips);
+    var actions = el('div', 'crow-actions');
+    actions.appendChild(button('收藏画风', 'accent', '复核选中样图的配方后入库', function () { openIngest(selected, null, true); }));
+    actions.appendChild(button('查看全部 ' + r.count + ' 条', '', '', function () { showRecipe(r); }));
+    actions.appendChild(button('复制配方', '', '复制选中样图的实际配方', async function () {
+      try { var item = await api('item?md5=' + encodeURIComponent(selected.md5)); copyText(L.recipeText(item), '已复制选中样图配方'); }
+      catch (err) { fail(err); }
+    }));
+    row.appendChild(actions);
+    return row;
+  }
+
   async function loadRecipes() {
-    var host = $('recipesList');
-    clear(host);
-    host.appendChild(el('p', 'muted', '加载中…'));
+    var host = $('recipesList'), seq = ++state.recipeSeq, offset = state.recipeOffset;
+    $('recipeGroup').textContent = groupName(state.filters.group) || '全部群';
+    $('recipePrev').disabled = $('recipeNext').disabled = true;
+    $('recipePage').textContent = '第 ' + (1 + offset / 24) + ' 页';
+    clear(host); host.appendChild(el('p', 'muted', '加载中…'));
     try {
-      var rows = await api('recipes?group=' + encodeURIComponent(state.filters.group || ''));
+      var rows = await api('recipes?group=' + encodeURIComponent(state.filters.group || '') + '&limit=25&offset=' + offset);
+      if (seq !== state.recipeSeq) return;
       clear(host);
-      if (!rows.length) { host.appendChild(el('p', 'muted', '暂无配方聚合。')); return; }
-      rows.forEach(function (r) {
-        var row = el('article', 'crow');
-        var head = el('div', 'crow-head');
-        head.appendChild(el('strong', '', r.model));
-        head.appendChild(el('span', 'chip', r.count + ' 张'));
-        if (r.last_time) head.appendChild(el('span', 'chip', L.formatTime(r.last_time)));
-        row.appendChild(head);
-        var chips = el('div', 'chips');
-        (r.loras || []).forEach(function (name) { chips.appendChild(el('span', 'chip lora', name)); });
-        if (!(r.loras || []).length) chips.appendChild(el('span', 'chip', '无 LoRA'));
-        row.appendChild(chips);
-        var actions = el('div', 'crow-actions');
-        actions.appendChild(button('筛选此配方', '', '', function () {
-          state.filters.model = r.model === '未知' ? '' : r.model;
-          state.filters.lora = (r.loras || []).length === 1 ? r.loras[0] : '';
-          state.tab = 'gallery';
-          setTab('gallery');
-        }));
-        actions.appendChild(button('复制配方', '', '', function () {
-          var text = '模型: ' + r.model + '\nLoRA:\n' + (r.loras || []).map(function (n) { return '  ' + n; }).join('\n');
-          copyText(text, '已复制配方');
-        }));
-        row.appendChild(actions);
-        host.appendChild(row);
-      });
-    } catch (err) { clear(host); fail(err); }
+      $('recipePrev').disabled = !offset; $('recipeNext').disabled = rows.length <= 24;
+      if (!rows.length) host.appendChild(el('p', 'muted', '暂无配方聚合。'));
+      rows.slice(0, 24).forEach(function (r) { host.appendChild(recipeCard(r)); });
+    } catch (err) { if (seq === state.recipeSeq) { clear(host); fail(err); } }
   }
   async function loadStats() {
     var host = $('statsBox');
@@ -1426,7 +1473,7 @@
     $('cancelBtn').addEventListener('click', cancelCollect);
 
     $('groupFilter').addEventListener('change', function () {
-      state.filters.group = this.value; state.offset = 0; loadFacets(); loadItems(true);
+      state.recipeOffset = 0; state.filters.group = this.value; state.offset = 0; loadFacets(); loadItems(true);
     });
     $('sourceFilter').addEventListener('change', function () { state.filters.source = this.value; state.offset = 0; loadItems(true); });
     $('modelFilter').addEventListener('change', function () { state.filters.model = this.value; state.offset = 0; loadItems(true); });
@@ -1442,6 +1489,7 @@
       }, 350);
     });
     $('clearFilters').addEventListener('click', function () {
+      $('recipeScope').hidden = true; state.recipeOffset = 0; $('groupFilter').value = '';
       state.filters = { group: '', q: '', source: '', model: '', lora: '', from: '', to: '', sort: 'latest' };
       $('searchInput').value = ''; $('sourceFilter').value = ''; $('modelFilter').value = ''; $('loraFilter').value = '';
       $('sortSelect').value = 'latest'; $('fromInput').value = ''; $('toInput').value = '';
@@ -1545,6 +1593,9 @@
     $('workflowPrev').addEventListener('click', function () { state.workflowOffset = Math.max(0, state.workflowOffset - 20); loadCandidates('workflow', false); });
     $('workflowNext').addEventListener('click', function () { if (state.workflowOffset + 20 < state.workflowTotal) { state.workflowOffset += 20; loadCandidates('workflow', false); } });
     $('recipesRefresh').addEventListener('click', loadRecipes);
+    $('recipePrev').addEventListener('click', function () { state.recipeOffset = Math.max(0, state.recipeOffset - 24); loadRecipes(); });
+    $('recipeNext').addEventListener('click', function () { state.recipeOffset += 24; loadRecipes(); });
+    $('backRecipes').addEventListener('click', function () { setTab('recipes'); });
     $('trashRefresh').addEventListener('click', loadTrash);
     $('fileGroupFilter').addEventListener('change', function () {
       state.fileGroup = this.value; state.fileSelected = {}; loadGroupFiles(true);
