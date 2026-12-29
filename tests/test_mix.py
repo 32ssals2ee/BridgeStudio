@@ -650,6 +650,7 @@ class MixTests(unittest.TestCase):
 
     def test_style_random_real_index_and_old_prompt_provider(self):
         self.source.stop()
+        self.stack.enter_context(patch('agentbridge.services.lora.scan_loras', return_value=[]))
         self.call('intake/settings', {'legacy_write': False})
         sources = self.call('extractor/v1/mix/sources')['libraries']
         library = next(row['id'] for row in sources if row['type'] == 'style-md' and row.get('enabled', True))

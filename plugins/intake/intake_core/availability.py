@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["check_style", "normalize_name", "lora_entries", "model_entries"]
+__all__ = ["check_style", "normalize_name", "active_lora_names", "lora_entries", "model_entries"]
 
 _SUFFIXES = (".safetensors", ".ckpt", ".pt", ".pth", ".bin")
 _TOKEN_RE = re.compile(r"[\s\\/_\-.]+")
@@ -152,6 +152,17 @@ def _active_loras(item: dict) -> list[dict]:
             if isinstance(row, dict) and row.get("active", True):
                 out.append(row)
     return out
+
+
+def active_lora_names(item: dict) -> dict[str, str]:
+    """按画风核对规则归一化图片中的启用项，跨采样阶段只提示一次。"""
+    names = {}
+    for row in _active_loras(item):
+        name = str(row.get("name") or "").strip()
+        norm = normalize_name(name)
+        if norm:
+            names.setdefault(norm, name)
+    return names
 
 
 def check_style(item: dict, *, local_loras=None, local_models=None) -> dict:

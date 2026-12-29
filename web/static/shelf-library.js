@@ -75,9 +75,9 @@
       if (Array.isArray(meta.size) && meta.size[0] && meta.size[1]) [settings.width,settings.height]=meta.size;
       for (const key of ['width','height']) if (meta[key]) settings[key]=meta[key];
       const auto = {positive:meta.positive || '', negative:meta.negative || '', settings,
-        source:meta.source || meta.format || '', loras:meta.loras || []};
+        source:meta.source || meta.format || '', loras:meta.loras || (meta.groups || []).flatMap(group => group.loras || [])};
       ui.close();
-      shelf().open({...item, ...auto, auto, manual:{}, source:item.source});
+      shelf().open({...item, ...auto, auto, manual:{}, source:item.source, missingLoras:meta.missing_loras});
     } catch (error) {
       if (request === generation) { say(error.message); toast(error.message); }
     }
@@ -178,7 +178,11 @@
     if (!res.ok) throw new Error('图片已变更或移除，请刷新。');
     return {data_b64:await file64(await res.blob())};
   }
-  async function chooseLibrary(item,box,revision) {
+  function showMissingLoras(warning, names) {
+    warning.hidden = !names?.length;
+    warning.textContent = warning.hidden ? '' : '本地缺少 LoRA：' + names.join('、');
+  }
+  async function chooseLibrary(item,box,revision,warning) {
     const {libraries,defaults}=await api('/api/intake/libraries');
     if (!active(revision,box)) return;
     const choices=document.createElement('select');choices.setAttribute('aria-label','选择入库目标');
@@ -194,6 +198,7 @@
       const source=await importSource(item);
       if(!active(revision,box) || target!==choices.value) return;
       const result=await post('/api/intake/import',{...source,targets:[target]});
+      if (active(revision,box) && result.lora_checked) showMissingLoras(warning, result.missing_loras);
       const first=result.results?.[0];
       toast(first?.duplicate?'目标库已有该图片':first?.ok?'已导入所选库':first?.error||'入库未完成，请检查目标库');
     });
@@ -237,9 +242,12 @@
         toast('已推送到 Image Meta Inspector');
       }));
     if(item.kind==='image') {
+      const warning=document.createElement('small');
+      showMissingLoras(warning, item.missingLoras);
+      el.append(warning);
       const box=document.createElement('div');
       if(!item.default && /\.(png|jpe?g|webp)$/i.test(item.name)) el.append(action('用作参考图',()=>useAsInput(item,box,revision)));
-      box.append(action('选择入库目标',()=>chooseLibrary(item,box,revision)));el.append(box);
+      box.append(action('选择入库目标',()=>chooseLibrary(item,box,revision,warning)));el.append(box);
     }
   });
 })();

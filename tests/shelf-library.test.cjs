@@ -70,9 +70,13 @@ function harness() {
 
 test('temporary drop scans only and sends bytes for import only after choosing a library and confirming',async()=>{
   const h=harness();
+  h.app.meta.groups = [{loras:[{name:'Ink',weight:0.8}]}, {loras:[{name:'Brush',weight:0.5}]}];
+  h.app.meta.missing_loras = ['Ink', 'Brush'];
   h.drop([{name:'temp.webp',size:100}]);await tick();
+  assert.ok(h.actions.find('本地缺少 LoRA：Ink、Brush'));
   assert.equal(h.opened.length,1);
   const item=h.opened[0];
+  assert.equal(item.auto.loras[1].name,'Brush');
   assert.equal(item.external,true);assert.equal(item.source,'temporary');
   assert.equal(item.settings.seed,'18446744073709551001');
   assert.equal(item.settings.sampler_name,'euler');assert.equal(item.settings.height,768);
@@ -83,6 +87,21 @@ test('temporary drop scans only and sends bytes for import only after choosing a
   await h.actions.find('确认入库').onclick();
   assert.equal(h.posts[1][0],'/api/intake/import');assert.equal(h.posts[1][1].targets[0],'target');
   assert.equal(h.posts[1][1].data_b64,'fixture-base64');
+});
+
+test('direct import from the gallery shows missing LoRAs without a separate upload or scan',async()=>{
+  const h=harness();
+  h.context.fetch=async()=>({ok:true,blob:async()=>({})});
+  h.context.post=async (path,body)=>{
+    h.posts.push([path,body]);
+    return {results:[{ok:true}], lora_checked:true, missing_loras:['Ink']};
+  };
+  h.window.MediaShelf.open({kind:'image',name:'generated.png',size:120,url:'/generated.png'});
+  await h.actions.find('选择入库目标').onclick();
+  await h.actions.find('确认入库').onclick();
+  assert.deepEqual(h.posts.map(row=>row[0]),['/api/intake/import']);
+  assert.ok(h.actions.find('本地缺少 LoRA：Ink'));
+  assert.equal(h.messages.at(-1),'已导入所选库');
 });
 
 test('multi-drop is local only until clicked and rejects unsupported or oversized files',async()=>{

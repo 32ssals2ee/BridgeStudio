@@ -183,6 +183,126 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(self.server.send_sync.call_args.args[0], "image_meta_inspector.push")
         self.http.assert_not_called()
 
+    def test_report_skips_pixels_and_unused_catalogs_but_reads_trailing_text(self):
+        n = self.node
+        chunk = n.bridge_share._chunk
+        header = struct.pack(">IIBBBBB", 1024, 512, 8, 2, 0, 0, 0)
+        data = (self.raw[:8] + chunk(b"IHDR", header)
+                + chunk(b"IDAT", zlib.compress(bytes((1024 * 3 + 1) * 512), 0))
+                + chunk(b"tEXt", b"bridge_share_version\0BS03")
+                + chunk(b"tEXt", b"parameters\0paper boat\nSteps: 20") + chunk(b"IEND", b""))
+        write_bytes(self.picture, data)
+        stream = io.BytesIO(data)
+        with patch("builtins.open", return_value=stream) as opened, \
+                patch.object(stream, "read", wraps=stream.read) as read, \
+                patch.object(n.folder_paths, "get_filename_list") as scan:
+            result = n.build_report(NAME)
+        opened.assert_called_once()
+        self.assertLess(sum(call.args[0] for call in read.call_args_list), 1024)
+        scan.assert_not_called()
+        self.assertEqual(result["positive"], "paper boat")
+        self.assertIn("1024×512", result["category"])
+        self.assertNotIn("bridge_share", result)
+
+    def test_panel_reads_metadata_without_accessing_model_catalogs(self):
+        n = self.node
+        params = "orchid <lora:style/Ink.v2.safetensors:0.5:0.3>\nSteps: 20, Model: landscape"
+        with patch.object(n.folder_paths, "get_filename_list", side_effect=AssertionError("catalog access")) as scan:
+            status, panel = self.route("report", {"image": NAME, "extra_metadata": params})
+            self.assertEqual(self.route("report", {"image": ""})[0], 400)
+            self.assertEqual(n.ImageMetaInspector.IS_CHANGED(""), "||600")
+        scan.assert_not_called()
+        self.http.assert_not_called()
+        self.assertEqual(status, 200)
+        self.assertEqual(panel["positive"], "orchid")
+        self.assertEqual(panel["settings"]["base_model"], "landscape")
+        self.assertEqual(panel["lora_tags"], "<lora:Ink.v2:0.5>")
+        self.assertEqual(panel["lora_tags_path"], "<lora:style/Ink.v2:0.5>")
+        self.assertEqual(panel["lora_rows"], "Ink.v2:0.5:0.3")
+        self.assertEqual(panel["missing"], "")
+        self.assertIn("1 LoRA", panel["overview"])
+        self.assertNotRegex(panel["overview"] + panel["summary"], "缺失|本地|✅|❌")
+
+    def test_execution_keeps_local_paths_and_missing_outputs_for_existing_workflows(self):
+        n = self.node
+        params = ("orchid <lora:style/Ink.v2.safetensors:0.5:0.3> <lora:old/Paper:1>"
+                  "\nSteps: 20, Model: landscape")
+        catalogs = {"loras": [r"other\Ink.v2.pt", r"Style\Ink.v2.safetensors"],
+                    "checkpoints": ["models/portrait.ckpt"]}
+        with patch.object(n.folder_paths, "get_filename_list", side_effect=catalogs.__getitem__):
+            result = n.ImageMetaInspector().inspect(NAME, params)
+        self.http.assert_not_called()
+        executed = result["result"]
+        self.assertEqual(executed[4:7], ("<lora:Ink.v2:0.5> <lora:Paper:1>",
+                                       r"<lora:Style\Ink.v2:0.5> <lora:Paper:1>", "Ink.v2:0.5:0.3\nPaper:1"))
+        self.assertIn("2 LoRA (1 本地)", executed[8])
+        self.assertIn("缺失：LoRA: old/Paper; 模型: landscape", executed[9])
+        self.assertEqual(executed[10], "LoRA: old/Paper\n模型: landscape")
+        self.assertIn(executed[10], json.loads(result["ui"]["sections"][0])["overview"])
+        detail = json.loads(executed[11])
+        self.assertEqual(detail["missing"], executed[10].splitlines())
+        self.assertIsNone(detail["base_model_local"])
+        self.assertEqual([(row["found"], row["local_path"]) for row in detail["loras"]],
+                         [(True, r"Style\Ink.v2.safetensors"), (False, None)])
+
+    def test_legacy_parser_indexes_and_secondary_loras(self):
+        n = self.node
+        params = "orchid <lora:style/Ink.v2.safetensors:0.5:0.3>\nSteps: 20, Model: landscape"
+        legacy = n.P.analyze_metadata({"parameters": params}, lora_index={"ink.v2": "local/Ink.v2.pt"},
+                                      model_index={"landscape": "model/landscape.pt"})
+        self.assertEqual(n.P.lora_tags(legacy, with_path=True), "<lora:local/Ink.v2:0.5>")
+        self.assertEqual(legacy["base_model_local"], "model/landscape.pt")
+        self.assertEqual(legacy["missing"], [])
+        graph = self._prompt_graph("PrimitiveStringMultiline", {"value": "orchid"})
+        graph["4"] = {"class_type": "LoraLoader", "inputs": {"lora_name": "unused.safetensors"}}
+        metadata = ({"prompt": json.dumps(graph)}, (1, 1), None)
+        with patch.object(n.P, "load_metadata_with_version", return_value=metadata), \
+                patch.object(n.folder_paths, "get_filename_list", return_value=[]) as scan:
+            detail = json.loads(n.build_report(NAME)["report_json"])
+        scan.assert_called_once_with("loras")
+        unused, = detail["other_loras"]
+        self.assertEqual((unused["name"], unused["found"], unused["local_path"]), ("unused.safetensors", False, None))
+        self.assertEqual(detail["loras"], [])
+        self.assertEqual(detail["missing"], [])
+
+    def test_execution_invalidation_and_catalog_recovery(self):
+        n = self.node
+        params = "orchid <lora:Ink.v2:1>\nSteps: 20, Model: landscape"
+        catalogs = {}
+        with patch.object(n.folder_paths, "get_filename_list", side_effect=catalogs.__getitem__):
+            unavailable = n.build_report(NAME, params)
+            self.assertEqual(unavailable["missing"], "")
+            self.assertIn("清单不可用", unavailable["summary"])
+            self.assertIsNone(json.loads(unavailable["report_json"])["loras"][0]["found"])
+            catalogs.update(loras=["Ink.pt"], unet=[r"dir\landscape.safetensors"])
+            signature = n.ImageMetaInspector.IS_CHANGED(NAME, params)
+            self.assertNotEqual(signature, n.ImageMetaInspector.IS_CHANGED(NAME, params, 200))
+            self.assertEqual(n.build_report(NAME, params)["missing"], "LoRA: Ink.v2")
+            catalogs["loras"] = ["local/Ink.v2.pt"]
+            self.assertNotEqual(signature, n.ImageMetaInspector.IS_CHANGED(NAME, params))
+            detail = json.loads(n.build_report(NAME, params)["report_json"])
+        self.assertEqual(detail["missing"], [])
+        self.assertEqual(detail["base_model_local"], r"dir\landscape.safetensors")
+        self.assertTrue(detail["loras"][0]["found"])
+
+    def test_empty_catalogs_and_unreadable_catalog_have_distinct_results(self):
+        n = self.node
+        params = "orchid <lora:Ink:1>\nSteps: 20, Model: landscape"
+        with patch.object(n.folder_paths, "get_filename_list", return_value=[]):
+            empty = n.ImageMetaInspector().inspect(NAME, params)["result"]
+        self.assertEqual(empty[10], "LoRA: Ink")
+        detail = json.loads(empty[11])
+        self.assertIs(detail["loras"][0]["found"], False)
+        self.assertFalse(detail["base_model_checked"])
+        self.assertIn("底模清单为空", empty[9])
+        with patch.object(n.folder_paths, "get_filename_list", side_effect=OSError("offline")), \
+                self.assertLogs(n.LOGGER, level="WARNING") as log:
+            unreachable = n.ImageMetaInspector().inspect(NAME, params)["result"]
+        self.assertTrue(any("loras" in line and "OSError" in line for line in log.output))
+        self.assertEqual(unreachable[10], "")
+        self.assertIsNone(json.loads(unreachable[11])["loras"][0]["found"])
+        self.assertNotRegex(unreachable[9], "✅|❌")
+
     def _saver(self):
         from PIL import Image
         stack = ExitStack()
@@ -609,7 +729,11 @@ class InspectorTests(unittest.TestCase):
         self.assertNotIn(b"paper boat", shared)
         self.assertEqual(self.node.P.read_png_text(shared)["Positive Prompt"], "orchid")
         write_bytes(self.picture, shared)
-        self.assertEqual(self.node.build_report(NAME)["positive"], "orchid")
+        codec = self.node.bridge_share
+        with patch.object(codec, "_image", wraps=codec._image) as verify:
+            result = self.node.build_report(NAME)
+        self.assertEqual((result["positive"], result["bridge_share"]), ("orchid", "BS03"))
+        verify.assert_called_once()
         status, detail = self.route('share', dict(image=NAME, action='preview'))
         self.assertEqual(status, 200)
         self.assertTrue(detail['shared'])

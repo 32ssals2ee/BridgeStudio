@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
+from functools import lru_cache
 
 import folder_paths  # pyright: ignore[reportMissingImports]
 
@@ -24,9 +25,8 @@ from . import bridge_share, parsers as P
 
 CATEGORY = "Image Meta"
 LOGGER = logging.getLogger(__name__)
-
-_INDEX_CACHE: dict[tuple[str, ...], tuple[float, dict[str, str]]] = {}
-_INDEX_TTL = 10.0
+LORA_CATALOGS = ("loras",)
+MODEL_CATALOGS = ("diffusion_models", "unet", "checkpoints")
 
 
 class InvalidImagePath(ValueError):
@@ -42,29 +42,34 @@ def _is_within(path: str, parent: str) -> bool:
         return False
 
 
-def _index_from(keys: tuple[str, ...]) -> dict[str, str]:
-    """把若干模型目录扫成「小写名 / 小写相对路径 → 相对路径」索引（带 10s 缓存）。"""
-    now = time.monotonic()
-    cached = _INDEX_CACHE.get(keys)
-    if cached and now - cached[0] < _INDEX_TTL:
-        return cached[1]
-
-    index: dict[str, str] = {}
-    complete = True
+def _catalog_names(keys: tuple[str, ...]) -> tuple[str, ...] | None:
+    """使用 ComfyUI 自身的文件名缓存。部分版本只支持 unet 或 diffusion_models。"""
+    names = []
+    available = False
     for key in keys:
         try:
-            names = folder_paths.get_filename_list(key)
-        except Exception:
-            complete = False
+            names.extend(folder_paths.get_filename_list(key))
+            available = True
+        except KeyError:  # 某些版本只注册一个底模目录别名。
             continue
-        for rel in names:
-            rel_norm = rel.replace("\\", "/")
-            base = os.path.basename(rel_norm)
-            index.setdefault(rel_norm.lower(), rel)
-            index.setdefault(P.strip_model_ext(base).lower(), rel)
-            index.setdefault(os.path.splitext(base)[0].lower(), rel)
-    if complete:  # 扫描失败时不缓存不完整索引
-        _INDEX_CACHE[keys] = (time.monotonic(), index)
+        except Exception as exc:
+            LOGGER.warning("[ImageMetaInspector] 读取 %s 清单失败，跳过该类核对（%s）", key, type(exc).__name__)
+            return None
+    return tuple(names) if available else None
+
+
+@lru_cache(maxsize=2)
+def _catalog_index(names: tuple[str, ...] | None) -> dict[str, str] | None:
+    """按清单内容复用索引，同数量的重命名或移动也会立即更新。"""
+    if names is None:
+        return None
+    index = {}
+    for name in names:
+        path = name.replace("\\", "/").lower()
+        stem = P.strip_model_ext(path)
+        index.setdefault(path, name)
+        index.setdefault(stem, name)
+        index.setdefault(os.path.basename(stem), name)
     return index
 
 
@@ -143,27 +148,15 @@ def build_report(
     prompt_chars: int = 600,
     full: bool = True,
 ) -> dict:
-    """解析一张图并返回面板要显示的文本；full=False 时跳过 report_json 重字段。"""
+    """面板预览只读元数据。工作流执行时再按图中引用核对本地清单。"""
     path = _resolve_input_image(image)
-    options = dict(
-        lora_index=_index_from(("loras",)),
-        model_index=_index_from(("diffusion_models", "unet", "checkpoints")),
-        extra_metadata=extra_metadata,
-    )
-    # 粘贴内容不是图片来源。只给从同一份已验证字节解析出的面板报告标版本。
-    raw = b""
-    version = None
-    if not (extra_metadata or '').strip() and os.path.getsize(path) <= bridge_share.MAX_FILE:
-        with open(path, "rb") as fh:
-            raw = fh.read(bridge_share.MAX_FILE + 1)
-        try:
-            version = bridge_share.version(raw)
-        except ValueError:
-            pass  # 损坏的分享图仍走普通报告的容错路径，绝不标记。
-    if version:
-        report = P.analyze_metadata(P.read_png_text(raw), path=path, size=P.png_size(raw), **options)
-    else:
-        report = P.analyze(path, **options)
+    meta, size, version = P.load_metadata_with_version(path)
+    report = P.analyze_metadata(meta, path=path, size=size, extra_metadata=extra_metadata)
+    report["prompt_kind"] = "json" if bridge_share.is_json_prompt(report.get("positive")) else "nl"
+    if full:
+        loras = _catalog_names(LORA_CATALOGS) if report["loras"] or report["other_loras"] else None
+        models = _catalog_names(MODEL_CATALOGS) if report["base_model"] else None
+        P.apply_local_inventory(report, _catalog_index(loras), _catalog_index(models))
 
     settings = dict(report.get("settings") or {})
     settings.pop("width", None)
@@ -180,34 +173,33 @@ def build_report(
     if isinstance(raw, dict):
         _merge_raw_settings(settings, raw)
 
-    lora_tags = P.lora_tags(report, with_path=False)
+    lora_tags = P.lora_tags(report)
     lora_rows = P.lora_rows(report)
-    lora_text = lora_tags or lora_rows  # 保持单行可粘贴；clip 明细不混进该框
-
-    report["prompt_kind"] = "json" if bridge_share.is_json_prompt(report.get("positive")) else "nl"
     category = P.category_line(report)
-    missing = "\n".join(report.get("missing") or [])
-    overview = category + (("\n缺失模型:\n" + missing) if missing else "")
+    missing = "\n".join(report["missing"])
+    overview = category
+    if missing:
+        overview += "\n缺失模型:\n" + missing
     detail = _clip_detail(lora_rows)
     if detail:
         overview += "\nclip 权重明细: " + detail
 
     built = {
         "prompt_kind": report["prompt_kind"],
-        "positive": report.get("positive") or "",
-        "negative": report.get("negative") or "",
+        "positive": report["positive"],
+        "negative": report["negative"],
         "category": category,
         "summary": P.summary(report, prompt_chars=int(prompt_chars)),
         "missing": missing,
         "lora_tags": lora_tags,
         "lora_tags_path": P.lora_tags(report, with_path=True),
         "lora_rows": lora_rows,
-        "lora_text": lora_text,
+        "lora_text": lora_tags or lora_rows,
         "settings_json": json.dumps(settings, ensure_ascii=False, indent=2),
         "settings_text": _settings_text(settings),
         "overview": overview,
     }
-    if version:
+    if version and not extra_metadata.strip():  # 版本仅标记经过验证的原图配方
         built["bridge_share"] = version
     if full:
         built["report_json"] = json.dumps(report, ensure_ascii=False, indent=2)
@@ -1015,10 +1007,9 @@ def register_routes() -> None:
                 chars = 600
         chars = max(0, min(20000, chars))  # 0 = 全文，与控件语义一致
 
+        extra = str(payload.get("extra_metadata") or "")
         try:
-            built = await asyncio.to_thread(
-                build_report, image, str(payload.get("extra_metadata") or ""), chars, False
-            )
+            built = await asyncio.to_thread(build_report, image, extra, chars, False)
         except InvalidImagePath:
             return web.json_response({"ok": False, "error": "图片路径非法（只读 input 目录下的图片）"}, status=400)
         except FileNotFoundError:
@@ -1211,7 +1202,7 @@ class ImageMetaInspector:
                     "default": "",
                     "multiline": True,
                     "dynamicPrompts": False,
-                    "tooltip": "概览（分类 / 缺失模型），由前端 JS 自动写入。",
+                    "tooltip": "概览（分类 / LoRA 权重明细），执行工作流后也显示缺失模型。",
                 }),
                 "positive_view": ("STRING", {
                     "default": "",
@@ -1243,18 +1234,18 @@ class ImageMetaInspector:
     @classmethod
     def IS_CHANGED(cls, image: str = "", extra_metadata: str = "", prompt_chars: int = 600, **kwargs):
         try:
-            path = folder_paths.get_annotated_filepath(image)
+            path = _resolve_input_image(image)
             stat = os.stat(path)
-            catalog = "|".join(
-                str(len(folder_paths.get_filename_list(key)))
-                for key in ("loras", "diffusion_models", "checkpoints")
-            )
-            digest = hashlib.sha256(
-                f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{extra_metadata}|{prompt_chars}|{catalog}".encode("utf-8")
-            )
-            return digest.hexdigest()
-        except Exception:
+        except (InvalidImagePath, OSError):
             return f"{image}|{extra_metadata}|{prompt_chars}"
+        digest = hashlib.sha256(
+            f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{extra_metadata}|{prompt_chars}".encode("utf-8")
+        )
+        # 只在排队时检查执行缓存。拖图的 /report 不进入 IS_CHANGED。
+        for keys in (LORA_CATALOGS, MODEL_CATALOGS):
+            names = _catalog_names(keys)
+            digest.update(b"\0" if names is None else b"\1" + "\0".join(names).encode("utf-8", "surrogatepass"))
+        return digest.hexdigest()
 
     def inspect(
         self,

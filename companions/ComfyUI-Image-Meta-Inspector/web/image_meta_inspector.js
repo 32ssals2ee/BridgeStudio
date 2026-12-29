@@ -839,8 +839,6 @@ function createRuntime() {
     setView(node, "negative_view", negative);
     setView(node, "lora_view", lora);
     setView(node, "settings_view", settings);
-    const tab = stateOf(node).tab;
-    if (tab !== INTAKE_TAB && tab !== SETTINGS_TAB && tab !== META_TAB) renderBody(node);
     return true;
   }
 
@@ -879,6 +877,7 @@ function createRuntime() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ image, extra_metadata: extra, prompt_chars: chars }),
       });
+      if (token !== node.__metaInspectorToken) return;
       const data = await res.json().catch(() => ({}));
       if (token !== node.__metaInspectorToken) return;
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -904,15 +903,18 @@ function createRuntime() {
       widget.__imiHooked = true;
       const original = widget.callback;
       widget.callback = function () {
-        const ret = original?.apply(this, arguments);
-        window[RUNTIME_KEY]?.onWidgetChanged?.(node, name, delay);
-        return ret;
+        try {
+          return original?.apply(this, arguments);
+        } finally {
+          window[RUNTIME_KEY]?.onWidgetChanged?.(node, name, delay);
+        }
       };
     }
   }
 
   function onWidgetChanged(node, name, delay) {
     if (name === 'image') {
+      if (node.isUploading) delay = 0; // 拖入或粘贴已选定图片，只有连续切换下拉框才需要防抖
       stateOf(node).jsonPrompt = false;
       updateShareInfo(node, null);
       invalidateScan(node);
@@ -980,6 +982,18 @@ function createRuntime() {
     return selected.length ? selected[selected.length - 1] : null;
   }
 
+  function uploadName(file, values) {
+    const name = file.name || "clipboard.png";
+    const dot = name.lastIndexOf(".");
+    if (!Array.isArray(values) || !file.size || dot <= 0) return name;
+    // ComfyUI 对每一个同名副本都重读并计算两份文件的摘要。已有多份时按大小分流，
+    // 同大小文件仍由原上传接口核对内容、去重和分配序号，保留工作流匹配用的前缀。
+    const stem = name.slice(0, dot), ext = name.slice(dot);
+    if (!values.includes(name) || !values.includes(stem + " (3)" + ext)) return name;
+    const candidate = stem + "_" + file.size + "B" + ext;
+    return new TextEncoder().encode(candidate).length <= 255 ? candidate : name;
+  }
+
   async function ingestImageFile(node, file, source = "粘贴") {
     const widget = getWidget(node, "image");
     if (!widget) {
@@ -1000,7 +1014,7 @@ function createRuntime() {
     setStatus(node, `正在上传${source}图片…`, "");
     try {
       const body = new FormData();
-      body.append("image", file, file.name || "clipboard.png");
+      body.append("image", file, uploadName(file, widget.options?.values));
       body.append("type", "input");
       const res = await api.fetchApi("/upload/image", { method: "POST", body });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

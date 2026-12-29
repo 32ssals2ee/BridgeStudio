@@ -62,6 +62,9 @@ class Rebuild(unittest.TestCase):
         self.plugins.discover(refresh=True)
         self.assertEqual(self.plugins.errors(), [])
         self.routes = {(m, p): h for m, p, h in self.plugins.all_routes()}
+        lora_scan = patch('agentbridge.services.lora.scan_loras', return_value=[])
+        self.scan_loras = lora_scan.start()
+        self.addCleanup(lora_scan.stop)
 
     def call(self, path, body=None, **query):
         handler = self.routes['GET' if body is None else 'POST', '/api/' + path]
@@ -107,6 +110,8 @@ class Rebuild(unittest.TestCase):
         info = self.call('intake/scan', body)
         self.assertTrue(info['ok'])
         self.assertNotIn('upload', info)
+        self.assertFalse(info['lora_checked'])
+        self.assertNotIn('missing_loras', info)
         self.assertEqual(info['sampler']['seed_text'], '7')
         self.assertEqual(set(self.state.rglob('*')), before)
         for kind in ('prompt', 'style'):
@@ -117,6 +122,50 @@ class Rebuild(unittest.TestCase):
         self.assertFalse(list((self.state / 'uploads').iterdir()))
         self.assertEqual(len(list(self.state.rglob('*.png'))), 1)
         self.assertEqual(len(self.call('intake/assets')['items']), 1)
+
+    def test_scan_checks_only_active_loras_using_the_framework_inventory(self):
+        self.scan_loras.return_value = [{'rel': 'style/INK7.safetensors'}]
+        with patch('agentbridge.services.models.inventory') as models:
+            meta = self.call('intake/scan', {'data_b64': base64.b64encode(picture(7)).decode(), 'temporary': True})
+            self.assertTrue(meta['lora_checked'])
+            self.assertEqual(meta['missing_loras'], [])
+            missing = self.scan(8)
+            self.assertEqual(missing['missing_loras'], ['Ink8'])
+            self.assertIn('本地缺少 LoRA：Ink8', missing['warnings'])
+            self.assertTrue(missing['ok'])
+            direct = self.call('intake/import', {'data_b64': base64.b64encode(picture(9)).decode(),
+                                                 'targets': ['prompt']})
+            self.assertTrue(direct['results'][0]['ok'])
+            self.assertEqual(direct['missing_loras'], ['Ink9'])
+            self.assertNotIn('lora_references', direct)
+            self.scan_loras.assert_called_once_with(with_meta=False, source='auto')
+            models.assert_not_called()
+
+    def test_lora_warnings_are_unique_across_sampling_stages(self):
+        self.scan_loras.return_value = ['Brush.pt']
+        meta = {'ok': True, 'warnings': ['prior'], 'groups': [
+            {'loras': [{'name': 'Ink'}, {'name': 'Paper', 'active': False}]},
+            {'loras': [{'name': 'art/INK.safetensors'}, {'name': 'brush'}]},
+        ]}
+        with patch('intake_core.api.scan', return_value=meta):
+            result = self.call('intake/scan', {})
+        self.assertEqual(result['missing_loras'], ['Ink'])
+        self.assertEqual(result['warnings'], ['prior', '本地缺少 LoRA：Ink'])
+
+    def test_scan_skips_disabled_loras_and_unknown_inventory(self):
+        rows = [{'name': 'off', 'active': False}]
+        meta = {'ok': True, 'groups': [{'loras': rows}], 'warnings': []}
+        with patch('intake_core.api.scan', return_value=meta):
+            self.call('intake/scan', {})
+            self.scan_loras.assert_not_called()
+            rows.append({'name': 'active'})
+            self.scan_loras.side_effect = OSError('unavailable')
+            with patch.object(self.plugins.PluginContext, 'log') as log:
+                result = self.call('intake/scan', {})
+            self.assertIn('OSError', log.call_args.args[0])
+            self.assertFalse(result['lora_checked'])
+            self.assertNotIn('missing_loras', result)
+            self.assertEqual(result['warnings'], [])
 
     def test_cached_upload_thumbnail(self):
         from intake_core import thumbs

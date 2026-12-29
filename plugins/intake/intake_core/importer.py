@@ -26,7 +26,7 @@ from pathlib import Path
 # 本地等价实现。这里**不**改 sys.path——否则 standalone 会被悄悄切回框架默认值。
 from .errors import CliError, resolve_within
 
-from . import libraries, metadata, thumbs
+from . import availability, libraries, metadata, thumbs
 
 __all__ = ["resolve_source", "import_image", "backfill", "last_import_targets"]
 
@@ -519,7 +519,9 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
 
     if _truthy(opts.get("register_legacy")):
         results.append(_run_legacy(vault))
-    return {"results": results, "original": original, "asset": asset}
+    # 直接从图库入库也能复用本次解析的引用，清单核对留给框架。
+    return {"results": results, "original": original, "asset": asset,
+            "lora_references": availability.active_lora_names(meta)}
 
 
 def import_image(src: Path, targets: list[str], opts: dict) -> dict:

@@ -495,4 +495,9 @@ test('node drop handler accepts bitmap files and rejects SVG', async () => {
   assert.equal(pngDrop.defaultPrevented, true);
   assert.equal(uploads.length, 1);
   assert.equal(node.widget.value, 'uploaded.png');
+  const file = {name: 'pic.png', size: 87654, type: 'image/png'};
+  node.widget.options.values.push('pic.png', 'pic (1).png', 'pic (2).png', 'pic (3).png');
+  listeners.drop({...pngDrop, dataTransfer: {files: [file]}});
+  await flush();
+  assert.deepEqual(uploads[1].init.body.entries, [['image', file, 'pic_87654B.png'], ['type', 'input']]);
 });
