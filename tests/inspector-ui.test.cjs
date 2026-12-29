@@ -278,7 +278,7 @@ test('prompt tabs switch between NL, raw JSON and legacy reports without stale c
     get textContent() { return this.text; },
   });
   runtime.mount(node);
-  const button = label => node.__imiTabs.children.find(el => el.textContent === label);
+  const button = label => [...node.__imiTabs.children, ...node.__imiTools.children].find(el => el.textContent === label);
   async function select(image, report) {
     node.widget.value = image;
     api.fetchApi = async () => ({ok: true, json: async () => ({ok: true, ...report})});
@@ -288,8 +288,8 @@ test('prompt tabs switch between NL, raw JSON and legacy reports without stale c
   async function check(label, text) {
     assert.match(button(label).className, /active/);
     assert.equal(node.__imiBody.children[0].textContent, text);
-    assert.equal(button('复制').title, `复制「${label}」全文`);
-    await button('复制').onclick();
+    assert.equal(button(`复制${label}`).title, `复制「${label}」全文`);
+    await button(`复制${label}`).onclick();
     assert.equal(copied, text);
     assert.equal(node.__imiStatus.textContent, `已复制「${label}」`);
   }
@@ -345,8 +345,14 @@ test('mounted download row respects report format, keeps recipes read-only and r
   runtime.mount(node);
   await read();
   const {original, encrypted, label, recipe} = node.__imiDownloads;
-  const [info, row] = node.__imiWrap.children[2].children;
-  assert.equal(info.children[0].textContent, 'BridgeShare v0.2.2 · Local');
+  const [, , tools, share, studio] = node.__imiWrap.children;
+  const [heading, row, info] = share.children;
+  assert.equal(heading.textContent, '源文件下载');
+  assert.deepEqual(info.children, [label, recipe]);
+  assert.equal(tools.children.at(-1).textContent, '重新读取');
+  assert.equal(studio.children[0].children[0].textContent, 'BridgeStudio');
+  assert.deepEqual(studio.children[1].children.map(b => b.textContent), ['打开 Studio ↗', '扫描入库']);
+  assert.notEqual(node.__imiConnection, node.__imiStatus);
   assert.equal(runtime.version, '3.7');
   assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
   assert.equal(recipe.hidden, false);

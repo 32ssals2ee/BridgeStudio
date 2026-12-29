@@ -13,7 +13,7 @@ import re
 import struct
 import zlib
 
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 JSON_FORMAT = b'BS04'
 FORMAT = b'BS03'
 # Intentionally public interoperability material. Never put a personal key here.
