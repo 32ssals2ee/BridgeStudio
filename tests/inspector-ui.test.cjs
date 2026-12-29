@@ -353,6 +353,7 @@ test('mounted download row respects report format, keeps recipes read-only and r
   assert.equal(studio.children[0].children[0].textContent, 'BridgeStudio');
   assert.deepEqual(studio.children[1].children.map(b => b.textContent), ['打开 Studio ↗', '扫描入库']);
   assert.notEqual(node.__imiConnection, node.__imiStatus);
+  assert.equal(studio.children[0].children.at(-1).textContent, '连接设置');
   assert.equal(runtime.version, '3.7');
   assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
   assert.equal(recipe.hidden, false);

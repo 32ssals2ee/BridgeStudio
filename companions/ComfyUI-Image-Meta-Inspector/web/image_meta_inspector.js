@@ -150,7 +150,7 @@ function createRuntime() {
 
   function labelOf(node) {
     const tab = stateOf(node).tab;
-    return tabsFor(node).find(([key]) => key === tab)?.[1] ?? "设置";
+    return tabsFor(node).find(([key]) => key === tab)?.[1] ?? "连接设置";
   }
 
   function setTab(node, tab) {
@@ -574,6 +574,7 @@ function createRuntime() {
     });
     baseInput.addEventListener('input', () => { tokenInput.value = ''; });
     return el("div", { class: "imi-meta" }, [
+      el("div", { class: "imi-line dim", text: "连接 BridgeStudio 以使用资源库。读图和下载无需连接。" }),
       el("div", { class: "imi-line dim", text: "只记住地址 · 令牌仅在当前页面有效" }),
       el("div", { class: "imi-row" }, [el("label", { text: "地址" }), baseInput]),
       el("div", { class: "imi-row" }, [el("label", { text: "令牌" }), tokenInput]),
@@ -668,7 +669,7 @@ function createRuntime() {
           st.tab = 'report_view';
           st.scan = st.receipt = null;
         }
-        setStatus(node, e.code === 'unauthorized' ? '请在设置中填写 Studio 令牌' : e.message || '操作失败，请检查 Studio', 'err');
+        setStatus(node, e.code === 'unauthorized' ? '请在连接设置中填写 Studio 令牌' : e.message || '操作失败，请检查 Studio', 'err');
       }
     } finally {
       if (node.__imi === st && st.generation === generation) {
@@ -1167,7 +1168,7 @@ function createRuntime() {
       onclick: () => stateOf(node).scan ? setTab(node, INTAKE_TAB) : doScan(node) });
     const openBtn = el('button', { class: 'imi-btn', text: '打开 Studio ↗', title: '打开 Bridge Studio',
       onclick: () => window.open(loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO, '_blank', 'noopener,noreferrer') });
-    const gear = el('button', { class: 'imi-btn', text: '设置', title: '连接设置和热重载',
+    const gear = el('button', { class: 'imi-btn', text: '连接设置', title: '配置 BridgeStudio 地址和令牌，或重载节点',
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
     const original = el('button', {class: 'imi-btn', text: '下载普通源文件', title: '下载原始普通 PNG，保留原有元数据',
       onclick: () => exportShare(node, 'original')});
