@@ -183,6 +183,22 @@ class ImageTests(unittest.TestCase):
         graph['2']['inputs']['text'] = '节点正向'
         self.assertEqual(inspect_media(image_payload(self.shared(graph)))['positive'], '节点正向')
 
+    def test_bridge_share_conditioning_matches_source_png(self):
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            for slot in (0, 1):
+                for public in ('paper boat', '{"caption":"paper boat","negative":"rain"}'):
+                    with self.subTest(kind=kind, slot=slot, public=public):
+                        graph = self.conditioning_graph(kind, slot)
+                        graph[str(1 + slot)]['inputs']['text'] = public
+                        graph[str(2 - slot)]['inputs']['text'] = 'independent fog'
+                        source = inspect_media(drawing(graph))
+                        shared = inspect_media(image_payload(self.shared(graph, public)))
+                        for result in (source, shared):
+                            self.assertEqual(result['positive'], public)
+                            self.assertEqual(result['negative'], 'independent fog')
+                            self.assertEqual(result['sampler']['seed'], 17)
+                        self.assertEqual(shared['groups'], source['groups'])
+
     def test_bridge_share_fail_closed_and_graph_limits(self):
         graph = {'1': {'class_type': 'KSampler', 'inputs': {}}}
         public = chunk(b'iTXt', b'Positive Prompt\0\0\0\0\0unverified')
