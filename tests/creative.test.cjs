@@ -171,7 +171,7 @@ function previewHarness(){
   const ctx={S:{p:{sections:[]}},modal,window:{addEventListener(){}},
     BridgeSDK:{api:async(path,options)=>{
       calls.push([path,JSON.parse(options.body)]);
-      if(path.endsWith('/sources'))return {pools:[{id:'local',label:'Local'}]};
+      if(path.endsWith('/sources'))return ctx.catalog||{pools:[{id:'local',label:'Local'}]};
       return ctx.reply();
     }},
     btn:(label,click)=>buttons[label]={click,isConnected:true},hint:()=>({setAttribute(){}}),
@@ -226,4 +226,17 @@ test('preview rejects unsafe seeds, recovers on error and ignores late replies',
   assert.equal(insert.disabled,true);
   insert.click();
   assert.deepEqual(added,[]);
+});
+
+test('creative preview uses declared single-draw sources without an installed wardrobe',async()=>{
+  const {ctx,buttons,calls,added}=previewHarness();
+  ctx.catalog={pools:[],sources:[{id:'index',capabilities:{single:false}},
+    {id:'native',label:'原生搭配',hint:'本机',capabilities:{single:true}}]};
+  await ctx.promptPreview();
+  assert.equal(ctx.source.value,'native');
+  ctx.reply=()=>({source:'native',seed:1,text:'a traveler'});
+  await buttons['抽取预览'].click();
+  assert.deepEqual(calls[1][1],{source:'native'});
+  buttons['追加到本页'].click();
+  assert.deepEqual(added,['a traveler']);
 });

@@ -269,6 +269,75 @@ class Preview(unittest.TestCase):
                     sources.preview(body)
             client.assert_not_called()
 
+    def test_capability_catalog_is_lazy_and_probe_is_explicit(self):
+        calls, replies = self.start_server()
+        items = {x['id']: x for x in sources.catalog()['sources']}
+        self.assertEqual(calls, [])
+        self.assertEqual(items['wardrobe']['status'], 'unchecked')
+        self.assertTrue(items['native']['capabilities']['partial'])
+        self.assertFalse(items['pool']['capabilities']['partial'])
+        with self.assertRaises(CliError):
+            sources.catalog({'check': 'wardrobe', 'url': 'custom'})
+        replies['contract'] = (404, {})
+        def probe():
+            return next(x for x in sources.catalog({'check': 'wardrobe'})['sources'] if x['id'] == 'wardrobe')
+        self.assertFalse(probe()['capabilities']['locks'])
+        replies['health'] = (404, {})
+        self.assertEqual(probe()['status'], 'missing')
+        replies['health'] = (200, {'ok': True, 'version': '7.0.0', 'levels': ['sfw']})
+        self.assertEqual(probe()['status'], 'incompatible')
+        self.assertTrue(all(row[0] == 'GET' for row in calls))
+
+    def test_native_is_offline_deterministic_and_selective(self):
+        with patch.object(sources, 'ComfyClient') as client:
+            args = dict(source='native', seed=3, tune=True, weights={'subject': 2, 'shot': 0})
+            first = sources.preview(args)
+            self.assertEqual(first['text'], sources.preview(args)['text'])
+            self.assertEqual(first['selection']['fields']['shot'], '')
+            token = first['tuning']['id']
+            fields = [k for k, v in first['tuning']['groups'].items() if v == '人物']
+            again = sources.preview(dict(args, seed=91, reroll=dict(id=token, fields=fields)))
+            for k, v in first['selection']['fields'].items():
+                if k not in fields:
+                    self.assertEqual(again['selection']['fields'][k], v)
+            self.assertNotEqual(first['text'], again['text'])
+            self.assertNotIn(token, str(again))
+            for keys in ([], ['unknown'], ['subject', 'subject']):
+                with self.assertRaises(CliError):
+                    sources.preview(dict(args, reroll=dict(id=token, fields=keys)))
+            self.cfg['active_instance'] = 'other'
+            with self.assertRaisesRegex(CliError, '快照'):
+                sources.preview(dict(args, reroll=dict(id=token, fields=fields)))
+            client.assert_not_called()
+
+    def test_partial_wardrobe_validates_empty_and_nonempty_fields(self):
+        calls, replies, locks = self.setup_tuning()
+        req = dict(source='wardrobe', tune=True, reroll=dict(id=locks['id'], fields=['time']))
+        replies['roll'][1]['state'].update(time='noon')
+        result = sources.preview(req)
+        self.assertEqual(result['selection']['locked'], {'sky': ''})
+        self.assertEqual(result['tuning']['groups']['time'], 'light')
+        replies['roll'][1]['state']['sky'] = 'clouds'
+        with self.assertRaisesRegex(CliError, '未保留'):
+            sources.preview(req)
+        req['reroll']['fields'] = ['sky']
+        with self.assertRaisesRegex(CliError, '未保留'):
+            sources.preview(req)
+        replies['contract'][1]['sections'][0]['lab'] = 'changed'
+        with self.assertRaisesRegex(CliError, '定义'):
+            sources.preview(req)
+
+    def test_directory_identity_stops_old_selections_and_images(self):
+        calls, replies = self.start_server()
+        replies['characters'] = (200, {'characters': [{'tag': 'hero', 'trigger': 'guide'}]})
+        token = sources.directory({'kind': 'characters'})['directory_id']
+        self.cfg['active_instance'] = 'changed'
+        with self.assertRaisesRegex(CliError, '实例'):
+            sources.preview(dict(source='wardrobe', character='hero', directory_id=token))
+        with self.assertRaisesRegex(CliError, '实例'):
+            sources.thumbnails(dict(kind='characters', ids=['hero'], directory_id=token))
+        self.assertTrue(all(path.endswith('/health') for _, path, _ in calls[2:]))
+
     def test_browser_guard(self):
         ctx = Mock()
         plugin.setup(ctx)

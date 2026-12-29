@@ -83,9 +83,13 @@ function useCharacter(x){
 async function promptPreview(){
   const page=S.p;
   const request=(op,data)=>BridgeSDK.api('/api/prompt/v1/'+op,{method:'POST',body:JSON.stringify(data)});
-  const {pools}=await request('sources',{});
+  let catalog;
+  try{catalog=await request('sources',{});}catch(e){throw Error('提示词插件不可用，请检查启用状态：'+e.message);}
+  const {pools,sources=[{id:'wardrobe',label:'Anima 衣橱 V6',capabilities:{single:true}}]}=catalog;
   if(S.p!==page||modal.open)return;
-  const options=[...pools.map((p,i)=>[String(i),'本地池 · '+p.label]),['wardrobe','Anima 衣橱 V6']];
+  const quick=sources.filter(x=>x.id!=='pool'&&x.capabilities.single);
+  const options=[...pools.map((p,i)=>[String(i),'本地池 · '+p.label]),...quick.map(x=>[x.id,x.label])];
+  if(!options.length)throw Error('暂无可用的单抽来源');
   const source=select(options,options[0][0],reset,'提示词来源');
   const seed=field('','抽词种子，留空随机',reset);
   seed.inputMode='numeric';
@@ -95,9 +99,7 @@ async function promptPreview(){
   let result=null;
   function reset(){
     result=null;insert.disabled=true;text.value='';status.textContent='';
-    info.textContent=source.value==='wardrobe'
-      ?'需本机 ComfyUI 已安装衣橱 V6。仅请求 SFW，不自动选角。请核对结果。'
-      :'从本地提示词池抽取，保留原有占位符。';
+    info.textContent=quick.find(x=>x.id===source.value)?.hint||'从本地提示词池抽取，保留原有占位符。';
   }
   const insert=btn('追加到本页',()=>{
     if(!result||!modal.open||!insert.isConnected)return;
@@ -105,11 +107,11 @@ async function promptPreview(){
     if(page.sections.length>=250)throw Error('本页段落已满');
     const item=result;
     result=null;modal.close();
-    addText(item.text,item.source==='wardrobe'?'衣橱搭配':'随机池');
+    addText(item.text,quick.find(x=>x.id===item.source)?.label||'随机池');
   },'primary');
   const draw=btn('抽取预览',async()=>{
     reset();
-    const data=source.value==='wardrobe'?{source:'wardrobe'}:{source:'pool',pool:pools[Number(source.value)].id};
+    const data=quick.some(x=>x.id===source.value)?{source:source.value}:{source:'pool',pool:pools[Number(source.value)].id};
     if(seed.value.trim()){
       if(!/^\d+$/.test(seed.value.trim())||!Number.isSafeInteger(Number(seed.value))){
         status.textContent='请填写非负安全整数，或留空随机抽取';return;

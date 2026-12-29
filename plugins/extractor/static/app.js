@@ -15,7 +15,7 @@ function bindMix() {
   function labelFor(job){
     const origin=job.sources?.prompt;
     const prompt=job.prompt_asset!=null?'提示词 #'+job.prompt_asset:
-      (origin?.source==='wardrobe'?'衣橱 V6':'本地池')+' · 种子 '+origin?.seed;
+      (providers.get(origin?.source)?.label||origin?.source||'本地池')+' · 种子 '+origin?.seed;
     return prompt+' × '+(job.style_asset!=null?'画风 #'+job.style_asset:'工作流默认');
   }
   function appendDraft(box,text){
@@ -114,9 +114,20 @@ function bindMix() {
   refresh.onclick=loadBatches;
   const provider=$('#mixProvider'), pool=$('#mixPool'), style=$('#mixStyle'), single=$('#mixSingle');
   const wf=$('#mixWf'), defaultStyle=new Option('保留工作流默认值','');
-  let loading=false, drawing=false, indexReady=false, session=0;
+  const editBar=$('#mixEdit'), probe=$('#mixProbe');
+  let loading=false, drawing=false, indexReady=false, session=0, providers=new Map(), draws=[];
+  let promptError='';
+  const currentSource=()=>providers.get(provider.value);
+  function clearResults(){
+    editBar.hidden=true;editBar.replaceChildren();jobs.replaceChildren();
+    ticket=null;submit.disabled=true;
+  }
+  function discard(id){
+    request('mix/draw-edit',{body:{preview_id:id,action:'discard',indices:[]}}).catch(()=>{});
+  }
   function reset(){
-    generation++;ticket=null;submit.disabled=true;jobs.replaceChildren();
+    if(ticket?.generated)discard(ticket.id);
+    generation++;clearResults();
     msg.textContent='预览不会排队。确认后先核对整批节点、模型和 LoRA。';msg.className='';
   }
   function sync(){
@@ -125,35 +136,61 @@ function bindMix() {
     if(generated&&!defaultStyle.parentNode){style.prepend(defaultStyle);style.selectedIndex=0;}
     if(!generated&&defaultStyle.parentNode)defaultStyle.remove();
     $('#mixIndex').hidden=generated;
-    $('#wardSelectors').hidden=provider.value!=='wardrobe';
-    for(const b of form.querySelectorAll('#wardSelectors button'))b.disabled=drawing||sending||loading;
+    const desc=currentSource(), caps=desc?.capabilities||{};
+    $('#wardSelectors').hidden=!caps.characters;
+    $('#mixTuning').hidden=!caps.locks;
+    probe.hidden=provider.value!=='wardrobe';
+    for(const b of form.querySelectorAll('#wardSelectors button,#mixTuning button,#mixProbe'))b.disabled=drawing||sending||loading;
     $('#mixPoolRow').hidden=!local;
     $('#mixStyleFields').hidden=generated&&style.selectedIndex===0;
     $('#mixUniqueLabel').textContent=generated?'抽取正文不重复':'本批组合不重复';
-    single.hidden=!generated;
+    single.hidden=!caps.single;
     const missing=local&&!pool.value;
-    single.disabled=loading||drawing||sending||missing;
-    preview.disabled=single.disabled||!wf.value||(!generated&&!indexReady);
-    $('#mixHelp').textContent=provider.value==='wardrobe'
-      ?'访问本机衣橱 V6，仅请求 SFW。未选角色或场景时不自动指定。'
-      :local?(missing?'没有可用的本地池，请检查提示词插件和池配置。':'本机抽取。批量从指定种子逐次递增，跳过重复项。')
-      :indexReady?'从统一资源库选择提示词和画风，预览无需连接 ComfyUI。':'统一资源库不可用，可切换至本地池或衣橱。';
+    const busyNow=loading||drawing||sending;
+    single.disabled=busyNow||missing||!caps.single;
+    preview.disabled=busyNow||missing||!wf.value||(generated?!caps.batch:!indexReady);
+    $('#mixSeed').disabled=busyNow||(generated&&!caps.seed);
+    const hints={missing:'未安装或未加载',disabled:'当前实例不可用',ready:'可用',timeout:'连接超时',
+      unchecked:'尚未检查',offline:'连接失败',incompatible:'版本或接口不兼容',empty:'没有可用的池'};
+    $('#mixHelp').textContent=generated
+      ?[hints[desc?.status],desc?.version,desc?.detail,desc?.hint].filter(Boolean).join(' · ')
+      :[indexReady?'从统一资源库选择提示词和画风。':'统一资源库不可用。',promptError].filter(Boolean).join(' ');
+
   }
   function busy(value){
     drawing=value;
     for(const field of form.querySelectorAll('input,select'))field.disabled=value||sending;
     sync();
   }
-  form.oninput=()=>{reset();sync();};
+  function onTune(){
+    if(ticket||!draws.length)reset();
+    sync();
+  }
+  form.oninput=e=>{if(e.target.closest('#wardFields'))onTune();else{reset();sync();}};
   form.onchange=form.oninput;
   dialog.onclose=()=>{if(!sending){session++;reset();}};
   const promptApi=(name,body)=>window.BridgeSDK.api('/api/prompt/v1/'+name,{method:'POST',body:JSON.stringify(body)});
-  const wardrobe=bindWardrobe(promptApi,reset,()=>draw(true,true));
+  const wardrobe=bindWardrobe(promptApi,reset,partial=>draw(true,true,partial),onTune);
+  function forget(){draws=[];wardrobe.clear();}
+  provider.onchange=forget;
+  $('#wardTune').addEventListener('change',()=>{draws=[];});
+  $('#wardReset').addEventListener('click',()=>{draws=[];});
+  probe.onclick=async()=>{
+    const current=session;
+    forget();busy(true);msg.textContent='正在检查衣橱接口…';
+    try{
+      const data=await promptApi('sources',{check:'wardrobe'});
+      if(current!==session)return;
+      providers=new Map(data.sources.map(x=>[x.id,x]));
+      msg.textContent='已检查连接，未抽取或提交。';
+    }catch(err){if(current===session)msg.textContent=err.message;}
+    finally{if(current===session)busy(false);}
+  };
 
   open.onclick=async()=>{
     if(sending){dialog.showModal();return;}
     const current=++session;
-    wardrobe.clear();dialog.showModal();loadBatches();
+    forget();dialog.showModal();loadBatches();
     wf.replaceChildren();style.replaceChildren();pool.replaceChildren();$('#mixPrompt').replaceChildren();
     for(const w of S.workflows)wf.add(new Option(w.name||w.id,w.id,false,w.id===S.wfId));
     loading=true;indexReady=false;busy(false);
@@ -169,20 +206,105 @@ function bindMix() {
       }
     }
     if(local.status==='fulfilled'&&Array.isArray(local.value?.pools))for(const item of local.value.pools)pool.add(new Option(item.label,item.id));
+    const previous=provider.value;
+    providers=new Map((local.value?.sources||[]).map(x=>[x.id,x]));
+    promptError=local.status==='rejected'?'提示词插件不可用，请检查是否已启用及本机权限。':'';
+    provider.replaceChildren(new Option('统一资源库','index'));
+    for(const desc of providers.values())if(desc.id!=='index')provider.add(new Option(desc.label,desc.id));
+    if(providers.has(previous))provider.value=previous;
     loading=false;sync();
     if(!wf.value)msg.textContent='批量跑图需要工作流。本地池和衣橱可单独抽词。';
   };
-  async function draw(onlyText,reroll=false){
+  function showDraw(){
+    const {item,source}=draws.at(-1);
+    reset();
+    if(item.tuning)wardrobe.showTuning(item.tuning,source);
+    msg.textContent=['抽词种子 '+item.seed,item.version&&('V'+item.version),item.summary].filter(Boolean).join(' · ');
+    if(draws.length>1){
+      const previous=draws.at(-2).item;
+      const changes=fieldChanges(previous.tuning,item.tuning);
+      jobs.appendChild(el('div',{class:'mix-diff',text:changes.join('\n')||'可核验字段未变化'}));
+      jobs.appendChild(el('details',{},el('summary',{text:'重抽前 · 种子 '+previous.seed}),el('pre',{text:previous.text})));
+      const restore=original=>{
+        if(drawing||sending)return;
+        if(original)draws.length=1;else draws.pop();
+        $('#mixSeed').value=String(draws.at(-1).item.seed);
+        showDraw();sync();
+      };
+      jobs.appendChild(el('div',{class:'mix-tools'},
+        el('button',{class:'btn',text:'撤销重抽',onclick:()=>restore(false)}),
+        el('button',{class:'btn',text:'恢复首次预览',onclick:()=>restore(true)})));
+    }
+    appendDraft(jobs,item.text);
+  }
+  function showBatch(data,generated){
+    clearResults();ticket={id:data.preview_id,generated};submit.disabled=false;
+    const editable=generated&&currentSource()?.capabilities.edit;
+    const checks=[];
+    for(const [i,j] of data.jobs.entries()){
+      const detail=details(j,(i+1)+'. '+labelFor(j),i===0);
+      if(!editable){jobs.appendChild(detail);continue;}
+      const check=el('input',{type:'checkbox','aria-label':'选择第 '+(i+1)+' 项'});
+      checks.push(check);
+      const loras=Object.values(j.params).filter(Array.isArray).flat().filter(x=>x?.name)
+        .map(x=>x.name+' × '+x.strength);
+      const line=[j.locked&&'已锁定',j.duplicate&&'重复正文','采样种子 '+j.sample_seed,...loras].filter(Boolean).join(' · ');
+      jobs.appendChild(el('section',{class:'mix-item'},el('label',{},check,' '+line),detail));
+    }
+    msg.textContent=data.jobs.length+' 张 · 组合种子 '+data.seed+' · 未提交，预览 15 分钟有效';
+    if(!editable)return;
+    editBar.hidden=false;
+    const count=el('strong');
+    const selected=()=>checks.flatMap((c,i)=>c.checked?[i]:[]);
+    function update(){
+      const n=selected().length;
+      count.textContent='已选 '+n+' / '+checks.length;
+      submit.disabled=n>0 && n<checks.length;
+      for(const button of editBar.querySelectorAll('[data-action]'))button.disabled=!n;
+      if(submit.disabled)msg.textContent='请先点「仅保留所选」再确认提交，或取消勾选以提交整批。';
+      else msg.textContent=checks.length+' 张 · 组合种子 '+data.seed+' · 确认将提交当前整批';
+    }
+    for(const c of checks)c.onchange=update;
+    function selectAll(){const value=selected().length!==checks.length;for(const c of checks)c.checked=value;update();}
+    editBar.append(count,el('button',{class:'btn',text:'全选 / 清空',onclick:selectAll}));
+    const actions={prompt:'重抽正文',style:'只换画风',lock:'锁定',unlock:'解锁',copy:'复制',remove:'删除',keep:'仅保留所选'};
+    for(const [action,text] of Object.entries(actions)){
+      if(action==='style'&&style.selectedIndex===0)continue;
+      if(action==='copy'&&$('#mixUnique').checked)continue;
+      const button=el('button',{class:'btn',text,dataset:{action},onclick:async()=>{
+        if(!ticket||drawing||sending)return;
+        const indices=selected();if(!indices.length)return;
+        const current=session,id=generation,ref=ticket;
+        busy(true);submit.disabled=true;msg.textContent='正在更新选中项…';
+        for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=true;
+        try{
+          const next=await request('mix/draw-edit',{body:{preview_id:ref.id,action,indices}});
+          if(current===session&&id===generation)showBatch(next,true);else discard(next.preview_id);
+        }catch(err){
+          if(current===session&&id===generation){
+            for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=false;
+            update();msg.textContent=err.message;
+          }
+        }finally{if(current===session)busy(false);}
+      }});
+      editBar.appendChild(button);
+    }
+    update();
+  }
+  async function draw(onlyText,reroll=false,partial=false){
     if(sending||drawing||loading)return;
-    reset();const id=generation, current=session;
+    if(!reroll||ticket)reset();
+    const id=++generation, current=session;
     const generated=provider.value!=='index', seed=reroll?'':$('#mixSeed').value.trim();
     if(generated&&seed&&(!/^\d{1,16}$/.test(seed)||!Number.isSafeInteger(Number(seed)))){
       msg.textContent='种子须为 0 到 9007199254740991 的整数，或留空。';return;
     }
     const source={source:provider.value};
     if(provider.value==='pool')source.pool=pool.value;
-    if(provider.value==='wardrobe'){
-      Object.assign(source,wardrobe.options(onlyText));
+    if(currentSource()?.capabilities.locks)Object.assign(source,wardrobe.options(onlyText));
+    if(partial){
+      source.reroll=wardrobe.partial();
+      if(!source.reroll.fields.length){msg.textContent='请勾选要重抽的字段或选择整段。';return;}
     }
     busy(true);msg.textContent='正在抽取，请稍候…';
     try{
@@ -190,10 +312,14 @@ function bindMix() {
         if(seed)source.seed=Number(seed);
         const item=await promptApi('preview',source);
         if(id!==generation)return;
-        msg.textContent=['抽词种子 '+item.seed,item.version&&('V'+item.version),item.summary].filter(Boolean).join(' · ');
-        if(source.source==='wardrobe')wardrobe.showTuning(item.tuning,source);
-        if(reroll)$('#mixSeed').value=String(item.seed);
-        appendDraft(jobs,item.text);
+        if(!reroll||!item.tuning)draws=[];
+        if(reroll){
+          $('#mixSeed').value=String(item.seed);
+          if(draws.length)draws.at(-1).source=source;
+        }
+        draws.push({item,source});
+        if(draws.length>12)draws.splice(1,1);
+        showDraw();
       }else{
         const body={workflow:wf.value,count:Number($('#mixCount').value),seed,
           style_library:style.value,style_tag:$('#mixSt').value.trim(),unique:$('#mixUnique').checked,
@@ -203,10 +329,8 @@ function bindMix() {
           if(body.no_style)body.style_tag='';
         }else Object.assign(body,{prompt_library:$('#mixPrompt').value,prompt_tag:$('#mixPt').value.trim()});
         const data=await request(generated?'mix/draw-preview':'mix/preview',{body});
-        if(id!==generation)return;
-        for(const [i,j] of data.jobs.entries())jobs.appendChild(details(j,(i+1)+'. '+labelFor(j),i===0));
-        ticket={id:data.preview_id,generated};submit.disabled=false;
-        msg.textContent=data.jobs.length+' 张 · 组合种子 '+data.seed+' · 未提交，预览 15 分钟有效';
+        if(id!==generation){if(generated)discard(data.preview_id);return;}
+        showBatch(data,generated);
       }
       if(window.innerWidth<=630)msg.scrollIntoView({block:'center'});
     }catch(e){if(id===generation){msg.className='mix-error';msg.textContent=e.message;}}
@@ -215,7 +339,9 @@ function bindMix() {
   single.onclick=()=>draw(true);
   form.onsubmit=e=>{e.preventDefault();if(!preview.disabled)return draw(false);};
   submit.onclick=async()=>{
-    if(!ticket||sending)return;
+    if(!ticket||sending||drawing||submit.disabled)return;
+    editBar.hidden=true;
+    for(const c of jobs.querySelectorAll('.mix-item>label input'))c.disabled=true;
     sending=true;sync();single.disabled=true;submit.disabled=true;preview.disabled=true;const ref=ticket;ticket=null;
     for(const field of form.querySelectorAll('input,select'))field.disabled=true;
     msg.textContent='正在预检和提交，请勿重复操作…';

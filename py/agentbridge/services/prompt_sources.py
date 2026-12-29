@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import base64
 import io
+import hashlib
 import json
 import re
 import secrets
@@ -13,7 +14,7 @@ from .. import config, remote
 from ..comfy import ComfyClient
 from ..output import (CliError, E_BAD_PARAM, E_COMFY_DOWN, E_COMFY_HTTP,
                       E_COMFY_TIMEOUT, E_NOT_FOUND, emit_ok)
-from . import prompt, prompt_tuning
+from . import prompt, prompt_native, prompt_tuning
 
 MAX_SEED = 2**53 - 1
 WARDROBE = "/anima-wardrobe-v6"
@@ -149,13 +150,24 @@ def _directory(client, kind, *, for_draw=False, for_thumbs=False):
     return entries
 
 
+def _directory_key(client, version, instance):
+    identity = json.dumps([instance, client.base_url, version]).encode()
+    return hashlib.sha256(identity).hexdigest()[:24]
+
+
+def _verify_directory(body, client, version, instance):
+    if "directory_id" in body and body["directory_id"] != _directory_key(client, version, instance):
+        raise CliError("stale_preview", "衣橱实例或版本已变化，请清除所选项并刷新目录")
+
+
 def directory(body):
     kind = body.get("kind") if isinstance(body, dict) else None
     if not isinstance(kind, str) or kind not in _DIRECTORIES or set(body) != {"kind"}:
         raise CliError(E_BAD_PARAM, "请选择角色、场景或服装目录")
-    with _connection() as (client, version, _):
+    with _connection() as (client, version, instance):
         items = _directory(client, kind)
-        return dict(kind=kind, version=version, items=list(items.values()))
+        return dict(kind=kind, version=version, items=list(items.values()),
+                    directory_id=_directory_key(client, version, instance))
 
 
 def _small_image(data):
@@ -178,13 +190,14 @@ def _small_image(data):
 def thumbnails(body):
     kind = body.get("kind") if isinstance(body, dict) else None
     ids = body.get("ids") if isinstance(body, dict) else None
-    if (not isinstance(kind, str) or kind not in _DIRECTORIES or set(body) != {"kind", "ids"}
+    if (not isinstance(kind, str) or kind not in _DIRECTORIES or set(body) - {"directory_id"} != {"kind", "ids"}
             or not isinstance(ids, list) or not 1 <= len(ids) <= 6
             or any(not isinstance(i, str) or not 1 <= len(i) <= 256 for i in ids)
             or len(set(ids)) != len(ids)):
         raise CliError(E_BAD_PARAM, "每次请选择 1 到 6 个不同的目录条目")
     images = {}
-    with _connection() as (client, _, _):
+    with _connection() as (client, version, instance):
+        _verify_directory(body, client, version, instance)
         paths = _directory(client, kind, for_thumbs=True)
         deadline = time.monotonic() + 5
         for key in ids:
@@ -206,7 +219,7 @@ def _wardrobe(seed, options):
     selection = {}
     if "tune" in options and options["tune"] is not True:
         raise CliError(E_BAD_PARAM, "微调开关无效")
-    tuning = any(k in options for k in ("tune", "weights", "locks"))
+    tuning = any(k in options for k in ("tune", "weights", "locks", "reroll"))
     ids = options.get("characters", [])
     if "characters" in options and ("character" in options or not isinstance(ids, list)
             or not 1 <= len(ids) <= 4 or any(not isinstance(key, str) for key in ids)
@@ -217,9 +230,10 @@ def _wardrobe(seed, options):
     chosen = []
     expected = []
     with _connection() as (client, version, instance):
+        _verify_directory(options, client, version, instance)
         # 目录缓存仅在当前批次内共享，禁止信任客户端提交的标签、分级和显示名。
         cache = options.get("_cache", {})
-        target = (instance, client.base_url, version)
+        target = ("wardrobe", instance, client.base_url, version)
         if cache.setdefault("target", target) != target:
             raise CliError(E_COMFY_HTTP, "预览期间衣橱实例或版本已变化，请重新预览")
 
@@ -258,8 +272,8 @@ def _wardrobe(seed, options):
             if "tuning" not in cache:
                 cache["tuning"] = prompt_tuning.fields(_request(client, "/contract"),
                                                        _request(client, "/roll-options"))
-            fields = cache["tuning"]
-            knobs, pinned = prompt_tuning.prepare(target, fields, options)
+            fields, groups = cache["tuning"]
+            knobs, pinned = prompt_tuning.prepare(target, fields, options, groups)
             if pinned or options.get("weights"):
                 payload["weights_json"] = knobs
                 selection.update(locked=pinned, weights=options.get("weights", {}))
@@ -277,23 +291,64 @@ def _wardrobe(seed, options):
     output = {"text": result.get("text"), "summary": result.get("cn_summary", ""),
               "version": version, "real_level": level, "selection": selection}
     if tuning:
-        if any(not isinstance(state, dict) or state.get(k) != v for k, v in pinned.items()):
+        if any(not isinstance(state, dict) or (state.get(k) if state.get(k) is not None else "") != v for k, v in pinned.items()):
             raise CliError(E_COMFY_HTTP, "衣橱未保留锁定值，请调整角色、场景或解除部分锁定")
         if options.get("tune"):
-            output["tuning"] = prompt_tuning.capture(target, fields, state)
+            output["tuning"] = prompt_tuning.capture(target, fields, state, groups)
     return output
 
 
 # 来源名 -> 处理器、允许的附加字段。未选中的来源不会探测或联网。
 SOURCES = {
     "pool": (_pool, {"pool"}),
-    "wardrobe": (_wardrobe, {"character", "characters", "scene", "tune", "weights", "locks"}),
+    "wardrobe": (_wardrobe, {"character", "characters", "scene", "directory_id", "tune", "weights", "locks", "reroll"}),
+    "native": (prompt_native.draw, {"tune", "weights", "locks", "reroll"}),
 }
 
 
-def catalog():
-    return {"pools": [{"id": pid, "label": str(meta.get("label") or pid)}
-                      for pid, meta in prompt._pool_registry().items()]}
+# 只描述功能；打开面板不会访问外部节点。外部状态仅在用户要求时检查。
+_FEATURES = ("single", "batch", "seed", "characters", "scenes", "outfits", "thumbnails",
+             "multi_role", "locks", "partial", "weights", "restore", "edit")
+_COMMON = {"single", "batch", "seed", "edit"}
+_TUNABLE = _COMMON | {"locks", "partial", "weights"}
+_DESCRIPTORS = {
+    "index": ("统一资源库", "由资源索引提供提示词和画风。", {"batch", "seed"}),
+    "pool": ("本地提示词池", "本机抽取，种子逐次递增。", _COMMON),
+    "native": ("原生搭配", "离线示例词库 · 1× 出现概率 80%，0× 关闭，1.5× 起必选，室内省略天气。", _TUNABLE),
+    "wardrobe": ("Anima 衣橱 V6", "仅本机 SFW。局部重抽只核验开放的 0 级字段，其他内容可能变化。",
+                 _TUNABLE | {"characters", "scenes", "outfits", "thumbnails", "multi_role"}),
+}
+
+
+def catalog(body=None):
+    body = {} if body is None else body
+    if not isinstance(body, dict) or (body and body != {"check": "wardrobe"}):
+        raise CliError(E_BAD_PARAM, "请选择支持的来源检查")
+    try:
+        pools = [{"id": pid, "label": str(meta.get("label") or pid)}
+                 for pid, meta in prompt._pool_registry().items()]
+    except (CliError, OSError, ValueError, TypeError, AttributeError):
+        pools = []
+    items = []
+    for key, (label, hint, supported) in _DESCRIPTORS.items():
+        status = {"index": "managed", "wardrobe": "unchecked", "pool": "ready" if pools else "empty"}
+        item = dict(id=key, label=label, hint=hint, status=status.get(key, "ready"),
+                    capabilities={k: k in supported for k in _FEATURES})
+        if key == "wardrobe" and body:
+            try:
+                with _connection() as (client, version, _):
+                    item.update(status="ready", version=version)
+                    try:
+                        prompt_tuning.fields(_request(client, "/contract"), _request(client, "/roll-options"))
+                    except CliError as exc:
+                        item["capabilities"].update(locks=False, weights=False, partial=False)
+                        item["detail"] = exc.message
+            except CliError as exc:
+                state = {E_NOT_FOUND: "missing", E_COMFY_TIMEOUT: "timeout", E_COMFY_DOWN: "offline",
+                         "forbidden": "disabled"}.get(exc.code, "incompatible")
+                item.update(status=state, detail=exc.message)
+        items.append(item)
+    return {"pools": pools, "sources": items}
 
 
 def preview(body, *, directory_cache=None):
@@ -321,8 +376,16 @@ def preview(body, *, directory_cache=None):
     return {"source": source, "seed": seed, **result}
 
 
+def run_sources(args):
+    result = catalog()
+    emit_ok(result, human="\n".join(f"{s['id']} · {s['label']} · {s['status']}" for s in result["sources"]),
+            as_json=not args.human)
+    return 0
+
+
 def register(sub):
-    parser = sub.add_parser("preview", help="单次预览本地池或本机衣橱 V6，不入队")
+    sub.add_parser("sources", help="查看来源能力，不连接外部节点").set_defaults(handler=run_sources)
+    parser = sub.add_parser("preview", help="单次预览本地池、原生搭配或本机衣橱 V6，不入队")
     parser.add_argument("--source", required=True, choices=sorted(SOURCES))
     parser.add_argument("--pool", help="本地池 ID，仅 pool 来源使用")
     parser.add_argument("--seed", type=int, help="非负抽词种子，省略时随机生成")
