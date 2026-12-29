@@ -1,28 +1,47 @@
 # Agent 标准流协议 v1
 
-## 创作中心
+在应用根启动可信本机进程。网关通过标准输入输出交换 UTF-8 JSON。Windows 入口优先使用包内运行时，源码环境可直接执行 `python -I -B -X utf8 plugins/agent_gateway/plugin.py --help`。去掉 `--help` 后即可读取请求。
 
-`creative_studio` 提供三个本机能力。经授权用 `creative.catalog` 分页列出系列与页面，用 `creative.page` 按 id 读稿。用 `creative.suggest` 传入 id、section、original 和 text 提交待审建议，需要顶层 `confirm: true`。锁定段和已过期原文不可改。网关不会直接采纳、调用模型、读取长期偏好或提交此页出图。请求示例见[插件说明](../plugins/creative_studio/README.md)。
-
-在应用根目录执行。Windows 包优先使用自带运行时；源码环境可直接用 `python -I -B -X utf8 plugins/agent_gateway/plugin.py --help`，去掉 `--help` 后从标准输入读请求。
+## 从清单到调用
 
 ```powershell
+.\bin\agent.cmd --help
 .\bin\agent.cmd --list
 '{"id":"plugins-1","op":"call","provider":"meta","name":"system.plugins","payload":{}}' | .\bin\agent.cmd
 ```
 
-这条请求只查询插件清单。UTF-8 输入支持单个对象、数组（最多 32 项），或 `--jsonl` 模式每行一条。一个输入帧上限 256 KiB，每条响应（含数组批处理的整包）上限 128 KiB，JSONL 每次进程最多处理 4096 行；大量结果分小页获取。`op` 为 `help`、`list` 或 `call`。给每项不同的短 `id`，不要复用上一条的确认。
+1. `help` 查看协议与限制，`list` 返回 `data.providers` 和 `data.capabilities`。这两种请求仅带 `id` 与 `op`。按 `provider`、`name` 匹配提供方与能力，检查 `exposed`、`access`、`scope`、`admin_only` 和 `confirm_required`。`inputs` 中的 `!` 表示必填。
+2. `call` 指定提供方、能力名和声明允许的 `payload`。策略白名单控制具体组合，返回值按字段过滤。写入 `write`、提交 `submit`、取消 `cancel` 和外发 `outbound` 都要求逐条在请求顶层设置布尔值 `"confirm":true`。权限和授权范围仍由实际调用决定。
+3. 收到响应先匹配 `id`。成功时 `ok=true`、`error=null`，核对 `data.provider`、`data.name` 和 `data.result`。预检继续看 `valid`、`errors` 与 `warnings`，提交继续查任务编号。失败读取 `error.code` 和 `error.hint`。
 
-- `list` 提供 `access`、`inputs`、作用域、管理权限和确认要求，`!` 表示必填。仅允许策略表内的提供方与能力组合，输出也会过滤。
-- `call` 需要 `provider`、`name` 和符合声明的 `payload`。非读取操作需要逐项布尔值 `confirm: true`；这是执行前提，不替代人的授权，也不会提升权限。`outbound` 可能把正文交给第三方。
-- `capability_not_exposed` 表示策略未开放，`capability_not_found` 表示提供方不可用，`confirmation_required` 表示缺少确认，`not_local` 表示目标不符合本机限制。不要用自动重试改变这些结果。
+## 帧、批次与限制
 
-网关是本地进程接口而非远程认证服务。标准流调用者应受信任，不能靠过滤器隔离恶意插件。
+| 模式 | 输入 | 响应 |
+|---|---|---|
+| 单次 | 一个 JSON 对象，写完关闭标准输入 | 一个对象 |
+| 数组 | 同一帧 1 至 32 条，批内 ID 唯一 | 按次序逐项执行并返回数组，单项失败后其他项仍可能生效 |
+| `--jsonl` | 每行一个对象，每进程最多 4,096 行 | 每行一条并刷新输出，逐行读取 |
 
-## 解析响应与失败
+单帧输入最多 256 KiB，响应最多 128 KiB，数组整包共用上限。ID 可用 1 至 64 个字母、数字、下划线、点、冒号或连字符，或绝对值不超过 `2^53-1` 的整数。建议使用无私人信息的短字符串。
 
-- 请求 `id` 推荐用短英文、数字和连字符，单个字符串不超过 64 个字符。数组里每个 ID 唯一，一批请求不提供事务回滚；其中一项失败不能推断其余项都没有执行。JSONL 一行只发一个对象，逐行读取响应，不把数组作为一行发过去。
-- 成功时 `ok` 为真，`error` 为空。`op=list` 的 `data` 中有 `providers` 和 `capabilities`；`op=call` 的 `data` 中有 `provider`、`name` 和 `result`。业务预检是否有效要继续检查 `result`，不要只凭顶层成功断定已入队。
-- 失败时读取 `error.code` 和 `error.hint`。`invalid_json` 检查 UTF-8、重复键与结构；`duplicate_id` 为同批 ID 重复；`bad_param` 回查 `inputs`；`output_too_large` 用更小的只读分页。写入类调用出现结果不明时先对账。
-- 需要联系 ComfyUI 的能力仅接受本机回环目标；外发翻译另有确认要求。`read` 描述操作类型，不保证完全离线。不要把原始响应直接写入公开日志。
-- 画师与图鉴插件（`tag_library`）虽注册 `tag_library.search` / `tag_library.stats` / `tag_library.structure` 只读能力，但未加入网关 POLICY 与子字段白名单；网关调用会返回 `capability_not_exposed`，请通过 Web 面板或 `comfyctl tag_library` 使用。
+`payload` 深度上限 10，总节点数最多 4,096，单对象最多 128 个键，单数组最多 256 项，单段文本最多 32,768 字符。特定能力有更小限制，例如 `annotations.translate` 正文最多 6,000 字符。命令正常返回 0，请求错误返回 1，命令行参数错误返回 2。数组和 JSONL 需分别检查每项。
+
+## 网络与创作建议
+
+`read` 描述操作类型，查询队列或预检可能联网。需要 ComfyUI 的能力仅接受当前实例的本机回环上游。翻译会把选定正文交给外部服务。`tag_library` 虽在宿主注册搜索、统计和结构能力，网关未开放该组合，可使用本机面板或 CLI。
+
+`creative_studio` 提供 `creative.catalog` 和 `creative.page` 读取目录与页面。`creative.suggest` 仅建立待审建议，提交 `id`、`section`、`original` 和 `text`，附顶层确认。锁定段和过期原文会被拒绝。采纳、模型调用和页面出图在创作面板完成。[创作中心示例](../plugins/creative_studio/README.md)
+
+## 错误与恢复
+
+| `error.code` | 处理 |
+|---|---|
+| `invalid_json`、`duplicate_id` | 核对 UTF-8、重复键、数组 ID 与消息结构。 |
+| `bad_param`、`input_too_large` | 对照清单检查必填输入、类型、长度和帧大小，拆分查询。 |
+| `capability_not_exposed`、`capability_not_found` | 前者是策略未开放，后者检查目标插件和能力注册。 |
+| `confirmation_required`、`forbidden`、`not_local` | 检查实际授权、顶层确认、角色和目标服务。 |
+| `gateway_unavailable` | 检查包根、运行时、入口插件和加载错误。 |
+| `output_too_large`、`invalid_result`、`capability_failed` | 读取可缩小页；写入可能已经生效，先核对原记录。 |
+| `comfy_timeout`、`uncertain` | 标记结果未知，按 `prompt_id`、时间和工作流查原任务。 |
+
+网关调用者和插件代码应受信任。公开报告只列最少的错误码和阶段，保留实际请求及响应在受控环境内。

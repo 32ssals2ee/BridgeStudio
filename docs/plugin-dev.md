@@ -1,6 +1,13 @@
-# 插件开发
+# 插件开发与回归验证
 
-新插件使用 API 2。随包的 `plugins/hello/` 保留 API 1，用于验证旧插件兼容性。在开发副本中创建 `plugins/textsize/`，将下面两段代码分别保存为 UTF-8 文件，即可注册文本计数能力和状态路由。这个例子无需 ComfyUI 或静态页面。
+新插件使用 API 2。在独立开发副本创建 `plugins/textsize/`，将下方清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。已有 API 1 行为用随包的 [hello 示例](../plugins/hello/README.md)验证。
+
+## 修改既有功能前
+
+1. **从使用者能观察的结果写测试**。记录入口、输入、预期结果和实际偏差。先在旧实现上看到断言因目标问题失败，再最小修改并用同一入口重跑。检查返回值、文件、事件、队列条数或页面状态。内部函数调用次数只有在它本身代表外部副作用或明确的性能约束时才适合做断言。
+2. **核对调用方和已有数据**。沿界面、CLI、能力、工作流和存储路径找到实际使用者。抽取共用逻辑要有重复行为或多处共享的约束作依据。兼容分支写明服务的旧格式、调用方或合同，保留能代表旧数据的用例。新增抽象前先检查已有 API 能否表达同一语义。
+3. **让失败可以定位**。在能恢复的地方捕获已知异常，保留错误类型、处理阶段和必要上下文。对外返回稳定错误码和可操作提示，对内按允许字段写脱敏日志。未知故障交给上层边界报告，清理失败也要有记录。空列表、默认值、成功状态各有业务含义，不能拿来掩盖读取失败。
+4. **覆盖中断和并发**。写入前验证目标和版本，必要时用事务、锁或原子替换。涉及外部提交时保留可查的回执，超时先对账。测试重复请求、部分成功、旧回包、恢复路径和无权限拒绝，确认原有有效数据可继续使用。
 
 ## 清单 `plugins/textsize/manifest.json`
 
@@ -45,6 +52,8 @@ def setup(ctx):
     ctx.register_route("GET", "/api/textsize/status", lambda query: {"online": True})
 ```
 
+## 验证注册结果
+
 启动开发副本，在已登录的浏览器中访问同源的 `/api/textsize/status`，检查返回的 `online` 是否为 `true`。在其他插件的处理函数中调用 `plugins.call_capability("textsize.count", {"text": " 雨夜 "}, plugin="textsize")["result"]`，结果应为 `{"chars": 2}`。使用前先 `from agentbridge import plugins`。
 
 ## 可选的工作台面板
@@ -56,7 +65,7 @@ def setup(ctx):
     ctx.register_panel({"id": "textsize", "title": "文本长度", "order": 50})
 ```
 
-## 约束
+## 路由、能力与权限
 
 - 数据路由必须以 `/api/<插件 id>/` 开头，只支持 GET 和 POST；静态目录只能挂在 `/plugin/<插件 id>/` 下，面板 URL 固定为 `/plugin/<面板 id>/`。
 - 能力名形如 `domain.verb`，`kind` 只能为 `source`、`sink`、`inventory` 或 `action`，`scope` 只能为 `any` 或 `local`。写入能力声明 `admin_only=True`，本地能力声明 `scope='local'`，路径参数放入 `path_keys`。
@@ -64,11 +73,12 @@ def setup(ctx):
 - 能力调用必须显式指定提供方；不要直接读取另一个插件的数据库、日志或私有状态。路径输入要限制在明确根目录，返回值只投影必要字段。跨窗口消息要核对来源、活动页面和票据；迟到或过期回包必须丢弃。
 - 插件是可执行程序，独立进程不是安全沙箱；只加载可信源码。
 
-## 测试与登记
+## 运行隔离测试
 
 在源码根目录执行下列离线回归。插件管理测试会将上面的两个文件复制到临时目录，验证 API 2 示例和 API 1 的 `hello` 能加载、调用、重载和关闭。
 
 ```powershell
+python -I -B -X utf8 tests/offline.py tests/test_static_gates.py
 python -I -B -X utf8 tests/offline.py tests/test_plugin_management.py
 python -I -B -X utf8 tests/offline.py tests/test_merged_host.py
 python -I -B -X utf8 tests/offline.py --plugin-discovery
@@ -78,9 +88,17 @@ node --test tests/plugin-manage-ui.test.cjs
 
 发布回归 `tests/run_release.py` 先分进程运行各模块，再用同一解释器按正序和逆序运行全部 `test_plugin*.py`，两轮都必须通过，测试总数只统计一次。测试夹具在模块或用例启动时创建临时应用，并在对应的清理阶段恢复环境变量、导入路径和宿主模块。
 
+## 测量性能变化
+
 要比较宿主开销，可在同一台机器的两个版本上使用同一份 `tests/bench_plugin_bus.py`，运行 `python -I -B -X utf8 tests/offline.py tests/bench_plugin_bus.py`。脚本在临时副本中注册探针，分别测量命中、未命中、指定提供方的简单调用和生成目录的耗时。每项报告七轮的中位数，单位为微秒。结果只反映本机宿主开销，不包含联网或模型推理时间，也不作为 CI 通过条件。
 
-新插件的清单、源码、静态资源和测试必须登记到 `tools/source_release.py` 的公开白名单，再运行 `tools/source_release.py --check`。测试正常输入、权限拒绝、缺失依赖、重复注册、超时、恢复和回滚。
+做性能改动前用同样的流程测一次基线。记录解释器、相同输入规模、冷启动或热缓存、重复次数和计量单位。对比优化前后的实测耗时和内存，保留波动范围。图库应分别测首次载入、快照命中、目录变化和切图，节点应分开测拖图预览与工作流执行。若只模拟了服务，报告模拟场景和实际测量项。断言通过或代码行数变化都无法替代实测结果。
+
+## 管理公开文件和数据
+
+在 `tools/source_release.py` 的 `PLUGINS` 和 `GROUPS` 登记随包清单、源码、静态资源与测试，执行 `python -I -B -X utf8 tools/source_release.py --check`。测试用临时实例和合成素材。发布材料按允许清单逐项收集，截图先人工检查内容再登记摘要。配置、用户目录、原图、账号、真实日志、会话、队列和运行缓存都应排除。[发行检查](release.md)
+
+输出给 API、网关、日志和报告的字段各自按用途列出，嵌套对象也要投影。若新增能力需要给本机助手使用，单独核对提供方、输入验证、输出投影、确认要求与权限拒绝测试。[Agent 协议](agent-gateway.md)
 
 ## 插件管理可选字段
 
@@ -110,13 +128,13 @@ node --test tests/plugin-manage-ui.test.cjs
 
 调用时仍须指定提供方。遇到 `capability_not_found` 时，提示用户启用对应插件，保留其他操作。验证联动时，先关闭提供方，再启用并重载，检查功能能否恢复、同名能力是否仍选中指定提供方，以及路由和按钮是否只出现一次。
 
-## 平台能力（0.21.8 后续）
+## 设置、任务、事件与诊断
 
 - **声明式设置（K-08）**：`manifest.json` 可选 `settings` 数组；每项字段 `id/label/type/default/description/placeholder/options/min/max/step/integer/order/required/optional/warning/showWhen`，`type` 支持 `boolean/string/number/select/path/text/port`。设置保存在 `.state/plugin_settings/<id>.json`（不写 `config.json`）；插件内用 `ctx.settings.get(key)` / `get_all()` / `set(values)` / `on_change(fn)`。非法 schema 在加载时拒绝并进入诊断。
-- **权限声明与门面（K-09）**：可选 `permissions` 字段；支持 `fs`（`read`/`write` 列表）、`http`（`https://host[:port]` 精确来源白名单）、`git`、`python`、`shell`、`storage`、`system`、`metrics`、`gallery`。新插件与第三方插件应显式声明，并通过 `ctx.facade.fs_read_bytes/fs_write/http_request/http_get_json/python_run/git/metrics/open_terminal/open_folder` 调用受控能力；未声明时高风险门面被拒绝并记入日志。原有内置插件仍视为可信以保持兼容。这是"声明 + 门面校验 + 用户披露"，不是操作系统级沙箱。
+- **权限声明与门面（K-09）**：可选 `permissions` 字段；支持 `fs`（`read`/`write` 列表）、`http`（`https://host[:port]` 精确来源白名单）、`git`、`python`、`shell`、`storage`、`system`、`metrics`、`gallery`。新插件与第三方插件应显式声明，并通过 `ctx.facade.fs_read_bytes/fs_write/http_request/http_get_json/python_run/git/metrics/open_terminal/open_folder` 调用受控能力；未声明时高风险门面被拒绝并记入日志。兼容范围以 `permissions.py` 的 `TRUSTED_BUILTINS` 为准。门面只校验经它发起的调用。
 - **任务与下载（K-06/K-05）**：`ctx.run_task(title, fn, cancellable=True)` 返回任务快照，`fn(handle)` 可调用 `handle.update(detail="…", progress=0..100)`、`handle.check_cancel()`、`handle.bind_process(proc)`；`ctx.enqueue_download(url, target_dir, filename, expected_sha256=…)` 只允许写入模型目录白名单，支持断点、暂停/继续/取消与校验。
 - **服务与事件（K-11）**：`ctx.provide_service(name, obj)`、`ctx.consume_service(name, provider_plugin=None)`、`ctx.list_services()`；`ctx.emit("pluginId:event", payload)`（事件名必须以本插件 id 为前缀）与 `ctx.on("otherPlugin:event", fn)`，插件退役/重载时自动清理订阅与提供。
 - **UI 贡献点（K-23）**：manifest 可选 `ui: {"titlebar":[{id,label,url,title?,order?}], "status":[...]}` 或运行期 `ctx.register_ui_slot(kind, item)`（`url` 只能指向 `/plugin/<id>/...`）；`ctx.register_drop({id,label,accept,url})` 登记拖入规则，`accept` 支持扩展名（`.json`）与 MIME（`text/plain`、`image/*`），`url` 必须属于 `/api/<id>/`。
 - **本地插件包（K-21）**：`POST /api/plugins/install-local`（仅本机管理员；`{archive_base64, confirm:true, upgrade?:true}`）与 `POST /api/plugins/rollback`（`{id, confirm:true}`）；zip 需根目录含 `manifest.json`，严格拒绝链接/特殊文件/重复名/越界/超限，预装内置插件不可覆盖；已通过校验但加载失败时自动撤销安装或回滚上一版。
-- **路由权限装饰**：对敏感插件路由设置 `handler.local_browser_only = True`（要求本机回环来源与同源浏览器请求）仍是最低要求；写操作还需校验 `confirm: true` 并由 `ctx.run_task` 执行。
+- **路由权限装饰**：对敏感插件路由设置 `handler.local_browser_only = True`（要求本机回环来源与同源浏览器请求）仍是最低要求；按接口所约定的确认字段核对写入意图，耗时操作使用 `ctx.run_task` 并提供进度和取消处理。
 - **诊断**：`ctx.log(msg)` 写入每插件 300 条环形日志（自动脱敏凭据）；`GET /api/plugins/logs`、`POST /api/plugins/logs/clear`、`GET /api/plugins/diagnostics`、`POST /api/plugins/reload` 仅限本机管理员。
