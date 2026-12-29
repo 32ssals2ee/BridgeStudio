@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import __version__, config, env_ops, env_snapshot, gitmirror, pathsafe, plugin_logs
 from .output import CliError
+from .permissions import require_permission
 from .tasks import CancelledError as TaskCancelled
 
 RECIPE_SCHEMA = 1
@@ -707,44 +708,6 @@ def export_recipe(*, facade=None, include_models=True, include_hashes=False,
 
 # ---------- 应用配方 ----------
 
-def _require_git_permission(facade) -> None:
-    if facade is None:
-        return
-    checker = getattr(facade, "has", None)
-    if not callable(checker):
-        return
-    try:
-        allowed = checker("git")
-    except Exception:  # noqa: BLE001
-        return
-    if not allowed:
-        deny = getattr(facade, "deny", None)
-        if callable(deny):
-            deny("git", "插件未声明 git 权限")
-        raise CliError("permission_denied", "插件未声明 git 权限")
-
-
-def _require_fs_write_permission(facade) -> None:
-    if facade is None:
-        return
-    checker = getattr(facade, "has", None)
-    if not callable(checker):
-        return
-    try:
-        allowed = checker("fs", "write")
-    except Exception:  # noqa: BLE001
-        return
-    if not allowed:
-        deny = getattr(facade, "deny", None)
-        if callable(deny):
-            deny("fs.write", "插件未声明 fs:write 权限")
-        raise CliError("permission_denied", "插件未声明 fs:write 权限")
-
-
-def _same_commit(left, right) -> bool:
-    return env_snapshot._same_commit(left, right)
-
-
 def _node_dir_exists(path: Path) -> bool:
     try:
         return path.exists() or path.is_symlink()
@@ -771,7 +734,7 @@ def _apply_comfy(validated: dict, facade, handle=None) -> tuple[dict, list[str]]
         warnings.append(step["message"])
         return step, warnings
     current_commit = str(current.get("commit") or "")
-    if _same_commit(current_commit, target_commit):
+    if env_snapshot._same_commit(current_commit, target_commit):
         step["message"] = "ComfyUI 核心已在目标提交"
         return step, warnings
     current_remote = str(current.get("remote") or "")
@@ -856,12 +819,12 @@ def _apply_nodes(validated: dict, facade, handle=None) -> tuple[dict, list[str],
             if not commit:
                 summary["skipped"].append({"name": name, "reason": "已存在且配方未固定提交"})
                 continue
-            if _same_commit(info.get("commit", ""), commit):
+            if env_snapshot._same_commit(info.get("commit", ""), commit):
                 summary["skipped"].append({"name": name, "reason": "已在目标提交"})
                 continue
             if handle is not None:
                 handle.update(detail=f"拉取节点 {name}…", progress=35)
-            _require_git_permission(facade)
+            require_permission(facade, "git")
             fetch_warning = ""
             try:
                 gitmirror.git_fetch(target, handle=handle)
@@ -892,8 +855,8 @@ def _apply_nodes(validated: dict, facade, handle=None) -> tuple[dict, list[str],
             summary["skipped"].append({"name": name, "reason": "节点缺失且配方未提供远端地址"})
             warnings.append(f"节点 {name} 缺失且配方未提供远端地址，已跳过")
             continue
-        _require_git_permission(facade)
-        _require_fs_write_permission(facade)
+        require_permission(facade, "git")
+        require_permission(facade, "fs", "write")
         try:
             if not custom_root.exists():
                 custom_root.mkdir(parents=True, exist_ok=True)

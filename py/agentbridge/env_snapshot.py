@@ -18,6 +18,7 @@ from pathlib import Path
 from . import config, env_ops, gitmirror, pathsafe, plugin_logs
 from .filelock import atomic_write_json
 from .output import CliError
+from .permissions import require_permission
 from .tasks import CancelledError as TaskCancelled
 
 SNAPSHOT_SCHEMA = 1
@@ -56,23 +57,6 @@ def _snapshots_dir() -> Path:
 
 def _snapshot_path(snapshot_id: str) -> Path:
     return _snapshots_dir() / f"{_validate_sid(snapshot_id)}.json"
-
-
-def _require_fs_write(facade) -> None:
-    if facade is None:
-        return
-    checker = getattr(facade, "has", None)
-    if not callable(checker):
-        return
-    try:
-        allowed = checker("fs", "write")
-    except Exception:  # noqa: BLE001
-        return
-    if not allowed:
-        deny = getattr(facade, "deny", None)
-        if callable(deny):
-            deny("fs.write", "插件未声明 fs:write 权限")
-        raise CliError("permission_denied", "插件未声明 fs:write 权限")
 
 
 def _safe_node_name(name) -> bool:
@@ -393,7 +377,7 @@ def create_snapshot(*, facade=None, note="", auto=False, handle=None) -> dict:
     if handle is not None:
         handle.check_cancel()
         handle.update(detail="采集 ComfyUI 核心版本…", progress=10)
-    _require_fs_write(facade)
+    require_permission(facade, "fs", "write")
     env = _collect_environment(facade, handle, include_packages=True)
     snapshot_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(4)
     now = time.time()
@@ -649,7 +633,7 @@ def restore_snapshot(snapshot_id, *, confirm=False, facade=None, handle=None, sc
             "请先停止 ComfyUI 再恢复环境",
             hint="关闭正在运行的 ComfyUI 进程后重试；恢复前会自动创建当前环境的安全快照。",
         )
-    _require_fs_write(facade)
+    require_permission(facade, "fs", "write")
     restore_nodes = scope in ("all", "nodes")
     snap_by_name = _node_inventory(snap) if restore_nodes else {}
     started = time.time()

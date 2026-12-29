@@ -250,10 +250,11 @@ def install_local(data: bytes, *, confirm: bool = False, upgrade: bool = False) 
         _prefix, names = _extract_zip(bytes(data), staging)
         manifest = _validate_package_manifest(staging)
         pid = manifest["id"]
-        if permissions.is_trusted(pid):
+        # viewer 已并入工作台，旧 id 仍保留，门面不再授予它内置权限。
+        if pid == "viewer" or permissions.is_trusted(pid):
             raise CliError("forbidden",
                            f"插件 {pid} 是内置插件 id，不能通过本地包安装或替换。",
-                           hint="内置插件即使已卸载也保留可信身份，请使用新的插件 id。")
+                           hint="内置插件即使已卸载也保留原 id，请使用新的插件 id。")
         target = _plugins_root() / pid
         registry = _registry_load()
         managed = registry["packages"].get(pid) if isinstance(registry["packages"].get(pid), dict) else None

@@ -164,6 +164,7 @@ class PluginPlatformTests(unittest.TestCase):
         self.assertIn("未声明 permissions", beta["permission_warning"])
         self.assertEqual(items["gallery"]["permissions"]["trusted"], True)
         self.assertEqual(items["gallery"]["permission_warning"], "")
+        self.assertFalse(permissions.is_trusted("viewer"))
 
     def test_settings_schema_validation_and_persistence(self):
         bad_schemas = [
@@ -364,6 +365,10 @@ class PluginPlatformTests(unittest.TestCase):
             ]),
             "builtin_override": _zip_bytes([
                 ("manifest.json", json.dumps(dict(manifest, id="gallery"))),
+                ("plugin.py", "def setup(ctx): pass"),
+            ]),
+            "retired_viewer": _zip_bytes([
+                ("manifest.json", json.dumps(dict(manifest, id="viewer"))),
                 ("plugin.py", "def setup(ctx): pass"),
             ]),
             "builtin_hello": _zip_bytes([

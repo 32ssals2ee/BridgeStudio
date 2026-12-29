@@ -1,7 +1,7 @@
 """插件权限声明与宿主能力门面（K-09）。
 
-这是「声明 + 门面校验 + 用户披露」，不是操作系统级沙箱：官方内置的 30 个旧插件
-视为全权（不阻断），新插件/外装插件在清单里声明 permissions 后，通过
+兼容名单中的旧版官方插件保留原有门面权限。
+其他插件在清单里声明 permissions 后，通过
 `ctx.facade.*` 调用受控能力；未声明就调用会被拒绝并记录到插件日志。
 """
 
@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
-import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,7 +25,7 @@ TRUSTED_BUILTINS = frozenset((
     "extractor", "gallery", "hello", "image", "intake", "lora", "lora_hub",
     "meta", "models", "preset", "previz", "prompt", "qqcollect", "qqinbox",
     "queue", "run", "setup", "status", "studio", "style", "tag_library",
-    "toolflow", "viewer", "web", "workflow",
+    "toolflow", "web", "workflow",
 ))
 
 BOOL_KEYS = ("git", "python", "shell", "storage", "system", "metrics", "gallery")
@@ -39,7 +37,7 @@ _PY_BASENAMES = frozenset(("python", "python.exe", "python3", "python3.exe", "uv
 _GIT_SUBCOMMANDS = frozenset((
     "clone", "fetch", "pull", "checkout", "rev-parse", "status", "remote", "log",
     "rev-list", "branch", "describe", "config", "show", "ls-files", "diff",
-    "merge", "tag", "reset", "restore", "cat-file", "symbolic-ref", "rev-parse",
+    "merge", "tag", "reset", "restore", "cat-file", "symbolic-ref",
 ))
 _FORBIDDEN_GIT_FLAGS = ("--upload-pack", "--receive-pack", "--exec", "--config-env")
 
@@ -60,37 +58,40 @@ def is_trusted(plugin_id: str) -> bool:
     return str(plugin_id or "") in TRUSTED_BUILTINS
 
 
-def _origin(raw: str) -> str | None:
-    if not isinstance(raw, str) or not raw or len(raw) > 200 or any(c.isspace() for c in raw):
-        return None
-    if "*" in raw:
-        return None
+def require_permission(facade, name: str, mode: str | None = None, *, message: str = "") -> None:
+    """兼容直接调用和没有 has 的旧门面；已有检查器出错时停止操作。"""
+    checker = getattr(facade, "has", None)
+    if not callable(checker):
+        return
+    permission = f"{name}.{mode}" if mode else name
     try:
-        u = urllib.parse.urlsplit(raw)
-        if u.scheme not in ("http", "https") or not u.hostname:
-            return None
-        if u.username is not None or u.password is not None:
-            return None
-        if u.path not in ("", "/") or u.query or u.fragment:
-            return None
-        host = u.hostname.lower()
-        port = u.port
-        if port is None or (u.scheme == "http" and port == 80) or (u.scheme == "https" and port == 443):
-            return f"{u.scheme}://{host}"
-        return f"{u.scheme}://{host}:{port}"
-    except ValueError:
+        allowed = checker(name, mode) if mode else checker(name)
+    except Exception as exc:
+        raise PluginPermissionDenied(f"检查插件 {permission} 权限失败", permission=permission) from exc
+    if allowed:
+        return
+    if not message:
+        label = f"{name}:{mode}" if mode else name
+        message = f"插件未声明 {label} 权限"
+    deny = getattr(facade, "deny", None)
+    if callable(deny):
+        deny(permission, message)
+    raise PluginPermissionDenied(message, permission=permission)
+
+
+def url_origin(url: str, *, declaration: bool = False, max_length: int = 2048) -> str | None:
+    """来源声明限精确主机和端口；请求 URL 还可包含路径和查询串。"""
+    if not isinstance(url, str) or not url or len(url) > (200 if declaration else max_length):
         return None
-
-
-def _url_origin(url: str) -> str | None:
-    """请求 URL 的来源（允许路径/查询串，拒绝凭据与非法字符）。"""
-    if not isinstance(url, str) or not url or len(url) > 2048 or any(c.isspace() or ord(c) < 32 for c in url):
+    if any(c.isspace() or ord(c) < 32 for c in url):
         return None
     try:
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             return None
         if u.username is not None or u.password is not None:
+            return None
+        if declaration and ("*" in url or u.path not in ("", "/") or u.query or u.fragment):
             return None
         host = u.hostname.lower()
         port = u.port
@@ -116,7 +117,7 @@ def validate_permissions(raw) -> dict | None:
         value = raw["fs"]
         if isinstance(value, str):
             value = [value]
-        if not isinstance(value, list) or any(x not in _FS_MODES for x in value):
+        if not isinstance(value, list) or any(not isinstance(x, str) or x not in _FS_MODES for x in value):
             raise ManifestError('清单 permissions.fs 只能是 ["read"] 或 ["read","write"]')
         out["fs"] = sorted(set(value), key=_FS_MODES_order)
     if "http" in raw:
@@ -127,7 +128,7 @@ def validate_permissions(raw) -> dict | None:
             raise ManifestError("清单 permissions.http 必须是最多 64 项的来源白名单列表")
         origins = []
         for item in value:
-            origin = _origin(item)
+            origin = url_origin(item, declaration=True)
             if origin is None:
                 raise ManifestError(
                     f"清单 permissions.http 来源不合法：{str(item)[:80]}；只接受 scheme://host[:port] 精确来源")
@@ -176,7 +177,6 @@ class PluginFacade:
 
     def __init__(self, ctx):
         self._ctx = ctx
-        self._lock = __import__("threading").RLock()
 
     # ---- 权限基础 ----
     @property
@@ -319,8 +319,8 @@ class PluginFacade:
     def _require_http(self, url: str) -> str:
         if not self.has("http"):
             self.deny("http", f"插件 {self._ctx.plugin_id} 未声明 http 权限")
-        origin = _url_origin(url)
-        if origin is None or any(c.isspace() for c in url):
+        origin = url_origin(url)
+        if origin is None:
             self.deny("http", "HTTP 地址不合法（只允许无凭据的 http/https 地址）", url)
         allowed = self.declared().get("http") or []
         if origin not in allowed:
@@ -341,7 +341,7 @@ class PluginFacade:
 
         class Guarded(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, hdrs, newurl):
-                new_origin = _url_origin(newurl)
+                new_origin = url_origin(newurl)
                 if new_origin not in allow_origins:
                     plugin_logs.log(self_ctx.plugin_id, "warning",
                                     f"HTTP 重定向超出白名单：{new_origin}", category="permission")
@@ -365,7 +365,7 @@ class PluginFacade:
             with opener.open(req, timeout=timeout) as resp:
                 status = int(getattr(resp, "status", 200) or 200)
                 final_url = resp.geturl()
-                if _url_origin(final_url) not in allow_origins:
+                if url_origin(final_url) not in allow_origins:
                     self.deny("http", "HTTP 最终地址不在白名单", str(final_url))
                 raw = resp.read(max_bytes + 1)
                 if len(raw) > max_bytes:

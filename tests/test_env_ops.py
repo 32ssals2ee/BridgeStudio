@@ -567,6 +567,17 @@ class SnapshotTests(EnvTestBase):
         facade.git_handler = git
         return py, git, facade
 
+    def test_snapshot_write_stops_on_denial_or_check_failure(self):
+        facade = FakeFacade()
+        with patch.object(env_snapshot, "_collect_environment") as collect:
+            for result in [False, OSError("permission check failed")]:
+                with patch.object(facade, "has", create=True, side_effect=[result]) as checker:
+                    with self.assertRaises(PluginPermissionDenied) as error:
+                        env_snapshot.create_snapshot(facade=facade)
+                    checker.assert_called_once_with("fs", "write")
+                    self.assertEqual(error.exception.permission, "fs.write")
+            collect.assert_not_called()
+
     def test_create_list_compare_restore_delete(self):
         py, git, facade = self._setup_snapshot_env()
         snap = env_snapshot.create_snapshot(facade=facade, note="初始环境")

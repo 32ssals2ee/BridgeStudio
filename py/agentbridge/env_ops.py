@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import config, hostinfo, plugin_logs
 from .output import CliError
+from .permissions import url_origin
 from .tasks import CancelledError as TaskCancelled
 
 MAX_PACKAGE_COUNT = 100
@@ -1623,38 +1624,6 @@ def _env_packages(env_info: dict) -> dict[str, str]:
     return out
 
 
-def _valid_http_url(raw) -> bool:
-    if not isinstance(raw, str) or not raw or len(raw) > 1024:
-        return False
-    if any(ch.isspace() or ord(ch) < 32 for ch in raw):
-        return False
-    try:
-        parsed = urllib.parse.urlsplit(raw)
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    return True
-
-
-def _url_origin(url: str) -> str | None:
-    if not _valid_http_url(url):
-        return None
-    try:
-        parsed = urllib.parse.urlsplit(url)
-    except ValueError:
-        return None
-    host = parsed.hostname.lower() if parsed.hostname else ""
-    if not host:
-        return None
-    port = parsed.port
-    if port is None or (parsed.scheme == "http" and port == 80) or (parsed.scheme == "https" and port == 443):
-        return f"{parsed.scheme}://{host}"
-    return f"{parsed.scheme}://{host}:{port}"
-
-
 def _warn_accel(message: str):
     try:
         plugin_logs.log("env_manager", "warning", message, category="accelerator")
@@ -1747,26 +1716,20 @@ def _normalize_manifest_components(payload) -> list[dict] | None:
 
 
 def _fetch_accelerator_manifest(manifest_url: str, facade) -> list[dict] | None:
-    if not _valid_http_url(manifest_url):
+    origin = url_origin(manifest_url, max_length=1024)
+    if origin is None:
         _warn_accel("加速组件清单地址不合法（只接受无凭据 http(s)），已回退内置候选。")
         return None
-    origin = _url_origin(manifest_url)
-    declared = []
-    if facade is not None:
-        try:
-            if hasattr(facade, "declared"):
-                declared = list(facade.declared().get("http") or [])
-            elif hasattr(facade, "has") and not facade.has("http"):
-                declared = []
-            else:
-                declared = []
-        except Exception:  # noqa: BLE001
-            declared = []
     if facade is None or not hasattr(facade, "http_get_json"):
         _warn_accel("缺少可用的 HTTP 门面，已回退内置加速组件候选。")
         return None
+    try:
+        declared = list(facade.declared().get("http") or [])
+    except Exception:
+        _warn_accel("无法读取插件 HTTP 权限，已回退内置加速组件候选。")
+        return None
     if origin not in declared:
-        _warn_accel(f"加速组件清单来源不在插件 http 白名单内（{origin or '无效来源'}），已回退内置候选。")
+        _warn_accel(f"加速组件清单来源不在插件 http 白名单内（{origin}），已回退内置候选。")
         return None
     try:
         payload = facade.http_get_json(manifest_url, timeout=8.0, max_bytes=512 * 1024)
@@ -1909,7 +1872,7 @@ def probe_comfy(cfg: dict | None = None, *, timeout: float = 1.5) -> dict:
     cfg = config.load() if cfg is None else cfg
     raw_url = str(cfg.get("comfy_url") or "").strip()
     result = {"online": False, "status": None, "error": "", "url": raw_url}
-    if not _valid_http_url(raw_url):
+    if url_origin(raw_url, max_length=1024) is None:
         result["error"] = "ComfyUI 地址不合法"
         return result
     try:

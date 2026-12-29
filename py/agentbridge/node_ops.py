@@ -32,7 +32,7 @@ from . import config, gitmirror, pathsafe
 from .filelock import atomic_write_json
 from .output import CliError
 from .tasks import CancelledError as TaskCancelled
-from .permissions import PluginPermissionDenied, is_trusted  # noqa: F401 - 兼容门面判断
+from .permissions import PluginPermissionDenied, is_trusted, require_permission  # noqa: F401 - 兼容门面判断
 
 STATE_SUB = "node_ops"
 ARCHIVE_SUB = "node_ops_archive"
@@ -225,49 +225,7 @@ def _normalize_depth(depth):
 
 
 def _require_git(facade) -> None:
-    if facade is None:
-        return
-    has = getattr(facade, "has", None)
-    allowed = None
-    if callable(has):
-        try:
-            allowed = bool(has("git"))
-        except Exception:
-            allowed = False
-    if allowed is False:
-        deny = getattr(facade, "deny", None)
-        message = "插件未声明 git 权限，无法执行节点 Git 操作"
-        if callable(deny):
-            try:
-                deny("git", message)
-            except PluginPermissionDenied:
-                raise
-            except Exception:
-                pass
-        raise PluginPermissionDenied(message, permission="git")
-
-
-def _require_python(facade) -> None:
-    if facade is None:
-        return
-    has = getattr(facade, "has", None)
-    allowed = None
-    if callable(has):
-        try:
-            allowed = bool(has("python"))
-        except Exception:
-            allowed = False
-    if allowed is False:
-        deny = getattr(facade, "deny", None)
-        message = "插件未声明 python 权限，无法安装节点依赖"
-        if callable(deny):
-            try:
-                deny("python", message)
-            except PluginPermissionDenied:
-                raise
-            except Exception:
-                pass
-        raise PluginPermissionDenied(message, permission="python")
+    require_permission(facade, "git", message="插件未声明 git 权限，无法执行节点 Git 操作")
 
 
 def _require_write_context(facade, comfy_dir) -> None:
@@ -971,7 +929,7 @@ def _snapshot_for_auto(facade, note: str, handle=None) -> dict:
 
 def _install_deps(facade, python_req: Path, *, handle=None):
     """调用 env_ops 安装 requirements；返回 (status, error)。失败不抛普通错误。"""
-    _require_python(facade)
+    require_permission(facade, "python", message="插件未声明 python 权限，无法安装节点依赖")
     mod, err = _env_ops_module()
     if mod is None:
         return "failed", err or "依赖模块 env_ops 不可用"
