@@ -1,5 +1,8 @@
 <div align="center">
 
+<p><img src="docs/images/ai-craft.png" alt="戴贝雷帽的小狗举着画板，旁边写着「纯天然AI绘制」" width="222" height="178"><br>
+<strong>百分之百AI匠心制作</strong></p>
+
 <h1>🌉 Bridge Studio <sub>0.21.8 B+ · UI3.3-RC</sub></h1>
 
 <p><strong>面向 ComfyUI 的本地创作工作台</strong><br>
