@@ -298,7 +298,8 @@
   el('shelfSelectMode').onclick = () => setSelecting(!selecting);
   function syncSelection() {
     const mode = selecting || trash;
-    el('shelfSelectHelp').textContent = selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择 · Alt 拖出文件';
+    el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
+    el('shelfExport').hidden = trash;
     grid.classList.toggle('ms-selecting', mode);
     el('shelfSelectMode').hidden = trash;
     el('shelfSelectMode').disabled = busy;
@@ -482,8 +483,9 @@
   grid.addEventListener?.('pointerdown', e => {
     if (!selecting || trash || busy || listRequest || e.altKey || e.button !== 0 ||
         e.pointerType !== 'mouse' || e.target.closest('input,.ms-caption,.ms-json')) return;
-    e.preventDefault();
-    e.stopPropagation(); // Don't start the desktop file drag while drawing a selection.
+    // Keep the image's pointerdown for long press. A quick drag still draws the selection.
+    if (e.target.tagName !== 'IMG') e.stopPropagation();
+    if (!e.target.draggable || e.target.tagName !== 'IMG') e.preventDefault();
     marquee = {id:e.pointerId,x0:e.clientX,y0:e.clientY,startY:e.clientY+results.scrollTop};
   }, true);
   grid.onpointermove = e => {
@@ -874,6 +876,7 @@
 
   function clearStage() {
     pointer = null;
+    el('previewExport').hidden = el('previewExportInfo').hidden = el('shelfDragStatus').hidden = true;
     if (confirmState) closeConfirm(false);
     win.ShelfReroll?.clear();
     cancelWipe();
@@ -909,39 +912,57 @@
     ({zoom,dx,dy} = view);
     pair.actual = view.actual;
   }
-  function scale(next, event) {
+  function positionPhotos(animate) {
+    const image = pair ? pair.images[pair.index] : stageView.firstElementChild;
+    if (!image || image.tagName !== 'IMG') return;
+    if (!pair && image.naturalWidth && image.naturalHeight && stageView.clientWidth && stageView.clientHeight) {
+      // object-fit:contain can leave letterboxing on either axis. Bound the visible pixels, not the img box.
+      const factor = zoom / pixelZoom(image, stageView);
+      const clamp = (value, viewport, size) => {
+        const edge = Math.abs(size - viewport) / 2 + Math.min(size, viewport) * .12;
+        return Math.max(-edge, Math.min(edge, value));
+      };
+      dx = clamp(dx, stageView.clientWidth, image.naturalWidth * factor);
+      dy = clamp(dy, stageView.clientHeight, image.naturalHeight * factor);
+    }
+    for (const photo of pair && !pair.side && pair.single < 0 ? pair.images : [image]) {
+      const factor = pair?.actual ? pixelZoom(photo,photo.parentElement) : zoom;
+      photo.style.transition = animate ? 'transform var(--motion-fast) var(--ease)' : 'none';
+      photo.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + factor + ')';
+    }
+  }
+  function scale(next, event, actualPixels = false) {
     const img = pair ? pair.images[pair.index] : stageView.firstElementChild;
     if (!img || img.tagName !== 'IMG') return;
     const pane = pair ? pair.panes[pair.index] : stageView;
     const ratio = pixelZoom(img, pane);
-    const factor = Math.max(Math.min(.1,ratio), Math.min(Math.max(16,ratio), next));
+    const minimum = pair ? Math.min(.1, ratio) : Math.min(.75, zoom);
+    const factor = actualPixels ? ratio : Math.max(minimum, next);
+    if (!Number.isFinite(factor)) return;
     if (next === 1 && !event) dx = dy = 0;
     else {
       const rect = (pair && event?.target?.closest?.('.ms-pane') || pane).getBoundingClientRect?.();
       const x = rect && event ? event.clientX - rect.left - rect.width / 2 : 0;
       const y = rect && event ? event.clientY - rect.top - rect.height / 2 : 0;
-      dx = x - (x - dx) * factor / zoom;
-      dy = y - (y - dy) * factor / zoom;
+      dx = x - (x - dx) * (factor / zoom);
+      dy = y - (y - dy) * (factor / zoom);
     }
     zoom = factor;
-    for (const photo of pair && !pair.side && pair.single<0 ? pair.images : [img]) {
-      const f = pair && pair.actual ? pixelZoom(photo, photo.parentElement) : zoom;
-      photo.style.width = photo.style.height = '100%';
-      photo.style.transition = pointer ? 'none' : 'transform var(--motion-fast) var(--ease)';
-      photo.style.position = 'absolute';
-      photo.style.left = photo.style.top = '50%';
-      photo.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + f + ')';
-    }
+    positionPhotos(!pointer);
     el('shelfZoomReset').textContent = zoom === 1 && !pair?.actual ? '适应' : Math.round(zoom / ratio * 100) + '%';
   }
   function actual() {
     if (pair) pair.actual = true;
     dx = dy = 0;
-    scale(pixelZoom(pair ? pair.images[pair.index] : stageView.firstElementChild,
-      pair ? pair.panes[pair.index] : stageView));
+    scale(1, null, true);
   }
   function fit() { if (pair) pair.actual = false; scale(1); }
   function changeZoom(next, event) { if (pair) pair.actual = false; scale(next,event); }
+  if (win.ResizeObserver) {
+    new win.ResizeObserver(() => {
+      if (!pair && box.open) positionPhotos(false);
+    }).observe(stageView);
+  }
   stageView.ondblclick = e => {
     if (e.target.tagName === 'VIDEO' || e.target.closest?.('button,input')) return;
     activatePane(e);
@@ -955,7 +976,8 @@
     } else {
       pointer = {id:e.pointerId, x:e.clientX-dx, y:e.clientY-dy};
     }
-    e.preventDefault(); stageView.setPointerCapture(e.pointerId);
+    if (!e.target.draggable || e.target.tagName !== 'IMG') e.preventDefault();
+    stageView.setPointerCapture(e.pointerId);
   };
   let wipeFrame = null, wipeX = 0;
   function cancelWipe() {
@@ -984,12 +1006,9 @@
       queueWipe(e.clientX);
     } else if (!pointer.wipe) {
       dx = e.clientX-pointer.x; dy = e.clientY-pointer.y;
-      const active = pair ? pair.images[pair.index] : stageView.firstElementChild;
-      for (const img of pair && !pair.side && pair.single < 0 ? pair.images : [active]) {
-        const f = pair?.actual ? pixelZoom(img,img.parentElement) : zoom;
-        img.style.transition = 'none';
-        img.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + f + ')';
-      }
+      positionPhotos(false);
+      pointer.x = e.clientX - dx;
+      pointer.y = e.clientY - dy;
     }
   };
   stageView.onpointerup = stageView.onpointercancel = stageView.onlostpointercapture = e => {
@@ -1209,12 +1228,16 @@
     const stage = el('shelfLightboxStage'), original = media(item, true);
     box.classList.toggle('ms-preview-only', !!item.previewOnly);
     stage.append(original);
-    if (versioned(item)) drag(original, item);
+    if (versioned(item) || listed.includes(item)) drag(original, item);
     else if (item.kind === 'image') original.draggable = false;
+    el('previewExport').hidden = !versioned(item) || item.kind !== 'image';
+    updateExportInfo();
     el('shelfCopyImage').hidden = item.kind !== 'image';
     if (original.hidden) stage.dataset.unavailable = '无法预览';
     el('shelfZoom').hidden = item.kind !== 'image';
-    // Fit once. A late image load must not recenter a preview the user has already panned.
+    if (item.kind === 'image') original.onload = () => {
+      if (stage.firstElementChild === original) positionPhotos(false);
+    };
     scale(1);
     if (!box.open) box.showModal();
     el('shelfDetailScroll').scrollTop = 0;
@@ -1525,15 +1548,69 @@
   const observer = new win.MutationObserver(() => { if (!active()) leave(); });
   observer.observe(tab, {attributes:true, attributeFilter:['class']});
   observer.observe(tab.closest('main'), {attributes:true, attributeFilter:['hidden']});
-  const cleanCopies = new Map(), chosenCopies = new Map();
-  const shareKey = i => JSON.stringify([i.scope,i.relative,i.version]);
-  const shareEnabled = () => !!el('cleanShare').checked;
-  const shareFor = item => cleanCopies.get(shareKey(item));
-  let listed = [], shareBusy = false;
+  const copies = new Map(), chosenCopies = new Map();
+  let exportMode = 'original', listed = [], shareJob = 0, listGeneration = 0;
+  const shareEnabled = () => exportMode !== 'original';
+  const listScope = () => exportMode === 'encrypted' ? 'encrypted' : 'share';
+  function updateExportInfo() {
+    const encrypted = exportMode === 'encrypted';
+    el('shelfExportInfo').hidden = !encrypted;
+    const info = el('previewExportInfo');
+    info.hidden = el('previewExport').hidden;
+    info.textContent = '直接拖动平移 · Alt 或长按拖出' + (encrypted ? ' · ' + el('shelfExportInfo').textContent : '');
+  }
+  function setExportMode(mode, generate = false) {
+    if (!['original','share','encrypted'].includes(mode)) return;
+    win.dispatchEvent(new CustomEvent('shelf:export-mode', {detail:mode}));
+    el('shelfDragStatus').hidden = true;
+    const previous = listScope();
+    exportMode = mode;
+    el('shelfExport').value = el('previewExport').value = mode;
+    el('cleanShare').checked = mode === 'share';
+    el('encryptedShare').checked = mode === 'encrypted';
+    el('makeShares').hidden = !shareEnabled();
+    el('makeShares').disabled = false;
+    shareJob++;
+    el('shareProgress').textContent = el('shareProgress').title = '';
+    updateExportInfo();
+    listGeneration++;
+    const refresh = !el('sharePanel').hidden && previous !== listScope();
+    if (refresh) {
+      el('sharePanel').hidden = true;
+      el('shareList').setAttribute('aria-expanded','false');
+    }
+    if (generate && shareEnabled()) return createCopies();
+    if (refresh) return listCopies();
+  }
+  function shareFor(item, mode) {
+    if (item.scope === mode) return Promise.resolve(item);
+    if (item.kind !== 'image') throw Error('分享副本仅支持静态图片');
+    const id = JSON.stringify([mode,item.scope,item.relative,item.version]);
+    if (!copies.has(id)) {
+      const request = post(base+'copies', {...ref(item), mode}).then(row => {
+        if (row?.scope !== mode || row.kind !== 'image') throw Error('分享副本类型不符');
+        return row;
+      }).catch(error => {
+        if (copies.get(id) === request) copies.delete(id);
+        throw error;
+      });
+      copies.set(id,request);
+    }
+    return copies.get(id);
+  }
+  function beginExport(id) {
+    if (marquee?.id === id) finishMarquee(false);
+    if (pointer?.id === id) {
+      pointer = null;
+      if (stageView.hasPointerCapture?.(id)) stageView.releasePointerCapture(id);
+    }
+  }
   async function listCopies(append = false) {
     const panel = el('sharePanel'), host = el('shareGrid');
+    const generation = ++listGeneration, scope = listScope();
     try {
-      const result = await read('copies',{offset:append ? listed.length : 0});
+      const result = await read('copies',{scope,offset:append ? listed.length : 0});
+      if (generation !== listGeneration) return;
       panel.hidden = false;
       el('shareList').setAttribute('aria-expanded','true');
       if (!append) {
@@ -1542,9 +1619,9 @@
         host.replaceChildren();
       }
       el('sharePath').onclick = () => copy(result.directory);
-      el('shareTotal').textContent = '无数据副本 · ' + result.count;
+      el('shareTotal').textContent = (scope === 'encrypted' ? '加密配方' : '无数据副本') + ' · ' + result.count;
       for (const item of result.items) {
-        item.external = true; item.source = 'share';
+        item.external = true; item.source = scope;
         const frame = button('',item.name,() => open(item,listed));
         frame.className = 'ms-frame';
         const image = media(item,false);
@@ -1557,42 +1634,42 @@
         listed.push(item);
       }
       el('moreShares').hidden = listed.length >= result.count;
-    } catch(e) { el('shareProgress').textContent = message(e); }
+    } catch(e) { if (generation === listGeneration) el('shareProgress').textContent = message(e); }
   }
   async function createCopies() {
-    if (shareBusy || !shareEnabled()) return;
-    const items = selection(), out = el('shareProgress');
+    if (el('makeShares').disabled || !shareEnabled()) return;
+    const items = selection(), out = el('shareProgress'), mode = exportMode;
     if (!items.length) { out.textContent = '尚未选择图片'; return listCopies(); }
-    shareBusy = true;
-    el('makeShares').disabled = el('cleanShare').disabled = true;
+    const job = ++shareJob;
+    el('makeShares').disabled = true;
     let success = 0;
     const failed = [];
     try {
       for (const [index,item] of items.entries()) {
+        if (job !== shareJob) return;
         out.textContent = '正在生成 ' + (index+1) + ' / ' + items.length;
         try {
-          if (item.kind !== 'image') throw Error('仅支持静态图片');
-          const row = await post(base+'copies',ref(item));
-          if (row.scope !== 'share' || row.kind !== 'image') throw Error('未获得分享副本');
-          cleanCopies.set(shareKey(item),row); success++;
+          await shareFor(item,mode);
+          success++;
         } catch(error) { failed.push(label(item) + ' · ' + message(error)); }
       }
+      if (job !== shareJob) return;
       out.textContent = '已处理 ' + success + ' 张' + (failed.length ? '，失败 ' + failed.length + ' 张 · ' + failed[0] : '');
       out.title = failed.join('\n');
       await listCopies();
-    } finally { shareBusy = false; el('makeShares').disabled = el('cleanShare').disabled = false; }
+    } finally { if (job === shareJob) el('makeShares').disabled = false; }
   }
-  el('cleanShare').onchange = () => {
-    el('makeShares').hidden = !shareEnabled();
-    el('shareProgress').textContent = '';
-    if (shareEnabled()) return createCopies();
-  };
+  el('shelfExport').onchange = el('previewExport').onchange = e => setExportMode(e.target.value);
+  el('cleanShare').onchange = () => setExportMode(el('cleanShare').checked ? 'share' : 'original', true);
+  el('encryptedShare').onchange = () => setExportMode(el('encryptedShare').checked ? 'encrypted' : 'original', true);
   el('makeShares').onclick = createCopies;
   el('moreShares').onclick = () => listCopies(true);
   el('shareList').onclick = () => {
     if (el('sharePanel').hidden) return listCopies();
+    listGeneration++;
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, shareEnabled, shareFor, compareImages:startCompare};
+  win.MediaShelf = {load, open, close, exportMode:() => exportMode, shareFor, beginExport,
+    clearShareCache:() => copies.clear(), compareImages:startCompare};
 })(window, document);

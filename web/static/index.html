@@ -269,6 +269,11 @@ try{
           <button id="shelfToolsToggle" class="ms-only" type="button" aria-expanded="false" aria-controls="shelfTools">筛选</button>
           <button id="shelfSelectMode" class="ms-only" type="button" aria-pressed="false">选择</button>
           <button id="shelfCompare" class="ms-only" type="button">双图对比</button>
+          <select id="shelfExport" class="ms-only ms-export" aria-label="图库拖出方式" title="按住 Alt 拖动，或长按图片再拖出">
+            <option value="original">拖出 · 原图</option>
+            <option value="share">拖出 · 无数据</option>
+            <option value="encrypted">拖出 · 加密配方</option>
+          </select>
           <button id="shelfMoreTools" class="ms-only" type="button" popovertarget="shelfMenu" title="视图与目录操作" aria-label="更多图库工具">•••</button>
           <div id="shelfMenu" popover="auto">
             <label class="ms-only ms-density">缩略图大小<input id="shelfDensity" type="range" min="132" max="320" step="4" value="196" aria-label="缩略图大小"></label>
@@ -287,9 +292,10 @@ try{
           <button id="shelfClearSelection">清空选择</button>
           <button id="shelfBatchMove" type="button" class="primary">移动所选</button>
           <button id="shelfBatchToggle" type="button" aria-expanded="false" aria-controls="shelfBulkBar">更多操作</button>
-          <span class="hint" id="shelfSelectHelp">点图或拖框选择 · Alt 拖出文件</span>
+          <span class="hint" id="shelfSelectHelp">点图或拖框选择 · Alt 或长按拖出</span>
         </div>
         <div class="ms-only" id="shelfNotice" role="status"></div>
+        <div class="hint ms-only" id="shelfExportInfo" hidden>BridgeShare · 正向词或完整 JSON 公开，配方使用仓库共享密钥。来源不明确时只标注加密配方。</div>
         <div id="shelfFolders" class="ms-line ms-only" aria-label="文件夹"></div>
         <div id="shelfTools">
           <fieldset id="shelfFilters" aria-label="作品筛选">
@@ -307,6 +313,7 @@ try{
           </fieldset>
           <div class="ms-line ms-only" id="shareBar">
             <label><input type="checkbox" role="switch" id="cleanShare"> 分享无数据原图</label>
+            <label><input type="checkbox" role="switch" id="encryptedShare"> BridgeShare 加密配方</label>
             <button id="makeShares" type="button" hidden>生成分享副本</button>
             <button id="shareList" type="button" aria-expanded="false" aria-controls="sharePanel"><svg class="ico" aria-hidden="true"><use href="#bi-share"/></svg> 分享列表</button>
             <span id="shareProgress" role="status"></span>
@@ -734,11 +741,17 @@ try{
         <button id="shelfNext" aria-label="下一项" title="下一项（→）">›</button>
       </div>
       <button id="shelfDiffToggle" type="button" aria-expanded="false" aria-controls="shelfCompareDiff" hidden>参数差异</button>
+      <select id="previewExport" class="ms-export" aria-label="预览拖出方式" title="按住 Alt 拖动，或长按图片再拖出" hidden>
+        <option value="original">拖出 · 原图</option>
+        <option value="share">拖出 · 无数据</option>
+        <option value="encrypted">拖出 · 加密配方</option>
+      </select>
       <button id="shelfFullscreen" type="button" title="沉浸看图">全屏</button>
       <button id="shelfClose" title="关闭（Esc）" autofocus>关闭</button>
     </div>
     <div class="ms-stage-group">
       <div id="shelfLightboxStage" tabindex="0" aria-label="作品原件"></div>
+      <div id="shelfDragStatus" role="status" hidden></div>
       <div id="shelfZoom" class="ms-line">
         <button id="shelfZoomOut" aria-label="缩小" title="缩小（−）">−</button>
         <button id="shelfZoomReset" title="适应窗口（0）">适应</button>
@@ -749,6 +762,7 @@ try{
     </div>
     <aside id="shelfDetailScroll" aria-label="作品详情">
       <div id="shelfDetailPath"></div>
+      <div id="previewExportInfo" class="hint" hidden></div>
       <div id="shelfModelInfo" hidden></div>
       <div id="shelfDetailStatus" role="status"></div>
       <div id="shelfDetailPanel" hidden>

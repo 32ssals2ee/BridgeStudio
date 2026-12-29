@@ -274,6 +274,8 @@ class DomNode {
   matches(selector) {
     return selector.split(',').some(raw => {
       const value = raw.trim();
+      if (value === '#shelfLightboxStage') return this.id === 'shelfLightboxStage';
+      if (value === '.ms-selecting') return this.classList.contains('ms-selecting');
       if (value === '[data-shelf-drag]') return this.getAttribute('data-shelf-drag') !== null;
       if (value === '[contenteditable=true]') return this.contentEditable === true;
       if (value === 'button.ms-frame') return this.tagName === 'BUTTON' && this.classList.contains('ms-frame');
@@ -291,7 +293,7 @@ class DomNode {
 }
 function domTree(kind, placement) {
   const frame = placement === 'card' ? new DomNode('button', null, ['ms-frame']) : null;
-  const element = new DomNode(kind, frame), inner = new DomNode('span', element);
+  const element = new DomNode(kind === 'image' ? 'img' : kind, frame), inner = new DomNode('span', element);
   return {element, inner, frame, button:new DomNode('button'), favorite:new DomNode('button'),
     check:new DomNode('input'), other:new DomNode('select')};
 }
@@ -309,9 +311,9 @@ function run(native, frame=false, placement='lightbox', seed=first) {
               json:async()=>({ok:true,data:{ticket}})};
     }};
   vm.runInNewContext(file,env);
-  const bind=(item=seed)=>window.bindShelfDrag(element,item,()=>rows);
+  const bind=(item=seed,selected=rows)=>window.bindShelfDrag(element,item,()=>selected);
   const down=(extra={})=>element.send('pointerdown',{isTrusted:true,isPrimary:true,pointerType:'mouse',button:0,
-    buttons:1,target:element,...extra});
+    buttons:1,pointerId:3,clientX:10,clientY:10,target:element,...extra});
   function start(){
     const event={isTrusted:true,preventDefault(){this.stopped=true;},dataTransfer:{clearData(){},
       items:{clear(){files.length=0;},add:f=>files.push(f)}}};
@@ -333,13 +335,42 @@ function run(native, frame=false, placement='lightbox', seed=first) {
   assert.equal(b.files.length,2);assert.equal(await b.files[0].text(),'abc');assert.equal(b.files[1].name,'clip.mp4');
   assert.ok(b.start().stopped);release();assert.ok(!b.element.handlers.dragstart);
   const n=run(true); n.bind(); n.emit('shelf-ready '+doc);n.down(); await flush();
-  assert.ok(n.start().stopped);assert.equal(n.log.length,1);assert.equal(n.messages.length,0);
+  assert.ok(n.start().stopped);assert.equal(n.log.length,0);assert.equal(n.messages.length,0);
+  n.emit('shelf-arm '+press);n.emit('shelf-arm '+press);await flush();
+  assert.equal(n.log.length,1);
   assert.equal(n.log[0][0],'/api/desktop/gallery-ticket');
   assert.deepEqual(JSON.parse(n.log[0][1].body),{document:doc,items:rows.map(({scope,relative,version})=>({scope,relative,version}))});
-  n.emit('shelf-arm '+press);n.emit('shelf-arm '+press);
   assert.deepEqual(n.messages,['shelf-copy '+press+' '+ticket]);
   n.down();n.window.send('pointerup');n.emit('shelf-arm '+press);await flush();assert.equal(n.messages.length,1);
   n.down();n.emit('shelf-ready '+'e'.repeat(32));n.emit('shelf-arm '+press);await flush();assert.equal(n.messages.length,1);
+  const photo={...first,kind:'image',relative:'one.png',name:'one.png'};
+  const selected=[photo,{...photo,scope:'s2'}];
+  for (const preview of [true,false]) {
+    const d=run(true,false,'card',photo);
+    if (preview) d.tree.frame.id='shelfLightboxStage';
+    else d.tree.frame.classList.add('ms-selecting');
+    let mode='original',begun=0;
+    d.window.MediaShelf={exportMode:()=>mode,beginExport:id=>{assert.equal(id,3);begun++;},
+      shareFor:async item=>({...item,scope:mode,relative:item.scope+'.png',name:item.scope+'.png'})};
+    d.bind(photo,selected);d.emit('shelf-ready '+doc);
+    d.down();d.window.send('pointermove',{pointerId:3,clientX:16,clientY:10,buttons:1});
+    d.emit('shelf-arm '+press);await flush();
+    assert.equal(begun,0);assert.equal(d.log.length,0);
+    d.down();await new Promise(resolve=>setTimeout(resolve,500));
+    assert.equal(begun,1);assert.equal(d.log.length,0);
+    d.emit('shelf-arm '+press);await flush();
+    assert.equal(JSON.parse(d.log[0][1].body).items.length,preview?1:2);
+    for (mode of ['share','encrypted']) {
+      d.down({altKey:true});d.emit('shelf-arm '+press);await flush();
+      const batch=JSON.parse(d.log.at(-1)[1].body).items;
+      assert.equal(batch.length,preview?1:2);assert.ok(batch.every(x=>x.scope===mode));
+    }
+    d.window.MediaShelf.shareFor=async()=>{throw Error('invalid recipe');};
+    d.down({altKey:true});d.emit('shelf-arm '+press);await flush();
+    assert.equal(d.log.length,3);assert.equal(d.messages.length,3);
+    d.down();d.window.send('pointerup');d.emit('shelf-arm '+press);await flush();
+    assert.equal(d.log.length,3);
+  }
 })().catch(err=>{console.error(err);process.exitCode=1;});
 """
 

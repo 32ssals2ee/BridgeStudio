@@ -443,14 +443,30 @@ namespace BridgeDesktop
                 bridge.addEventListener('message', e => {
                     if (typeof e.data === 'string' && /^shelf-ready [0-9a-f]{32}$/.test(e.data)) doc = e.data.slice(12);
                 });
+                let hold = null;
+                const cancelHold = () => {
+                    if (hold) clearTimeout(hold.timer);
+                    hold = null;
+                };
                 addEventListener('pointerdown', e => {
                     if (!doc || !e.isTrusted || e.pointerType !== 'mouse' || !e.isPrimary || e.button !== 0 ||
-                        e.buttons !== 1 || !closest(e.target, '[data-shelf-drag]') ||
-                        (!e.altKey && closest(e.target, '#shelfLightboxStage, .ms-selecting')) ||
-                        blocked(e.target)) return;
+                        e.buttons !== 1 || !closest(e.target, '[data-shelf-drag]') || blocked(e.target)) return;
+                    cancelHold();
                     held = e.pointerId;
-                    emit('shelf-down " + pointerGuard + @" ' + doc);
+                    const start = () => {
+                        hold = null;
+                        if (e.target.isConnected) emit('shelf-down " + pointerGuard + @" ' + doc);
+                    };
+                    if (!e.altKey && closest(e.target, '#shelfLightboxStage, .ms-selecting')) {
+                        if (e.target.tagName === 'IMG')
+                            hold = {x:e.clientX, y:e.clientY, timer:setTimeout(start, 450)};
+                    } else start();
                 }, true);
+                addEventListener('pointermove', e => {
+                    if (hold && e.isTrusted && held === e.pointerId &&
+                        (!(e.buttons & 1) || Math.hypot(hold.x-e.clientX, hold.y-e.clientY) >= 5)) cancelHold();
+                }, true);
+                addEventListener('blur', cancelHold);
                 bridge.addEventListener('message', e => {
                     if (e.data !== 'studio-frame' || !doc) return;
                     const bar = document.getElementById('studioWindow');
@@ -465,7 +481,7 @@ namespace BridgeDesktop
                     if (button) emit('window-' + button.dataset.caption + ' " + pointerGuard + @" ' + doc);
                 }, true);
                 const release = e => {
-                    if (e.isTrusted && held === e.pointerId) { held = null; emit('shelf-up ' + doc); }
+                    if (e.isTrusted && held === e.pointerId) { cancelHold(); held = null; emit('shelf-up ' + doc); }
                 };
                 addEventListener('pointerup', release, true);
                 addEventListener('pointercancel', release, true);
@@ -486,7 +502,7 @@ namespace BridgeDesktop
             bool armed = false;
             try
             {
-                while (clock.ElapsedMilliseconds < 5500 && Holding(press))
+                while (clock.ElapsedMilliseconds < 60000 && Holding(press))
                 {
                     var point = Cursor.Position;
                     if (!armed && (Math.Abs(point.X - origin.X) >= limit.Width ||

@@ -554,6 +554,54 @@ test('preview pans at fit and below fit, leaving Alt-drag to file export', async
   }
   assert.deepEqual(captures, [3, 3]);
 });
+test('preview clamps visible pixels, pans back immediately and zooms beyond 16x', async () => {
+  const h = harness(), {$} = h;
+  await h.load(true);
+  await h.frame(0).click();
+  const stage = $('shelfLightboxStage'), image = stage.firstElementChild;
+  Object.assign(stage,{clientWidth:1000,clientHeight:800,setPointerCapture(){}});
+  Object.assign(image,{naturalWidth:2000,naturalHeight:1000});
+  const start = {pointerId:7,button:0,target:{closest:()=>null},clientX:0,clientY:0,preventDefault(){}};
+  stage.onpointerdown(start);
+  stage.onpointermove({...start,clientX:5000,clientY:-5000});
+  assert.ok(image.style.transform.includes('translate3d(120px,-210px,0)'));
+  stage.onpointermove({...start,clientX:4999,clientY:-4999});
+  assert.ok(image.style.transform.includes('translate3d(119px,-209px,0)'));
+  h.shelf.beginExport(7);
+  stage.onpointermove(start);
+  assert.ok(image.style.transform.includes('translate3d(119px,-209px,0)'));
+  for (let i=0; i<10; i++) $('shelfZoomOut').click();
+  assert.ok(image.style.transform.endsWith('scale(0.75)'));
+  for (let i=0; i<100; i++) $('shelfZoomIn').click();
+  assert.ok(image.style.transform.endsWith('scale(25.75)'));
+  $('shelfZoomReset').click();
+  image.naturalWidth = 100; image.naturalHeight = 50;
+  $('shelfActual').click();
+  assert.ok(image.style.transform.endsWith('scale(0.1)'));
+});
+test('gallery and preview use the same export mode, with separate versioned copies', async () => {
+  const h = harness(), {$} = h;
+  h.get = name => name === 'copies' ? {count:0,items:[]} : undefined;
+  h.post = (name,body) => row('copy.png',{scope:body.mode});
+  await h.load(true);
+  $('shelfSelectMode').click();
+  h.frame(0).click();
+  await $('cleanShare').toggle(true);
+  assert.equal(h.log.writes[0].mode,'share');
+  assert.equal($('previewExport').value,'share');
+  $('previewExport').value = 'encrypted';
+  await $('previewExport').onchange({target:$('previewExport')});
+  assert.equal($('shelfExport').value,'encrypted');
+  assert.equal($('cleanShare').checked,false);
+  assert.equal($('encryptedShare').checked,true);
+  const item = h.items[0];
+  assert.equal((await h.shelf.shareFor(item,'share')).scope,'share');
+  await Promise.all([h.shelf.shareFor(item,'encrypted'),h.shelf.shareFor(item,'encrypted')]);
+  await h.shelf.shareFor({...item,version:'v2'},'encrypted');
+  assert.deepEqual(h.log.writes.map(x=>[x.mode,x.version]),[['share','v-1'],['encrypted','v-1'],['encrypted','v2']]);
+  await $('encryptedShare').toggle(false);
+  assert.equal(h.shelf.exportMode(),'original');
+});
 test('zoomed photo follows full pointer distance and stops on release',async()=>{
   const h=harness(),{$}=h;
   await h.load(true);await h.frame(0).click();

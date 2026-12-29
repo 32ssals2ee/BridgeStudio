@@ -24,7 +24,7 @@ for key in list(os.environ):
 os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT),
                   EXTRACTOR_HOME=str(HOME / 'extractor'), INTAKE_STATE=str(HOME), INTAKE_VAULT=str(HOME))
 (HOME / 'config.json').write_text('{}')
-from agentbridge import plugins, config, sqlite_util
+from agentbridge import bridge_share, plugins, config, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services import gallery
 
@@ -236,6 +236,57 @@ class GalleryShelfTests(unittest.TestCase):
             ctx.gallery_resolve(**ref(copy))
         with self.assertRaises(CliError):
             self.post('copies', **ref(self.get('list', kind='video')['items'][0]))
+
+    def test_gallery_bridge_share_roundtrip_and_cleanup(self):
+        graph = {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'orchard'}},
+                 '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}},
+                 '3': {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}},
+                 '4': {'class_type': 'SaveImage', 'inputs': {'images': ['3', 0]}}}
+        ctx = next(c for c in plugins.discover() if c.plugin_id == 'gallery')
+        for text, version in [('orchard', 'BS03'), ('{"scene":"lake"}', 'BS04'), ('ambiguous', 'BS03')]:
+            graph['1']['inputs']['text'] = text
+            if text == 'ambiguous':
+                graph['5'] = {'class_type': 'KSampler', 'inputs': {}}
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text('prompt', json.dumps(graph))
+            meta.add_text('workflow', '{"nodes":[]}')
+            meta.add_text('Comment', 'unrelated metadata')
+            Image.new('RGBA', (34, 43), (5, 6, 7, 200)).save(self.src, pnginfo=meta)
+            original = self.src.read_bytes()
+            item = self.post('copies', mode='encrypted', **ref(self.first()))
+            self.assertEqual(self.src.read_bytes(), original)
+            self.assertEqual(item['scope'], 'encrypted')
+            path = ctx.gallery_resolve(**ref(item))
+            encoded = path.read_bytes()
+            self.assertEqual(bridge_share.version(encoded), version)
+            recipe = bridge_share.decode(encoded)
+            self.assertEqual(recipe['prompt'], graph)
+            self.assertEqual(recipe['workflow'], {'nodes': []})
+            with Image.open(self.src) as src, Image.open(path) as out:
+                self.assertEqual(src.tobytes(), out.tobytes())
+                public = text if text != 'ambiguous' else 'BridgeShare · 仅配方（未公开提示词）'
+                self.assertEqual(list(out.info.values()), [public])
+            self.assertEqual(ref(self.post('copies', mode='encrypted', **ref(item))), ref(item))
+        self.assertEqual(self.get('copies', scope='encrypted')['count'], 3)
+        self.assertEqual(self.get('copies')['count'], 0)
+        clean = self.post('copies', mode='share', **ref(item))
+        with Image.open(ctx.gallery_resolve(**ref(clean))) as stripped:
+            self.assertEqual(stripped.info, {})
+        with self.assertRaises(CliError):
+            self.post('copies', mode='encrypted', **ref(clean))
+
+    def test_gallery_rejects_unsupported_and_sensitive_share_requests(self):
+        for mode in ['encrypted', 'unknown', []]:
+            with self.assertRaises(CliError):
+                self.post('copies', mode=mode, **ref(self.first()))
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text('prompt', json.dumps({'1': {'class_type': 'CLIPTextEncode',
+                                                  'inputs': {'text': 'tree', 'api_key': 'test-only'}}}))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=meta)
+        with self.assertRaises(CliError):
+            self.post('copies', mode='encrypted', **ref(self.first()))
+        self.assertEqual(self.get('copies', scope='encrypted')['count'], 0)
+        self.assertEqual(self.get('copies')['count'], 0)
 
     def test_share_strips_stealth_and_preserves_transparency(self):
         img = Image.new('RGBA', (64, 32), (13, 26, 39, 255))

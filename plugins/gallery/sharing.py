@@ -3,8 +3,10 @@ import hashlib
 import io
 import os
 import re
+import runpy
 import tempfile
 import threading
+from functools import cache
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -12,7 +14,7 @@ from agentbridge import config
 from agentbridge.output import CliError
 from . import folders
 
-_BUCKETS = {'share': 'Share'}
+_BUCKETS = {'share': 'Share', 'encrypted': 'BridgeShare'}
 _TYPES = {'PNG': '.png', 'JPEG': '.jpg', 'WEBP': '.webp', 'BMP': '.bmp', 'GIF': '.gif'}
 _LIMIT = 64 * 1024 * 1024
 _SLOT = threading.BoundedSemaphore(1)
@@ -20,7 +22,7 @@ _SLOT = threading.BoundedSemaphore(1)
 
 def check(ok, message='图片无效或已更改，请刷新后再试'):
     if not ok:
-        raise CliError('bad_param', message)
+        raise CliError('bad_param', message, '请核对所选图片和分享方式')
 
 
 def directory(scope):
@@ -36,7 +38,7 @@ def resolve(scope, relative, version):
     if scope not in _BUCKETS:
         return folders.resolve(scope, relative, version)
     check(re.fullmatch(r'[a-f0-9]{64}\.(?:png|jpg|webp|bmp|gif)', relative))
-    check(scope != 'share' or relative.endswith('.png'))
+    check(relative.endswith('.png'))
     path = directory(scope) / relative
     folders._file(path, version)
     with path.open('rb') as stream:
@@ -100,6 +102,33 @@ def clean(raw):
     return data
 
 
+@cache
+def _inspector():
+    # The bundled parser is standalone. Importing the node package would require ComfyUI.
+    path = config.ROOT / 'companions' / 'ComfyUI-Image-Meta-Inspector' / 'parsers.py'
+    return runpy.run_path(str(path))
+
+
+def encrypted(raw):
+    from agentbridge import bridge_share
+    check(raw.startswith(bridge_share.PNG), '加密分享需要带 ComfyUI 配方的 PNG')
+    try:
+        version = bridge_share.version(raw)
+        if version:
+            check(version in ('BS03', 'BS04'), '旧版分享图需从普通源文件重新导出')
+            return raw
+        inspector = _inspector()
+        prompt = inspector['read_png_text'](raw).get('prompt')
+        check(prompt, '图片缺少 ComfyUI API 配方，无法加密分享')
+        positive, reason = inspector['share_positive'](prompt, require_output=True)
+        if reason:
+            # BS03 requires a public label. Never publish inferred text from another branch.
+            positive = 'BridgeShare · 仅配方（未公开提示词）'
+        return bridge_share.encode(raw, positive)
+    except (ValueError, TypeError, LookupError, AttributeError, OverflowError, RecursionError) as exc:
+        raise CliError('bad_param', '无法加密分享', '请检查 PNG 格式、配方大小及敏感字段') from exc
+
+
 def _item(path, scope):
     stat = folders._walk(path)
     check(folders._regular(stat))
@@ -142,6 +171,8 @@ def listing(q):
 
 
 def write(body):
+    mode = body.get('mode', 'share')
+    check(isinstance(mode, str) and mode in _BUCKETS, '分享模式无效')
     if not _SLOT.acquire(timeout=5):
         raise CliError('busy', '图片处理繁忙，请稍后再试')
     try:
@@ -149,12 +180,20 @@ def write(body):
         check(all(isinstance(k,str) and 0 < len(k) <= 2048 for k in (scope,rel,version)))
         path = resolve(scope, rel, version)
         check(path.suffix.lower() in {*_TYPES.values(), '.jpeg'}, '请选择静态图片')
+        limit = _LIMIT
+        if mode == 'encrypted':
+            from agentbridge import bridge_share
+            limit = bridge_share.MAX_FILE
         with path.open('rb') as stream:
             check(folders.version_for(os.fstat(stream.fileno())) == version)
-            raw = stream.read(_LIMIT + 1)
-        check(len(raw) <= _LIMIT, '原图超过 64 MiB')
-        return _save(clean(raw), 'share', '.png')
+            raw = stream.read(limit + 1)
+            check(folders.version_for(os.fstat(stream.fileno())) == version)
+        check(len(raw) <= limit, f'原图超过 {limit // 1048576} MiB')
+        data = encrypted(raw) if mode == 'encrypted' else clean(raw)
+        return _save(data, mode, '.png')
+    except ImportError:
+        raise CliError('bad_param', '缺少图片分享组件', '请检查 Studio 安装文件') from None
     except (ValueError, OSError, SyntaxError, OverflowError):
-        raise CliError('bad_param', '图片解码或副本写入失败，未分享原图') from None
+        raise CliError('bad_param', '图片解码或副本写入失败', '请检查文件和分享目录的写入权限') from None
     finally:
         _SLOT.release()

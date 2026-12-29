@@ -348,4 +348,18 @@ body:has(#shelfLightbox[open]) {overflow:hidden}
 #shelfLightbox.ms-preview-only .ms-view{grid-template-columns:1fr;grid-template-areas:'bar' 'stage'}
 #shelfLightbox.ms-preview-only #shelfDetailScroll{display:none}
 #shelfLightbox .ms-pair-tools,#shelfZoom{background:var(--frost);border:1px solid var(--rim);backdrop-filter:blur(20px);border-radius:15px;box-shadow:var(--elevation)}
-#shelfLightboxStage img{will-change:transform}
+#shelfLightboxStage img.ms-original {position:absolute;left:50%;top:50%;will-change:transform}
+#shelfLightbox .ms-export, #tab-gal .ms-export {flex:none;width:auto;max-width:100%;font-size:13px;padding:5px 8px;min-height:32px}
+.ms-export:has(option:not([value=original]):checked) {background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+#shelfExportInfo, #previewExportInfo {font-size:12px;line-height:1.55;margin:6px 0;color:var(--dim)}
+#shelfDragStatus {position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:4;pointer-events:none;
+  width:max-content;max-width:90%;padding:8px 14px;border-radius:12px;background:var(--frost);backdrop-filter:blur(16px);
+  color:var(--fg);border:1px solid var(--rim);box-shadow:var(--elevation);font-size:13px;overflow-wrap:anywhere}
+#shelfLightbox.ms-full #shelfDragStatus {top:60px}
+#shelfLightboxStage img[data-export-ready], #tab-gal #gal img[data-export-ready] {cursor:copy}
+@media(max-width:640px) {
+  #shelfLightbox .ms-viewbar {gap:4px;flex-wrap:wrap}
+  #shelfLightbox .ms-export {font-size:12px;padding:4px;min-height:30px}
+  #shelfLightbox .ms-viewbar:has(.ms-export:not([hidden])) #shelfDetailName {display:none}
+  #shelfLightbox .ms-pager {margin-right:auto}
+}
