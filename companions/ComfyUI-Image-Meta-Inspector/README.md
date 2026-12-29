@@ -1,35 +1,42 @@
 # Image Meta Inspector 3.8 · 保存与读图
 
-**只想看收到的图？** 打开 BridgeStudio → 画风档案库 → 选择文件，选未压缩转发的 PNG 原文件。解析不等于入库，核对后再选库确认。不需要安装 ComfyUI 节点。
+在 Studio 中查看收到的 PNG，直接用「图库 → ••• → 临时查看」或「画风档案库 → 选择文件」。要在 ComfyUI 画布内查看、输出字段或保存分享副本，再安装本组件。
 
-**在 ComfyUI 里用？** 一个组件提供两个节点。安装后双击画布搜索 `BridgeStudio`：
+## 安装或更新到目标 ComfyUI
 
-- **新图**：将「保存图像 · BridgeStudio」接到 VAE 解码后，默认只留普通图。需要分享再选「普通 + 加密」。
-- **已有图**：在 `Image Meta Inspector` 选普通 ComfyUI PNG，点「下载加密源文件」；选加密 PNG 则自动解密，点「查看只读配方」。本地保存和读取无需配置 Studio 连接。
+1. 确认目标实例，备份已安装副本。把 `companions/ComfyUI-Image-Meta-Inspector` 整个目录放入该实例的 `custom_nodes`。保留同版的 Python 文件和 `web` 子目录，每个实例只加载一份。更新 Studio 后需另行更新此处的副本。
+2. 需要 BridgeShare 时，在运行 ComfyUI 的 Python 环境执行 `python -m pip install cryptography`。注意核对解释器。
+3. 等任务空闲，保存工作并重启对应 ComfyUI，刷新画布。双击搜索 `BridgeStudio`，也可按全名搜索 `Image Meta Inspector` 和「保存图像 · BridgeStudio」。本地读图与保存可以独立使用。
 
-拖图、粘贴或切换图片时，面板只读提示词、LoRA 名称与权重、采样参数等元数据。预览中的 LoRA 路径取自图片。
+## 拖入一张已有图片
 
-执行工作流时，节点按图片引用核对 ComfyUI 本地的 LoRA 和底模。原有工作流可直接运行。第 6 项「LoRA 串(路径)」优先使用本地相对路径，第 11 项「缺失模型」逐行列出缺项，第 12 项「完整报告」包含核对结果与路径。清单读取失败时，请查看报告中的解析备注。
+选择、粘贴或拖入保留元数据的原图。面板只读取图片内的正负词、LoRA 名称、权重和采样参数，路径取自图片本身。可复制原图或查看分类。支持 MOSS Layout、Flux3、Ideogram4 等自定义提示词节点、结构化布局 JSON、`widgets_values_named` 工作流和常见 LoRA 加载器与栈。
 
-在 BridgeStudio 图库解析或扫描入库时，系统会用 Studio 的清单核对已启用的 LoRA。有缺项时仍可确认入库。
+要核对本机文件，请执行包含此节点的工作流。执行时节点读取目标 ComfyUI 的 LoRA 和底模清单。原有下游连线沿用以下输出顺序。
 
-### 安装到 ComfyUI
+| 输出序号 | 字段 | 如何核对 |
+|---|---|---|
+| 1 至 4 | 图像、遮罩、正向提示词、负向提示词 | 对照当前输入和原始图内参数。 |
+| 5、6 | LoRA 串、LoRA 串(路径) | 第 6 项优先使用匹配到的本地相对路径。 |
+| 7 至 10 | LoRA 权重表、采样参数、分类、报告 | 对比模型权重和文本编码器权重。 |
+| 11 | 缺失模型 | 按行列出已核对的缺项。 |
+| 12 | 完整报告 | 检查核对状态、路径与解析备注。 |
 
-将仓库 `companions/ComfyUI-Image-Meta-Inspector` 整个目录复制到 ComfyUI 的 `custom_nodes`。加密与解密需要在运行该 ComfyUI 的 Python 环境安装 `cryptography`，例如在该环境执行 `python -m pip install cryptography`。仅更新 Studio 不会更新外部节点。
+清单读取失败时报告会标记未核对。成功读取空 LoRA 清单仍可报告引用缺失；空底模清单按未核对处理。变更模型文件后重新执行并检查报告。Studio 图库解析和入库扫描按 Studio 的可用清单核对启用的 LoRA，缺项仍允许确认入库。
 
-已有同名安装先备份，保持 Python 文件与 `web` 子目录同版，避免同时加载两个副本。保存工作后在空闲时重启该实例，刷新画布。若搜索别名不可用，请分别搜索 `Image Meta Inspector` 和 `保存图像 · BridgeStudio`。
+## 从画布连接 Studio
 
-本组件为 Bridge Studio 项目原创并随仓库分发，遵循仓库根目录的 [CC BY-NC 4.0 许可](../../LICENSE)：独立转发时请保留署名 **LeafOwO**、来源仓库链接 `https://github.com/LeafOwO/BridgeStudio`、许可链接与修改说明；禁止商业使用。
+1. 启动 Studio 并核对端口。点「打开 Studio」优先唤起本实例的桌面窗口，无窗口时用浏览器打开画风档案库。仅回环监听并开启本机自动登录时可直接连接，显式关闭或开放网络监听后需要认证。
+2. 连接后先临时扫描，核对图片与目标集合，再确认写入。切换图片后重新扫描。连接失败时检查实例、端口、登录策略和 `intake` 插件。令牌应留在私有环境中。
+3. 节点面板路由默认仅接受本机回环同源请求，Studio 地址同样限制为回环。受控网络可通过 `IMAGE_META_INSPECTOR_ALLOW_REMOTE=1` 配置例外，另需访问控制。[隐私与认证](../../SECURITY.md)
 
-选择图片后可解析元数据并在本地分类。可粘贴或拖入图片直接作为输入，也可复制当前原图；解析支持 MOSS Layout / Flux3 / Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、`widgets_values_named` 工作流和常见 LoRA 加载器与栈字段。点「打开 Studio」优先唤起当前实例的桌面窗口，没有窗口时用系统浏览器打开画风档案库。新版 Studio 仅监听回环且启用本机自动登录时无需填写令牌。显式关闭自动登录或开放网络监听时仍需验证。连接后先临时扫描，核对图片和目标集合，再明确确认写入。切换图片后重新扫描，不沿用旧的确认结果。连不上时先检查实例、端口、登录和 `intake` 插件状态；不要把访问令牌存进共享工作流。节点面板路由默认只接受本机回环同源请求，Studio 地址也限制为本机回环（如确需局域网可在受控环境设置 `IMAGE_META_INSPECTOR_ALLOW_REMOTE=1` 并自行加访问控制）。
-
-### 保存图像 · BridgeStudio（BridgeStudioSaveImage）
+## 保存图像 · BridgeStudio（BridgeStudioSaveImage）
 
 将 VAE 解码或分块解码的 IMAGE 接到本节点，不必再并联原生 SaveImage。新节点默认只保存「普通源文件」。可选「加密源文件」或「普通 + 加密」，已有工作流沿用已选模式。无需连接 Studio。选择「普通 + 加密」时一次采样、每张保存两份，预览加密版。例：前缀 `album/画稿` → `output/album/画稿_00001_.png` 和 `output/album/BridgeStudio/画稿_00001_encrypted.png`。支持 `%batch_num%`，已有文件不覆盖。BridgeStudio 子目录专供加密版。
 
 只分享 `_encrypted.png`。加密只认当前图像可追溯到唯一活动采样器的生成配方，不读取 LoadImage 文件里的配方；旧图请用读图节点。禁用元数据、无法确认来源或超出协议限制时，仅加密模式不写普通图；双份模式保留普通图（禁用元数据时不附配方），从失败张起停止加密，批次结束报错并列出数量。磁盘或目录错误会中断保存。
 
-### BridgeShare v0.3.1 · 源文件加密
+## BridgeShare v0.3.1 · 源文件加密
 
 节点从上到下分为本地读图、源文件下载和 BridgeStudio。前两项不要求连接 Studio 服务；只有使用资源库功能才需要配置连接。
 
@@ -38,3 +45,7 @@ BS03/04 需要在 ComfyUI 所用 Python 环境安装 `cryptography`（实测 46.
 **分享文件会公开整个配方，不只是提示词。** 任何人都能读取负向词、模型、节点输入、工作流及其中的备注等隐私。自动检查会拦截部分路径、网址和凭据，但不能替代人工审核；不确定就取消。格式校验不证明作者身份，也不意味着工作流可信。
 
 更新 Studio 不会改动已安装的节点。维护时同时更新 Python 和前端，保留注册名、输出顺序以及旧工作流可读取的字段。
+
+## 许可
+
+本组件为 Bridge Studio 项目原创并随仓库分发，遵循仓库根目录的 [CC BY-NC 4.0 许可](../../LICENSE)：独立转发时请保留署名 **LeafOwO**、来源仓库链接 `https://github.com/LeafOwO/BridgeStudio`、许可链接与修改说明；禁止商业使用。
