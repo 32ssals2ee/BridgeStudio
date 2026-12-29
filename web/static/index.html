@@ -44,6 +44,7 @@ try{
   <symbol id="st-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
   <symbol id="st-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
   <symbol id="st-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="st-star" viewBox="0 0 24 24"><path d="m12 3 2.85 5.85 6.45.94-4.66 4.55 1.1 6.42L12 17.73l-5.74 3.03 1.1-6.42L2.7 9.79l6.45-.94z"/></symbol>
   <symbol id="st-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="st-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
   <symbol id="st-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
@@ -128,16 +129,27 @@ try{
 
       <div class="card flowCard" id="flowBar">
         <div class="flow-select">
-          <button id="flowToggle" type="button" aria-expanded="false" aria-controls="flowChooser"><svg class="ico" aria-hidden="true"><use href="#st-workflow"/></svg><span id="flowTitle">选择工作流</span><svg class="ico" aria-hidden="true"><use href="#st-chevron-down"/></svg></button>
+          <button id="flowToggle" type="button" aria-expanded="false" aria-controls="flowChooser" title="选择或筛选工作流">
+            <svg class="ico" aria-hidden="true"><use href="#st-workflow"/></svg><span id="flowTitle">选择工作流</span>
+            <span class="flowFilterLabel">筛选</span><svg class="ico" aria-hidden="true"><use href="#st-chevron-down"/></svg>
+          </button>
           <div id="flowChooser" hidden>
-            <input id="workflowSearch" type="search" hidden placeholder="搜索工作流" aria-label="筛选工作流">
+            <div class="row" id="wfFilters">
+              <input id="workflowSearch" type="search" hidden placeholder="搜索工作流" aria-label="筛选工作流">
+            </div>
             <div class="chips" id="wfChips"></div>
+            <div id="wfNoMatch" role="status" class="hint" hidden>未找到工作流，请更改搜索词或筛选条件。</div>
           </div>
         </div>
+        <button type="button" id="wfFavToggle" aria-label="收藏工作流" title="收藏工作流" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#st-star"/></svg></button>
         <input id="flowOpenFile" type="file" hidden accept=".json,application/json">
         <button type="button" id="flowImport" title="打开或拖入工作流 JSON"><svg class="ico" aria-hidden="true"><use href="#st-upload"/></svg> 导入工作流</button>
-        <button type="button" class="link" id="chooseSetup" title="配置工作流" aria-label="配置工作流"><svg class="ico" aria-hidden="true"><use href="#st-settings-2"/></svg></button>
+        <details id="flowManage">
+          <summary title="管理工作流" aria-label="管理工作流"><svg class="ico" aria-hidden="true"><use href="#st-settings-2"/></svg><span>管理</span><svg class="ico" aria-hidden="true"><use href="#st-chevron-down"/></svg></summary>
+          <div id="wfMetaTools" role="group" aria-label="管理工作流"></div>
+        </details>
         <details id="flowInfo"><summary>详情</summary><div id="wfDesc"></div></details>
+        <button type="button" class="link" id="chooseSetup" title="配置工作流" aria-label="配置工作流"><svg class="ico" aria-hidden="true"><use href="#bi-gear"/></svg></button>
         <div class="hint" id="wfHint" role="status"></div>
       </div>
       <div id="flowDrop" hidden><svg class="ico" aria-hidden="true"><use href="#st-upload"/></svg> 加载工作流 JSON</div>
@@ -225,7 +237,15 @@ try{
       </div>
       <div class="card" id="resultCard">
         <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#bi-preview"/></svg>预览</h2><span id="renderState" role="status">等待提交</span><button id="showOutputs" class="link">全部作品<svg class="ico" aria-hidden="true"><use href="#bi-arrow"/></svg></button></div>
-        <div id="result"><div class="idleArt"><svg class="ico" aria-hidden="true"><use href="#st-image"/></svg><strong>等待出图</strong></div></div>
+        <div id="result">
+          <div class="idleArt">
+            <div class="idleScene" aria-hidden="true">
+              <div class="idlePrint"></div>
+              <svg class="ico"><use href="#st-sparkles"/></svg>
+            </div>
+            <strong>等待出图</strong>
+          </div>
+        </div>
         <div id="jobActions"></div><div id="recentJobs" aria-label="本页任务"></div>
         <button id="sweepRecent" type="button" hidden>查看权重对照</button>
         <div id="validation" role="status" hidden></div>

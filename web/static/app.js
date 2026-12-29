@@ -34,12 +34,6 @@ $('#loraSearch').addEventListener('keydown',e=>{ if(e.key==='Enter') searchLora(
 
 $('#chooseSetup').onclick = openSetup;
 $('#galRefresh').onclick = ()=>loadGallery(true);
-$('#workflowSearch').oninput = e=>{
-  const term=e.target.value.trim().toLowerCase();
-  const chips=[...document.querySelectorAll('#wfChips .chip')];
-  for(const chip of chips) chip.hidden=!(chip.dataset.id+' '+chip.textContent).toLowerCase().includes(term);
-  $('#wfHint').textContent = chips.every(c=>c.hidden) ? '没有匹配项，试试其他名称。' : '';
-};
 document.addEventListener('keydown',e=>{
   if(e.key==='Enter' && (e.ctrlKey||e.metaKey) && !e.isComposing && !e.repeat &&
      $('#tab-gen').classList.contains('active') && !document.querySelector('.setup-mask.on,.share-mask.on,body.panel-open,dialog[open]')){

@@ -1,21 +1,31 @@
 (() => {
   const tab = $('#tab-gen'), chooser = $('#flowChooser'), toggle = $('#flowToggle');
+  const menus = [$('#flowManage'), $('#flowInfo')];
   const close = () => { chooser.hidden = true; toggle.setAttribute('aria-expanded','false'); };
+  function closeOutside(target){
+    if (!chooser.hidden && !target.closest('.flow-select')) close();
+    for (const menu of menus) if (menu.open && !menu.contains(target)) menu.open = false;
+  }
   toggle.onclick = () => {
     if(!chooser.hidden) return close();
+    closeOutside(toggle);
     chooser.hidden = false; toggle.setAttribute('aria-expanded','true');
     const search = $('#workflowSearch');
-    if(!search.hidden) search.focus(); else chooser.querySelector('.chip.active')?.focus();
+    const first = chooser.querySelector('.chip.active:not([hidden])') || chooser.querySelector('button');
+    (search.hidden ? first : search)?.focus();
   };
-  document.addEventListener('pointerdown',e=>{if(!e.target.closest('.flow-select')) close();});
+  document.addEventListener('pointerdown', e=>closeOutside(e.target));
+  document.addEventListener('focusin', e=>closeOutside(e.target));
   chooser.addEventListener('click',e=>{ if(e.target.closest('.chip')){
-      close();
+      close();toggle.focus();
       const search=$('#workflowSearch');
       search.value='';search.dispatchEvent(new Event('input'));
     } });
   document.addEventListener('keydown',e=>{
     if(e.key!=='Escape' || !tab.classList.contains('active')) return;
-    if(!chooser.hidden) {close();toggle.focus();}
+    const menu=menus.find(item=>item.open);
+    if(menu) {menu.open=false;menu.querySelector('summary').focus();}
+    else if(!chooser.hidden) {close();toggle.focus();}
     else if(!$('#modelBrowser').hidden) {$('#addModel').click();$('#addModel').focus();}
   });
   const overlay = $('#flowDrop'), picker = $('#flowOpenFile'), hint = $('#wfHint');
@@ -64,7 +74,8 @@
     if(!dest || !dest.getClientRects().length){toast('当前工作流没有该参数');return;}
     jumps.forEach(x=>x.setAttribute('aria-current',String(b===x)));
     dest.scrollIntoView({block:'start',behavior:document.documentElement.dataset.motion==='on'?'smooth':'instant'});
-    dest.classList.remove('composer-focus');void dest.offsetWidth;dest.classList.add('composer-focus');
+    dest.classList.remove('composer-focus');
+    requestAnimationFrame(()=>dest.classList.add('composer-focus'));
     dest.setAttribute('tabindex','-1');dest.focus({preventScroll:true});
   };
   const browser=$('#modelBrowser'), add=$('#addModel'), input=$('#loraAddSearch');

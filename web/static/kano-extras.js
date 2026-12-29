@@ -20,15 +20,21 @@
   var filterFav = false;
   var filterTag = '';
   function applyFilter() {
+    var query = el('workflowSearch').value.trim().toLowerCase();
     var chips = document.querySelectorAll('#wfChips .chip');
+    var count = 0;
     for (var i = 0; i < chips.length; i++) {
       var chip = chips[i];
       var meta = metaCache[chip.getAttribute('data-id')] || {};
-      var show = true;
-      if (filterFav) show = !!meta.favorite;
+      var show = !filterFav || !!meta.favorite;
       if (show && filterTag) show = (meta.tags || []).indexOf(filterTag) >= 0;
+      if (show && query) show = (chip.dataset.id + ' ' + chip.textContent).toLowerCase().includes(query);
       chip.hidden = !show;
+      if (show) count++;
     }
+    el('wfNoMatch').hidden = !chips.length || count > 0;
+    el('wfFavFilter').setAttribute('aria-pressed', String(filterFav));
+    el('wfTagFilter').setAttribute('aria-pressed', String(!!filterTag));
   }
   async function refreshMeta() {
     try {
@@ -38,6 +44,11 @@
     } catch (e) { /* ignore */ }
   }
   function decorateChips() {
+    var fav = el('wfFavToggle');
+    var active = metaCache[window.state.wf];
+    var favorite = !!(active && active.favorite);
+    fav.setAttribute('aria-pressed', String(favorite));
+    fav.title = favorite ? '取消收藏' : '收藏工作流';
     var chips = document.querySelectorAll('#wfChips .chip');
     for (var i = 0; i < chips.length; i++) {
       var chip = chips[i];
@@ -57,16 +68,15 @@
       if (meta.note) title.push('备注：' + meta.note);
       if (meta.cover) title.push('封面：' + meta.cover);
       if (meta.order != null) title.push('排序：' + meta.order);
-      if (title.length) chip.title = title.join('\n');
+      if (chip.dataset.baseTitle === undefined) chip.dataset.baseTitle = chip.title;
+      chip.title = title.join('\n') || chip.dataset.baseTitle;
     }
     applyFilter();
   }
-  async function ensureControls() {
-    var bar = el('flowBar');
-    if (!bar || el('wfMetaTools')) return;
-    var box = document.createElement('div');
-    box.id = 'wfMetaTools';
-    box.className = 'row';
+  function ensureControls() {
+    var box = el('wfMetaTools');
+    var filters = el('wfFilters');
+    if (!box || !filters) return;
     var buttons = [
       ['wfFavToggle', '收藏工作流', async function () {
         var id = window.state && window.state.wf;
@@ -168,10 +178,8 @@
           }
         } catch (e) { notify(e.message, 4000); }
       }],
-      ['wfFavFilter', '只看收藏：关', async function () {
+      ['wfFavFilter', '只看收藏', function () {
         filterFav = !filterFav;
-        var btn = el('wfFavFilter');
-        if (btn) btn.textContent = '只看收藏：' + (filterFav ? '开' : '关');
         applyFilter();
       }],
       ['wfTagFilter', '按标签筛选', async function () {
@@ -184,20 +192,29 @@
       }]
     ];
     buttons.forEach(function (spec) {
+      if (spec[0] === 'wfFavToggle') {
+        el(spec[0]).onclick = spec[2];
+        return;
+      }
       var btn = document.createElement('button');
       btn.type = 'button'; btn.id = spec[0]; btn.textContent = spec[1];
       btn.onclick = spec[2];
-      box.appendChild(btn);
+      var target = btn.id === 'wfTagFilter' || btn.id === 'wfFavFilter' ? filters : box;
+      target.appendChild(btn);
     });
-    bar.appendChild(box);
+    el('workflowSearch').oninput = applyFilter;
+    box.addEventListener('click', function (event) {
+      if (event.target.tagName !== 'BUTTON') return;
+      el('flowManage').open = false;
+      el('flowManage').querySelector('summary').focus();
+    });
     var chips = el('wfChips');
     if (chips && typeof MutationObserver === 'function') {
-      var timer = 0;
-      new MutationObserver(function () {
-        clearTimeout(timer);
-        timer = setTimeout(decorateChips, 50);
-      }).observe(chips, { childList: true });
+      new MutationObserver(decorateChips).observe(chips, {
+        childList: true, subtree: true, attributeFilter: ['aria-pressed']
+      });
     }
+    applyFilter();
     refreshMeta();
   }
   async function addComfyButton() {

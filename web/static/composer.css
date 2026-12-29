@@ -1,57 +1,94 @@
-/* Creation workspace */
-#tab-gen {--r:8px;--r-sm:6px;--gap:12px;--rule:color-mix(in srgb,var(--line) 75%,transparent);letter-spacing:0}
-#tab-gen.active {display:grid;grid-template-columns:minmax(0,1fr) 60px;grid-template-areas:"strip jump" "flow jump" "text jump" "options jump" "result jump" "tasks jump";align-items:start;gap:12px}
-#tab-gen > .workstrip {grid-area:strip;min-height:38px}
-#tab-gen > .editor {grid-area:text;gap:0;min-width:0}
-#promptTarget,#promptParts label {overflow-wrap:anywhere}
-#promptParts textarea {min-height:84px;line-height:1.55;resize:vertical;width:100%}
-#promptParts .wide {min-width:0}
-#tab-gen .editor:has(#promptParts:not(:empty)){position:static}
-#tab-gen .editor:has(#promptParts:not(:empty)) #positive{min-height:152px}
-#tab-gen > .options {grid-area:options;gap:12px}
+/* Creation workspace: editor, preview and jump links. */
+#tab-gen.active {
+  grid-template-columns:minmax(0,1fr) 60px;
+  grid-template-areas:"strip jump" "flow jump" "text jump" "options jump" "result jump" "tasks jump";
+}
+#tab-gen > .workstrip {grid-area:strip; min-height:38px}
+#tab-gen > .editor {grid-area:text; gap:0}
+#tab-gen > .options {grid-area:options}
 #tab-gen > #monitorCard {grid-area:tasks}
-#tab-gen > #resultCard {grid-area:result;position:static}
-#tab-gen .card {box-shadow:none;border:1px solid var(--rule);padding:15px;border-radius:8px;min-width:0;margin:0}
+#tab-gen > #resultCard {grid-area:result}
 #tab-gen .row {gap:7px}
-#tab-gen button,#tab-gen input,#tab-gen select,#tab-gen textarea {border-radius:6px;font-size:13px}
-#tab-gen button {display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;min-height:32px;font-weight:500}
-#tab-gen .ico {height:16px;width:16px;flex:none;stroke-width:1.8}
-#tab-gen h2 {font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px}
-#tab-gen h2 .ico {color:var(--accent);width:18px;height:18px}
-#tab-gen .workstrip h2 {font-size:20px}
-#activeName {display:none}
-#tab-gen .workstrip button {background:transparent;border-color:var(--rule)}
-#tab-gen .workstrip button:hover {background:var(--accent-soft)}
-#tab-gen #flowBar {grid-area:flow;display:flex;align-items:center;gap:8px;flex-wrap:wrap;position:relative;padding:9px 11px}
-#flowToggle {width:100%;justify-content:flex-start!important;background:var(--field);border:1px solid var(--line)}
+#tab-gen :is(button,input,select,textarea) {font-size:13px}
+#tab-gen button {padding:6px 10px; min-height:33px; font-weight:520}
+#tab-gen .ico {height:16px; width:16px}
+#tab-gen h2 {font-size:16px; display:flex; align-items:center; gap:9px}
+#tab-gen h2 .ico {color:var(--accent); width:19px; height:19px; margin:0}
+#tab-gen .workstrip h2 {font-size:22px; font-weight:700}
+#tab-gen .workstrip h2 .ico {width:22px; height:22px; stroke-width:1.9}
+#tab-gen .workstrip button {background:var(--glass); border-color:var(--rim); padding-inline:12px}
+#tab-gen .workstrip button:hover {background:var(--accent-soft); border-color:var(--accent)}
+#tab-gen #flowBar {
+  grid-area:flow; display:flex; align-items:center; gap:8px; flex-wrap:wrap; position:relative;
+  padding:10px 12px; border-radius:13px;
+}
+#flowBar .flow-select {flex:1; min-width:110px}
+#flowBar #flowToggle {width:100%; gap:9px; padding:8px 12px; background:var(--field); border:1px solid var(--line); font-size:14px}
 #flowToggle .ico:first-child {color:var(--accent)}
-#flowTitle {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;flex:1;min-width:0;font-weight:600}
-#flowBar .flow-select {flex:1;min-width:110px}
-#flowChooser,#wfDesc {position:absolute;left:0;right:0;top:calc(100% + 5px);z-index:13;max-height:315px;padding:12px;background:var(--card);border:1px solid var(--line);box-shadow:0 12px 30px #10203822;border-radius:8px;overflow:auto}
-#flowChooser #wfChips {display:grid;grid-template-columns:minmax(0,1fr);gap:3px;max-height:none}
-#flowChooser #wfChips .chip {width:100%;border:0;box-shadow:none;justify-content:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere}
+#flowBar #flowToggle:is([aria-expanded=true],:hover) {border-color:var(--accent); color:var(--fg)}
+#flowTitle {overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; flex:1; min-width:0; font-weight:600}
+.flowFilterLabel {font-size:12px; font-weight:500; color:var(--dim)}
+.flow-select:has(#wfFilters [aria-pressed=true]) .flowFilterLabel {color:var(--accent); font-weight:650}
+.flow-select:has(#wfFilters [aria-pressed=true]) .flowFilterLabel::before {content:""; display:inline-block; width:6px; height:6px; background:currentColor; border-radius:50%; margin:0 5px 2px 0}
+#flowBar :is(#wfFavToggle,#chooseSetup) {padding:7px; margin:0; background:transparent; border-color:transparent; color:var(--dim)}
+#flowBar :is(#wfFavToggle,#chooseSetup):hover {color:var(--accent); background:var(--accent-soft)}
+#flowBar #wfFavToggle[aria-pressed=true] {color:var(--warn)}
+#wfFavToggle[aria-pressed=true] .ico {fill:var(--sun); animation:twinkle .28s var(--ease)}
+#flowBar #flowImport {color:var(--accent); border-color:transparent; background:var(--accent-soft); font-weight:600; padding:8px 12px}
+#flowBar #flowImport:hover {border-color:var(--accent)}
+#flowBar summary {display:flex; align-items:center; gap:6px; font-size:13px; font-weight:550; color:var(--dim); padding:7px 9px; border-radius:var(--r-sm); margin:0}
+#flowBar summary:is(:hover,:focus-visible), #flowBar details[open] summary {color:var(--accent); background:var(--accent-soft)}
+#flowInfo summary::after {content:""; width:6px; height:6px; margin:-4px 2px 0; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg)}
+#flowInfo[open] summary::after {transform:translateY(3px) rotate(225deg)}
+#flowBar summary .ico:last-child, #flowToggle .ico:last-child, #flowInfo summary::after {transition:transform .2s var(--ease)}
+#flowBar details[open] summary .ico:last-child, #flowToggle[aria-expanded=true] .ico:last-child {transform:rotate(180deg)}
+#flowChooser, #wfDesc, #wfMetaTools {
+  position:absolute; inset:calc(100% + 6px) 0 auto; z-index:13; max-height:min(355px,48dvh);
+  padding:12px; background:var(--card); border:1px solid var(--line); box-shadow:var(--elevation);
+  border-radius:var(--r); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; transform-origin:top;
+}
+#wfMetaTools {left:auto; right:48px; min-width:196px; padding:6px; display:grid; gap:2px}
+#wfMetaTools button {background:transparent; border-color:transparent; justify-content:flex-start}
+#wfMetaTools button:hover {background:var(--accent-soft)}
+#wfMetaTools #wfTrash {color:var(--err); margin-top:4px; border-top-color:var(--line)}
+#wfMetaTools #wfTrash:hover {background:color-mix(in srgb,var(--err) 10%,transparent)}
+#wfFilters input {flex:1 1 160px; padding-block:6px}
+#wfFilters button {font-size:12px; overflow-wrap:anywhere}
+#flowChooser #wfChips {display:grid; grid-template-columns:minmax(0,1fr); gap:3px; max-height:none}
+#flowChooser #wfChips .chip {width:100%; border:0; box-shadow:none; justify-content:flex-start; text-align:left}
 #flowChooser #wfChips b {margin-left:auto}
-#flowBar #flowImport {color:var(--accent);border:1px dashed color-mix(in srgb,var(--accent) 52%,var(--line));background:var(--accent-soft)}
-#flowInfo summary {font-size:13px;color:var(--dim);padding:5px}
-#wfDesc {font-size:13px;line-height:1.7;overflow-wrap:anywhere}
-#wfHint {flex-basis:100%;margin:0}
-#wfHint:empty {display:none}
+.wf-fav-star {color:var(--warn)}
+#wfDesc {font-size:13px; line-height:1.7; overflow-wrap:anywhere}
+#wfHint {flex-basis:100%; margin:0}
 #wfHint.failed {color:var(--err)}
 #flowDrop {position:fixed;inset:10%;z-index:55;color:var(--accent);font-weight:650;font-size:20px;background:color-mix(in srgb,var(--card) 96%,transparent);border:2px dashed var(--accent);border-radius:8px;display:grid;place-content:center;justify-items:center;gap:14px;pointer-events:none}
 #flowDrop .ico {width:42px;height:42px}
-#quickSections {grid-area:jump;position:sticky;top:0;display:flex;flex-direction:column;gap:4px;border-left:1px solid var(--line);padding:0 0 0 7px;max-height:calc(100dvh - 175px);overflow:auto;scrollbar-width:thin;z-index:4}
-#quickSections button {flex-direction:column;gap:4px;padding:7px 3px;flex:none;border:1px solid transparent;background:transparent;color:var(--dim);font-size:11px}
-#quickSections button .ico {width:18px;height:18px}
-#quickSections button:is(:hover,[aria-current=true]) {background:var(--accent-soft);color:var(--accent)}
-#tab-gen .composer-focus {animation:composer-flash 1.15s ease-out;outline:none}
+#quickSections {
+  grid-area:jump; position:sticky; top:0; display:flex; flex-direction:column; gap:5px; padding:4px;
+  max-height:calc(100dvh - 165px); overflow:auto; scrollbar-width:thin; z-index:4;
+  border-radius:14px; background:var(--glass); border:1px solid var(--rim);
+}
+#quickSections button {flex-direction:column; gap:5px; padding:8px 2px; flex:none; border:0; background:transparent; color:var(--dim); font-size:11px}
+#quickSections button .ico {width:18px; height:18px; transition:transform .22s var(--ease)}
+#quickSections button:is(:hover,[aria-current=true]) {background:var(--accent-soft); color:var(--accent)}
+#quickSections button:focus-visible {outline-offset:-2px}
+:root[data-motion=on] #quickSections button:hover .ico {transform:translateY(-2px)}
+#tab-gen .composer-focus {animation:composer-flash 1.1s ease-out; outline:none}
 @keyframes composer-flash {0%,30%{box-shadow:0 0 0 2px var(--accent)}}
-#tab-gen #promptBox {border-radius:8px 8px 0 0;border-bottom:0;padding-bottom:10px}
-#tab-gen #positive {font-size:15px;min-height:112px;line-height:1.55;margin-top:9px;resize:vertical}
-#tab-gen #negative {min-height:54px;line-height:1.5}
-#tab-gen #negativeLabel {margin-top:7px}
-#tab-gen .editor .card:nth-child(2){border-radius:0 0 8px 8px;padding:9px 15px;border-top:1px solid var(--rule);font-size:13px}
-#tab-gen .editor .card:nth-child(2) summary {color:var(--dim)}
-#tab-gen .options .card {padding:13px 15px}
+#tab-gen .composer-focus:focus-visible {outline:2px solid var(--focus); outline-offset:1px}
+#promptTarget, #promptParts label {overflow-wrap:anywhere}
+#promptTarget, #tab-gen #negativeLabel {font-size:13px; color:var(--dim); margin:9px 0 6px}
+#promptParts textarea {min-height:84px; line-height:1.55; resize:vertical; width:100%}
+#promptParts .wide {min-width:0}
+#tab-gen #promptBox {border-radius:var(--r) var(--r) 0 0; border-bottom:none; box-shadow:none; padding-bottom:12px}
+#tab-gen #positive {font-size:15px; min-height:clamp(126px,16dvh,220px); line-height:1.65; margin-top:7px}
+#tab-gen #negative {min-height:66px; line-height:1.55; font-size:14px}
+#tab-gen .editor .card:nth-child(2) {border-radius:0 0 var(--r) var(--r); padding:11px 16px; font-size:13px}
+#tab-gen .editor .card:nth-child(2) summary {font-size:14px; color:var(--dim)}
+#tab-gen .editor .card summary:hover {color:var(--accent)}
+#tab-gen #clearDraft {background:transparent; color:var(--dim); border-color:transparent; padding-inline:6px}
+#tab-gen #clearDraft:hover {color:var(--err)}
+#tab-gen #renderState {margin-left:3px; font-size:12px; color:var(--dim)}
 #tab-gen .lora-head h2 {margin-right:auto}
 #loraCount {font-size:12px;color:var(--dim);font-weight:500;font-variant-numeric:tabular-nums}
 #loraStackBar {margin:6px 0 3px;font-size:12px;color:var(--dim)}
@@ -65,12 +102,12 @@
 #loraMini .loraitem {display:block;min-width:0;padding:12px 0;font-size:13px}
 #loraMini .lm-top {display:flex;align-items:center;gap:5px;min-width:0}
 #loraMini .nm {flex:1;min-width:0;font-weight:600}
-#loraMini .lm-cover, #modelBrowser .lm-cover {width:38px;height:38px;flex-shrink:0;background:var(--panel2);color:var(--dim);object-fit:cover}
+#loraMini .lm-cover, #modelBrowser .lm-cover {width:38px;height:38px;flex-shrink:0;background:var(--panel2);color:var(--dim);object-fit:cover;border-radius:6px;display:grid;place-items:center;font-size:11px}
 #loraMini .lm-top button {padding:3px;min-width:26px;min-height:28px;color:var(--dim);border:0;background:transparent}
 #loraMini .lm-top button:hover {background:var(--accent-soft);color:var(--accent)}
 #loraMini .lm-top button[data-role=del]:hover {color:var(--err)}
 #loraMini input[role=switch] {cursor:pointer;width:30px;height:17px;flex:none;appearance:none;background:var(--dim);margin:0 3px;padding:0;min-height:0;border:0;border-radius:12px}
-#loraMini input[role=switch]::before {display:block;content:"";width:13px;height:13px;background:white;border-radius:50%;margin:2px}
+#loraMini input[role=switch]::before {transition:transform .18s var(--ease);display:block;content:"";width:13px;height:13px;background:white;border-radius:50%;margin:2px}
 #loraMini input[role=switch]:checked {background:var(--accent)}
 #loraMini input[role=switch]:checked::before {transform:translateX(13px)}
 #loraMini .muted-layer :is(.lm-weights,.lm-cover,.nm) {opacity:.55}
@@ -98,40 +135,51 @@
 #dimensions [data-ratio="16:9"] i {width:14px;height:8px}
 #tab-gen #params .f {font-size:12px;margin:7px 0 4px}
 #tab-gen #params :is(input,select) {padding:7px 9px;min-height:35px}
-#tab-gen #result {min-height:clamp(280px,52vh,720px)}
-@media(min-width:1080px) {
- #tab-gen.active {grid-template-columns:minmax(402px,1fr) minmax(310px,1.04fr) 60px;grid-template-areas:"strip strip jump" "flow flow jump" "text result jump" "options result jump" "tasks tasks jump"}
- #tab-gen > #resultCard {position:sticky;top:0}
+@media(min-width:1020px) {
+  #tab-gen.active {
+    grid-template-columns:minmax(360px,1fr) minmax(0,1.05fr) 60px;
+    grid-template-areas:"strip strip jump" "flow flow jump" "text result jump" "options result jump" "tasks tasks jump";
+  }
+  #tab-gen > #resultCard {position:sticky; top:0}
 }
 @media(min-width:1640px) {
- #tab-gen.active {grid-template-columns:minmax(0,.95fr) minmax(420px,1fr) minmax(0,1.12fr) 60px;grid-template-areas:"strip strip strip jump" "flow flow flow jump" "text options result jump" "tasks tasks tasks jump"}
- #tab-gen > .editor {position:sticky;top:0}
- #tab-gen #positive {min-height:240px}
+  #tab-gen.active {
+    grid-template-columns:minmax(0,1fr) minmax(375px,1fr) minmax(0,1.13fr) 60px;
+    grid-template-areas:"strip strip strip jump" "flow flow flow jump" "text options result jump" "tasks tasks tasks jump";
+  }
+  #tab-gen > .editor:not(:has(#promptParts:not(:empty))) {position:sticky; top:0}
+  #tab-gen #positive {min-height:clamp(200px,28dvh,420px)}
 }
 @media(max-width:760px) {
- #tab-gen.active {grid-template-columns:minmax(0,1fr);grid-template-areas:"strip" "jump" "flow" "text" "options" "result" "tasks";gap:9px}
- #quickSections {flex-direction:row;background:var(--bg);padding:3px 0;justify-content:space-between;border:0;max-height:none;gap:1px}
- #quickSections button {flex:1;min-width:40px;padding:5px 1px;font-size:11px}
- #tab-gen :is(.card,#dimensions,[data-fkey]) {scroll-margin-top:62px}
- #tab-gen .workstrip {gap:4px}
- #tab-gen .workstrip h2 {flex:auto;font-size:17px}
- #tab-gen .workstrip button {flex:none;font-size:12px;padding:6px}
- #tab-gen #flowBar {gap:4px;padding:6px}
- #flowInfo {display:none}
- #tab-gen #flowImport {font-size:12px;padding:5px}
- #tab-gen #flowToggle {font-size:12px;padding:6px}
- #tab-gen #flowToggle .ico:first-child {display:none}
- #tab-gen .row {flex-wrap:wrap}
- #tab-gen #result {min-height:226px}
- #tab-gen .card,#tab-gen .options .card {padding:12px}
+  #tab-gen.active {grid-template-columns:minmax(0,1fr); grid-template-areas:"strip" "jump" "flow" "text" "options" "result" "tasks"}
+  #quickSections {flex-direction:row; justify-content:space-between; max-height:none; gap:1px; background:var(--panel)}
+  #quickSections button {flex:1; min-width:38px; padding:5px 1px; font-size:11px}
+  #tab-gen :is(.card,#dimensions,[data-fkey]) {scroll-margin-top:66px}
+  #tab-gen .workstrip {gap:4px}
+  #tab-gen .workstrip h2 {font-size:17px; gap:6px}
+  #tab-gen .workstrip button {flex:none; font-size:12px; padding:6px}
+  #tab-gen #flowBar {gap:4px; padding:7px}
+  #tab-gen #flowToggle, #tab-gen #flowImport {font-size:13px; padding:6px 8px}
 }
-:root[data-motion=off] #tab-gen .composer-focus {animation:none}
+@media(max-width:580px) {
+  #flowBar .flow-select {flex-basis:calc(100% - 42px)}
+  #flowBar #flowImport {margin-right:auto}
+  #flowBar summary {padding-inline:6px}
+  #wfMetaTools {right:8px}
+  #wfFilters input {flex-basis:100%}
+  #tab-gen #positive, #tab-gen #negative {font-size:16px}
+  #tab-gen #promptBox > .row {gap:3px}
+  #tab-gen #undoDraft {font-size:12px; padding-inline:5px}
+}
+@media(max-width:355px) {
+  #tab-gen .workstrip h2 .ico, #flowManage summary .ico:first-child {display:none}
+  #tab-gen #flowImport {font-size:12px; padding-inline:4px}
+}
 #tab-gen :is(#triggerTools,#draftTools,#componentTools) {flex-wrap:wrap;justify-content:flex-start;margin:9px 0 4px}
 #tab-gen :is(#triggerTools,#draftTools) label {display:inline-flex;align-items:center;gap:5px;font-size:13px}
 #tab-gen :is(#triggerTools,#draftTools) input {margin:0;width:auto;accent-color:var(--accent)}
 #tab-gen :is(#triggerTools,#draftTools,.lm-triggers) button {min-height:25px;padding:3px 7px;font-size:12px}
-#tab-gen #draftTools button {margin-left:auto}
-#tab-gen #triggerTools button {margin-left:auto}
+#tab-gen :is(#draftTools,#triggerTools) button {margin-left:auto}
 #triggerPreview {padding:7px 10px;line-height:1.6;border-left:3px solid var(--accent);background:var(--accent-soft);color:var(--fg);max-height:9em;overflow:auto;overflow-wrap:anywhere}
 .lm-triggers,.trigger-chips {display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:7px}
 .trigger-chips {flex-basis:100%;margin-top:2px;max-height:144px;overflow:auto}

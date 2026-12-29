@@ -34,27 +34,53 @@
   const node=(tag,cls,txt='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=txt;return n;};
   const symbol=name=>{
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
-    svg.setAttribute('class','ico');svg.setAttribute('aria-hidden','true');use.setAttribute('href','#bi-'+name);svg.append(use);return svg;
+    svg.setAttribute('class','ico');svg.setAttribute('aria-hidden','true');use.setAttribute('href',name==='search'?'#st-search':'#bi-'+name);svg.append(use);return svg;
   };
-  let nav,list,search,menu,expanded,phone,filter,options=[],current;
+  let nav,list,search,menu,expanded,phone,filter,opener,options=[],current;
   const small=()=>root.matchMedia('(max-width:760px)').matches;
   function mount(){
     nav=document.querySelector('nav');
     if(!nav||!nav.append)return false;
     nav.classList.add('organized');
     menu=node('div','toolDirectory');
+    menu.id='toolDirectory';
     list=node('div','toolList');search=node('input','toolSearch');
     search.type='search';search.placeholder='查找工具';search.setAttribute('aria-label','查找工具');
     search.oninput=()=>paint();
-    menu.append(search,list);
+    const field=node('label','toolFind');
+    field.append(symbol('search'),search);
+    menu.append(field,list);
     phone=node('div','toolDock');
     nav.append(menu,phone);
     document.addEventListener('pointerdown',e=>{if(!nav.contains(e.target))close();});
-    nav.addEventListener('keydown',e=>{if(e.key==='Escape'){search.value='';close();paint();}});
+    nav.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){
+        const focus=opener || search;
+        search.value='';close();paint();focus.focus();
+      }else if(e.target===search && e.key==='ArrowDown'){
+        e.preventDefault();list.querySelector('button')?.focus();
+      }
+    });
     root.matchMedia('(max-width:760px)').addEventListener('change',()=>{close();paint();dock();});
     return true;
   }
-  function close(){nav.classList.remove('directoryOpen');}
+  function close(){
+    nav.classList.remove('directoryOpen');
+    menu.inert=small();
+    opener?.setAttribute('aria-expanded','false');
+    opener=null;
+  }
+  function showDirectory(button,title){
+    const same=button===opener;
+    close();
+    if(same)return;
+    opener=button;
+    opener.setAttribute('aria-expanded','true');
+    filter=title;search.value='';
+    menu.inert=false;
+    nav.classList.add('directoryOpen');paint();
+    (title ? list.querySelector('.toolEntry') : search)?.focus();
+  }
   function choose(x){
     close();search.value='';
     if(x.key==='previz'&&options.some(r=>r.key==='creative_studio')){
@@ -68,16 +94,15 @@
     for(const group of directory(options)){
       const b=node('button','dockButton',group.title);b.prepend(symbol(group.icon));
       if(group.list.some(x=>current===x.key))b.classList.add('selected');
-      b.onclick=()=>{
-        if(group.list.length===1)return choose(group.list[0]);
-        const same=filter===group.title;
-        filter=group.title;search.value='';
-        nav.classList.toggle('directoryOpen',!same||!nav.classList.contains('directoryOpen'));paint();
-      };
+      if(group.list.length>1){
+        b.setAttribute('aria-controls',menu.id);b.setAttribute('aria-expanded','false');
+        b.onclick=()=>showDirectory(b,group.title);
+      }else b.onclick=()=>choose(group.list[0]);
       phone.append(b);
     }
-    const all=node('button','dockButton','查找');all.prepend(symbol('panel'));
-    all.onclick=()=>{filter=null;nav.classList.add('directoryOpen');paint();search.focus();};phone.append(all);
+    const all=node('button','dockButton','查找');all.prepend(symbol('search'));
+    all.setAttribute('aria-controls',menu.id);all.setAttribute('aria-expanded','false');
+    all.onclick=()=>showDirectory(all,null);phone.append(all);
   }
   function paint(){
     list.replaceChildren();
@@ -132,7 +157,10 @@
       };
       section.append(head,region);list.append(section);
       reveal(section,open);
-      if(!small()&&group.list.length===1&&!search.value)continue;
+      if(!small()&&group.list.length===1&&!search.value){
+        if(contains)head.setAttribute('aria-current','page');
+        continue;
+      }
       for(const x of group.list){
         const b=node('button','toolEntry',names.get(x.key)||x.title);
         b.title=x.title;
@@ -145,6 +173,7 @@
   }
   root.BridgeDirectory=function(panels,active,local){
     if(!nav&&!mount())return;
+    const restoreFocus=nav.contains(document.activeElement);
     options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim()}));
     for(const p of panels){
       if(p.id==='creative_studio'&&!local)continue;
@@ -153,5 +182,9 @@
     current=active==='previz'&&options.some(x=>x.key==='creative_studio')?'creative_studio':active;
     expanded=directory(options).find(g=>g.list.some(x=>x.key===current))?.title||'创作';
     search.value='';close();paint();dock();
+    if(restoreFocus){
+      const target=small()?phone.querySelector('.selected'):list.querySelector('[aria-current=page]');
+      target?.focus({preventScroll:true});
+    }
   };
 })(typeof window==='undefined'?null:window);
