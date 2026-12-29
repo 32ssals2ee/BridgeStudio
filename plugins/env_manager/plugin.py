@@ -3,8 +3,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentbridge import config, env_ops, env_snapshot, recipe
+from agentbridge import config
 from agentbridge.output import CliError
+
+
+def _env():
+    from agentbridge import env_ops
+    return env_ops
+
+
+def _snapshots():
+    from agentbridge import env_snapshot
+    return env_snapshot
+
+
+def _recipe():
+    from agentbridge import recipe
+    return recipe
 
 
 def _bad(message: str, hint: str = "") -> CliError:
@@ -39,7 +54,7 @@ def setup(ctx):
             return str(raw).casefold()
 
     def _candidates(cfg: dict) -> list[dict]:
-        return [dict(item) for item in env_ops.python_candidates(cfg)]
+        return [dict(item) for item in _env().python_candidates(cfg)]
 
     def _match_candidate(raw: str | None, cfg: dict) -> str | None:
         text = str(raw or "").strip()
@@ -47,7 +62,7 @@ def setup(ctx):
             return None
         existing = {
             _path_key(item["path"]): item["path"]
-            for item in env_ops.python_candidates(cfg)
+            for item in _env().python_candidates(cfg)
             if item.get("exists")
         }
         key = _path_key(text)
@@ -63,7 +78,7 @@ def setup(ctx):
         matched = _match_candidate(raw, cfg)
         if matched:
             return matched
-        detected = env_ops.detect_python(ctx.facade, cfg)
+        detected = _env().detect_python(ctx.facade, cfg)
         if not detected.get("ok"):
             raise CliError(
                 "python_not_found",
@@ -75,10 +90,10 @@ def setup(ctx):
     def _inspect_payload(python_override=None) -> dict:
         cfg = ctx.config()
         override = _match_candidate(python_override, cfg) if python_override else None
-        env = env_ops.inspect_environment(ctx.facade, python=override, probe_torch=True)
+        env = _env().inspect_environment(ctx.facade, python=override, probe_torch=True)
         raw_manifest = setting("accelerator_manifest_url", "") or ""
         manifest_url = raw_manifest.strip() if isinstance(raw_manifest, str) and raw_manifest.strip() else None
-        accelerators = env_ops.accelerator_candidates(
+        accelerators = _env().accelerator_candidates(
             env, manifest_url=manifest_url, facade=ctx.facade,
         )
         selected_path = str((env.get("python") or {}).get("path") or "")
@@ -175,7 +190,7 @@ def setup(ctx):
         if action == "install_missing":
             if packages is not None or requirements_path:
                 raise _bad("action=install_missing 时不能再传 packages 或 requirements_path")
-            inspected = env_ops.inspect_environment(ctx.facade, python=python_path, probe_torch=False)
+            inspected = _env().inspect_environment(ctx.facade, python=python_path, probe_torch=False)
             missing_specs = [
                 str(item.get("spec") or "").strip()
                 for item in inspected.get("missing_packages") or []
@@ -220,19 +235,19 @@ def setup(ctx):
     def _execute_install(params: dict, handle=None) -> dict:
         if handle is not None:
             handle.update(detail="安装前自动创建环境快照…", progress=2)
-        snapshot = env_snapshot.snapshot_for_auto(
+        snapshot = _snapshots().snapshot_for_auto(
             ctx.facade, "安装 Python 依赖前自动快照", handle=handle,
         )
         if handle is not None:
             handle.check_cancel()
         if params["mode"] == "requirements":
-            result = env_ops.install_requirements(
+            result = _env().install_requirements(
                 ctx.facade, params["python"], params["requirements_path"],
                 index_url=params["index_url"], proxy=params["proxy"],
                 handle=handle, allow_downgrade=params["allow_downgrade"],
             )
         else:
-            result = env_ops.install_packages(
+            result = _env().install_packages(
                 ctx.facade, params["python"], params["packages"],
                 index_url=params["index_url"], proxy=params["proxy"],
                 force=params["force"], pre=params["pre"], no_deps=params["no_deps"],
@@ -265,7 +280,7 @@ def setup(ctx):
                 raw = raw[0] if raw else ""
             if isinstance(raw, str):
                 flag = raw.strip().lower() in ("1", "true", "yes", "on")
-        result = env_ops.health_check(ctx.facade, include_network=flag)
+        result = _env().health_check(ctx.facade, include_network=flag)
         skip_prep = bool(setting("skip_dependency_prep", False)) or bool(config.get("skip_dependency_prep"))
         result["skip_dependency_prep"] = skip_prep
         if skip_prep:
@@ -281,8 +296,8 @@ def setup(ctx):
     def snapshots_route(query):
         require_admin()
         sid = _pick_id(query if isinstance(query, dict) else {})
-        rows = env_snapshot.list_snapshots()
-        snapshot = env_snapshot.get_snapshot(sid) if sid else None
+        rows = _snapshots().list_snapshots()
+        snapshot = _snapshots().get_snapshot(sid) if sid else None
         return {"snapshots": rows, "snapshot": snapshot}
 
     def snapshots_compare_route(query, body=None):
@@ -295,7 +310,7 @@ def setup(ctx):
         sid = _pick_id(body) or _pick_id(query if isinstance(query, dict) else {})
         if not sid:
             raise _bad("需要提供快照 id", hint="例如 {\"id\": \"20261228-120000-abcd1234\"}。")
-        return env_snapshot.compare_snapshot(sid, facade=ctx.facade)
+        return _snapshots().compare_snapshot(sid, facade=ctx.facade)
 
     def export_requirements_route(query, body=None):
         require_admin()
@@ -314,7 +329,7 @@ def setup(ctx):
                 if isinstance(value, str):
                     raw_python = value.strip()
         python_path = _select_python(raw_python or None, ctx.config())
-        return env_ops.export_requirements(ctx.facade, python_path)
+        return _env().export_requirements(ctx.facade, python_path)
 
     # ---- 写路由 ----
     def install_route(query, body):
@@ -351,11 +366,11 @@ def setup(ctx):
 
         def work(handle):
             handle.update(detail="卸载前自动创建环境快照…", progress=2)
-            snapshot = env_snapshot.snapshot_for_auto(
+            snapshot = _snapshots().snapshot_for_auto(
                 ctx.facade, "卸载 Python 包前自动快照", handle=handle,
             )
             handle.check_cancel()
-            result = env_ops.uninstall_packages(ctx.facade, python_path, names, handle=handle)
+            result = _env().uninstall_packages(ctx.facade, python_path, names, handle=handle)
             return {
                 "snapshot_id": snapshot.get("id") if isinstance(snapshot, dict) else None,
                 "result": result,
@@ -374,7 +389,7 @@ def setup(ctx):
         note = body.get("note", "")
         if not isinstance(note, str) or len(note) > 500:
             raise _bad("note 必须是不超过 500 字的字符串")
-        return env_snapshot.create_snapshot(facade=ctx.facade, note=note, auto=False)
+        return _snapshots().create_snapshot(facade=ctx.facade, note=note, auto=False)
 
     def snapshots_restore_route(query, body):
         require_admin()
@@ -388,8 +403,8 @@ def setup(ctx):
         sid = _pick_id(body)
         if not sid:
             raise _bad("需要提供快照 id")
-        env_snapshot.get_snapshot(sid)
-        probe = env_ops.probe_comfy(ctx.config(), timeout=1.5)
+        _snapshots().get_snapshot(sid)
+        probe = _env().probe_comfy(ctx.config(), timeout=1.5)
         if probe.get("online"):
             raise CliError(
                 "comfy_running",
@@ -398,7 +413,7 @@ def setup(ctx):
             )
 
         def work(handle):
-            return env_snapshot.restore_snapshot(
+            return _snapshots().restore_snapshot(
                 sid, confirm=True, facade=ctx.facade, handle=handle, scope=scope,
             )
 
@@ -416,7 +431,7 @@ def setup(ctx):
         sid = _pick_id(body)
         if not sid:
             raise _bad("需要提供快照 id")
-        return env_snapshot.delete_snapshot(sid, confirm=True)
+        return _snapshots().delete_snapshot(sid, confirm=True)
 
     def start_args_route(query, body):
         require_admin()
@@ -427,7 +442,7 @@ def setup(ctx):
         args = body.get("args")
         if not isinstance(args, list):
             raise _bad("args 必须是字符串列表")
-        return env_ops.record_start_args(args)
+        return _env().record_start_args(args)
 
     def recipe_export_route(query, body=None):
         require_admin()
@@ -451,7 +466,7 @@ def setup(ctx):
                 return value.strip().lower() in ("1", "true", "yes", "on")
             return default
 
-        rec = recipe.export_recipe(
+        rec = _recipe().export_recipe(
             facade=ctx.facade,
             include_models=flag("include_models", True),
             include_hashes=flag("include_hashes", False),
@@ -475,10 +490,10 @@ def setup(ctx):
         if not isinstance(data, dict):
             raise _bad("recipe 必须是 JSON 对象")
         allow_downgrade = _bool_field(body, "allow_downgrade", False)
-        validated = recipe.validate_recipe(data)
+        validated = _recipe().validate_recipe(data)
 
         def work(handle):
-            return recipe.apply_recipe(
+            return _recipe().apply_recipe(
                 validated, confirm=True, facade=ctx.facade,
                 handle=handle, allow_downgrade=allow_downgrade,
             )
@@ -506,7 +521,7 @@ def setup(ctx):
 
     def cap_health(payload=None):
         payload = payload if isinstance(payload, dict) else {}
-        return env_ops.health_check(
+        return _env().health_check(
             ctx.facade, include_network=bool(payload.get("include_network")),
         )
 
@@ -521,7 +536,7 @@ def setup(ctx):
         note = payload.get("note", "")
         if not isinstance(note, str):
             raise _bad("note 必须是字符串")
-        return env_snapshot.create_snapshot(facade=ctx.facade, note=note, auto=False)
+        return _snapshots().create_snapshot(facade=ctx.facade, note=note, auto=False)
 
     ctx.register_capability(
         "env.snapshot_create", cap_snapshot_create,
@@ -576,29 +591,29 @@ def setup(ctx):
 
     ctx.provide_service("env.manager", {
         "inspect": lambda python=None: _inspect_payload(python),
-        "health_check": lambda include_network=False: env_ops.health_check(
+        "health_check": lambda include_network=False: _env().health_check(
             ctx.facade, include_network=bool(include_network)),
-        "create_snapshot": lambda note="": env_snapshot.create_snapshot(
+        "create_snapshot": lambda note="": _snapshots().create_snapshot(
             facade=ctx.facade, note=note, auto=False),
-        "list_snapshots": env_snapshot.list_snapshots,
-        "get_snapshot": env_snapshot.get_snapshot,
-        "compare_snapshot": lambda snapshot_id: env_snapshot.compare_snapshot(
+        "list_snapshots": lambda: _snapshots().list_snapshots(),
+        "get_snapshot": lambda snapshot_id: _snapshots().get_snapshot(snapshot_id),
+        "compare_snapshot": lambda snapshot_id: _snapshots().compare_snapshot(
             snapshot_id, facade=ctx.facade),
-        "restore_snapshot": lambda snapshot_id, confirm=False: env_snapshot.restore_snapshot(
+        "restore_snapshot": lambda snapshot_id, confirm=False: _snapshots().restore_snapshot(
             snapshot_id, confirm=confirm, facade=ctx.facade),
-        "delete_snapshot": lambda snapshot_id, confirm=False: env_snapshot.delete_snapshot(
+        "delete_snapshot": lambda snapshot_id, confirm=False: _snapshots().delete_snapshot(
             snapshot_id, confirm=confirm),
-        "package_versions": lambda python, handle=None: env_ops.package_versions(
+        "package_versions": lambda python, handle=None: _env().package_versions(
             ctx.facade, python, handle=handle),
-        "export_requirements": lambda python, handle=None: env_ops.export_requirements(
+        "export_requirements": lambda python, handle=None: _env().export_requirements(
             ctx.facade, python, handle=handle),
-        "install_packages": lambda python, packages, **kwargs: env_ops.install_packages(
+        "install_packages": lambda python, packages, **kwargs: _env().install_packages(
             ctx.facade, python, packages, **kwargs),
-        "install_requirements": lambda python, req_path, **kwargs: env_ops.install_requirements(
+        "install_requirements": lambda python, req_path, **kwargs: _env().install_requirements(
             ctx.facade, python, req_path, **kwargs),
-        "accelerator_candidates": lambda env_info, manifest_url=None: env_ops.accelerator_candidates(
+        "accelerator_candidates": lambda env_info, manifest_url=None: _env().accelerator_candidates(
             env_info, manifest_url=manifest_url, facade=ctx.facade),
-        "export_recipe": lambda **kwargs: recipe.export_recipe(facade=ctx.facade, **kwargs),
-        "apply_recipe": lambda data, **kwargs: recipe.apply_recipe(
+        "export_recipe": lambda **kwargs: _recipe().export_recipe(facade=ctx.facade, **kwargs),
+        "apply_recipe": lambda data, **kwargs: _recipe().apply_recipe(
             data, facade=ctx.facade, **kwargs),
     })

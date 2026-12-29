@@ -5,9 +5,14 @@
 
 from __future__ import annotations
 
-from .toolflow_core import api, cli, bridge
+from .toolflow_core import api, bridge
 
 PLUGIN_ID = "toolflow"
+
+
+def _register_command(sub, root):
+    from .toolflow_core import cli
+    return cli.register(sub, root)
 
 
 def setup(ctx) -> None:
@@ -17,5 +22,5 @@ def setup(ctx) -> None:
     ctx.register_static("/plugin/toolflow", "static")
     for method, path, handler in api.routes(ctx):
         ctx.register_route(method, path, handler)
-    ctx.register_command(cli.register)
+    ctx.register_command(_register_command)
     bridge.register_capabilities(ctx)

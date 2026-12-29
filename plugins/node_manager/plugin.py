@@ -6,10 +6,14 @@
 
 from __future__ import annotations
 
-from agentbridge import node_ops
 from agentbridge.output import CliError
 
 ROUTE_PREFIX = "/api/node_manager/"
+
+
+def _nodes():
+    from agentbridge import node_ops
+    return node_ops
 
 
 def setup(ctx):
@@ -99,7 +103,7 @@ def setup(ctx):
 
         def work(handle):
             try:
-                result = node_ops.install_node(
+                result = _nodes().install_node(
                     opts["repo_url"], name=opts["name"], branch=opts["branch"],
                     tag=opts["tag"], ref=opts["ref"], depth=opts["depth"],
                     facade=ctx.facade, handle=handle, auto_snapshot=_auto_snapshot())
@@ -124,13 +128,13 @@ def setup(ctx):
         return name.strip()
 
     def _submit_update(name):
-        if node_ops.check_comfy_running(facade=ctx.facade):
+        if _nodes().check_comfy_running(facade=ctx.facade):
             raise CliError("comfy_running", "请先停止 ComfyUI 再更新节点。",
                            hint="ComfyUI 运行中可能占用节点文件；停止后重试。")
 
         def work(handle):
             try:
-                result = node_ops.update_node(name, confirm=True, facade=ctx.facade, handle=handle)
+                result = _nodes().update_node(name, confirm=True, facade=ctx.facade, handle=handle)
             except BaseException:
                 _emit("update", name=name, ok=False)
                 raise
@@ -157,13 +161,13 @@ def setup(ctx):
         return name.strip(), (commit.strip() if isinstance(commit, str) and commit.strip() else None), overwrite
 
     def _submit_rollback(name, commit, allow_overwrite_local):
-        if node_ops.check_comfy_running(facade=ctx.facade):
+        if _nodes().check_comfy_running(facade=ctx.facade):
             raise CliError("comfy_running", "请先停止 ComfyUI 再回滚节点。",
                            hint="ComfyUI 运行中可能占用节点文件；停止后重试。")
 
         def work(handle):
             try:
-                result = node_ops.rollback_node(
+                result = _nodes().rollback_node(
                     name, commit=commit, confirm=True,
                     allow_overwrite_local=allow_overwrite_local,
                     facade=ctx.facade, handle=handle)
@@ -179,15 +183,15 @@ def setup(ctx):
 
     # ---- 只读路由 ----
     _route("status", "GET", lambda: {
-        "scan": node_ops.scan_nodes(facade=ctx.facade),
-        "startup": node_ops.startup_diagnostics(facade=ctx.facade),
-        "comfy_running": bool(node_ops.check_comfy_running(facade=ctx.facade)),
+        "scan": _nodes().scan_nodes(facade=ctx.facade),
+        "startup": _nodes().startup_diagnostics(facade=ctx.facade),
+        "comfy_running": bool(_nodes().check_comfy_running(facade=ctx.facade)),
         "settings": {
             "auto_snapshot": _auto_snapshot(),
             "default_depth": ctx.settings.get("default_depth", 1),
         },
     })
-    _route("catalog", "GET", lambda: node_ops.load_node_catalog())
+    _route("catalog", "GET", lambda: _nodes().load_node_catalog())
 
     # ---- 目录导入 / 映射 ----
     def catalog_import(body):
@@ -196,7 +200,7 @@ def setup(ctx):
         raw_text = body.get("raw_text")
         if not isinstance(raw_text, str) or not raw_text.strip():
             raise CliError("bad_param", "raw_text 必须是非空字符串")
-        result = node_ops.import_node_catalog(raw_text)
+        result = _nodes().import_node_catalog(raw_text)
         _emit("catalog_import", ok=True, count=result.get("count"))
         return result
 
@@ -207,14 +211,14 @@ def setup(ctx):
         class_names = body.get("class_names")
         if not isinstance(class_names, list):
             raise CliError("bad_param", "class_names 必须是字符串列表")
-        items = node_ops.map_missing_nodes(class_names)
+        items = _nodes().map_missing_nodes(class_names)
         return {"items": items, "count": len(items)}
 
     _route("missing/map", "POST", missing_map)
 
     def missing_check(body):
         _fields(body, ("class_names",), ("class_names",))
-        return node_ops.check_node_classes(body["class_names"])
+        return _nodes().check_node_classes(body["class_names"])
 
     _route("missing/check", "POST", missing_check)
 
@@ -228,7 +232,7 @@ def setup(ctx):
 
         def work(handle):
             try:
-                result = node_ops.check_updates(names, facade=ctx.facade, handle=handle)
+                result = _nodes().check_updates(names, facade=ctx.facade, handle=handle)
             except BaseException:
                 _emit("check_updates", ok=False)
                 raise
@@ -253,7 +257,7 @@ def setup(ctx):
 
         def work(handle):
             try:
-                result = node_ops.retry_node_deps(name, facade=ctx.facade, handle=handle)
+                result = _nodes().retry_node_deps(name, facade=ctx.facade, handle=handle)
             except BaseException:
                 _emit("retry_deps", name=name, ok=False)
                 raise
@@ -276,7 +280,7 @@ def setup(ctx):
             raise CliError("bad_param", "name 必须是非空字符串")
         if type(enabled) is not bool:
             raise CliError("bad_param", "enabled 必须是布尔值")
-        result = node_ops.set_node_enabled(name.strip(), enabled, confirm=True, facade=ctx.facade)
+        result = _nodes().set_node_enabled(name.strip(), enabled, confirm=True, facade=ctx.facade)
         _emit("toggle", name=result.get("name"), enabled=enabled, ok=True)
         return result
 
@@ -288,7 +292,7 @@ def setup(ctx):
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise CliError("bad_param", "name 必须是非空字符串")
-        result = node_ops.remove_node(name.strip(), confirm=True, facade=ctx.facade)
+        result = _nodes().remove_node(name.strip(), confirm=True, facade=ctx.facade)
         _emit("remove", name=result.get("name"), ok=True)
         return result
 
@@ -306,7 +310,7 @@ def setup(ctx):
     # ---- 依赖静态扫描 ----
     def deps_scan(body):
         _fields(body, ())
-        return node_ops.dependency_scan(facade=ctx.facade)
+        return _nodes().dependency_scan(facade=ctx.facade)
 
     _route("deps/scan", "POST", deps_scan)
 
@@ -323,11 +327,11 @@ def setup(ctx):
         return _submit_rollback(name, commit, overwrite)
 
     ctx.register_capability(
-        "nodes.scan", lambda p=None: node_ops.scan_nodes(facade=ctx.facade),
+        "nodes.scan", lambda p=None: _nodes().scan_nodes(facade=ctx.facade),
         title="扫描自定义节点", kind="inventory", admin_only=True, scope="local",
         description="列出 custom_nodes 目录、git 状态与依赖文件（只读）")
     ctx.register_capability(
-        "nodes.startup_report", lambda p=None: node_ops.startup_diagnostics(facade=ctx.facade),
+        "nodes.startup_report", lambda p=None: _nodes().startup_diagnostics(facade=ctx.facade),
         title="节点启动诊断", kind="inventory", admin_only=True, scope="local",
         description="解析 ComfyUI 启动日志的导入失败与缺失模块")
     def cap_map(payload=None):
@@ -335,7 +339,7 @@ def setup(ctx):
         names = payload.get("class_names") or []
         if not isinstance(names, list):
             raise CliError("bad_param", "class_names 必须是字符串列表")
-        items = node_ops.map_missing_nodes(names)
+        items = _nodes().map_missing_nodes(names)
         return {"items": items, "count": len(items)}
 
     ctx.register_capability(
@@ -356,8 +360,8 @@ def setup(ctx):
         description="检出上一版本或指定 commit/tag；需要 confirm=true 且 ComfyUI 未运行")
 
     ctx.provide_service("node.manager", {
-        "scan": lambda: node_ops.scan_nodes(facade=ctx.facade),
-        "startup_diagnostics": lambda: node_ops.startup_diagnostics(facade=ctx.facade),
-        "map_missing": lambda class_names: node_ops.map_missing_nodes(class_names),
-        "check_comfy_running": lambda: bool(node_ops.check_comfy_running(facade=ctx.facade)),
+        "scan": lambda: _nodes().scan_nodes(facade=ctx.facade),
+        "startup_diagnostics": lambda: _nodes().startup_diagnostics(facade=ctx.facade),
+        "map_missing": lambda class_names: _nodes().map_missing_nodes(class_names),
+        "check_comfy_running": lambda: bool(_nodes().check_comfy_running(facade=ctx.facade)),
     })

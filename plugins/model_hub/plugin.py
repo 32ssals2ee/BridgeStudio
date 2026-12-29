@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from agentbridge import downloads, instances, models_ops
+from agentbridge import downloads, instances
 from agentbridge.output import CliError
 
 PLUGIN_ID = "model_hub"
@@ -16,6 +16,11 @@ _HF_FIELDS = {"provider", "filename", "category", "target_rel", "confirm", "expe
               "size_limit", "overwrite", "repo", "path", "revision", "mirror"}
 _DIRECT_FIELDS = {"provider", "filename", "category", "target_rel", "confirm", "expected_sha256",
                   "size_limit", "overwrite", "url"}
+
+
+def _models():
+    from agentbridge import models_ops
+    return models_ops
 
 
 def _bad(message: str, hint: str = "") -> CliError:
@@ -109,7 +114,7 @@ def setup(ctx):
         shared = bool(setting("auto_union_roots", True)) if shared_raw in (None, "") else _parse_bool(shared_raw, name="shared")
         refresh_raw = _first(query, "refresh", None)
         refresh = False if refresh_raw in (None, "") else _parse_bool(refresh_raw, name="refresh")
-        return models_ops.scan_models(category=category, query=text, shared=shared, refresh=refresh)
+        return _models().scan_models(category=category, query=text, shared=shared, refresh=refresh)
 
     def roots_get(query):
         authorize()
@@ -120,19 +125,17 @@ def setup(ctx):
                 settings = dict(getter())
             except Exception:
                 settings = {}
-        return {
-            "roots": models_ops.model_roots(include_shared=True),
-            "shared": models_ops.shared_model_dirs_report(),
-            "settings": settings,
-            "models_root": str(models_ops.models_dir()) if _has_comfy_dir() else "",
-        }
-
-    def _has_comfy_dir() -> bool:
+        models = _models()
         try:
-            models_ops.models_dir()
-            return True
+            models_root = str(models.models_dir())
         except CliError:
-            return False
+            models_root = ""
+        return {
+            "roots": models.model_roots(include_shared=True),
+            "shared": models.shared_model_dirs_report(),
+            "settings": settings,
+            "models_root": models_root,
+        }
 
     def hash_post(query, body):
         authorize()
@@ -153,7 +156,7 @@ def setup(ctx):
         subtitle = "全部模型" if ids is None else f"已选 {len(ids)} 个模型"
 
         def work(handle):
-            result = models_ops.hash_models(ids, handle=handle)
+            result = _models().hash_models(ids, handle=handle)
             emit({"reason": "hash", "count": len(result)})
             return {"hashes": result, "count": len(result)}
 
@@ -168,7 +171,7 @@ def setup(ctx):
             raise _bad("查重不接受请求字段。")
 
         def work(handle):
-            return models_ops.find_duplicates(handle=handle)
+            return _models().find_duplicates(handle=handle)
 
         return ctx.run_task("模型库：查找重复模型", work, subtitle="按 SHA-256 分组",
                             meta={"kind": "duplicates"})
@@ -185,7 +188,7 @@ def setup(ctx):
         target_subdir = body.get("target_subdir")
         if not isinstance(target_subdir, str):
             raise _bad("target_subdir 必须是相对路径字符串。")
-        result = models_ops.organize_move(items, target_subdir, confirm=True, facade=ctx.facade)
+        result = _models().organize_move(items, target_subdir, confirm=True, facade=ctx.facade)
         if result.get("moved"):
             emit({"reason": "organize", "moved": len(result.get("moved") or []),
                   "failed": len(result.get("failed") or [])})
@@ -200,7 +203,7 @@ def setup(ctx):
         if body.get("confirm") is not True:
             raise _bad("移入回收站需要 confirm: true。")
         items = clean_items(body.get("items"))
-        result = models_ops.trash_models(items, confirm=True, facade=ctx.facade)
+        result = _models().trash_models(items, confirm=True, facade=ctx.facade)
         if result.get("trashed"):
             emit({"reason": "trash", "trashed": len(result.get("trashed") or []),
                   "failed": len(result.get("failed") or [])})
@@ -208,7 +211,7 @@ def setup(ctx):
 
     def trash_get(query):
         authorize()
-        return models_ops.list_trash()
+        return _models().list_trash()
 
     def restore_post(query, body):
         authorize()
@@ -217,7 +220,7 @@ def setup(ctx):
         token = body["id"]
         if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{24}", token):
             raise _bad("回收站条目 ID 不合法。")
-        result = models_ops.restore_trash(token, confirm=True, facade=ctx.facade)
+        result = _models().restore_trash(token, confirm=True, facade=ctx.facade)
         if result.get("restored"):
             emit({"reason": "restore", "restored": len(result["restored"])})
         return result
@@ -255,13 +258,13 @@ def setup(ctx):
         elif model_id:
             if not isinstance(model_id, str) or not _ID_RE.match(model_id):
                 raise _bad("id 必须是有效的本地模型 ID。")
-            hashes = models_ops.hash_models([model_id])
+            hashes = _models().hash_models([model_id])
             if not hashes:
                 raise CliError("not_found", "找不到对应的本地模型。")
             digest = next(iter(hashes.values()))
         else:
             raise _bad("需要 sha256 或本地模型 id。")
-        result = dict(models_ops.civitai_match_by_hash(ctx.facade, digest, token=token))
+        result = dict(_models().civitai_match_by_hash(ctx.facade, digest, token=token))
         result["sha256"] = digest
         return result
 
@@ -284,7 +287,7 @@ def setup(ctx):
             types = [part.strip() for part in types_raw.split(",") if part.strip()]
         sort = _first(query, "sort", None) or "Most Downloaded"
         period = _first(query, "period", None) or "AllTime"
-        return models_ops.civitai_search(ctx.facade, text, limit=limit, cursor=cursor,
+        return _models().civitai_search(ctx.facade, text, limit=limit, cursor=cursor,
                                          types=types, sort=sort, period=period)
 
     def civitai_match_get(query):
@@ -314,7 +317,7 @@ def setup(ctx):
         limit = _int_param(_first(query, "limit", None), 20, 1, 100, name="limit")
         mirror_raw = _first(query, "mirror", None)
         mirror = _mirror_default() if mirror_raw in (None, "") else _parse_bool(mirror_raw, name="mirror")
-        return models_ops.hf_search(ctx.facade, text, limit=limit, mirror=mirror)
+        return _models().hf_search(ctx.facade, text, limit=limit, mirror=mirror)
 
     def hf_files_get(query):
         authorize()
@@ -326,7 +329,7 @@ def setup(ctx):
             raise _bad("revision 必须是字符串。")
         mirror_raw = _first(query, "mirror", None)
         mirror = _mirror_default() if mirror_raw in (None, "") else _parse_bool(mirror_raw, name="mirror")
-        return models_ops.hf_files(ctx.facade, repo, revision=revision, mirror=mirror)
+        return _models().hf_files(ctx.facade, repo, revision=revision, mirror=mirror)
 
     # ---- 下载 ----
 
@@ -342,13 +345,14 @@ def setup(ctx):
         unknown = set(body) - allowed
         if unknown:
             raise _bad("下载请求包含未知字段：" + ", ".join(sorted(unknown)[:5]))
+        models = _models()
         filename = body.get("filename")
         if provider == "civitai":
             version_id = body.get("version_id")
             download_url = body.get("download_url")
             if version_id is None and not download_url:
                 raise _bad("Civitai 下载需要 version_id。")
-            request = models_ops.build_download_request(
+            request = models.build_download_request(
                 provider, version_id=version_id, file_id=body.get("file_id"),
                 download_url=download_url, filename=filename, token=body.get("token"))
         elif provider == "hf":
@@ -357,28 +361,28 @@ def setup(ctx):
             mirror_raw = body.get("mirror")
             mirror = _mirror_default() if mirror_raw is None else _parse_bool(mirror_raw, name="mirror")
             provided = filename if isinstance(filename, str) and filename.strip() else None
-            request = models_ops.build_download_request(
+            request = models.build_download_request(
                 provider, repo=body.get("repo"), path=body.get("path"),
                 revision=body.get("revision") or "main", mirror=mirror, filename=provided)
         else:
             if not body.get("url"):
                 raise _bad("直链下载需要 url。")
-            request = models_ops.build_download_request(provider, url=body.get("url"), filename=filename)
+            request = models.build_download_request(provider, url=body.get("url"), filename=filename)
         overwrite = body.get("overwrite", False)
         if type(overwrite) is not bool:
             raise _bad("overwrite 必须是布尔值。")
         target_dir = None
         if body.get("target_rel") is not None:
-            normalized = models_ops.validate_target_subdir(body.get("target_rel"))
-            target_dir = models_ops.models_dir().joinpath(*normalized.split("/"))
-        job = models_ops.enqueue_download(
+            normalized = models.validate_target_subdir(body.get("target_rel"))
+            target_dir = models.models_dir().joinpath(*normalized.split("/"))
+        job = models.enqueue_download(
             ctx, provider=provider, url=request["url"], filename=request["filename"],
             category=body.get("category"), target_dir=target_dir, confirm=True,
             headers=request.get("headers"), expected_sha256=body.get("expected_sha256"),
             overwrite=overwrite, size_limit=body.get("size_limit"))
-        category_id = models_ops.canonical_category(body.get("category"))
+        category_id = models.canonical_category(body.get("category"))
         if category_id is None and isinstance(body.get("target_rel"), str):
-            category_id = models_ops.canonical_category(body["target_rel"].split("/")[0])
+            category_id = models.canonical_category(body["target_rel"].split("/")[0])
         emit({"reason": "download_enqueued", "category": category_id,
               "job_id": job.get("id") if isinstance(job, dict) else None})
         return job
@@ -454,8 +458,8 @@ def setup(ctx):
         refresh = payload.get("refresh", False)
         if type(refresh) is not bool:
             raise _bad("refresh 必须是布尔值。")
-        return models_ops.scan_models(category=payload.get("category"), query=payload.get("q") or "",
-                                      shared=shared, refresh=refresh)
+        return _models().scan_models(category=payload.get("category"), query=payload.get("q") or "",
+                                     shared=shared, refresh=refresh)
 
     def match_capability(payload=None):
         payload = {} if payload is None else payload
@@ -492,21 +496,18 @@ def setup(ctx):
         },
         description="校验目标分类目录与文件名后，通过宿主统一下载队列入队。")
 
-    def service_scan(payload=None):
-        return scan_capability(payload)
-
     def service_hash(payload=None):
         payload = {} if payload is None else payload
         ids = payload.get("ids") if isinstance(payload, dict) else None
-        return models_ops.hash_models(ids)
+        return _models().hash_models(ids)
 
     def service_duplicates(payload=None):
-        return models_ops.find_duplicates()
+        return _models().find_duplicates()
 
     ctx.provide_service("model.library", {
         "version": 1,
-        "scan": service_scan,
-        "roots": lambda payload=None: models_ops.model_roots(include_shared=True),
+        "scan": scan_capability,
+        "roots": lambda payload=None: _models().model_roots(include_shared=True),
         "hash": service_hash,
         "duplicates": service_duplicates,
     })
