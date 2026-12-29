@@ -127,23 +127,12 @@ def _ensure_schema(db, path, key, statements):
 
 
 @contextmanager
-def database():
-    path = config.state_dir('gallery') / 'shelf.sqlite3'
-    db = sqlite_util.connect(path, timeout=10.0)
-    try:
+def database(home=None):
+    path = folders._database_path(home or folders._home(), 'shelf.sqlite3')
+    with closing(sqlite_util.connect(path, timeout=10.0, create_parent=False)) as db:
         db.row_factory = sqlite3.Row
         _ensure_schema(db, path, 'gallery.shelf.v1', _SHELF_SCHEMA)
-        try:
-            yield db
-        except BaseException:
-            if db.in_transaction:
-                db.rollback()
-            raise
-        else:
-            if db.in_transaction:
-                db.commit()
-    finally:
-        db.close()
+        yield db
 
 
 def _cached(db, keys):
@@ -176,6 +165,7 @@ def _json_metadata(path, verify):
     with path.open('rb') as fh:
         verify(os.fstat(fh.fileno()))
         raw = fh.read(4194305)
+        verify(os.fstat(fh.fileno()))
     if len(raw) > 4194304:
         return {}
     obj = json.loads(raw.decode('utf-8-sig'))
@@ -194,13 +184,9 @@ def _json_metadata(path, verify):
     return {}
 
 
-def _parse(db, keys):
-    cached = _cached(db, keys)
-    if cached and cached['parser'] == PARSER_VERSION and cached['auto']:
-        return _json_object(cached['auto'], {})
-    path = folders.metadata_path(*keys)
+def _parse(path, version, previous):
     def check_handle(st):
-        if folders.version_for(st) != keys[2]:
+        if not folders._regular(st) or folders.version_for(st) != version:
             raise CliError('version_conflict', '读取期间文件已被替换，请刷新。')
 
     try:
@@ -208,18 +194,36 @@ def _parse(db, keys):
                 else metadata.inspect_media(path, verify=check_handle))
     except OSError:
         # Leave this version pending. Retry on the next deliberate refresh, not in a loop.
-        folders.metadata_path(*keys)
+        folders._file(path, version)
         return None
     except (ValueError, UnicodeError, RecursionError):
         # Cache damaged and unsupported media too. The fallback below preserves older values.
         auto = {'positive': '', 'negative': '', 'settings': {}, 'source': ''}
-    folders.metadata_path(*keys)
-    if not auto.get('source') and cached and cached['auto']:
-        auto = _json_object(cached['auto'], {})
-    db.execute('''INSERT INTO media(scope, relative, version, parser, auto) VALUES (?,?,?,?,?)
-        ON CONFLICT(scope,relative,version) DO UPDATE SET parser=excluded.parser,auto=excluded.auto''',
-        (*keys, PARSER_VERSION, json.dumps(auto, ensure_ascii=False)))
+    folders._file(path, version)
+    if not auto.get('source') and previous:
+        return _json_object(previous, {})
     return auto
+
+
+def _check_index(db, snapshot):
+    # Reusing the checked roots must not let the batch outlive their registration.
+    active = db.execute('''SELECT 1 FROM catalog.gallery_snapshots s
+        JOIN catalog.gallery_state g ON g.key='revision' AND s.revision=CAST(g.value AS INTEGER)
+        WHERE s.snapshot_id=? AND s.expires_ns>?''', (snapshot, time.time_ns())).fetchone()
+    if not active:
+        raise CliError('stale', '图库已变化，请重新加载')
+
+
+def _cache_metadata(db, parsed, *, snapshot=None):
+    if not parsed:
+        return
+    records = [(*key, PARSER_VERSION, json.dumps(auto, ensure_ascii=False)) for key, auto in parsed]
+    with sqlite_util.immediate_tx(db):
+        if snapshot:
+            _check_index(db, snapshot)
+        db.executemany('''INSERT INTO media(scope,relative,version,parser,auto) VALUES (?,?,?,?,?)
+            ON CONFLICT(scope,relative,version) DO UPDATE SET parser=excluded.parser,auto=excluded.auto''',
+            records)
 
 
 @lru_cache(maxsize=512)
@@ -314,53 +318,95 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     return data
 
 
-def _favorite_set(db):
-    return {(r['scope'], r['relative']) for r in db.execute('SELECT * FROM stars')}
-
-
-def _is_star(keys, default, favorites, stars, root):
-    return str(root / keys[1]) in favorites if default else keys[:2] in stars
-
-
 # Cache identity includes the file generation. A manual-only row is not parsed.
 _PENDING = "(m.parser IS NOT :parser OR m.auto IS NULL OR m.auto = '')"
 _ORDER = ' ORDER BY i.mtime DESC, i.scope, i.relative'
 _PAGE = ' LIMIT :limit OFFSET :offset'
 
 
-def _enrich(db, candidates, args):
+def _enrich(db, candidates, args, sources):
     if not _INDEX.acquire(blocking=False):
         return
     try:
         # Prioritize a requested later page, then spend the remaining budget
         # outside the viewport. Never retain a catalog cursor across filesystem IO.
-        keys = 'SELECT i.scope, i.relative, i.version '
+        keys = 'SELECT i.scope, i.relative, i.version, m.auto '
         wanted = {}
         if args['offset'] and not args['term']:
             visible = keys + ', ' + _PENDING + ' AS pending ' + candidates + _ORDER + _PAGE
             for row in db.execute(visible, args):
                 if row['pending']:
-                    wanted[tuple(row[:3])] = None
+                    wanted[row[:3]] = row['auto']
                     if len(wanted) == 64:
                         break
         if len(wanted) < 64:
             sql = keys + candidates + ' AND ' + _PENDING + _ORDER + ' LIMIT 64'
             for row in db.execute(sql, args):
-                wanted[tuple(row)] = None
+                wanted[row[:3]] = row['auto']
                 if len(wanted) == 64:
                     break
         deadline = time.monotonic() + 0.65
-        for key in wanted:
+        parsed = []
+        for key, previous in wanted.items():
             if time.monotonic() >= deadline:
                 break
+            _check_index(db, args['snapshot'])
             try:
-                _parse(db, key)
+                scope, relative, version = key
+                _, path, _ = folders._source_file(sources[scope], relative, version, metadata=True)
+                auto = _parse(path, version, previous)
+                if auto is not None:
+                    parsed.append((key, auto))
             except (CliError, OSError, ValueError, UnicodeError):
                 # The join still counts this generation as pending. Never substitute
                 # a different generation or discard an unrelated page on IO failure.
                 continue
+        _cache_metadata(db, parsed, snapshot=args['snapshot'])
     finally:
         _INDEX.release()
+
+
+def _read_page(db, candidates, args, star, marks, family, meta_only):
+    # The total includes only visible rows. Pending includes candidates whose
+    # metadata (and thus search match) isn't yet known, even outside the page.
+    visible = []
+    if family:
+        def matches(raw):
+            names = _families(_json_object(raw, {}))
+            return family in names or family == 'NAI' and any(x.startswith('NAI ') for x in names)
+        db.create_function('family_matches', 1, matches)
+        visible.append('family_matches(m.auto)')
+    if meta_only or args['kind'] not in ('image', 'video'):
+        known = "coalesce(json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END,'$.source'),'')<>''"
+        visible.append(known if meta_only else "(i.kind!='json' OR " + known + ")")
+    term = args['term']
+    condition = ' AND '.join(visible)
+    total = 'COUNT(*)' if term or not condition else f'COUNT(CASE WHEN {condition} THEN 1 END)'
+    count, pending = db.execute(f'SELECT {total}, COUNT(CASE WHEN {_PENDING} THEN 1 END) ' +
+                                candidates, args).fetchone()
+    if condition:
+        candidates += ' AND ' + condition
+    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _ORDER
+    if term:
+        count = 0
+    else:
+        sql += _PAGE
+    page = []
+    for row in db.execute(sql, args):
+        auto = _json_object(row['auto'], {})
+        manual = _json_object(row['manual'], {})
+        if term:
+            note = marks.get(note_key(row['scope'], row['relative']), {}) if marks else {}
+            if not any(term in value.casefold() for value in (
+                    row['relative'], note.get('note', ''), *note.get('tags', ()),
+                    auto.get('positive', ''), auto.get('negative', ''),
+                    manual.get('positive', ''), manual.get('negative', ''))):
+                continue
+            count += 1
+            if not args['offset'] < count <= args['offset'] + args['limit']:
+                continue
+        page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
+    return page, count, pending
 
 
 def listing(q):
@@ -379,19 +425,15 @@ def listing(q):
     require(isinstance(exact, str))
     favorite_only = q.get('fav') == '1'
     supplied_snapshot = q.get('snapshot', '')
-    sources = _sources()
-    if scope and (scope not in sources or not sources[scope]['available']):
-        raise CliError('stale_root', '目录不可用或已更换，请刷新图库。')
-    root = config.output_dir().resolve()
-    favorites = gallery.load_fav()
-    # Only callers explicitly continuing a view may reuse its snapshot.
-    snapshot_id = supplied_snapshot or folders.latest_snapshot(scope) or folders.snapshot(scope)
-    marks, enabled = annotations() if term or tag else ({}, False)
-    args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
-                offset=offset, limit=limit, term=term, default_scope=output_scope(root))
-    with folders.snapshot_index(snapshot_id, scope) as index, database() as db:
+    with (folders.shelf_index(supplied_snapshot, scope) as (snapshot_id, index, sources),
+          database(index.parent) as db):
+        marks, enabled = annotations() if term or tag else ({}, False)
+        default = next(src for src in sources.values() if src.default)
+        favorites = gallery.load_fav() if not scope or scope == default.scope else set()
+        args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
+                    offset=offset, limit=limit, term=term, default_scope=default.scope)
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
-        db.create_function('output_star', 1, lambda rel: str(root / rel) in favorites)
+        db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
         star = '''CASE WHEN i.scope=:default_scope THEN output_star(i.relative)
                   ELSE EXISTS(SELECT 1 FROM stars s WHERE s.scope=i.scope AND s.relative=i.relative) END'''
         candidates = '''FROM catalog.media_index i LEFT JOIN media m USING(scope,relative,version)
@@ -401,15 +443,18 @@ def listing(q):
         if 'folder' in q and not exact and scope:
             args['prefix'] = folder + '/' if folder else ''
             candidates += ' AND substr(i.relative,1,length(:prefix))=:prefix'
-            folder_media_count = db.execute(
-                "SELECT COUNT(*) FROM catalog.media_index WHERE snapshot_id=:snapshot "
-                "AND scope=:scope AND kind IN ('image','video') AND substr(relative,1,length(:prefix))=:prefix",
-                args).fetchone()[0]
             tail = 'substr(i.relative,length(:prefix)+1)'
             sub = f"substr({tail},1,instr({tail},'/')-1)"
-            children = [dict(name=r[0], count=r[1]) for r in db.execute(
-                f"SELECT {sub} AS child,COUNT(*) " + candidates +
-                f" AND instr({tail},'/')>0 GROUP BY child ORDER BY child COLLATE NOCASE", args)]
+            # Direct files group under the empty child. Include them in the
+            # confirmed move count without joining or parsing their metadata.
+            for child, count, media_count in db.execute(
+                    f"SELECT {sub} AS child, COUNT(*), SUM(kind IN ('image','video')) "
+                    "FROM catalog.media_index i WHERE snapshot_id=:snapshot AND scope=:scope "
+                    "AND substr(relative,1,length(:prefix))=:prefix GROUP BY child ORDER BY child COLLATE NOCASE",
+                    args):
+                folder_media_count += media_count
+                if child:
+                    children.append(dict(name=child, count=count))
             if not (term or tag or favorite_only or family or meta_only or kind):
                 candidates += f" AND instr({tail},'/')=0"
         if kind:
@@ -425,44 +470,13 @@ def listing(q):
             db.create_function('tagged', 2, tagged)
             candidates += ' AND tagged(i.scope,i.relative)'
 
-        _enrich(db, candidates, args)
-        # Count only unresolved candidates, including ones whose text match is
-        # not yet knowable. Do not confuse off-page rows with unparsed rows.
-        count, pending = db.execute('SELECT COUNT(*), COUNT(CASE WHEN ' + _PENDING +
-                                    ' THEN 1 END) ' + candidates, args).fetchone()
-        if family:
-            def matches(raw):
-                names = _families(_json_object(raw, {}))
-                return family in names or family == 'NAI' and any(x.startswith('NAI ') for x in names)
-            db.create_function('family_matches', 1, matches)
-            candidates += ' AND family_matches(m.auto)'
-        known = "coalesce(json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END,'$.source'),'')<>''"
-        candidates += ' AND ' + (known if meta_only else "(i.kind!='json' OR " + known + ")")
-        count = db.execute('SELECT COUNT(*) ' + candidates, args).fetchone()[0]
-        sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _ORDER
-        if not term:
-            sql += _PAGE
-        else:
-            count = 0
-        page = []
-        for row in db.execute(sql, args):
-            auto = _json_object(row['auto'], {})
-            manual = _json_object(row['manual'], {})
-            if term:
-                note = marks.get(note_key(row['scope'], row['relative']), {})
-                if not any(term in value.casefold() for value in (
-                        row['relative'], note.get('note', ''), *note.get('tags', ()),
-                        auto.get('positive', ''), auto.get('negative', ''),
-                        manual.get('positive', ''), manual.get('negative', ''))):
-                    continue
-                count += 1
-                if not offset < count <= offset + limit:
-                    continue
-            page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
-    if not (term or tag):
-        marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
+        _enrich(db, candidates, args, sources)
+        with sqlite_util.read_tx(db):
+            page, count, pending = _read_page(db, candidates, args, star, marks, family, meta_only)
+        if not (term or tag):
+            marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
     _resolve_workflows(auto for _, _, auto, _ in page)
-    items = [_decorate(row, sources[row['scope']]['default'], fav, marks, auto, manual)
+    items = [_decorate(row, sources[row['scope']].default, fav, marks, auto, manual)
              for row, fav, auto, manual in page]
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
                 pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
@@ -471,30 +485,35 @@ def listing(q):
 
 def detail(q):
     keys = identity(q)
-    path = folders.metadata_path(*keys)
-    source = _sources().get(keys[0])
-    if not source:
-        raise CliError('stale_root', '目录已切换。')
-    with database() as db:
-        auto = _parse(db, keys)
-        cached = _cached(db, keys)
-        if auto is None:
-            auto = _json_object(cached['auto'], {}) if cached and cached['auto'] else {}
-        manual = _json_object(cached['manual'], {}) if cached and cached['manual'] else {}
-        fav = _is_star(keys, source['default'], gallery.load_fav(), _favorite_set(db), config.output_dir().resolve())
-    marks, enabled = annotations(note_key(*keys[:2]))
-    st = folders.metadata_path(*keys).stat()
-    row = dict(scope=keys[0], relative=keys[1], version=keys[2], name=path.name, size=st.st_size,
-               mtime=int(st.st_mtime), kind='json' if path.suffix.lower() == '.json' else 'video' if path.suffix.lower() in gallery.VIDEO_EXT else 'image')
+    with folders._store() as (catalog, home):
+        source, path, st = folders._target(catalog, home, *keys, metadata=True)
+        with database(home) as db:
+            cached = _cached(db, keys)
+            previous = cached['auto'] if cached else None
+            auto = None
+            if not previous or cached['parser'] != PARSER_VERSION:
+                auto = _parse(path, keys[2], previous)
+                if auto is not None:
+                    _cache_metadata(db, [(keys, auto)])
+            if auto is None:
+                auto = _json_object(previous, {})
+            manual = _json_object(cached['manual'], {}) if cached else {}
+            if source.default:
+                fav = str(path) in gallery.load_fav()
+            else:
+                fav = bool(db.execute('SELECT 1 FROM stars WHERE scope=? AND relative=?', keys[:2]).fetchone())
+        marks, enabled = annotations(note_key(*keys[:2]))
+        if config.state_dir('gallery') != home or folders._target(catalog, home, *keys, metadata=True)[0] != source:
+            raise CliError('stale_root', '目录已切换。')
+    row = folders._row(*keys, st.st_size, st.st_mtime)
     _resolve_workflows([auto])
-    return dict(_decorate(row, source['default'], fav, marks, auto, manual, full=True), annotations=enabled)
+    return dict(_decorate(row, source.default, fav, marks, auto, manual, full=True), annotations=enabled)
 
 
 def edit(body):
     keys = identity(body)
     require(any(k in body for k in ('positive', 'negative')), '请提供要补录的提示词。')
-    with _WRITE, database() as db:
-        db.execute('BEGIN IMMEDIATE')
+    with _WRITE, database() as db, sqlite_util.immediate_tx(db):
         cached = _cached(db, keys)
         manual = _json_object(cached['manual'], {}) if cached and cached['manual'] else {}
         for name in ('positive', 'negative'):
@@ -593,6 +612,8 @@ def batch(body):
 
 def _make_webp(path, version):
     from PIL import Image, ImageOps
+    # Register the encoder without importing every other Pillow format on first use.
+    from PIL import WebPImagePlugin  # noqa: F401
     try:
         with path.open('rb') as fh:
             require(folders.version_for(os.fstat(fh.fileno())) == version, '文件已更新，请刷新。')
@@ -606,32 +627,41 @@ def _make_webp(path, version):
         raise CliError('image_missing', '无法解码这张图片。') from None
 
 
+@contextmanager
+def _previews(home):
+    path = folders._database_path(home, 'previews.sqlite3')
+    with closing(sqlite_util.connect(path, timeout=5.0, create_parent=False)) as db:
+        _ensure_schema(db, path, 'gallery.previews.v1', (_PREVIEWS_SCHEMA,))
+        yield db
+
+
 def thumbnail(q):
     keys = identity(q)
-    path = folders.resolve(*keys)
-    require(path.suffix.lower() in gallery.IMG_EXT)
-    cache_path = config.state_dir('gallery') / 'previews.sqlite3'
     # Use a small independent cache, never the originals or the annotation DB.
     # Source registration and file generation are checked even on a cache hit.
     # Pixel encoding happens outside any SQLite transaction/connection.
     with _THUMBS:
-        with closing(sqlite_util.connect(cache_path, timeout=5.0)) as db:
-            _ensure_schema(db, cache_path, 'gallery.previews.v1', (_PREVIEWS_SCHEMA,))
+        home = folders._home()
+        with _previews(home) as db:
             hit = db.execute('SELECT data FROM previews WHERE scope=? AND relative=? AND version=?', keys).fetchone()
+        path = folders.resolve(*keys)
+        require(path.suffix.lower() in gallery.IMG_EXT)
         if hit:
             blob = hit[0]
         else:
             blob = _make_webp(path, keys[2])
             if len(blob) <= 262144:
-                with closing(sqlite_util.connect(cache_path, timeout=5.0)) as db:
-                    _ensure_schema(db, cache_path, 'gallery.previews.v1', (_PREVIEWS_SCHEMA,))
-                    with sqlite_util.immediate_tx(db):
-                        db.execute('INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)', (*keys, time.time_ns(), blob))
-                        # Keep at most 1,024 thumbnails even across many source folders.
-                        if db.execute('SELECT count(*) FROM previews').fetchone()[0] > 1024:
-                            db.execute('''DELETE FROM previews WHERE rowid IN (
-                                SELECT rowid FROM previews ORDER BY created LIMIT 64)''')
-        folders.resolve(*keys)
+                if folders._home() != home:
+                    raise CliError('stale_root', '目录已切换。')
+                with _previews(home) as db, sqlite_util.immediate_tx(db):
+                    db.execute('INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)', (*keys, time.time_ns(), blob))
+                    # Keep at most 1,024 thumbnails even across many source folders.
+                    if db.execute('SELECT count(*) FROM previews').fetchone()[0] > 1024:
+                        db.execute('''DELETE FROM previews WHERE rowid IN (
+                            SELECT rowid FROM previews ORDER BY created LIMIT 64)''')
+            folders.resolve(*keys)
+        if config.state_dir('gallery') != home:
+            raise CliError('stale_root', '目录已切换。')
     return 200, {'Content-Type': 'image/webp', 'Cache-Control': 'private, no-cache'}, blob
 
 

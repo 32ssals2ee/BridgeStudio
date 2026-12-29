@@ -405,6 +405,66 @@ class GalleryShelfTests(unittest.TestCase):
                 cols = {row[1] for row in db.execute('PRAGMA table_info(gallery_snapshots)')}
                 self.assertIn('tree_signature', cols)
 
+    def test_replace_preserving_size_and_times_refreshes_only_unpinned_view(self):
+        first = self.get('list', kind='image')
+        old = first['items'][0]
+        self.get('thumb', **ref(old))
+        media = self.src.stat()
+        folder = self.src.parent.stat()
+        replacement = self.src.with_suffix('.new')
+        replacement.write_bytes(self.src.read_bytes())
+        os.utime(replacement, ns=(media.st_atime_ns, media.st_mtime_ns))
+        replacement.replace(self.src)
+        os.utime(self.src.parent, ns=(folder.st_atime_ns, folder.st_mtime_ns))
+        fixed = self.get('list', kind='image', snapshot=first['snapshot'])
+        self.assertEqual(ref(fixed['items'][0]), ref(old))
+        for route in ('detail', 'thumb'):
+            with self.assertRaises(CliError):
+                self.get(route, **ref(old))
+        fresh = self.get('list', kind='image')
+        self.assertNotEqual(fresh['snapshot'], first['snapshot'])
+        self.assertNotEqual(fresh['items'][0]['version'], old['version'])
+
+    def test_one_catalog_per_batch_preserves_concurrent_manual_edit(self):
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        for i in range(10):
+            picture(self.output / f'{i}.png', 'other')
+        inspect = shelf.metadata.inspect_media
+        source = self.get('sources')['items'][0]['scope']
+        def during_parse(path, **kwargs):
+            if path == self.src:
+                # A second connection must be able to edit while the parser is reading.
+                with shelf.database() as db:
+                    db.execute('INSERT INTO media(scope,relative,version,manual) VALUES (?,?,?,?)',
+                               (source, 'night/a.png', shelf.folders.version_for(path.stat()),
+                                json.dumps({'positive': 'manually edited'})))
+            return inspect(path, **kwargs)
+        with patch.object(sqlite_util, 'connect', wraps=sqlite_util.connect) as connect, \
+                patch.object(shelf.metadata, 'inspect_media', side_effect=during_parse):
+            page = self.get('list', kind='image')
+        self.assertEqual((page['count'], page['pending']), (11, 0))
+        self.assertEqual(sum(call.args[0].name == 'folders.sqlite3' for call in connect.call_args_list), 1)
+        item, = [row for row in page['items'] if row['name'] == self.src.name]
+        self.assertEqual(item['positive'], 'manually edited')
+        self.assertEqual(self.get('detail', **ref(item))['auto']['positive'], 'orchard')
+
+    def test_unregistration_stops_a_running_batch(self):
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        picture(self.other / 'second.png', 'other')
+        scope = self.post('source', action='add', path=str(self.other))['scope']
+        inspect = shelf.metadata.inspect_media
+        def unregister(path, **kwargs):
+            if parse.call_count == 1:
+                self.post('source', action='remove', scope=scope)
+            return inspect(path, **kwargs)
+        with patch.object(shelf.metadata, 'inspect_media', side_effect=unregister) as parse:
+            with self.assertRaises(CliError) as error:
+                self.get('list', scope=scope, kind='image')
+            self.assertEqual(error.exception.code, 'stale')
+            self.assertEqual(parse.call_count, 1)
+        with shelf.database() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM media WHERE scope=?', (scope,)).fetchone())
+
     def test_reconciled_move_invalidates_prior_snapshot(self):
         folders = sys.modules[self.routes['GET', 'list'].__module__].folders
         original = self.get('list', kind='image')

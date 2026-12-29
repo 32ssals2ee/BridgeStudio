@@ -21,7 +21,7 @@ from typing import NamedTuple
 from agentbridge import config, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services.gallery import MEDIA_EXT, VIDEO_EXT
-from .web_api import output_scope
+from .web_api import _root_scope
 
 
 _LOCK = threading.RLock()
@@ -91,10 +91,11 @@ def _reserved(name):
     return name.casefold() == _PRIVATE
 
 
-def _relative(raw):
-    _check(isinstance(raw, str) and raw and all(map(_component, raw.split('/'))))
-    _check(not any(map(_reserved, raw.split('/'))))
-    _check(Path(raw).suffix.lower() in MEDIA_EXT, 'bad_param', '仅支持图片和视频')
+def _relative(raw, *, metadata=False):
+    _check(isinstance(raw, str) and raw)
+    _check(all(_component(part) and not _reserved(part) for part in raw.split('/')))
+    suffix = Path(raw).suffix.lower()
+    _check(suffix in MEDIA_EXT or (metadata and suffix == '.json'), 'bad_param', '仅支持图片和视频')
     return raw
 
 
@@ -111,7 +112,7 @@ def _local(raw):
     return p
 
 
-def _walk(path, *, missing=False):
+def _walk(path, *, missing=False, source=None):
     """绝对路径逐层 lstat，先拒绝链接，再允许规范化或打开。"""
     node = Path(path.anchor)
     _check(path.is_absolute() and node != path)
@@ -125,6 +126,8 @@ def _walk(path, *, missing=False):
             raise
         _check(not _linked(st), 'path_denied', '拒绝链接或重解析点')
         _check(node == path or stat.S_ISDIR(st.st_mode))
+        if source is not None and node == source.root:
+            _check(f'{st.st_dev}:{st.st_ino}' == source.identity, 'source_stale', '来源目录已更换')
     return st
 
 
@@ -143,8 +146,8 @@ def _regular(st):
     return stat.S_ISREG(st.st_mode) and not _linked(st) and st.st_nlink == 1 and st.st_ino != 0
 
 
-def _file(path, version):
-    st = _walk(path)
+def _file(path, version, *, source=None):
+    st = _walk(path, source=source)
     _check(_regular(st) and path.resolve(strict=True) == path)
     _check(version_for(st) == version, 'version_conflict', '文件已更换或修改，请刷新图库')
     return st
@@ -174,18 +177,20 @@ def _default():
     root = Path(config.output_dir())
     try:
         # 配置函数可能已经 realpath，原始配置含联接点也须拒绝。
-        raw = config.get('output_dir') or config.get('comfy_dir')
+        cfg = config.load()
+        raw = cfg.get('output_dir') or cfg.get('comfy_dir')
         if raw:
             original = Path(os.path.expandvars(os.path.expanduser(str(raw).strip())))
-            if not config.get('output_dir'):
+            if not cfg.get('output_dir'):
                 original /= 'output'
-            _walk(_local(str(original.absolute())), missing=True)
-        _walk(_local(str(root)), missing=True)
-        return _Source(output_scope(root), root, '', True)
+            original = original.absolute()
+            if str(original) != str(root):
+                _walk(_local(str(original)), missing=True)
+        # _validate walks the configured root before canonicalizing it.
+        return _Source(_root_scope(root), root, '', True)
     except (CliError, OSError, ValueError, RuntimeError):
         # 禁用的来源仍可列出，不为取得展示标识而解析链接。
-        key = hashlib.sha256(os.path.normcase(str(root)).encode('utf-8', 'replace')).hexdigest()[:24]
-        return _Source(key, root, 'blocked', True)
+        return _Source(_root_scope(root), root, 'blocked', True)
 
 
 def _catalog(db):
@@ -199,7 +204,7 @@ def _validate(src, catalog, home):
     identity = _directory(src.root)
     _check(src.root.resolve(strict=True) == src.root)
     _check(not src.identity or src.identity == identity, 'source_stale', '来源目录已更换')
-    expected = output_scope(src.root) if src.default else _extra_scope(src.root, identity)
+    expected = _root_scope(src.root) if src.default else _extra_scope(src.root, identity)
     _check(src.scope == expected, 'source_stale', '来源标识已变化')
     for other in catalog:
         if other is src:
@@ -228,18 +233,25 @@ def _row(scope, relative, version, size, mtime):
                 size=size, mtime=int(mtime))
 
 
-def _scan(src, *, strict=False):
+def _tree_entries(src, *, strict, fingerprints):
+    """Use the same directory policy for snapshot creation and change detection."""
     stack = [src.root]
     while stack:
         directory = stack.pop()
         try:
-            if not stat.S_ISDIR(_walk(directory).st_mode):
-                continue
+            dst = _walk(directory, source=src)
+            _check(stat.S_ISDIR(dst.st_mode), 'source_stale', '来源目录已变化')
+            rel = directory.relative_to(src.root).as_posix() if directory != src.root else ''
+            rows = []
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if _reserved(entry.name) or not _component(entry.name):
                         continue
                     try:
+                        stem, _, ext = entry.name.rpartition('.')
+                        suffix = '.' + ext.lower() if stem else ''
+                        if suffix not in MEDIA_EXT and suffix != '.json' and not entry.is_dir(follow_symlinks=False):
+                            continue
                         # Windows DirEntry.stat() 可返回 dev/ino=0，不能生成打开代次。
                         st = os.lstat(entry.path)
                     except OSError:
@@ -248,16 +260,28 @@ def _scan(src, *, strict=False):
                         continue
                     if _linked(st):
                         continue
-                    path = Path(entry.path)
                     if stat.S_ISDIR(st.st_mode):
-                        stack.append(path)
-                    elif _regular(st) and (path.suffix.lower() in MEDIA_EXT or (path.suffix.lower() == '.json' and st.st_size <= 4194304)):
-                        yield _row(src.scope, path.relative_to(src.root).as_posix(),
-                                   version_for(st), st.st_size, st.st_mtime)
+                        stack.append(Path(entry.path))
+                    elif _regular(st) and (suffix in MEDIA_EXT or (suffix == '.json' and st.st_size <= 4194304)):
+                        version = version_for(st)
+                        if fingerprints is not None:
+                            rows.append((entry.name, version))
+                        yield rel, entry.name, version, st
+            if fingerprints is not None:
+                # Bound the sort to this directory. The file ID detects replacements
+                # preserving both size and timestamps when the view refreshes.
+                rows.sort()
+                digest = hashlib.sha256(repr(rows).encode('utf-8')).hexdigest()
+                fingerprints.append((src.scope, rel, version_for(dst), digest))
         except (OSError, CliError):
             if strict:
                 raise
-            continue
+
+
+def _scan(src, *, strict=False, fingerprints=None):
+    for rel, name, version, st in _tree_entries(src, strict=strict, fingerprints=fingerprints):
+        relative = rel + '/' + name if rel else name
+        yield _row(src.scope, relative, version, st.st_size, st.st_mtime)
 
 
 def _home():
@@ -290,15 +314,24 @@ def _schema(db):
                 db.execute("ALTER TABLE gallery_snapshots ADD COLUMN tree_signature TEXT NOT NULL DEFAULT ''")
 
 
+def _database_path(home, name):
+    # _home has already walked every parent of these four siblings.
+    path = home / name
+    for suffix in ('', '-journal', '-wal', '-shm'):
+        try:
+            st = os.lstat(str(path) + suffix)
+        except FileNotFoundError:
+            continue
+        _check(_regular(st))
+    return path
+
+
 @contextmanager
 def _store():
     try:
         home = _home()
-        index = home / 'folders.sqlite3'
-        for suffix in ('', '-journal', '-wal', '-shm'):
-            st = _walk(Path(str(index) + suffix), missing=True)
-            _check(st is None or _regular(st))
-        with closing(sqlite_util.connect(index, timeout=15.0)) as db:
+        index = _database_path(home, 'folders.sqlite3')
+        with closing(sqlite_util.connect(index, timeout=15.0, create_parent=False)) as db:
             db.row_factory = sqlite3.Row
             sqlite_util.ensure_schema(db, index, 'gallery.folders.v1', _schema)
             if db.execute("SELECT 1 FROM trash WHERE phase!='active' LIMIT 1").fetchone():
@@ -370,60 +403,29 @@ def _bump_revision(db):
     db.execute("UPDATE gallery_state SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
 
 
-def _snapshot_signature(db, home, scope):
+def _snapshot_sources(db, home, requested=''):
+    # Registration membership is fenced by revision; check every registered
+    # root so a replaced source cannot keep serving old pages.
     catalog = _catalog(db)
-    parts = []
+    sources = {}
     for src in catalog:
-        # Registration membership is fenced by revision; every registered root is
-        # still checked so a replaced source cannot keep serving old pages.
-        checked = _validate(src, catalog, home)
-        parts.append((checked.scope, str(checked.root), checked.identity, bool(checked.default)))
-    return hashlib.sha256(repr((scope, _directory(home), tuple(parts))).encode('utf-8')).hexdigest()
-
-
-def _tree_fingerprint(src):
-    """轻量文件树变更签名：目录 mtime + 媒体文件名/大小/mtime，不解析元数据。"""
-    root = src.root
-    parts = []
-    stack = [root]
-    while stack:
-        directory = stack.pop()
-        rel = directory.relative_to(root).as_posix() if directory != root else ''
         try:
-            dst = os.lstat(directory)
-            _check(not _linked(dst) and stat.S_ISDIR(dst.st_mode), 'source_stale', '来源目录已变化')
-            with os.scandir(directory) as entries:
-                rows = []
-                for entry in entries:
-                    if _reserved(entry.name) or not _component(entry.name):
-                        continue
-                    try:
-                        st = os.lstat(entry.path)
-                    except OSError:
-                        continue
-                    if _linked(st):
-                        continue
-                    path = Path(entry.path)
-                    if stat.S_ISDIR(st.st_mode):
-                        stack.append(path)
-                    elif _regular(st) and (path.suffix.lower() in MEDIA_EXT or (path.suffix.lower() == '.json' and st.st_size <= 4194304)):
-                        rows.append((entry.name, st.st_size, st.st_mtime_ns))
-                rows.sort()
-                parts.append((rel, dst.st_mtime_ns, tuple(rows)))
-        except OSError as exc:
-            raise CliError('source_stale', '来源目录已变化，请刷新图库') from exc
-    return hashlib.sha256(repr(tuple(sorted(parts))).encode('utf-8')).hexdigest()
+            sources[src.scope] = _validate(src, catalog, home)
+        except (OSError, CliError):
+            if src.scope == requested:
+                raise CliError('stale_root', '目录不可用或已更换，请刷新图库。') from None
+            raise
+    _check(not requested or requested in sources, 'stale_root', '目录不可用或已更换，请刷新图库。')
+    return sources
 
 
-def _snapshot_tree_signature(db, home, scope):
-    catalog = _catalog(db)
-    selected = [_lookup(catalog, scope)] if scope else catalog
-    parts = []
-    for src in selected:
-        checked = _validate(src, catalog, home)
-        parts.append((checked.scope, str(checked.root), checked.identity, bool(checked.default),
-                      _tree_fingerprint(checked)))
+def _snapshot_signature(home, scope, sources):
+    parts = [(src.scope, str(src.root), src.identity, src.default) for src in sources.values()]
     return hashlib.sha256(repr((scope, _directory(home), tuple(parts))).encode('utf-8')).hexdigest()
+
+
+def _snapshot_tree_signature(fingerprints):
+    return hashlib.sha256(repr(sorted(fingerprints)).encode('utf-8')).hexdigest()
 
 
 def _snapshot_row(row):
@@ -433,23 +435,23 @@ def _snapshot_row(row):
 
 
 def _drop_expired(db, now):
-    old = [r['snapshot_id'] for r in db.execute(
-        'SELECT snapshot_id FROM gallery_snapshots WHERE expires_ns<=?', (now,))]
-    if old:
-        db.executemany('DELETE FROM media_index WHERE snapshot_id=?', ((x,) for x in old))
-        db.executemany('DELETE FROM gallery_snapshots WHERE snapshot_id=?', ((x,) for x in old))
+    expired = 'SELECT snapshot_id FROM gallery_snapshots WHERE expires_ns<=?'
+    if db.execute(expired + ' LIMIT 1', (now,)).fetchone():
+        with sqlite_util.immediate_tx(db):
+            db.execute('DELETE FROM media_index WHERE snapshot_id IN (' + expired + ')', (now,))
+            db.execute('DELETE FROM gallery_snapshots WHERE expires_ns<=?', (now,))
 
 
-def _build_snapshot(db, home, scope):
+def _build_snapshot(db, home, scope, sources=None):
     _check(isinstance(scope, str), 'bad_param', '无效来源')
     _drop_expired(db, time.time_ns())
     revision = _revision(db)
-    catalog = _catalog(db)
-    selected = [_lookup(catalog, scope)] if scope else catalog
+    sources = sources or _snapshot_sources(db, home)
+    selected = [_lookup(sources.values(), scope)] if scope else sources.values()
     # Validate the registration set and status directory before scanning. A failure
     # aborts the whole build; no source subset is ever published.
-    signature = _snapshot_signature(db, home, scope)
-    tree_signature = _snapshot_tree_signature(db, home, scope)
+    signature = _snapshot_signature(home, scope, sources)
+    fingerprints = []
     # Stream into a connection-private SQLite table. Scanning does not hold the
     # catalog write lock; a failed scan cannot publish a partial snapshot.
     db.execute('''CREATE TEMP TABLE snapshot_stage AS
@@ -457,16 +459,16 @@ def _build_snapshot(db, home, scope):
     with db:
         db.execute('BEGIN')
         for src in selected:
-            checked = _validate(src, catalog, home)
             db.executemany('INSERT INTO snapshot_stage VALUES (:scope,:relative,:version,:size,:mtime,:kind)',
-                           _scan(checked, strict=True))
-            _check(_directory(src.root) == checked.identity, 'source_stale', '扫描期间目录已变化')
+                           _scan(src, strict=True, fingerprints=fingerprints))
+            _check(_directory(src.root) == src.identity, 'source_stale', '扫描期间目录已变化')
+    tree_signature = _snapshot_tree_signature(fingerprints)
     snapshot_id = uuid.uuid4().hex
     with _LOCK, db:
         db.execute('BEGIN IMMEDIATE')
         # Recheck the registration revision and identities at the publish boundary.
         _check(_revision(db) == revision, 'stale', '图库已变化，请重新加载')
-        _check(_snapshot_signature(db, home, scope) == signature,
+        _check(_snapshot_signature(home, scope, _snapshot_sources(db, home)) == signature,
                'stale', '图库来源或状态目录已变化，请重新加载')
         db.execute('''INSERT INTO media_index(snapshot_id,scope,relative,version,size,mtime,kind)
                       SELECT ?,scope,relative,version,size,mtime,kind FROM snapshot_stage''', (snapshot_id,))
@@ -478,7 +480,7 @@ def _build_snapshot(db, home, scope):
     return snapshot_id
 
 
-def _check_snapshot(db, home, snapshot_id, scope):
+def _check_snapshot(db, home, snapshot_id, scope, sources=None):
     _check(isinstance(snapshot_id, str) and _ID.fullmatch(snapshot_id), 'bad_param', '无效图库快照')
     row = db.execute('SELECT * FROM gallery_snapshots WHERE snapshot_id=?',
                      (snapshot_id,)).fetchone()
@@ -486,19 +488,31 @@ def _check_snapshot(db, home, snapshot_id, scope):
     _check(row['expires_ns'] > time.time_ns(), 'stale', '图库快照已过期，请重新加载')
     _check(row['revision'] == _revision(db), 'stale', '图库已变化，请重新加载')
     _check(not scope or row['scope'] == scope, 'stale', '图库快照来源已变化，请重新加载')
-    _check(_snapshot_signature(db, home, row['scope']) == row['signature'],
+    sources = sources or _snapshot_sources(db, home)
+    _check(_snapshot_signature(home, row['scope'], sources) == row['signature'],
            'stale', '图库来源或状态目录已变化，请重新加载')
     return row['revision']
 
 
 @contextmanager
-def snapshot_index(snapshot_id, scope):
+def shelf_index(snapshot_id, scope):
     # Shelf reads join the cache with this catalog. Check the same revision and
     # source identities on both sides of the read, including an empty result.
     with _store() as (db, home):
+        sources = _snapshot_sources(db, home, scope)
+        if not snapshot_id:
+            snapshot_id = _latest(db, home, scope, sources) or _build_snapshot(db, home, scope, sources)
+        _check_snapshot(db, home, snapshot_id, scope, sources)
+        yield snapshot_id, home / 'folders.sqlite3', sources
+        _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
         _check_snapshot(db, home, snapshot_id, scope)
-        yield home / 'folders.sqlite3'
-        _check_snapshot(db, home, snapshot_id, scope)
+
+
+@contextmanager
+def snapshot_index(snapshot_id, scope):
+    _check(snapshot_id, 'bad_param', '无效图库快照')
+    with shelf_index(snapshot_id, scope) as (_, index, _):
+        yield index
 
 
 def _snapshot_page(db, home, snapshot_id, offset, limit, scope, kind='', relative=''):
@@ -526,23 +540,36 @@ def snapshot(scope: str = '') -> str:
         return _build_snapshot(db, home, scope)
 
 
+def _latest(db, home, scope, sources=None):
+    now = time.time_ns()
+    _drop_expired(db, now)
+    row = db.execute('''SELECT snapshot_id,signature,tree_signature,revision
+                        FROM gallery_snapshots
+                        WHERE scope=? AND expires_ns>? ORDER BY created_ns DESC LIMIT 1''',
+                     (scope, now)).fetchone()
+    if not row or row['revision'] != _revision(db) or not row['tree_signature']:
+        return None
+    sources = sources or _snapshot_sources(db, home)
+    if row['signature'] != _snapshot_signature(home, scope, sources):
+        return None
+    selected = [_lookup(sources.values(), scope)] if scope else sources.values()
+    fingerprints = []
+    try:
+        for src in selected:
+            for _ in _tree_entries(src, strict=True, fingerprints=fingerprints):
+                pass  # Check generations without materializing rows or opening the media.
+    except FileNotFoundError:
+        return None
+    if row['tree_signature'] == _snapshot_tree_signature(fingerprints):
+        return row['snapshot_id']
+    return None
+
+
 def latest_snapshot(scope: str = '') -> str | None:
-    """Return the newest still-valid snapshot without rescanning media."""
+    """Return the newest snapshot matching the current sources and file tree."""
     _check(isinstance(scope, str), 'bad_param', '无效来源')
     with _store() as (db, home):
-        now = time.time_ns()
-        _drop_expired(db, now)
-        row = db.execute('''SELECT snapshot_id,signature,tree_signature,revision
-                            FROM gallery_snapshots
-                            WHERE scope=? AND expires_ns>? ORDER BY created_ns DESC LIMIT 1''',
-                         (scope, now)).fetchone()
-        if row is not None:
-            if (row['revision'] == _revision(db) and
-                    row['signature'] == _snapshot_signature(db, home, scope) and
-                    row['tree_signature'] and
-                    row['tree_signature'] == _snapshot_tree_signature(db, home, scope)):
-                return row['snapshot_id']
-        return None
+        return _latest(db, home, scope)
 
 
 def iter_page(snapshot_id: str, offset: int = 0, limit: int = 48, scope: str = '',
@@ -575,25 +602,22 @@ def rows(scope: str = '') -> list[dict]:
     return sorted(result, key=lambda r: (-r['mtime'], r['scope'], r['relative']))
 
 
-def _target(db, home, scope, relative, version):
+def _source_file(src, relative, version, *, metadata=False):
     _check(isinstance(version, str) and version, 'bad_param', '缺少文件代次')
+    path = src.root / _relative(relative, metadata=metadata)
+    return src, path, _file(path, version, source=src)
+
+
+def _target(db, home, scope, relative, version, *, metadata=False):
     catalog = _catalog(db)
     src = _validate(_lookup(catalog, scope), catalog, home)
-    path = src.root / _relative(relative)
-    return src, path, _file(path, version)
+    return _source_file(src, relative, version, metadata=metadata)
 
 
 def metadata_path(scope, relative, version):
-    if not relative.lower().endswith('.json'):
-        return resolve(scope, relative, version)
     # JSON is never eligible for file serving, dragging or recycling.
-    _relative(relative + '.png')
     with _store() as (db, home):
-        catalog = _catalog(db)
-        src = _validate(_lookup(catalog, scope), catalog, home)
-        path = src.root / relative
-        _file(path, version)
-        return path
+        return _target(db, home, scope, relative, version, metadata=True)[1]
 
 
 def resolve(scope: str, relative: str, version: str) -> Path:

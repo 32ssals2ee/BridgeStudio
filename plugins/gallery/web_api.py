@@ -11,8 +11,12 @@ from agentbridge import config, pathsafe
 from agentbridge.services import gallery
 
 
+def _root_scope(root):
+    return hashlib.sha256(os.path.normcase(str(root)).encode('utf-8', 'replace')).hexdigest()[:24]
+
+
 def output_scope(root):
-    return hashlib.sha256(os.path.normcase(str(root.resolve())).encode('utf-8')).hexdigest()[:24]
+    return _root_scope(root.resolve())
 
 
 def api_images(web, q):
