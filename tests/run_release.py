@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import source_release
 
 DESKTOP = 'tests/test_desktop_lifecycle.py'
+PLUGIN_CHECKS = ('--plugin-discovery', '--plugin-reverse')
 
 
 def check(cmd, cwd, env, timeout=150):
@@ -73,7 +74,8 @@ def main():
                 if suite == DESKTOP:
                     isolated.update(desktop)
                 cmd = [sys.executable, '-I', '-B', '-X', 'utf8', '-W', 'error::ResourceWarning', 'tests/offline.py', suite]
-                out = check(cmd, app, isolated, timeout=420 if suite == DESKTOP and desktop else 150)
+                extended = (suite == DESKTOP and desktop) or suite in PLUGIN_CHECKS
+                out = check(cmd, app, isolated, timeout=420 if extended else 150)
                 count = re.search(r'Ran (\d+) tests?', out)
                 if not count or not re.search(r'(?m)^OK$', out) or re.search(r'(?m)^OK \(.*skipped=', out):
                     raise RuntimeError(out[-1000:])
@@ -86,7 +88,13 @@ def main():
             return n
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        counts = list(pool.map(run, [*suites, *js_suites]))
+        counts = list(pool.map(run, [*suites, *js_suites, *PLUGIN_CHECKS]))
+    # Count each test only once. Discovery must exercise every case in both orders.
+    expected = sum(n for path, n in zip(suites, counts) if path.startswith('tests/test_plugin'))
+    for flag, n in zip(PLUGIN_CHECKS, counts[-len(PLUGIN_CHECKS):]):
+        if n != expected:
+            raise RuntimeError(f'{flag}: expected {expected} plugin tests, got {n}')
+    counts = counts[:-len(PLUGIN_CHECKS)]
     print(f'v{version}: Python {sum(counts[:len(suites)])}, JS {sum(counts[len(suites):])}, syntax {len(scripts)}; no skips; profile {profile}')
 
 

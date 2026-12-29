@@ -428,6 +428,59 @@ class PluginManageTests(unittest.TestCase):
         self.assertEqual(self._item('alpha')['status'], 'loaded')
         self.assertEqual(item_before['status'], 'loaded')
 
+    def test_documented_api2_and_bundled_api1_examples(self):
+        guide = (self.app / 'docs/plugin-dev.md').read_text(encoding='utf-8')
+
+        def example(filename, language):
+            section = guide.split(f'`plugins/textsize/{filename}`', 1)[1]
+            return section.split(f'```{language}\n', 1)[1].split('\n```', 1)[0]
+
+        _write_plugin(self.pdir, 'textsize', json.loads(example('manifest.json', 'json')),
+                      example('plugin.py', 'python'))
+        shutil.copytree(self.app / 'plugins/hello', self.pdir / 'hello')
+        paths = {'hello': '/api/hello', 'textsize': '/api/textsize/status'}
+
+        def check_examples():
+            contexts = {c.plugin_id: c for c in self.plugins.discover()}
+            self.assertEqual(contexts['hello'].manifest['api'], 1)
+            self.assertEqual(contexts['textsize'].manifest['api'], 2)
+            self.assertFalse(contexts['textsize']._statics)
+            self.assertFalse(contexts['textsize']._panels)
+            routes = {}
+            for pid, path in paths.items():
+                self.assertEqual(self.plugins.route_owner('GET', path), pid)
+                handlers = [fn for c in self.plugins.discover() for m, p, fn in c._routes
+                            if (m, p) == ('GET', path)]
+                self.assertEqual(len(handlers), 1)
+                routes[pid] = self.plugins.call_route(handlers[0], {})
+            self.assertEqual(routes['hello']['plugin'], 'hello')
+            self.assertEqual(routes['textsize'], {'online': True})
+            providers = self.plugins.capability_providers('textsize.count')
+            self.assertEqual([p['plugin'] for p in providers], ['textsize'])
+            res = self.plugins.call_capability('textsize.count', {'text': ' 雨夜 '}, plugin='textsize')
+            self.assertEqual(res['result'], {'chars': 2})
+            return contexts
+
+        for pid in paths:
+            self.assertTrue(self.plugins.set_enabled(pid, True)['loaded'])
+        before = check_examples()
+        with self.assertRaises(self.CliError) as err:
+            self.plugins.call_capability('textsize.count', {'text': ' '}, plugin='textsize')
+        self.assertEqual(err.exception.code, 'bad_param')
+        for pid in paths:
+            res = self.plugins.reload_plugin(pid)
+            self.assertTrue(res['loaded'])
+            self.assertFalse(res.get('fallback'))
+        after = check_examples()
+        for pid, path in paths.items():
+            self.assertIsNot(before[pid], after[pid])
+            self.plugins.set_enabled(pid, False)
+            self.assertIsNone(self.plugins.route_owner('GET', path))
+        self.assertEqual(self.plugins.capability_providers('textsize.count'), [])
+        with self.assertRaises(self.CliError) as err:
+            self.plugins.call_capability('textsize.count', {'text': '雨夜'}, plugin='textsize')
+        self.assertEqual(err.exception.code, 'capability_not_found')
+
     def test_http_handlers_roles_and_body_shape(self):
         admin = self.plugins.request_context('admin', '127.0.0.1')
         with admin:

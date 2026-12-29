@@ -15,8 +15,28 @@ def local_only(event, args):
         raise PermissionError('External name resolution is disabled in tests')
 
 
+def run_plugin_tests(reverse):
+    """Exercise module cleanup boundaries in one interpreter, with the same network guard."""
+    import unittest
+    root = Path(__file__).resolve().parents[1]
+    tests = root / 'tests'
+    sys.path[:0] = [str(tests), str(root / 'py')]
+    loader = unittest.TestLoader()
+    if reverse:
+        names = sorted((p.stem for p in tests.glob('test_plugin*.py')), reverse=True)
+        suite = loader.loadTestsFromNames(names)
+    else:
+        suite = loader.discover(str(tests), pattern='test_plugin*.py')
+    result = unittest.TextTestRunner().run(suite)
+    if result.skipped or not result.wasSuccessful() or not result.testsRun:
+        raise SystemExit(1)
+
+
 if __name__ == '__main__':
     sys.addaudithook(local_only)
+    if sys.argv[1:] in (['--plugin-discovery'], ['--plugin-reverse']):
+        run_plugin_tests(sys.argv[1] == '--plugin-reverse')
+        raise SystemExit(0)
     sys.argv.pop(0)
     sys.argv[0] = str(Path(sys.argv[0]).resolve())
     runpy.run_path(sys.argv[0], run_name='__main__')
