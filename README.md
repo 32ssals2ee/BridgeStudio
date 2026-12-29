@@ -11,7 +11,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Version 0.32.0](https://img.shields.io/badge/version-0.32.0-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-orange?style=flat-square&logo=creativecommons&logoColor=white)](LICENSE)
-[![tests: 1111 Python · 291 JS](https://img.shields.io/badge/tests-1111%20Python%20%C2%B7%20291%20JS-6f42c1?style=flat-square)](tests/run_release.py)
+[![tests: 1153 Python · 300 JS](https://img.shields.io/badge/tests-1153%20Python%20%C2%B7%20300%20JS-6f42c1?style=flat-square)](tests/run_release.py)
 [![34 plugins](https://img.shields.io/badge/plugins-34-8b5cf6?style=flat-square)](docs/features.md)
 [![Windows setup + portable | Web UI](https://img.shields.io/badge/Windows-setup%20%2B%20portable%20%7C%20Web%20UI-0078D6?style=flat-square&logo=windows&logoColor=white)](docs/quickstart.md)
 [![Download v0.32.0](https://img.shields.io/badge/download-v0.32.0-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.32.0)
