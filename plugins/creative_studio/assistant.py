@@ -321,7 +321,8 @@ class Assistant:
                                 break
                             result = craft.load(name)
                             loaded.append(result)
-                            item['refs'].append(result['name'])
+                            if 'text' in result:
+                                item['refs'].append(result['name'])
                         messages.extend([dict(role='assistant', content=item['text']),
                                          dict(role='user', content=craft.message(loaded, turn == 2))])
             except ModelError as exc:

@@ -15,7 +15,7 @@ SKILL_FILE = ROOT / 'SKILL.md'
 REFERENCE_DIR = ROOT / 'references'
 MAX_REFERENCE = 128 * 1024
 MAX_REFS_PER_TURN = 2
-_REF = re.compile(r'<prompt-craft-ref>([^<>]{1,240})</prompt-craft-ref>', re.I)
+_REF = re.compile(r'<prompt-craft-ref>([^<>]*)</prompt-craft-ref>', re.I)
 
 
 @lru_cache(maxsize=1)
@@ -76,9 +76,11 @@ def requests(reply: str) -> list[str]:
         return []
     names: list[str] = []
     for match in _REF.finditer(reply):
-        for token in re.split(r'[\s,，、]+', match[1]):
-            name = _resolve(token)
-            if name and name not in names:
+        # Keep invalid requests in the protocol: load() reports them without reading a file.
+        tokens = re.split(r'[\s,，、]+', match[1].strip(' \t\r\n,，、')) if len(match[1]) <= 240 else ['']
+        for token in tokens:
+            name = _resolve(token) or token
+            if name not in names:
                 names.append(name)
             if len(names) == MAX_REFS_PER_TURN:
                 return names

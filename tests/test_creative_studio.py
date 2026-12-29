@@ -208,7 +208,7 @@ class Creative(unittest.TestCase):
         self.assertEqual(craft.requests('<prompt-craft-ref>director-core</prompt-craft-ref>'), ['director-core.md'])
         self.assertEqual(craft.requests('example <prompt-craft-ref>director-core.md</prompt-craft-ref>'), [])
         self.assertEqual(craft.requests('<prompt-craft-ref>references/moss-layout.md，../SKILL.md</prompt-craft-ref>'),
-                         ['moss-layout.md'])
+                         ['moss-layout.md', '../SKILL.md'])
         self.assertEqual(len(craft.requests(
             '<prompt-craft-ref>director-core.md moss-layout.md genre-playbooks.md</prompt-craft-ref>')), 2)
         self.assertIn('text', craft.load('director-core.md'))
@@ -228,6 +228,18 @@ class Creative(unittest.TestCase):
         self.assertIn('沙漏三步', messages[-1]['content'])
         task, _, calls = self.run_ai([iter([reply])], craft_skill=False)
         self.assertEqual((calls, task['status'], task['refs']), (1, 'done', []))
+
+    def test_invalid_craft_requests_do_not_become_drafts(self):
+        for name in ('nope.md', '../SKILL.md', '', 'x' * 241, 'nope.md director-core'):
+            with self.subTest(name=name):
+                reply = f'<prompt-craft-ref>{name}</prompt-craft-ref>'
+                task, messages, calls = self.run_ai([iter([reply]), iter(['fixed'])], craft_skill=True)
+                self.assertEqual((calls, task['status'], task['text']), (2, 'done', 'fixed'))
+                self.assertIn('未找到该参考卡', messages[-1]['content'])
+                self.assertEqual(task['refs'], ['director-core.md'] if 'director-core' in name else [])
+        reply = '<prompt-craft-ref>missing</prompt-craft-ref>'
+        task, _, calls = self.run_ai([iter([reply]) for _ in range(4)], craft_skill=True)
+        self.assertEqual((calls, task['status'], task['refs']), (4, 'error', []))
 
     def test_thinking_never_becomes_tools_or_draft(self):
         for name in ('think','thinking','thought','reasoning'):
