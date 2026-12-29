@@ -24,6 +24,7 @@ try{
 <link rel="stylesheet" href="/static/panel.css">
 <link rel="stylesheet" href="/static/workspaces.css">
 <link rel="stylesheet" href="/static/desk.css">
+<link rel="stylesheet" href="/static/lora-sweep.css">
 <link rel="stylesheet" href="/static/jobs.css">
 <link rel="stylesheet" href="/static/media-shelf.css">
 <link rel="stylesheet" href="/static/shelf-library.css">
@@ -200,6 +201,7 @@ try{
         </div>
         <div id="loraMini"></div>
         <div class="row" id="loraBatch" hidden>
+          <button type="button" id="sweepOpen" aria-haspopup="dialog">权重对照</button>
           <button type="button" data-op="enable" title="全部启用"><svg class="ico" aria-hidden="true"><use href="#st-eye"/></svg> 全部启用</button>
           <button type="button" data-op="disable" title="全部停用"><svg class="ico" aria-hidden="true"><use href="#st-eye-off"/></svg> 全部停用</button>
           <button type="button" data-op="restore" title="恢复默认"><svg class="ico" aria-hidden="true"><use href="#st-rotate-ccw"/></svg> 恢复默认</button>
@@ -220,6 +222,7 @@ try{
         <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#bi-preview"/></svg>预览</h2><span id="renderState" role="status">等待提交</span><button id="showOutputs" class="link">全部作品<svg class="ico" aria-hidden="true"><use href="#bi-arrow"/></svg></button></div>
         <div id="result"><div class="idleArt"><svg class="ico" aria-hidden="true"><use href="#st-image"/></svg><strong>等待出图</strong></div></div>
         <div id="jobActions"></div><div id="recentJobs" aria-label="本页任务"></div>
+        <button id="sweepRecent" type="button" hidden>查看权重对照</button>
         <div id="validation" role="status" hidden></div>
       </div>
     </section>
@@ -833,6 +836,30 @@ try{
 <script src="/static/setup.js" defer></script>
 <script src="/static/settings.js" defer></script>
 <script src="/static/plugin-manage.js" defer></script>
+<dialog id="sweepDialog" aria-labelledby="sweepTitle">
+  <div class="sweepLine"><h2 id="sweepTitle">LoRA 权重对照</h2><button id="sweepClose" type="button">关闭</button></div>
+  <div id="sweepForm">
+    <label>当前组的 LoRA<select id="sweepEntry"></select></label>
+    <label>模型权重 · 2 至 8 个<input id="sweepWeights" value="0.4, 0.6, 0.8" autocomplete="off"></label>
+    <div class="hint">每个权重一次任务。沿用各节点当前种子，忽略底栏的次数和种子策略。仅限本机管理员。</div>
+    <div class="sweepLine"><button type="button" id="sweepPreview">预览参数</button>
+      <button type="button" class="primary" id="sweepSubmit" hidden>整批预检并提交</button></div>
+  </div>
+  <div id="sweepSummary" hidden></div>
+  <div id="sweepStatus" role="status"></div>
+  <div id="sweepRows"></div>
+  <div class="sweepLine" id="sweepActions" hidden>
+    <button type="button" id="sweepRefresh">刷新结果</button>
+    <button type="button" id="sweepCompare" disabled>双图对比</button>
+    <button type="button" id="sweepSheet" disabled>预览拼图</button>
+    <button type="button" id="sweepNew">新建对照</button>
+  </div>
+  <div id="sweepExport" hidden>
+    <canvas id="sweepCanvas" aria-label="带权重标注的对照拼图"></canvas>
+    <div class="sweepLine"><span class="hint">只标注模型权重，不附加原图元数据。</span>
+      <button id="sweepDownload" type="button">保存 PNG</button></div>
+  </div>
+</dialog>
 <dialog id="componentDialog" class="plugin-detail-dialog">
   <h2>模型组件</h2><div class="hint">仅修改本次草稿。每个下拉框对应工作流的实际节点。</div>
   <div id="componentRows"></div>
@@ -840,6 +867,7 @@ try{
 </dialog>
 <script src="/static/desk.js" defer></script>
 <script src="/static/studio-edits.js" defer></script>
+<script src="/static/lora-sweep.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/composer.js" defer></script>
 <script src="/static/shell.js" defer></script>

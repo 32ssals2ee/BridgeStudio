@@ -866,7 +866,10 @@
     const controls = node('div','ms-line ms-pair-tools'); controls.append(layout,swap,...singles,follow,slider,flash);
     el('shelfZoom').hidden = false;
     stageView.append(...panes,line,controls);
-    renderCompareDiff(items[0], items[1]);
+    if(items.some(item=>item.external&&!item.scope)){
+      const diff=el('shelfCompareDiff');
+      if(diff){diff.replaceChildren();diff.hidden=true;}
+    }else renderCompareDiff(items[0], items[1]);
     box.showModal(); draw(); stageView.focus();
   }
   async function renderCompareDiff(a, b) {
