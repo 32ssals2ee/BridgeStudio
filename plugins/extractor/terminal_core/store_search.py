@@ -2,66 +2,13 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
-import threading
-import time
-from pathlib import Path
-from typing import Any
-from .errors import (
-    E_BAD_IMPORT,
-    E_BAD_PARAM,
-    E_BAD_PATH,
-    E_CONFLICT,
-    E_DATA_CORRUPT,
-    E_EMPTY,
-    E_ENTRY_NOT_FOUND,
-    E_LIBRARY_NOT_FOUND,
-    E_LIMIT,
-    E_NOT_FOUND,
-    E_SCHEMA,
-    E_TOO_LONG,
-    E_WRITE_FAILED,
-    TerminalCoreError,
-)
-from .importers import (
-    MAX_IMPORT_BYTES,
-    MAX_IMPORT_ENTRIES,
-    detect_kind,
-    extract_entries,
-    flatten_import_payload,
-    normalize_slots,
-)
-from .jsonio import (
-    FileLock,
-    append_line,
-    atomic_write_json,
-    atomic_write_text,
-    ensure_dir,
-    read_json,
-    write_probe,
-)
-from .normalize import (
-    ID_SCHEME_VERSION,
-    entry_id,
-    has_blank_line,
-    new_import_id,
-    new_library_id,
-    normalize_text,
-    prepare_body,
-    text_digest,
-)
-from .render import (
-    MAX_TEXT,
-    render_entry,
-    validate_prompt,
-)
 
-from .store_core import (
-    DEFAULT_PAGE,
-    _page_limit,
-)
+from .errors import E_BAD_PARAM, E_DATA_CORRUPT, E_ENTRY_NOT_FOUND, TerminalCoreError
+from .normalize import entry_id, normalize_text, prepare_body
+from .render import render_entry
+from .store_core import DEFAULT_PAGE, _page_limit
+
 
 class StoreSearchMixin:
     def _filtered_entries(self, item: dict, favs: set[str], favorite=None, query=None) -> list[dict]:
@@ -148,49 +95,7 @@ class StoreSearchMixin:
         favorite: bool | None = None,
         query: str | None = None,
     ) -> dict:
-        cache = self._ensure_index()
-        lib = self._resolve_library(cache, library_id)
-        item = cache["libraries"][lib["id"]]
-        favs = self._favorites_set()
-        rows = self._filtered_entries(item, favs, favorite, query)
-
-        total = len(rows)
-        try:
-            offset = max(0, int(cursor or 0))
-        except (TypeError, ValueError):
-            offset = 0
-        if limit is None:
-            limit = self.get_settings().get("page_size") or DEFAULT_PAGE
-        limit = _page_limit(limit)
-        page = rows[offset : offset + limit]
-        next_cursor = offset + limit if offset + limit < total else None
-
-        items = [
-            {
-                "id": r["id"],
-                "library_id": lib["id"],
-                "library_name": str(lib.get("name") or lib["id"]),
-                "seq": r["seq"],
-                "length": r["length"],
-                "added_at": r["added_at"],
-                "favorite": r["id"] in favs,
-            }
-            for r in page
-        ]
-        return {
-            "library_id": lib["id"],
-            "library_ids": [lib["id"]],
-            "libraries": [{
-                "id": lib["id"],
-                "name": str(lib.get("name") or lib["id"]),
-                "total": total,
-            }],
-            "total": total,
-            "cursor": offset,
-            "limit": limit,
-            "next_cursor": next_cursor,
-            "items": items,
-        }
+        return self._entries_page([library_id], cursor, limit, favorite, query)
 
     def list_entries_multi(
         self,
@@ -202,29 +107,15 @@ class StoreSearchMixin:
         query: str | None = None,
     ) -> dict:
         """多个库按请求顺序合并分页；条目保留自己的 library_id/library_name。"""
-        ids: list[str] = []
-        for raw in library_ids or []:
-            text = str(raw or "").strip()
-            if text and text not in ids:
-                ids.append(text)
+        names = (str(raw or "").strip() for raw in library_ids or [])
+        ids = list(dict.fromkeys(name for name in names if name))
         if not ids:
             raise TerminalCoreError(E_BAD_PARAM, "至少选一个库")
+        return self._entries_page(ids, cursor, limit, favorite, query)
+
+    def _entries_page(self, library_ids, cursor, limit, favorite, query) -> dict:
         cache = self._ensure_index()
         favs = self._favorites_set()
-        merged: list[tuple[dict, dict]] = []
-        libraries = []
-        for lib_id in ids:
-            lib = self._resolve_library(cache, lib_id)
-            item = cache["libraries"][lib["id"]]
-            rows = self._filtered_entries(item, favs, favorite, query)
-            libraries.append({
-                "id": lib["id"],
-                "name": str(lib.get("name") or lib["id"]),
-                "total": len(rows),
-            })
-            merged.extend((lib, row) for row in rows)
-
-        total = len(merged)
         try:
             offset = max(0, int(cursor or 0))
         except (TypeError, ValueError):
@@ -232,28 +123,36 @@ class StoreSearchMixin:
         if limit is None:
             limit = self.get_settings().get("page_size") or DEFAULT_PAGE
         limit = _page_limit(limit)
-        page = merged[offset : offset + limit]
-        next_cursor = offset + limit if offset + limit < total else None
-        items = [
-            {
-                "id": r["id"],
-                "library_id": lib["id"],
-                "library_name": str(lib.get("name") or lib["id"]),
-                "seq": r["seq"],
-                "length": r["length"],
-                "added_at": r["added_at"],
-                "favorite": r["id"] in favs,
-            }
-            for lib, r in page
-        ]
+        total = 0
+        libraries = []
+        items = []
+        for library_id in library_ids:
+            lib = self._resolve_library(cache, library_id)
+            name = str(lib.get("name") or lib["id"])
+            rows = self._filtered_entries(cache["libraries"][lib["id"]], favs, favorite, query)
+            libraries.append({"id": lib["id"], "name": name, "total": len(rows)})
+            # 各库只取当前页覆盖的区间，满页后继续计数。
+            start = max(0, offset - total)
+            remaining = limit - len(items)
+            for row in rows[start : start + remaining]:
+                items.append({
+                    "id": row["id"],
+                    "library_id": lib["id"],
+                    "library_name": name,
+                    "seq": row["seq"],
+                    "length": row["length"],
+                    "added_at": row["added_at"],
+                    "favorite": row["id"] in favs,
+                })
+            total += len(rows)
         return {
-            "library_id": ids[0],
-            "library_ids": ids,
+            "library_id": libraries[0]["id"],
+            "library_ids": [lib["id"] for lib in libraries],
             "libraries": libraries,
             "total": total,
             "cursor": offset,
             "limit": limit,
-            "next_cursor": next_cursor,
+            "next_cursor": offset + limit if offset + limit < total else None,
             "items": items,
         }
 

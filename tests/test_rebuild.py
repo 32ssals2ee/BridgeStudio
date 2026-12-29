@@ -101,6 +101,25 @@ class Rebuild(unittest.TestCase):
         imported = self.call('extractor/v1/import', {'path': str(path), 'dry_run': False})
         self.assertEqual(imported['added'], 1)
 
+    def test_extractor_page_crosses_libraries_and_keeps_filtered_counts(self):
+        from agentbridge_plugin_extractor.terminal_core import TerminalStore
+
+        store = TerminalStore(self.home / 'books')
+        store.save('needle manual')
+        manual = store.list_entries()['library_id']
+        first = store.import_entries(['needle first', 'needle next', 'other'])['library_id']
+        last = store.import_entries(['needle last'])['library_id']
+        chosen = store.list_entries(first)['items'][1]['id']
+        store.set_favorite(first, chosen, True)
+        ids = [first, manual, first, last]
+        page = store.list_entries_multi(ids, query='needle', cursor='1', limit=2)
+        self.assertEqual(page['library_ids'], [first, manual, last])
+        self.assertEqual([lib['total'] for lib in page['libraries']], [2, 1, 1])
+        self.assertEqual((page['total'], page['next_cursor']), (4, 3))
+        self.assertEqual([row['library_id'] for row in page['items']], [first, manual])
+        self.assertEqual([row['id'] for row in store.list_entries_multi(ids, favorite=True)['items']], [chosen])
+        self.assertEqual(store.list_entries_multi(ids, cursor=5)['items'], [])
+
     def test_offline_status_on_http_error(self):
         import agentbridge_plugin_extractor as extractor
         with patch.object(extractor, '_comfy_cache', {}), patch.object(extractor.ComfyClient, 'probe', return_value=None):

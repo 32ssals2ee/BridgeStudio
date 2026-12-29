@@ -5,24 +5,18 @@ import json
 import os
 import re
 import shutil
-import threading
 import time
 from pathlib import Path
 from typing import Any
+
 from .errors import (
     E_BAD_IMPORT,
     E_BAD_PARAM,
-    E_BAD_PATH,
     E_CONFLICT,
     E_DATA_CORRUPT,
-    E_EMPTY,
-    E_ENTRY_NOT_FOUND,
-    E_LIBRARY_NOT_FOUND,
     E_LIMIT,
     E_NOT_FOUND,
-    E_SCHEMA,
     E_TOO_LONG,
-    E_WRITE_FAILED,
     TerminalCoreError,
 )
 from .importers import (
@@ -33,39 +27,11 @@ from .importers import (
     flatten_import_payload,
     normalize_slots,
 )
-from .jsonio import (
-    FileLock,
-    append_line,
-    atomic_write_json,
-    atomic_write_text,
-    ensure_dir,
-    read_json,
-    write_probe,
-)
-from .normalize import (
-    ID_SCHEME_VERSION,
-    entry_id,
-    has_blank_line,
-    new_import_id,
-    new_library_id,
-    normalize_text,
-    prepare_body,
-    text_digest,
-)
-from .render import (
-    MAX_TEXT,
-    render_entry,
-    validate_prompt,
-)
+from .jsonio import atomic_write_json, atomic_write_text, ensure_dir, read_json
+from .normalize import entry_id, new_import_id, new_library_id, prepare_body, text_digest
+from .render import MAX_TEXT
+from .store_core import KEEP_BACKUPS, SCHEMA_VERSION, _VOLUME, _now, _safe_rel, validate_fs_path
 
-from .store_core import (
-    KEEP_BACKUPS,
-    SCHEMA_VERSION,
-    _VOLUME,
-    _now,
-    _safe_rel,
-    validate_fs_path,
-)
 
 class StoreMigrateMixin:
     def _prune_backups(self) -> None:
