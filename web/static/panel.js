@@ -303,6 +303,7 @@
       if (!state.ready) return;
       var id = '';
       try { id = decodeURIComponent(match[1]); } catch (e) { /* invalid fragment */ }
+      if (id === 'viewer') { openTab('gal', {history:'replace'}); return; }
       if (openPanel(id, {history: 'none'})) return;
       history.replaceState(null, '', location.pathname + location.search);
     }
@@ -333,8 +334,7 @@
     var nav = document.querySelector('nav');
     if (!nav) return;
     nav.querySelectorAll('button[data-panel]').forEach(function (b) { b.remove(); });
-    // Old #panel=viewer links and bridge.view stay resolvable without a second gallery tab.
-    var listed = state.panels.filter(p => p.id !== 'viewer' || !window.MediaShelf);
+    var listed = state.panels;
     listed.forEach(function (p) { nav.appendChild(makeNavButton(p)); });
     var mobile = byId('mobilePanels');
     mobile.replaceChildren();

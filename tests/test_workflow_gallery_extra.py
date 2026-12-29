@@ -166,6 +166,19 @@ class GalleryExtraTests(unittest.TestCase):
         with self.assertRaises(CliError):
             self.extra.diff_items({"scope": self.scope, "relative": "x.png"}, b)
 
+    def test_volume_transfer_checks_bytes_before_removing_source(self):
+        source = self._make("transfer.png")
+        target = self.out / "archive.png"
+        version = self._ref("transfer.png")["version"]
+        transfer = self.extra._move_across_volumes
+        with patch.object(self.extra.shutil, "copyfileobj", return_value=None), self.assertRaises(CliError):
+            transfer(source, version, target, source.stat())
+        self.assertTrue(source.exists())
+        self.assertFalse(target.exists())
+        transfer(source, version, target, source.stat())
+        self.assertEqual(target.read_bytes(), PNG_1x1)
+        self.assertFalse(source.exists())
+
     def test_batch_move_copy_rename_and_rejections(self):
         self._make("a.png")
         self._make("b.png")

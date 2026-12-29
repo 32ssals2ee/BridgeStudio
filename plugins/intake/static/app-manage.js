@@ -286,7 +286,6 @@ function wire() {
   if (importStyleBtn) importStyleBtn.addEventListener('click', function () { doImport('style'); });
   if (importBothBtn) importBothBtn.addEventListener('click', function () { doImport('both'); });
 
-  if (viewerBtn) viewerBtn.addEventListener('click', openViewer);
 
   styleRefresh.addEventListener('click', function () {
     if (styleMode === 'dedupe') loadDedupe();

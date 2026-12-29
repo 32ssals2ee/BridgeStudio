@@ -116,6 +116,12 @@ ADMIN_ONLY_GET = {
 # 需要按更小 body 上限处理的路由
 GALLERY_FILE = '/api/gallery/file'
 GALLERY_TICKET = '/api/desktop/gallery-ticket'
+DESKTOP_ACTIVATE = '/api/desktop/activate'
+_INSPECTOR_ROUTES = {
+    ('GET', '/api/status'), ('GET', '/api/intake/libraries'), ('GET', '/api/intake/assets'),
+    ('POST', '/api/intake/scan'), ('POST', '/api/intake/import'), ('POST', '/api/intake/assets'),
+    ('POST', DESKTOP_ACTIVATE),
+}
 SMALL_BODY_POST = {"/api/setup/import": MAX_SETUP_IMPORT_BODY, "/api/setup/save": MAX_SETUP_BODY,
                    "/api/toolflow/v1/import": MAX_WORKFLOW_TEXT_BODY,
                    "/api/toolflow/v1/analyze": MAX_WORKFLOW_TEXT_BODY,
@@ -1639,6 +1645,23 @@ def api_logs_clear(q, body):
 
 # ---------------- HTTP ----------------
 
+def _inspector_payload(method, path, query, body):
+    """The local node only sends image bytes and explicit library/tag operations."""
+    if method == 'GET' and path == '/api/intake/assets':
+        return set(query) == {'id'} and len(query['id']) == 1 and query['id'][0].isdigit()
+    if query:
+        return False
+    if method == 'GET' or path == DESKTOP_ACTIVATE:
+        return True
+    if path == '/api/intake/assets':
+        return set(body) == {'action', 'id', 'tags'} and body['action'] == 'tags'
+    if path == '/api/intake/scan':
+        return set(body) == {'name', 'data_b64', 'temporary'} and body['temporary'] is True
+    required = {'name', 'data_b64', 'targets', 'tags', 'register_legacy'}
+    return (path == '/api/intake/import' and required <= set(body) <= required | {'slug'}
+            and body['register_legacy'] is False)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"agent-bridge/{__version__}"
     protocol_version = "HTTP/1.1"
@@ -1694,7 +1717,7 @@ class Handler(BaseHTTPRequestHandler):
         enabled = self.local_auto_login
         if enabled is None:
             enabled = config.load().get("local_auto_login")
-        if not _truthy(enabled):
+        if not _truthy(enabled) or not plugins.is_loopback(self.server.server_address[0]):
             return False
         try:
             ip = ipaddress.ip_address(str(self.client_address[0]).split("%", 1)[0])
@@ -1721,6 +1744,26 @@ class Handler(BaseHTTPRequestHandler):
             return False
         refs = headers.get_all('Referer', [])
         return not refs or (len(refs) == 1 and refs[0].strip().lower().startswith('http://' + host + '/'))
+
+    def _inspector_request(self, method, path):
+        # The marker identifies the client, not a credential. Trust is limited to
+        # direct local processes on a loopback-only listener with auto-login enabled.
+        headers = self.headers
+        return ((method, path) in _INSPECTOR_ROUTES
+                and headers.get_all("X-Bridge-Client", []) == ["image-meta-inspector"]
+                and not any(k in headers for k in ("Origin", "Referer", "Cookie", "Sec-Fetch-Site"))
+                and (method != "POST" or headers.get_content_type() == "application/json")
+                and (self._local_auto_login() or
+                     ('Authorization' in headers and self._role() == 'admin'
+                      and plugins.is_loopback(self.client_address[0])
+                      and loopback_host_header(headers, self.server.server_address[1]) is not None
+                      and not is_proxied_headers(headers))))
+
+    def _api_role(self, method, path):
+        role = self._role()
+        if role is None and self._inspector_request(method, path):
+            return "admin"
+        return role
 
     def _api_auth_error(self, method: str, path: str, role: str | None) -> bool:
         """返回 True 表示已发送错误响应并结束请求。"""
@@ -1940,11 +1983,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/"):
-            role = self._role()
+            role = self._api_role(method, path)
             _req.role = role
             _req.token = self._given_token()
             if self._api_auth_error(method, path, role):
                 return
+
+        inspector = self._inspector_request(method, path)
+        if inspector and not _inspector_payload(method, path, qs, body):
+            self._send(err("forbidden", "不支持的节点操作。", status=403))
+            return
+        if (method, path) == ('POST', DESKTOP_ACTIVATE):
+            if not inspector or body != {}:
+                self._send(err("forbidden", "仅限本机节点唤起桌面窗口。", status=403))
+                return
+            from agentbridge.services import web
+            self._send(ok({"activated": bool(web.activate_desktop and web.activate_desktop())}))
+            return
 
         if (method, path) in (('GET', GALLERY_FILE), ('POST', GALLERY_TICKET)):
             self._gallery_request(method, parsed, body)
@@ -1980,7 +2035,7 @@ class Handler(BaseHTTPRequestHandler):
             if p_method == method and p_path == path:
                 try:
                     # 敏感的本机插件可选择更严格的浏览器来源校验，不改变旧 CLI 请求。
-                    if getattr(p_handler, 'local_browser_only', False):
+                    if getattr(p_handler, 'local_browser_only', False) and not inspector:
                         port = self.server.server_address[1]
                         host = loopback_host_header(self.headers, port)
                         origins = self.headers.get_all('Origin', [])
@@ -2364,7 +2419,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_login("token 不对", status=401)
             return
         if parsed.path.startswith("/api/") and parsed.path != PAIR_EXCHANGE_PATH:
-            role = self._role()
+            role = self._api_role("POST", parsed.path)
             _req.role = role
             _req.token = self._given_token()
             if self._api_auth_error("POST", parsed.path, role):
@@ -2518,7 +2573,7 @@ def main(host: str | None = None, port: int | None = None, open_browser: bool = 
     ip = lan_ip()
     bound_port = httpd.server_address[1]
     print("agent-bridge Web UI", flush=True)
-    login = "本机自动登录" if cfg.get("local_auto_login") else "请在登录页输入 token"
+    login = "本机自动登录" if _truthy(cfg.get("local_auto_login")) and plugins.is_loopback(httpd.server_address[0]) else "请在登录页输入 token"
     print(f"本机：http://127.0.0.1:{bound_port}/   （{login}）", flush=True)
     print(f"局域网：http://{ip}:{bound_port}/", flush=True)
     print("token 已写入 config.json（不打印）；二维码请登录后在面板里点「配对」 生成（一次性、2 分钟有效）。", flush=True)

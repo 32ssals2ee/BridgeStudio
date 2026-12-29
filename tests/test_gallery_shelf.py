@@ -24,7 +24,7 @@ for key in list(os.environ):
 os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT),
                   EXTRACTOR_HOME=str(HOME / 'extractor'), INTAKE_STATE=str(HOME), INTAKE_VAULT=str(HOME))
 (HOME / 'config.json').write_text('{}')
-from agentbridge import plugins, config, sqlite_util
+from agentbridge import bridge_share, plugins, config, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services import gallery
 
@@ -91,6 +91,128 @@ class GalleryShelfTests(unittest.TestCase):
                     plugins.call_route(self.routes[method, name], {}, {})
                 self.assertEqual(found.exception.code, 'forbidden')
 
+    def test_mimi_dual_sampler_matches_template_without_relying_on_filename(self):
+        root = ROOT / 'workflows' / '_builtin'
+        graph = json.loads((root / 'mimi_moss_k2.api.json').read_text(encoding='utf-8'))
+        sample = next(n for n in graph.values() if n['class_type'] == 'KSamplerAdvanced')
+        inputs = sample['inputs']
+        graph['bs_lora_0_0'] = dict(class_type='LoraLoaderModelOnly', inputs=dict(model=inputs['model']))
+        inputs.update(model=['bs_lora_0_0', 0], noise_seed=42)
+        def write():
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text('prompt', json.dumps(graph))
+            Image.new('RGB', (32, 32)).save(self.src, pnginfo=meta)
+        write()
+        item = self.first()
+        self.assertIn('MIMI', item['workflow_match'])
+        self.assertEqual(item['family'], 'K2')
+        inputs['model'] = ['missing', 0]
+        write()
+        self.assertFalse(self.first()['workflow_match'])
+
+    def test_local_workflow_match_tracks_renames_and_rejects_ambiguity(self):
+        base = self.output.parent
+        folder = base / 'user' / 'default' / 'workflows' / 'nested'
+        folder.mkdir(parents=True)
+        graph = dict(id='0be97bc1-0ea9-4372-b3b0-406a7c8bef1c',
+                     nodes=[dict(id=16, type='KSampler'), dict(id=19, type='SaveImage')])
+        tags = PngImagePlugin.PngInfo()
+        tags.add_text('prompt', json.dumps({'16': {'class_type': 'KSampler', 'inputs': {'seed': 41}}}))
+        tags.add_text('workflow', json.dumps(graph))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+        path = folder / '双采样.json'
+        graph['nodes'].reverse()
+        path.write_text(json.dumps(graph))
+        original = config.path
+        with patch.object(config, 'path', side_effect=lambda k: base if k == 'comfy_dir' else original(k)):
+            item = self.first()
+            self.assertEqual(item['workflow_match'], '双采样')
+            path = path.rename(folder / '改名.json')
+            auto = self.get('detail', **ref(item))['auto']
+            self.assertEqual(auto['workflow_match'], '改名')
+            self.assertNotIn('workflow_identity', auto)
+            copy = folder / 'copy.json'
+            copy.write_bytes(path.read_bytes())
+            self.assertFalse(self.first()['workflow_match'])
+            copy.unlink()
+            graph['nodes'][0]['type'] = 'PreviewImage'
+            path.write_text(json.dumps(graph))
+            self.assertFalse(self.first()['workflow_match'])
+
+    def test_active_model_chain_switch_and_filters(self):
+        graph = {}
+        def add(key, kind, **inputs):
+            graph[key] = dict(class_type=kind, inputs=inputs)
+            return [key, 0]
+        first = add('a', 'UNETLoader', unet_name='moss_v2.safetensors')
+        other = add('b', 'UNETLoader', unet_name='anima-v3.safetensors')
+        final = add('c', 'UNETLoader', unet_name='RedCraft2-Krea2RedMix2.1-Int8.safetensors')
+        first_pass = add('d', 'KSampler', model=first, seed=1, latent_image=['empty', 0])
+        index = add('e', 'Any Switch (rgthree)', any_01=add('f', 'ImpactInt', value=1))
+        model = add('g', 'easy anythingIndexSwitch', index=index, value0=other, value1=final)
+        output = add('h', 'KSamplerAdvanced', model=model, noise_seed=2, latent_image=first_pass)
+        add('x', 'SaveImage', images=add('block', 'easy blocker', **{'continue':False, 'in':first_pass}))
+        add('y', 'SaveImage', images=add('decode', 'VAEDecode', samples=output))
+        tags = PngImagePlugin.PngInfo()
+        tags.add_text('prompt', json.dumps(graph))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+        self.assertEqual(self.first()['families'], ['MOSS', 'K2'])
+        self.assertEqual(self.get('list', family='MOSS')['count'], 1)
+        self.assertEqual(self.get('list', family='Anima')['count'], 0)
+
+    def test_nai_version_requires_explicit_evidence(self):
+        for model, want in [('nai-diffusion-4-5-full', 'NAI 4.5'), ('NAI5', 'NAI 5'), ('', 'NAI')]:
+            tags = PngImagePlugin.PngInfo()
+            tags.add_text('Software', 'NovelAI')
+            tags.add_text('Comment', json.dumps(dict(model=model, prompt='sky')))
+            Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+            self.assertEqual(self.first()['family'], want)
+            self.assertEqual(self.get('list', family='NAI')['count'], 1)
+
+    def test_workflow_name_is_independent_of_model_and_prompt(self):
+        tags = PngImagePlugin.PngInfo()
+        tags.add_text('prompt', json.dumps({'1': {'class_type': 'KSampler', 'inputs': {'seed': 123}}}))
+        tags.add_text('workflow', json.dumps({'nodes': [], 'extra': {'workflow_name': 'private/双采样'}}))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+        item = self.first()
+        self.assertEqual((item['source'], item['family'], item['workflow_name']), ('comfyui', '', '双采样'))
+        auto = self.get('detail', **ref(item))['auto']
+        self.assertEqual(auto['settings']['seed'], '123')
+        self.assertEqual(auto['workflow_name'], '双采样')
+
+    def test_move_tree_from_snapshot_across_sources_preserves_structure_and_conflicts(self):
+        for i in range(102):
+            picture(self.output / 'night' / 'nested' / f'{i}.png', 'moon')
+        note = self.src.with_suffix('.json')
+        note.write_text('{}')
+        scope = self.first()['scope']
+        other = self.post('source', action='add', path=str(self.other))['scope']
+        self.assertEqual(self.post('destinations', scope=other, folder='')['folders'], ['night'])
+        page = self.get('list', scope=scope, folder='night', q='orchard', limit=1)
+        self.assertEqual(page['folder_media_count'], 103)
+        move = dict(action='move', scope=scope, folder='night', target_scope=other, target_rel='',
+                    snapshot=page['snapshot'], count=103, confirm=True)
+        for overrides in (dict(confirm=False), dict(count=1), dict(target_scope=scope, target_rel='night/sub'),
+                          dict(target_rel='../bad'), dict(target_rel='.bridge-studio-trash')):
+            with self.assertRaises(CliError):
+                self.post('files', **{**move, **overrides})
+        unchanged = (self.other / 'night' / 'a.png').read_bytes()
+        picture(self.output / 'night' / 'nested' / '1.png', 'changed generation')
+        result = self.post('files', **move)
+        self.assertEqual((result['success'], result['failed']), (101, 2))
+        self.assertTrue((self.other / 'night' / 'nested' / '101.png').is_file())
+        self.assertEqual((self.other / 'night' / 'a.png').read_bytes(), unchanged)
+        self.assertTrue(self.src.exists() and note.exists())
+        self.assertTrue((self.output / 'night' / 'nested' / '1.png').exists())
+        with self.assertRaises(CliError):
+            self.post('files', **move)
+        selected = self.get('list', scope=scope, folder='night', kind='image', q='orchard')['items'][0]
+        result = self.post('files', action='move', items=[ref(selected)], target_scope=other,
+                           target_rel='album', confirm=True)
+        self.assertEqual(result['success'], 1)
+        self.assertTrue((self.other / 'album' / 'a.png').exists())
+        self.assertFalse(self.src.exists())
+
     def test_clean_copy_does_not_touch_source(self):
         src = self.src.read_bytes()
         item = self.first()
@@ -114,6 +236,57 @@ class GalleryShelfTests(unittest.TestCase):
             ctx.gallery_resolve(**ref(copy))
         with self.assertRaises(CliError):
             self.post('copies', **ref(self.get('list', kind='video')['items'][0]))
+
+    def test_gallery_bridge_share_roundtrip_and_cleanup(self):
+        graph = {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'orchard'}},
+                 '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}},
+                 '3': {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}},
+                 '4': {'class_type': 'SaveImage', 'inputs': {'images': ['3', 0]}}}
+        ctx = next(c for c in plugins.discover() if c.plugin_id == 'gallery')
+        for text, version in [('orchard', 'BS03'), ('{"scene":"lake"}', 'BS04'), ('ambiguous', 'BS03')]:
+            graph['1']['inputs']['text'] = text
+            if text == 'ambiguous':
+                graph['5'] = {'class_type': 'KSampler', 'inputs': {}}
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text('prompt', json.dumps(graph))
+            meta.add_text('workflow', '{"nodes":[]}')
+            meta.add_text('Comment', 'unrelated metadata')
+            Image.new('RGBA', (34, 43), (5, 6, 7, 200)).save(self.src, pnginfo=meta)
+            original = self.src.read_bytes()
+            item = self.post('copies', mode='encrypted', **ref(self.first()))
+            self.assertEqual(self.src.read_bytes(), original)
+            self.assertEqual(item['scope'], 'encrypted')
+            path = ctx.gallery_resolve(**ref(item))
+            encoded = path.read_bytes()
+            self.assertEqual(bridge_share.version(encoded), version)
+            recipe = bridge_share.decode(encoded)
+            self.assertEqual(recipe['prompt'], graph)
+            self.assertEqual(recipe['workflow'], {'nodes': []})
+            with Image.open(self.src) as src, Image.open(path) as out:
+                self.assertEqual(src.tobytes(), out.tobytes())
+                public = text if text != 'ambiguous' else 'BridgeShare · 仅配方（未公开提示词）'
+                self.assertEqual(list(out.info.values()), [public])
+            self.assertEqual(ref(self.post('copies', mode='encrypted', **ref(item))), ref(item))
+        self.assertEqual(self.get('copies', scope='encrypted')['count'], 3)
+        self.assertEqual(self.get('copies')['count'], 0)
+        clean = self.post('copies', mode='share', **ref(item))
+        with Image.open(ctx.gallery_resolve(**ref(clean))) as stripped:
+            self.assertEqual(stripped.info, {})
+        with self.assertRaises(CliError):
+            self.post('copies', mode='encrypted', **ref(clean))
+
+    def test_gallery_rejects_unsupported_and_sensitive_share_requests(self):
+        for mode in ['encrypted', 'unknown', []]:
+            with self.assertRaises(CliError):
+                self.post('copies', mode=mode, **ref(self.first()))
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text('prompt', json.dumps({'1': {'class_type': 'CLIPTextEncode',
+                                                  'inputs': {'text': 'tree', 'api_key': 'test-only'}}}))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=meta)
+        with self.assertRaises(CliError):
+            self.post('copies', mode='encrypted', **ref(self.first()))
+        self.assertEqual(self.get('copies', scope='encrypted')['count'], 0)
+        self.assertEqual(self.get('copies')['count'], 0)
 
     def test_share_strips_stealth_and_preserves_transparency(self):
         img = Image.new('RGBA', (64, 32), (13, 26, 39, 255))

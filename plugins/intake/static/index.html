@@ -20,10 +20,6 @@
       </div>
       <div class="lib-meta" id="lib-meta">连接中…</div>
     </div>
-    <div class="viewer-bar">
-      <button type="button" class="btn viewer-btn" id="viewer-open">打开图库查看器</button>
-      <span class="viewer-state" id="viewer-state" role="status" aria-live="polite">查看器：检测中…</span>
-    </div>
   </header>
 
   <div class="auth-banner" id="auth-banner" hidden>
@@ -286,8 +282,6 @@
           <summary>高级</summary>
           <label class="field-label" for="settings-vault">vault 根目录</label>
           <input type="text" id="settings-vault" autocomplete="off" spellcheck="false" placeholder="留空使用插件状态目录（启动参数优先）">
-          <label class="field-label" for="settings-viewer-exe">外部查看器 exe（仅可编辑 settings.json）</label>
-          <input type="text" id="settings-viewer-exe" autocomplete="off" spellcheck="false" placeholder="留空 = 用内置 /plugin/viewer/" disabled>
           <label class="check"><input type="checkbox" id="settings-register-legacy" disabled><span>style 导入后重跑旧总览脚本（仅可编辑 settings.json）</span></label>
         </details>
 

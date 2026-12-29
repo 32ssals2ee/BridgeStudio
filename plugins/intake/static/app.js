@@ -243,7 +243,6 @@ function boot() {
     }
   }
   bootstrap().then(jumpToNote);
-  loadViewerStatus();
 }
 
 boot();

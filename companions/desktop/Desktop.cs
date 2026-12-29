@@ -180,6 +180,7 @@ namespace BridgeDesktop
             previous = WindowState;
             Resize += delegate {
                 if (WindowState != FormWindowState.Minimized) previous = WindowState;
+                FramePadding();
                 UpdateVisibility();
             };
             // PerMonitorV2 handles the suggested bounds. Redraw at native DPI; do not scale CSS or zoom.
@@ -230,6 +231,60 @@ namespace BridgeDesktop
 
         [DllImport("user32.dll")]
         static extern bool ShowWindow(IntPtr window, int command);
+
+        [DllImport("user32.dll")]
+        static extern bool IsZoomed(IntPtr window);
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+        bool customFrame, canDrag;
+
+        // Keep WS_THICKFRAME, system shortcuts, snapping and the taskbar work area.
+        // Only the trusted Studio page supplies its own caption and window controls.
+        void Frame(bool enabled)
+        {
+            enabled = enabled && canDrag && !secondary && !Failed;
+            if (customFrame == enabled || closed || !IsHandleCreated) return;
+            customFrame = enabled;
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37); // FRAMECHANGED, no move/size/z/activate
+            FramePadding();
+        }
+
+        void FramePadding()
+        {
+            int edge = customFrame && WindowState == FormWindowState.Normal ? Math.Max(4, DeviceDpi / 20) : 0;
+            if (Padding.Left != edge) Padding = new Padding(edge);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (customFrame && m.Msg == 0x83 && m.WParam != IntPtr.Zero) // WM_NCCALCSIZE
+            {
+                if (IsZoomed(m.HWnd))
+                {
+                    Rectangle area = Screen.FromHandle(m.HWnd).WorkingArea;
+                    var rect = new RECT { Left = area.Left, Right = area.Right, Top = area.Top, Bottom = area.Bottom };
+                    Marshal.StructureToPtr(rect, m.LParam, false);
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (customFrame && m.Msg == 0x84 && WindowState == FormWindowState.Normal)
+            {
+                Point p = PointToClient(Cursor.Position);
+                int edge = Padding.Left;
+                int x = p.X < edge ? -1 : p.X >= ClientSize.Width - edge ? 1 : 0;
+                int y = p.Y < edge ? -1 : p.Y >= ClientSize.Height - edge ? 1 : 0;
+                if (x != 0 || y != 0)
+                {
+                    m.Result = (IntPtr)(y == 0 ? (x < 0 ? 10 : 11) :
+                        (y < 0 ? 12 : 15) + (x == 0 ? 0 : x < 0 ? 1 : 2));
+                    return;
+                }
+                m.Result = (IntPtr)1;
+                return;
+            }
+            base.WndProc(ref m);
+        }
 
         public async Task<bool> BringBackAsync()
         {
@@ -298,6 +353,7 @@ namespace BridgeDesktop
 
         void Error(string message)
         {
+            Frame(false);
             if (closed || Failed) return;
             CloseNative();
             Failed = true;
@@ -387,15 +443,45 @@ namespace BridgeDesktop
                 bridge.addEventListener('message', e => {
                     if (typeof e.data === 'string' && /^shelf-ready [0-9a-f]{32}$/.test(e.data)) doc = e.data.slice(12);
                 });
+                let hold = null;
+                const cancelHold = () => {
+                    if (hold) clearTimeout(hold.timer);
+                    hold = null;
+                };
                 addEventListener('pointerdown', e => {
                     if (!doc || !e.isTrusted || e.pointerType !== 'mouse' || !e.isPrimary || e.button !== 0 ||
-                        e.buttons !== 1 || !closest(e.target, '[data-shelf-drag]') ||
-                        blocked(e.target)) return;
+                        e.buttons !== 1 || !closest(e.target, '[data-shelf-drag]') || blocked(e.target)) return;
+                    cancelHold();
                     held = e.pointerId;
-                    emit('shelf-down " + pointerGuard + @" ' + doc);
+                    const start = () => {
+                        hold = null;
+                        if (e.target.isConnected) emit('shelf-down " + pointerGuard + @" ' + doc);
+                    };
+                    if (!e.altKey && closest(e.target, '#shelfLightboxStage, .ms-selecting')) {
+                        if (e.target.tagName === 'IMG')
+                            hold = {x:e.clientX, y:e.clientY, timer:setTimeout(start, 450)};
+                    } else start();
+                }, true);
+                addEventListener('pointermove', e => {
+                    if (hold && e.isTrusted && held === e.pointerId &&
+                        (!(e.buttons & 1) || Math.hypot(hold.x-e.clientX, hold.y-e.clientY) >= 5)) cancelHold();
+                }, true);
+                addEventListener('blur', cancelHold);
+                bridge.addEventListener('message', e => {
+                    if (e.data !== 'studio-frame' || !doc) return;
+                    const bar = document.getElementById('studioWindow');
+                    if (!bar) return;
+                    document.documentElement.dataset.desktop = 'true';
+                    bar.hidden = false;
+                    emit('window-ready " + pointerGuard + @" ' + doc);
+                });
+                addEventListener('click', e => {
+                    if (!doc || !e.isTrusted) return;
+                    const button = closest(e.target, '#studioWindow button[data-caption]');
+                    if (button) emit('window-' + button.dataset.caption + ' " + pointerGuard + @" ' + doc);
                 }, true);
                 const release = e => {
-                    if (e.isTrusted && held === e.pointerId) { held = null; emit('shelf-up ' + doc); }
+                    if (e.isTrusted && held === e.pointerId) { cancelHold(); held = null; emit('shelf-up ' + doc); }
                 };
                 addEventListener('pointerup', release, true);
                 addEventListener('pointercancel', release, true);
@@ -416,7 +502,7 @@ namespace BridgeDesktop
             bool armed = false;
             try
             {
-                while (clock.ElapsedMilliseconds < 5500 && Holding(press))
+                while (clock.ElapsedMilliseconds < 60000 && Holding(press))
                 {
                     var point = Cursor.Position;
                     if (!armed && (Math.Abs(point.X - origin.X) >= limit.Width ||
@@ -451,6 +537,16 @@ namespace BridgeDesktop
                     !ShelfPage(e.Source) || e.Source != view.CoreWebView2.Source) return;
                 string message = e.TryGetWebMessageAsString();
                 if (message == "shelf-up " + documentId) { pressId = null; return; }
+                if (canDrag && !nativeActive && message != null && message.StartsWith("window-", StringComparison.Ordinal))
+                {
+                    string proof = " " + pointerGuard + " " + documentId;
+                    if (message == "window-ready" + proof) Frame(true);
+                    else if (message == "window-min" + proof) WindowState = FormWindowState.Minimized;
+                    else if (message == "window-max" + proof) WindowState =
+                        WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                    else if (message == "window-close" + proof) BeginInvoke((Action)Close);
+                    return;
+                }
                 if (copying) return;
                 if (message == "shelf-down " + pointerGuard + " " + documentId)
                 {
@@ -517,6 +613,8 @@ namespace BridgeDesktop
             core.Settings.IsWebMessageEnabled = false;
             if (!secondary)
             {
+                try { core.Settings.IsNonClientRegionSupportEnabled = true; canDrag = true; }
+                catch (NotImplementedException) { canDrag = false; }
                 core.Settings.IsWebMessageEnabled = true;
                 core.WebMessageReceived += ShelfMessage;
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(PointerGate());
@@ -533,6 +631,7 @@ namespace BridgeDesktop
                 if (secondary && e.Uri == "about:blank") return;
                 if (!Internal(e.Uri)) { e.Cancel = true; if (e.IsUserInitiated) OfferExternal(e.Uri); return; }
                 CloseNative();
+                if (!ShelfPage(e.Uri)) Frame(false);
                 navigation = e.NavigationId;
                 documentId = pressId = armedId = null;
                 try { if (service.OwnsPort) return; } catch (InvalidOperationException) { }
@@ -554,6 +653,7 @@ namespace BridgeDesktop
                 {
                     documentId = Guid.NewGuid().ToString("N");
                     core.PostWebMessageAsString("shelf-ready " + documentId);
+                    if (canDrag) core.PostWebMessageAsString("studio-frame");
                 }
                 ready = true;
                 state.Hide(); view.BringToFront(); UpdateVisibility();
@@ -660,7 +760,7 @@ namespace BridgeDesktop
             nativeActive = false;
             if (nativePanel != null) nativePanel.Hide();
             if (close || nativeTarget == null) CloseNative();
-            if (!closed && !Failed && !hidden) { RestoreView(); view.Focus(); }
+            if (!closed && !Failed && !hidden) { Frame(documentId != null); RestoreView(); view.Focus(); }
         }
 
         void CreateNativePanel()
@@ -693,6 +793,7 @@ namespace BridgeDesktop
             {
                 if (nativePanel == null) CreateNativePanel();
                 nativeActive = true;
+                Frame(false);
                 view.Hide();
                 nativePanel.Show();
                 nativePanel.BringToFront();

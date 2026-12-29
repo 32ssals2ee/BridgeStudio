@@ -9,15 +9,16 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from urllib.parse import urlencode
 
-from agentbridge import config, plugins, sqlite_util
+from agentbridge import config, pathsafe, plugins, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 2
+PARSER_VERSION = 6
 
 def _json_object(raw, fallback):
     if not raw:
@@ -150,16 +151,25 @@ def _cached(db, keys):
 
 
 def _family(auto):
-    source = auto.get('source', '')
     model = str(auto.get('model') or '').lower()
+    if auto.get('source') == 'novelai' or re.search(r'(?:^|[^a-z])(?:novelai|nai)(?![a-z])', model):
+        version = re.search(r'(?:novelai|nai|stable diffusion)[ ._-]*(?:diffusion[ ._-]*)?v?(4[._-]5|5)(?!\d)', model)
+        if version:
+            return 'NAI 5' if version[1] == '5' else 'NAI 4.5'
+        return 'NAI'
     hits = set()
-    if source == 'novelai' or re.search(r'(?:^|[^a-z])(?:novelai|nai)(?![a-z])', model):
-        hits.add('NAI')
     if re.search(r'(?:^|[^a-z])moss(?![a-z])', model):
         hits.add('MOSS')
-    if re.search(r'(?:^|[^a-z])(?:krea[ _.-]*2|k2)(?![a-z0-9])', model):
+    if re.search(r'(?:^|[^a-z])anima(?![a-z])', model):
+        hits.add('Anima')
+    if re.search(r'(?:^|[^a-z])(?:krea[ _.-]*2redmix(?=[0-9.]|$)|(?:krea[ _.-]*2|k2)(?![a-z0-9]))', model):
         hits.add('K2')
     return next(iter(hits)) if len(hits) == 1 else ''
+
+
+def _families(auto):
+    names = [_family({'model': name}) for name in auto.get('model_chain', [])]
+    return list(dict.fromkeys(filter(None, names + [_family(auto)])))
 
 
 def _json_metadata(path, verify):
@@ -212,6 +222,65 @@ def _parse(db, keys):
     return auto
 
 
+@lru_cache(maxsize=512)
+def _local_identity(path, version):
+    folders._file(path, version)
+    with path.open('rb') as fh:
+        if folders.version_for(os.fstat(fh.fileno())) != version:
+            raise OSError('workflow changed')
+        raw = fh.read(4194305)
+    if len(raw) > 4194304:
+        return ''
+    try:
+        graph = json.loads(raw.decode('utf-8-sig'))
+    except (ValueError, RecursionError):
+        return ''
+    return metadata.workflow_identity(graph) if isinstance(graph, dict) else ''
+
+
+def _resolve_workflows(rows):
+    """Resolve display names only for the local shelf. Never derive paths from media tags."""
+    pending = [(row, row.pop('workflow_identity', None)) for row in rows]
+    if not any(key for _, key in pending):
+        return
+    base = config.path('comfy_dir')
+    if not base:
+        return
+    root = base / 'user' / 'default' / 'workflows'
+    names = {}
+    remaining, budget = 1024, 64 * 1024 * 1024
+    try:
+        folders._directory(root)
+        stack = [root]
+        while stack:
+            folder = stack.pop()
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0:
+                        return
+                    path = folder / entry.name
+                    st = os.lstat(path)
+                    if folders._linked(st) or entry.name.startswith('.'):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(path)
+                    elif (path.suffix.lower() == '.json' and folders._regular(st)
+                          and st.st_size <= 4194304 and not pathsafe.is_sensitive_path(path)):
+                        budget -= st.st_size
+                        if budget < 0:
+                            return
+                        key = _local_identity(path, folders.version_for(st))
+                        title = metadata._text(path.stem, 160)
+                        if key:
+                            names[key] = title if key not in names and title.isprintable() else ''
+    except (OSError, CliError, ValueError, RecursionError):
+        return
+    for row, key in pending:
+        if isinstance(key, str) and names.get(key):
+            row['workflow_match'] = names[key]
+
+
 def _sources():
     return {entry['scope']: entry for entry in folders.sources()}
 
@@ -228,6 +297,11 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
                 positive=manual.get('positive', auto.get('positive', '')),
                 negative=manual.get('negative', auto.get('negative', '')))
     data['family'] = _family(auto)
+    data['families'] = _families(auto)
+    if auto.get('source') == 'comfyui':
+        data['workflow_name'] = auto.get('workflow_name', '')
+        data['workflow_match'] = auto.get('workflow_match', '')
+        data['model'] = auto.get('model', '')
     if row['kind'] == 'json':
         data['url'] = ''
     if row['kind'] == 'image':
@@ -295,7 +369,7 @@ def listing(q):
     require(kind in ('', 'image', 'video', 'json'))
     folder = text(q.get('folder', ''), 2048)
     family = q.get('family', '')
-    require(family in ('', 'NAI', 'MOSS', 'K2'))
+    require(family in ('', 'NAI', 'NAI 4.5', 'NAI 5', 'Anima', 'MOSS', 'K2'))
     meta_only = q.get('meta') == '1'
     limit = number(q.get('limit', '48'), 1, 200)
     offset = number(q.get('offset', '0'), 0, 1000000)
@@ -313,7 +387,7 @@ def listing(q):
     # Only callers explicitly continuing a view may reuse its snapshot.
     snapshot_id = supplied_snapshot or folders.latest_snapshot(scope) or folders.snapshot(scope)
     marks, enabled = annotations() if term or tag else ({}, False)
-    args = dict(snapshot=snapshot_id, kind=kind, file=exact, parser=PARSER_VERSION,
+    args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
                 offset=offset, limit=limit, term=term, default_scope=output_scope(root))
     with folders.snapshot_index(snapshot_id, scope) as index, database() as db:
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
@@ -323,9 +397,14 @@ def listing(q):
         candidates = '''FROM catalog.media_index i LEFT JOIN media m USING(scope,relative,version)
                         WHERE i.snapshot_id=:snapshot'''
         children = []
+        folder_media_count = 0
         if 'folder' in q and not exact and scope:
             args['prefix'] = folder + '/' if folder else ''
             candidates += ' AND substr(i.relative,1,length(:prefix))=:prefix'
+            folder_media_count = db.execute(
+                "SELECT COUNT(*) FROM catalog.media_index WHERE snapshot_id=:snapshot "
+                "AND scope=:scope AND kind IN ('image','video') AND substr(relative,1,length(:prefix))=:prefix",
+                args).fetchone()[0]
             tail = 'substr(i.relative,length(:prefix)+1)'
             sub = f"substr({tail},1,instr({tail},'/')-1)"
             children = [dict(name=r[0], count=r[1]) for r in db.execute(
@@ -352,9 +431,11 @@ def listing(q):
         count, pending = db.execute('SELECT COUNT(*), COUNT(CASE WHEN ' + _PENDING +
                                     ' THEN 1 END) ' + candidates, args).fetchone()
         if family:
-            db.create_function('family_of', 1, lambda raw: _family(_json_object(raw, {})))
-            args['family'] = family
-            candidates += ' AND family_of(m.auto)=:family'
+            def matches(raw):
+                names = _families(_json_object(raw, {}))
+                return family in names or family == 'NAI' and any(x.startswith('NAI ') for x in names)
+            db.create_function('family_matches', 1, matches)
+            candidates += ' AND family_matches(m.auto)'
         known = "coalesce(json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END,'$.source'),'')<>''"
         candidates += ' AND ' + (known if meta_only else "(i.kind!='json' OR " + known + ")")
         count = db.execute('SELECT COUNT(*) ' + candidates, args).fetchone()[0]
@@ -380,10 +461,12 @@ def listing(q):
             page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
     if not (term or tag):
         marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
+    _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']]['default'], fav, marks, auto, manual)
              for row, fav, auto, manual in page]
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
-                pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children)
+                pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
+                folder_media_count=folder_media_count)
 
 
 def detail(q):
@@ -403,6 +486,7 @@ def detail(q):
     st = folders.metadata_path(*keys).stat()
     row = dict(scope=keys[0], relative=keys[1], version=keys[2], name=path.name, size=st.st_size,
                mtime=int(st.st_mtime), kind='json' if path.suffix.lower() == '.json' else 'video' if path.suffix.lower() in gallery.VIDEO_EXT else 'image')
+    _resolve_workflows([auto])
     return dict(_decorate(row, source['default'], fav, marks, auto, manual, full=True), annotations=enabled)
 
 

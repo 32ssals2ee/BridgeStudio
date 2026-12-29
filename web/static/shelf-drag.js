@@ -7,9 +7,19 @@
     ['/', '/index.html'].includes(location.pathname) && !document.hidden;
   const bridge = window === window.top && window.chrome?.webview;
   const bound = new WeakMap();
-  let doc = '', current, lastCopy;
+  let doc = '', current, lastCopy, suppressClick, noticeTimer;
+  const holdMs = 450;
+  const mode = () => window.MediaShelf?.exportMode?.() || 'original';
 
   function notify(text) {
+    const overlay = document.getElementById('shelfDragStatus');
+    if (overlay && document.getElementById('shelfLightbox')?.open) {
+      overlay.textContent = text;
+      overlay.hidden = false;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => { overlay.hidden = true; }, 2700);
+      return;
+    }
     if (typeof window.toast === 'function') window.toast(text);
     else {
       const status = document.getElementById('galMeta');
@@ -21,11 +31,29 @@
     if (!current) return;
     current.controller.abort();
     clearTimeout(current.timer);
+    clearTimeout(current.hold);
+    current.element.removeAttribute('data-export-ready');
     current = null;
   }
-  for (const event of ['blur', 'pagehide', 'pointerup', 'pointercancel', 'dragend'])
+  window.addEventListener('blur', reset);
+  for (const event of ['pagehide', 'pointerup', 'pointercancel', 'dragend'])
     window.addEventListener(event, reset, true);
   document.addEventListener('visibilitychange', reset);
+  window.addEventListener('pointerdown', () => { suppressClick = null; }, true);
+  window.addEventListener('click', e => {
+    if (suppressClick && e.detail && within(suppressClick, e.target)) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+    suppressClick = null;
+  }, true);
+  window.addEventListener('pointermove', e => {
+    const drag = current;
+    if (!drag?.hold || drag.id !== e.pointerId) return;
+    if (!(e.buttons & 1) || Math.hypot(e.clientX-drag.x, e.clientY-drag.y) >= 5) reset();
+  }, true);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') reset(); }, true);
+  window.addEventListener('shelf:export-mode', reset);
 
   function describe(item) {
     const {scope, relative, version, kind, size, name} = item;
@@ -88,41 +116,83 @@
     return files;
   }
 
-  function deliver(drag) {
-    if (drag !== current || !trusted() || !drag.element.isConnected || !drag.ticket || !drag.press ||
-        drag.doc !== doc || drag.sent) return;
+  function failed(drag, error) {
+    if (current !== drag) return;
+    reset();
+    notify(drag.mode === 'original' ? '文件准备失败，请刷新图库或减少选择后重试。' :
+      '已取消拖出 · ' + (error.message || '分享副本生成失败'));
+  }
+
+  async function deliver(drag) {
+    if (drag !== current || !trusted() || !drag.element.isConnected || !drag.rows || !drag.press ||
+        drag.doc !== doc || drag.mode !== mode() || drag.sent) return;
+    // Tickets expire after six seconds. Request one only when the mouse actually moves.
     drag.sent = true;
-    lastCopy = drag.press;
-    bridge.postMessage('shelf-copy ' + drag.press + ' ' + drag.ticket);
+    const press = drag.press;
+    try {
+      const result = await fetch('/api/desktop/gallery-ticket', {
+        method:'POST', credentials:'same-origin', mode:'same-origin', redirect:'error', signal:drag.controller.signal,
+        headers:{'Content-Type':'application/json'}, cache:'no-store',
+        body:JSON.stringify({document:drag.doc, items:drag.rows.map(row => row.key)})
+      });
+      if (!result.ok) {
+        if (drag.mode !== 'original') window.MediaShelf.clearShareCache();
+        throw Error('文件已变化，请重试');
+      }
+      const reply = await result.json();
+      if (!reply.ok || !/^[0-9a-f]{64}$/.test(reply.data?.ticket)) throw Error('文件准备失败');
+      if (drag !== current || !trusted() || !drag.element.isConnected || doc !== drag.doc ||
+          press !== drag.press || drag.mode !== mode()) return;
+      lastCopy = press;
+      bridge.postMessage('shelf-copy ' + press + ' ' + reply.data.ticket);
+    } catch (error) {
+      failed(drag,error);
+    }
   }
   if (bridge) bridge.addEventListener('message', e => {
     if (typeof e.data !== 'string') return;
     const m = /^shelf-(ready|arm|failed) ([0-9a-f]{32})$/.exec(e.data);
     if (!m) return;
     if (m[1] === 'ready') { reset(); doc = m[2]; }
-    if (m[1] === 'arm' && current && doc && trusted()) {
+    if (m[1] === 'arm' && current && !current.hold && !current.press && doc && trusted()) {
       current.press = m[2];
-      deliver(current);
+      if (current.onMove) current.onMove();
+      else deliver(current);
     }
     if (m[1] === 'failed' && m[2] === lastCopy) notify('拖放未完成，请刷新图库后重试。');
   });
 
   async function prepare(drag, rows) {
     const signal = drag.controller.signal;
+    if (drag.mode !== 'original') {
+      const prepared = new Map();
+      for (const [index, row] of rows.entries()) {
+        if (signal.aborted || mode() !== drag.mode) return;
+        if (row.kind !== 'image') throw Error('分享模式只支持静态图片');
+        const source = {...row.key, kind:row.kind, name:row.name, size:row.size};
+        if (rows.length > 1) notify('正在准备分享副本 ' + (index+1) + ' / ' + rows.length);
+        const copy = await window.MediaShelf.shareFor(source,drag.mode);
+        if (copy?.scope !== drag.mode || copy.kind !== 'image') throw Error('分享副本类型不符');
+        prepared.set(copy.relative,describe(copy));
+      }
+      if (signal.aborted || mode() !== drag.mode) return;
+      rows = [...prepared.values()];
+    }
     if (bridge) {
-      if (!drag.doc) throw new Error('desktop not ready');
-      const result = await fetch('/api/desktop/gallery-ticket', {
-        method:'POST', credentials:'same-origin', mode:'same-origin', redirect:'error', signal,
-        headers:{'Content-Type':'application/json'}, cache:'no-store',
-        body:JSON.stringify({document:drag.doc, items:rows.map(row => row.key)})
-      });
-      if (!result.ok) throw new Error('ticket rejected');
-      const reply = await result.json();
-      if (!reply.ok || !/^[0-9a-f]{64}$/.test(reply.data?.ticket)) throw new Error('bad ticket');
-      drag.ticket = reply.data.ticket;
+      if (!drag.doc) throw new Error('桌面服务尚未就绪');
+      drag.rows = rows;
       deliver(drag);
     } else {
-      drag.files = await webFiles(rows, signal);
+      try { drag.files = await webFiles(rows, signal); }
+      catch (error) {
+        if (!signal.aborted && drag.mode !== 'original') window.MediaShelf.clearShareCache();
+        throw error;
+      }
+    }
+    if (drag === current && drag.intent && !drag.sent) {
+      drag.element.setAttribute('data-export-ready', '');
+      const label = {original:'原图',share:'无数据副本',encrypted:'加密配方'}[drag.mode];
+      notify(label + '已就绪 · 可拖出 ' + rows.length + ' 个文件');
     }
   }
 
@@ -135,33 +205,42 @@
       reset();
       if (!trusted() || !element.isConnected || !e.isTrusted || !e.isPrimary || e.pointerType !== 'mouse' ||
           e.button !== 0 || e.buttons !== 1 || blockedControl(element, e.target)) return;
-      let rows;
-      try {
-        rows = selection(item, getSelected);
-        if (window.MediaShelf?.shareEnabled?.() && item.scope !== 'share') {
-          const copies = rows.map(row => window.MediaShelf.shareFor(row.key));
-          if (copies.some(copy => !copy || copy.scope !== 'share')) {
-            notify('请先生成所选图片的分享副本'); return;
-          }
-          rows = [...new Map(copies.map(copy => [copy.relative, describe(copy)])).values()];
+      const preview = element.closest?.('#shelfLightboxStage');
+      // In a browser dragstart is synchronous. Avoid writing a copy on a plain click to preview.
+      const needsCopy = !bridge && mode() !== 'original' && item.scope !== mode();
+      const waitForHold = !e.altKey && (preview || element.closest?.('.ms-selecting') || needsCopy);
+      if (waitForHold && item.kind !== 'image') return;
+      const drag = current = {element, doc, mode:mode(), id:e.pointerId, x:e.clientX, y:e.clientY,
+        intent:!!(waitForHold || e.altKey), controller:new AbortController()};
+      function begin() {
+        if (current !== drag || !trusted() || !element.isConnected || drag.mode !== mode()) return;
+        drag.hold = drag.onMove = null;
+        if (drag.intent) {
+          suppressClick = element.parentElement;
+          window.MediaShelf?.beginExport?.(drag.id);
         }
+        let rows;
+        try { rows = selection(item, preview ? null : getSelected); }
+        catch { reset(); notify('拖放选择无效，最多选择 64 个文件。'); return; }
+        if (drag.mode !== 'original') notify('正在生成分享副本，请保持按住');
+        prepare(drag, rows).catch(error => failed(drag,error));
       }
-      catch { notify('拖放选择无效，最多选择 64 个文件。'); return; }
-      const drag = current = {element, doc, controller:new AbortController()};
-      drag.timer = setTimeout(() => { if (current === drag) reset(); }, bridge ? 6000 : 60000);
-      prepare(drag, rows).catch(() => {
+      drag.timer = setTimeout(() => {
         if (current !== drag) return;
         reset();
-        notify('文件准备失败，请刷新图库或减少选择后重试。');
-      });
+        if (!drag.sent) notify('拖出超时，请重试或减少选择。');
+      }, 60000);
+      if (waitForHold) drag.hold = setTimeout(begin, holdMs);
+      else if (bridge && !drag.intent && drag.mode !== 'original') drag.onMove = begin;
+      else begin();
     }
     function start(e) {
       const drag = current;
       const dt = e.dataTransfer;
       if (bridge || !e.isTrusted || !trusted() || !element.isConnected || drag?.element !== element ||
-          !drag.files || !dt?.items) {
+          !drag.files || drag.mode !== mode() || !dt?.items) {
         e.preventDefault();
-        if (!bridge && drag?.element === element) notify('文件还未就绪，请按住鼠标稍候再拖动。');
+        if (!bridge && drag?.element === element && !drag.hold) notify('文件还未就绪，请按住鼠标稍候再拖动。');
         return;
       }
       try {

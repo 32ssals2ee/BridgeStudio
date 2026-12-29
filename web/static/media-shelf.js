@@ -96,7 +96,7 @@
   }
   function status(text, error = false) {
     const out = el('shelfNotice');
-    out.textContent = text; out.classList.toggle('ms-error', error);
+    out.title = ''; out.textContent = text; out.classList.toggle('ms-error', error);
   }
   function detailStatus(text, error = false) {
     const out = el('shelfDetailStatus');
@@ -109,6 +109,7 @@
   }
   function validMedia(url) {
     if (!url) return '';
+    if (/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(url)) return url;
     try {
       const parsed = new URL(url, location.href);
       if (['http:', 'https:'].includes(parsed.protocol) && parsed.origin === location.origin) return url;
@@ -171,7 +172,7 @@
   function hover(frame, video) {
     visibility?.observe(video);
     frame.onpointerenter = event => {
-      if (event.pointerType === 'touch' || box.open || doc.hidden || !active()) return;
+      if (selecting || event.pointerType === 'touch' || box.open || doc.hidden || !active()) return;
       stopPreview(); prime(video); preview = video; video.muted = true;
       video.play()?.catch(() => { /* Native controls are available in the lightbox. */ });
     };
@@ -257,22 +258,90 @@
     if (id === 'close') { escape(); return true; }
     return false;
   }
+  let selecting = false, bulkOpen = false, restoreTools = false, marquee = null;
+  const results = el('shelfResults');
+  function showTools(show) {
+    el('shelfTools').hidden = !show;
+    el('shelfToolsToggle').setAttribute('aria-expanded', String(show));
+  }
+  const menu = el('shelfMenu'), trigger = el('shelfMoreTools');
+  function anchorMenu() {
+    const r = trigger.getBoundingClientRect();
+    menu.style.top = Math.round(r.bottom + 6) + 'px';
+    menu.style.right = Math.max(8, win.innerWidth - r.right) + 'px';
+  }
+  menu?.addEventListener?.('beforetoggle', e => { if (e.newState === 'open') anchorMenu(); });
+  menu?.addEventListener?.('click', e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    menu.hidePopover?.();
+    if (btn.id === 'shelfSourceAdd' || btn.id === 'shelfTrash') showTools(true);
+  }, true);
+  win.addEventListener('resize', () => { if (menu?.matches?.(':popover-open')) anchorMenu(); });
+  el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
+  el('shelfBatchToggle').onclick = () => { bulkOpen = !bulkOpen; syncSelection(); };
+  function setSelecting(value) {
+    if (busy) return;
+    finishMarquee(false);
+    if (selecting !== value) {
+      if (value) {
+        restoreTools = !el('shelfTools').hidden;
+        showTools(false);
+      } else if (restoreTools) showTools(true);
+    }
+    selecting = value;
+    bulkOpen = false;
+    if (!value) selected.clear();
+    stopPreview();
+    syncSelection();
+  }
+  el('shelfSelectMode').onclick = () => setSelecting(!selecting);
   function syncSelection() {
+    const mode = selecting || trash;
+    el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
+    el('shelfExport').hidden = trash;
+    grid.classList.toggle('ms-selecting', mode);
+    el('shelfSelectMode').hidden = trash;
+    el('shelfSelectMode').disabled = busy;
+    el('shelfSelectMode').textContent = selecting ? '退出选择' : '选择';
+    el('shelfSelectMode').setAttribute('aria-pressed', String(selecting));
+    el('shelfSelection').hidden = !mode;
+    el('shelfSelectHelp').hidden = trash;
+    el('shelfBatchMove').hidden = trash;
+    el('shelfBatchMove').disabled = busy || !!listRequest || !selected.size;
+    el('shelfBatchToggle').hidden = trash;
+    el('shelfBatchToggle').setAttribute('aria-expanded', String(bulkOpen));
+    el('shelfClearSelection').disabled = busy || !selected.size;
+    el('shelfMoveFolder').hidden = trash || el('shelfSource').value === '*';
+    el('shelfMoveFolder').disabled = busy || !!listRequest || !snapshot;
+    el('shelfCompare').hidden = trash;
+    el('shelfCompare').disabled = busy || (selecting && (selected.size !== 2 ||
+      [...selected.values()].some(item => item.kind !== 'image')));
+    el('shelfCompare').textContent = '双图对比' + (selected.size ? ' · ' + selected.size : '');
+    el('shelfCompare').classList.toggle('primary', selected.size === 2 && !el('shelfCompare').disabled);
+    el('shelfFileTools').hidden = trash;
     for (const [id, card] of cards) {
+      card.check.hidden = !mode || !versioned(card.item);
+      if (card.frame && versioned(card.item)) {
+        card.frame.title = (mode ? '选择 ' : '查看 ') + label(card.item);
+        card.frame.setAttribute('aria-label',card.frame.title);
+        if (mode) card.frame.setAttribute('aria-pressed',String(selected.has(id)));
+        else card.frame.removeAttribute('aria-pressed');
+      }
       card.check.checked = selected.has(id); card.check.disabled = busy || !versioned(card.item);
       card.figure.classList.toggle('ms-selected', card.check.checked);
       card.error.textContent = errors.get(id) || '';
       if (card.star) card.star.disabled = busy;
       if (card.restore) card.restore.disabled = busy;
     }
-    el('shelfBulkBar').hidden = !selected.size;
+    el('shelfBulkBar').hidden = !mode || !(trash || bulkOpen);
     el('shelfSelectedCount').textContent = `已选 ${selected.size} / ${maxBatch}`;
     const all = rows.filter(versioned);
     el('shelfSelectAll').disabled = busy || !all.length;
     el('shelfSelectAll').textContent = selected.size && (selected.size === maxBatch || all.every(i => selected.has(key(i)))) ? '取消全选' : '全选已加载';
     el('shelfBatchRestore').hidden = !trash;
     el('shelfNormalActions').hidden = trash;
-    el('shelfBulkBar').disabled = busy || !!listRequest;
+    el('shelfBulkBar').disabled = busy || !!listRequest || !selected.size;
     el('shelfBatchTags').hidden = !annotations;
     el('shelfTagControls').hidden = !annotations;
     el('shelfDetailRecycle').disabled = busy || !!listRequest;
@@ -285,14 +354,42 @@
     if (!checked) selected.delete(key(item));
     else if (selected.size >= maxBatch) status('每次最多操作 100 项，请先处理当前选择。', true);
     else selected.set(key(item), item);
-    if (!checked) compare.delete(key(item));
-    else if (selected.has(key(item))) compare.set(key(item), item);
-    updateCompare();
     syncSelection();
   }
   function paintTags(card) {
     card.tags.textContent = (card.item.tags || []).map(t => '#' + t).join('  ');
     card.tags.title = card.tags.textContent;
+  }
+  function evidence(item) {
+    const labels = item.families?.length ? item.families : [item.family].filter(Boolean);
+    if (labels.length) return labels.join(' → ');
+    const source = item.auto?.source || item.source;
+    const model = item.model || item.auto?.model;
+    if (model) return model.replace(/\.(?:safetensors|gguf|ckpt)$/i,'');
+    return ({comfyui:'ComfyUI',novelai:'NAI',a1111:'A1111'})[source] || source || '未识别来源';
+  }
+  // Keep the original text (including escaping, spaces and delimiters) intact for selection/copy.
+  function highlight(host, text) {
+    host.textContent = text;
+    if (!doc.createDocumentFragment || text.length > 65536 || !/[,，:{}[\]<>]/.test(text)) return;
+    const fragment = doc.createDocumentFragment();
+    const tokens = /\s*(?:artist|character|copyright|series|画师|角色|作品):[^,\n，|()[\]{}<>:]{1,160}|<(?:(?:lyco|lora|embedding):)[^<>\r\n]{1,300}>|(?:[ \t]*-?\d+(?:\.\d+)?::|::|:\s*-?\d+(?:\.\d+)?(?=\)))|[()[\]{}]|[,，\n|]|[^,，\n|()[\]{}<>:]+|./giu;
+    let count = 0;
+    for (const match of text.matchAll(tokens)) {
+      if (++count > 6000) return;
+      const t = match[0], v = t.trim();
+      let type = '';
+      if (/^</.test(v) && v.endsWith('>')) type = 'lora';
+      else if (/^(?:-?[\d.]*::|:\s*-?\d|[()[\]{}])/.test(v)) type = 'weight';
+      else if (/^(?:artist|by |画师|作者|style of )/i.test(v)) type = 'artist';
+      else if (/^(?:角色:|作品:|character:|copyright:|series:)/i.test(v)) type = 'subject';
+      else if (/^(?:character|copyright|series|[0-9]+(?:girls?|boys?|others?)|solo|duo|multiple girls)\b/i.test(v)) type = 'subject';
+      else if (/^(?:masterpiece|best quality|very aesthetic|highres|absurdres|rating|year|high quality|low quality|bad anatomy|general|safe)\b/i.test(v)) type = 'quality';
+      else if (/^(?:blue|red|black|white|green|brown|long|short|blonde|pink|purple|silver)[ _](?:hair|eyes|dress|skirt|shirt)\b/i.test(v)) type = 'trait';
+      else if (/^[,，|]$/.test(v)) type = 'separator';
+      if (type) fragment.append(node('span','ms-token-'+type,t)); else fragment.append(t);
+    }
+    host.replaceChildren(fragment);
   }
   function addCard(item) {
     const id = key(item);
@@ -303,10 +400,13 @@
     const card = {item, figure, check, tags:node('span','ms-tags'), error:node('div','ms-error')};
     if (!trash) {
       const frame = button('', '查看 ' + label(item), e => {
-        if (e.ctrlKey || e.metaKey) choose(item, !check.checked);
+        if (versioned(item) && (selecting || e.ctrlKey || e.metaKey)) {
+          if (!selecting) setSelecting(true);
+          choose(item, !check.checked);
+        }
         else return open(item, rows);
       });
-      frame.className = 'ms-frame';
+      card.frame = frame; frame.className = 'ms-frame';
       card.media = media(item, false); frame.append(card.media);
       if (item.kind === 'video') {
         hover(frame, card.media);
@@ -315,8 +415,8 @@
       if (card.media.hidden) frame.dataset.unavailable = '无法预览';
       // Insert first so the drag guard can verify the media's real direct frame parent.
       if (item.source) {
-        const badge = node('span','ms-evidence', (item.source === 'comfyui' ? '工作流' : '元数据') + ' · ' + (item.family || '未知'));
-        badge.title = item.source; frame.append(badge);
+        const badge = node('span','ms-evidence',evidence(item));
+        badge.title = badge.textContent; frame.append(badge);
       }
       figure.append(frame); if (item.kind !== 'json') drag(card.media, item);
     }
@@ -335,7 +435,96 @@
     paintTags(card); caption.append(name, meta, card.tags, card.error);
     figure.append(check, caption); cards.set(id, card); rows.push(item); grid.append(figure);
   }
+  // Cache card bounds in scroll coordinates once, including rows outside the viewport.
+  // Capturing only after the threshold preserves ordinary click and keyboard activation.
+  function paintMarquee() {
+    const m = marquee;
+    m.frame = null;
+    const r = results.getBoundingClientRect();
+    const old = results.scrollTop;
+    if (m.y < r.top + 24) results.scrollTop -= 14;
+    else if (m.y > r.bottom - 24) results.scrollTop += 14;
+    const y = m.startY - results.scrollTop;
+    const left = Math.max(r.left, Math.min(m.x0, m.x)), right = Math.min(r.right, Math.max(m.x0, m.x));
+    const top = Math.min(y, m.y), bottom = Math.max(y, m.y);
+    Object.assign(m.overlay.style,{left:left+'px',top:Math.max(top,r.top)+'px',width:(right-left)+'px',
+      height:Math.max(0,Math.min(r.bottom,bottom)-Math.max(r.top,top))+'px'});
+    m.next = new Map(m.initial);
+    m.overflow = false;
+    for (const {card,id,rect} of m.bounds) {
+      const hit = left < rect.right && right > rect.left && top + results.scrollTop < rect.bottom &&
+        bottom + results.scrollTop > rect.top;
+      if (hit && !m.next.has(id)) {
+        if (m.next.size < maxBatch) m.next.set(id,card.item);
+        else m.overflow = true;
+      }
+      if (card.check.checked !== m.next.has(id)) {
+        card.check.checked = m.next.has(id);
+        card.figure.classList.toggle('ms-selected',card.check.checked);
+      }
+    }
+    el('shelfSelectedCount').textContent = `已选 ${m.next.size} / ${maxBatch}`;
+    if (results.scrollTop !== old) m.frame = win.requestAnimationFrame(paintMarquee);
+  }
+  function finishMarquee(commit) {
+    const m = marquee;
+    if (!m) return;
+    if (m.frame != null) win.cancelAnimationFrame(m.frame);
+    marquee = null;
+    if (!m.overlay) return;
+    m.overlay.remove();
+    if (commit) {
+      selected.clear();
+      for (const [id,item] of m.next) selected.set(id,item);
+      if (m.overflow) status('每次最多操作 100 项，已保留前 100 项。', true);
+    }
+    syncSelection();
+  }
+  grid.addEventListener?.('pointerdown', e => {
+    if (!selecting || trash || busy || listRequest || e.altKey || e.button !== 0 ||
+        e.pointerType !== 'mouse' || e.target.closest('input,.ms-caption,.ms-json')) return;
+    // Keep the image's pointerdown for long press. A quick drag still draws the selection.
+    if (e.target.tagName !== 'IMG') e.stopPropagation();
+    if (!e.target.draggable || e.target.tagName !== 'IMG') e.preventDefault();
+    marquee = {id:e.pointerId,x0:e.clientX,y0:e.clientY,startY:e.clientY+results.scrollTop};
+  }, true);
+  grid.onpointermove = e => {
+    const m = marquee;
+    if (!m || m.id !== e.pointerId) return;
+    if (!(e.buttons & 1)) return finishMarquee(false);
+    m.x = e.clientX; m.y = e.clientY;
+    if (!m.overlay) {
+      if (Math.hypot(m.x-m.x0,m.y-m.y0) < 5) return;
+      grid.setPointerCapture(m.id);
+      m.initial = new Map(selected);
+      m.bounds = [];
+      for (const [id,card] of cards) {
+        if (!versioned(card.item)) continue;
+        const {left,right,top,bottom} = card.figure.getBoundingClientRect();
+        m.bounds.push({id,card,rect:{left,right,top:top+results.scrollTop,bottom:bottom+results.scrollTop}});
+      }
+      m.overlay = node('div','ms-marquee');
+      doc.body.append(m.overlay);
+    }
+    if (m.frame == null) m.frame = win.requestAnimationFrame(paintMarquee);
+  };
+  grid.onpointerup = e => {
+    if (marquee?.id !== e.pointerId) return;
+    if (marquee.overlay) {
+      if (marquee.frame != null) win.cancelAnimationFrame(marquee.frame);
+      marquee.x = e.clientX; marquee.y = e.clientY;
+      paintMarquee();
+    }
+    finishMarquee(true);
+  };
+  grid.onpointercancel = grid.onlostpointercapture = e => {
+    if (marquee?.id === e.pointerId) finishMarquee(false);
+  };
+  win.addEventListener('pointerup', () => finishMarquee(false));
+  win.addEventListener('blur', () => finishMarquee(false));
   function clearGrid() {
+    finishMarquee(false);
+    results.scrollTop = 0;
     for (const card of cards.values()) release(card.media);
     cards.clear(); rows = []; grid.replaceChildren();
   }
@@ -347,11 +536,12 @@
     syncSelection();
   }
   function modes() {
+    if (!tab.classList.contains('ms-active')) showTools(false);
     tab.classList.add('ms-active');
     grid.classList.toggle('ms-trash', trash);
     el('shelfTrash').setAttribute('aria-pressed', String(trash));
     el('shelfTrash').textContent = trash ? '返回作品' : '回收站';
-    el('shelfSearch').hidden = trash;
+    el('shelfSearch').hidden = el('galQuery').hidden = trash;
     el('shelfSourceAdd').hidden = trash;
     el('shelfSourceRemove').hidden = trash;
     if (trash) el('shelfFolderForm').hidden = true;
@@ -389,7 +579,7 @@
     finally { busy = false; syncSelection(); }
     if ((saved || refreshDue) && active()) await load(true, saved ? preferred : undefined);
   }
-  let folder = '';
+  let folder = '', folderMediaCount = 0;
   function directoryBar(children) {
     const bar = el('shelfFolders');
     bar.replaceChildren();
@@ -441,6 +631,7 @@
     const request = listRequest = new AbortController();
     const {signal} = request;
     const jump = first && reset && win.BridgeAnnotations?.target?.();
+    if (['vault','upload'].includes(jump?.type)) win.openShelfNote?.(jump);
     const target = jump?.type === 'gallery' && jump.parts?.length === 2 ? jump.parts : null;
     first = false;
     if (preferred || target) folder = '';
@@ -481,6 +672,7 @@
       if (reset) {
         clearGrid(); selected.clear(); errors.clear(); status('');
         directoryBar(data.folders);
+        folderMediaCount = data.folder_media_count || 0;
         filterKey = signature;
         snapshot = !trash && !target && typeof data.snapshot === 'string' ? data.snapshot : '';
       }
@@ -609,12 +801,19 @@
     el('shelfDetailReference').hidden = item.external || !item.default || item.kind !== 'image' ||
       !/\.(png|jpe?g|webp)$/i.test(item.relative) || typeof useReference !== 'function';
     el('shelfDetailTransfer').hidden = typeof transferEdit !== 'function';
-    el('shelfDetailSource').textContent = (item.family ? item.family + " · " : "") + (item.auto?.source || item.source || '未识别来源');
+    const modelInfo = el('shelfModelInfo');
+    const workflow = item.workflow_name || item.auto?.workflow_name || item.workflow_match || item.auto?.workflow_match;
+    const models = item.auto?.model_chain?.join(' → ') || item.auto?.model || item.model;
+    modelInfo.replaceChildren(node('strong','',evidence(item)));
+    if (models) modelInfo.append(node('span','',models));
+    if (workflow) modelInfo.append(node('span','',(item.workflow_name ? '工作流 · ' : '匹配 · ') + workflow));
+    modelInfo.hidden = false;
+    el('shelfDetailSource').textContent = item.auto?.source || item.source || '未识别来源';
     for (const name of ['positive','negative']) {
       const text = effective(item, name), automatic = item.auto ? item.auto[name] : item[name];
-      el('shelf-' + name).textContent = text || '（空）';
+      highlight(el('shelf-' + name), text || '（空）');
       el('shelf-copy-' + name).disabled = !text;
-      el('shelf-auto-' + name).textContent = automatic || '（未提取）';
+      highlight(el('shelf-auto-' + name), automatic || '（未提取）');
       const field = el('shelf-manual-' + name), enabled = el('shelf-override-' + name);
       enabled.checked = editing && item.manual?.[name] != null;
       field.value = enabled.checked ? item.manual[name] : '';
@@ -676,9 +875,14 @@
   }
 
   function clearStage() {
+    pointer = null;
+    el('previewExport').hidden = el('previewExportInfo').hidden = el('shelfDragStatus').hidden = true;
     if (confirmState) closeConfirm(false);
     win.ShelfReroll?.clear();
-    if (typeof compareFlash !== 'undefined' && compareFlash) { clearInterval(compareFlash); compareFlash = null; }
+    cancelWipe();
+    el('shelfDiffToggle').hidden = true;
+    el('shelfDiffToggle').setAttribute('aria-expanded','false');
+    if (compareFlash) { clearInterval(compareFlash); compareFlash = null; }
     var diffBox = el('shelfCompareDiff'); if (diffBox) { diffBox.hidden = true; diffBox.replaceChildren(); }
     el('shelfRerollOpen').onclick = null;
     const stage = el('shelfLightboxStage');
@@ -687,7 +891,6 @@
     el('shelfDetailPanel').hidden = true; current = null;
   }
   const stageView = el('shelfLightboxStage');
-  const compare = new Map();
   let immersive = false, pointer = null, dx = 0, dy = 0, pair = null, compareFlash = null;
   function fullscreen(value) {
     immersive = value;
@@ -709,71 +912,108 @@
     ({zoom,dx,dy} = view);
     pair.actual = view.actual;
   }
-  function scale(next, event) {
+  function positionPhotos(animate) {
+    const image = pair ? pair.images[pair.index] : stageView.firstElementChild;
+    if (!image || image.tagName !== 'IMG') return;
+    if (!pair && image.naturalWidth && image.naturalHeight && stageView.clientWidth && stageView.clientHeight) {
+      // object-fit:contain can leave letterboxing on either axis. Bound the visible pixels, not the img box.
+      const factor = zoom / pixelZoom(image, stageView);
+      const clamp = (value, viewport, size) => {
+        const edge = Math.abs(size - viewport) / 2 + Math.min(size, viewport) * .12;
+        return Math.max(-edge, Math.min(edge, value));
+      };
+      dx = clamp(dx, stageView.clientWidth, image.naturalWidth * factor);
+      dy = clamp(dy, stageView.clientHeight, image.naturalHeight * factor);
+    }
+    for (const photo of pair && !pair.side && pair.single < 0 ? pair.images : [image]) {
+      const factor = pair?.actual ? pixelZoom(photo,photo.parentElement) : zoom;
+      photo.style.transition = animate ? 'transform var(--motion-fast) var(--ease)' : 'none';
+      photo.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + factor + ')';
+    }
+  }
+  function scale(next, event, actualPixels = false) {
     const img = pair ? pair.images[pair.index] : stageView.firstElementChild;
     if (!img || img.tagName !== 'IMG') return;
     const pane = pair ? pair.panes[pair.index] : stageView;
     const ratio = pixelZoom(img, pane);
-    const factor = Math.max(Math.min(.1,ratio), Math.min(Math.max(16,ratio), next));
+    const minimum = pair ? Math.min(.1, ratio) : Math.min(.75, zoom);
+    const factor = actualPixels ? ratio : Math.max(minimum, next);
+    if (!Number.isFinite(factor)) return;
     if (next === 1 && !event) dx = dy = 0;
     else {
       const rect = (pair && event?.target?.closest?.('.ms-pane') || pane).getBoundingClientRect?.();
       const x = rect && event ? event.clientX - rect.left - rect.width / 2 : 0;
       const y = rect && event ? event.clientY - rect.top - rect.height / 2 : 0;
-      dx = x - (x - dx) * factor / zoom;
-      dy = y - (y - dy) * factor / zoom;
+      dx = x - (x - dx) * (factor / zoom);
+      dy = y - (y - dy) * (factor / zoom);
     }
     zoom = factor;
-    for (const photo of pair && !pair.side && pair.single<0 ? pair.images : [img]) {
-      const f = pair && pair.actual ? pixelZoom(photo, photo.parentElement) : zoom;
-      photo.style.width = photo.style.height = f * 100 + '%';
-      photo.style.position = 'absolute';
-      photo.style.left = photo.style.top = '50%';
-      photo.style.transform = 'translate(-50%, -50%) translate(' + dx + 'px,' + dy + 'px)';
-    }
+    positionPhotos(!pointer);
     el('shelfZoomReset').textContent = zoom === 1 && !pair?.actual ? '适应' : Math.round(zoom / ratio * 100) + '%';
   }
   function actual() {
     if (pair) pair.actual = true;
     dx = dy = 0;
-    scale(pixelZoom(pair ? pair.images[pair.index] : stageView.firstElementChild,
-      pair ? pair.panes[pair.index] : stageView));
+    scale(1, null, true);
   }
   function fit() { if (pair) pair.actual = false; scale(1); }
   function changeZoom(next, event) { if (pair) pair.actual = false; scale(next,event); }
+  if (win.ResizeObserver) {
+    new win.ResizeObserver(() => {
+      if (!pair && box.open) positionPhotos(false);
+    }).observe(stageView);
+  }
   stageView.ondblclick = e => {
     if (e.target.tagName === 'VIDEO' || e.target.closest?.('button,input')) return;
     activatePane(e);
     if (zoom === 1 && !pair?.actual) actual(); else fit();
   };
   stageView.onpointerdown = e => {
-    if (e.button !== 0 || el('shelfZoom').hidden || e.target.closest('button,input') || e.altKey) return;
+    if (pointer || e.button !== 0 || e.altKey || el('shelfZoom').hidden || e.target.closest('button,input')) return;
     activatePane(e);
-    if (pair && !pair.line.hidden && Math.abs(e.clientX - pair.line.getBoundingClientRect().left) < 22) {
+    if (pair && !pair.line.hidden && (!pair.follow || zoom === 1) && Math.abs(e.clientX - pair.line.getBoundingClientRect().left) < 22) {
       pointer = {id:e.pointerId, wipe:true};
     } else {
-      if (!pair && zoom <= 1 && e.pointerType === 'mouse') return;
       pointer = {id:e.pointerId, x:e.clientX-dx, y:e.clientY-dy};
     }
-    e.preventDefault(); stageView.setPointerCapture(e.pointerId);
+    if (!e.target.draggable || e.target.tagName !== 'IMG') e.preventDefault();
+    stageView.setPointerCapture(e.pointerId);
   };
+  let wipeFrame = null, wipeX = 0;
+  function cancelWipe() {
+    if (wipeFrame != null) win.cancelAnimationFrame(wipeFrame);
+    wipeFrame = null;
+  }
+  function queueWipe(x) {
+    wipeX = x;
+    if (wipeFrame != null) return;
+    wipeFrame = win.requestAnimationFrame(() => {
+      wipeFrame = null;
+      if (!pair || pair.line.hidden) return;
+      const rect = stageView.getBoundingClientRect();
+      if (rect.width) {
+        pair.slider.value = Math.min(100,Math.max(0,100*(wipeX-rect.left)/rect.width));
+        pair.slider.oninput();
+      }
+    });
+  }
   stageView.onpointermove = e => {
     if (!pointer && pair?.follow && !pair.line.hidden && e.pointerType==='mouse' && !e.target.closest?.('.ms-pair-tools')) {
-      const rect=stageView.getBoundingClientRect();
-      pair.slider.value=Math.min(100,Math.max(0,100*(e.clientX-rect.left)/rect.width));
-      pair.slider.oninput();
+      queueWipe(e.clientX);
     }
     if (!pointer || pointer.id !== e.pointerId) return;
     if (pointer.wipe && pair) {
-      const r = stageView.getBoundingClientRect();
-      pair.slider.value = 100 * (e.clientX - r.left) / r.width;
-      pair.slider.oninput();
+      queueWipe(e.clientX);
     } else if (!pointer.wipe) {
       dx = e.clientX-pointer.x; dy = e.clientY-pointer.y;
-      scale(zoom,{clientX:e.clientX,clientY:e.clientY});
+      positionPhotos(false);
+      pointer.x = e.clientX - dx;
+      pointer.y = e.clientY - dy;
     }
   };
-  stageView.onlostpointercapture = () => { pointer = null; };
+  stageView.onpointerup = stageView.onpointercancel = stageView.onlostpointercapture = e => {
+    if (pointer?.id === e.pointerId) pointer = null;
+  };
 
   async function copyPhoto(photo) {
     if (!navigator.clipboard?.write || !win.ClipboardItem) throw Error('需要本机安全页面和剪贴板权限');
@@ -797,7 +1037,7 @@
   };
 
   function startCompare(source) {
-    const items = Array.isArray(source) ? [...source] : [...compare.values()];
+    const items = Array.isArray(source) ? [...source] : selection();
     if (items.length !== 2 || items.some(i => i.kind !== 'image')) {
       status('请勾选两张图片，目前已选 ' + items.length + ' 项。', true); return;
     }
@@ -805,74 +1045,101 @@
     const panes = items.map(() => node('div', 'ms-pane'));
     const images = items.map(item => media(item,true));
     const line = node('span','ms-wipe'), slider = node('input','ms-slider');
-    slider.type = 'range'; slider.value = 50; slider.setAttribute('aria-label','分割位置');
-    pair = {items, panes, images, line, slider, side:false, single:-1, follow:false, index:0, flash:false, flashIndex:0};
+    slider.type = 'range'; slider.step = '0.01'; slider.value = 50;
+    pair = {items,panes,images,line,slider,side:false,single:-1,follow:true,index:0,mode:'wipe'};
+    slider.onkeydown = e => {
+      const delta = {ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];
+      if (!delta) return;
+      e.preventDefault();
+      slider.value = Number(slider.value) + delta * (e.shiftKey ? 10 : 1);
+      slider.oninput();
+    };
     session = {items,index:0,external:true};
     box.classList.add('ms-compare');
-    if (compareFlash) { clearInterval(compareFlash); compareFlash = null; }
-    const draw = () => {
+    const values = {wipe:50,blend:50};
+    const amount = node('span','ms-blend-amount');
+    slider.oninput = () => {
+      cancelWipe();
+      if (slider.hidden) return;
+      const value = Number(slider.value);
+      values[pair.mode] = value;
+      if (pair.mode === 'blend') {
+        panes[1].style.opacity = String(value / 100);
+        amount.textContent = 'B ' + Math.round(value) + '%';
+      } else {
+        line.style.transform = 'translate3d(' + value + '%,0,0)';
+        panes[1].style.clipPath = 'inset(0 0 0 ' + value + '%)';
+      }
+    };
+    const modes = [['wipe','擦除'],['blend','叠化'],['side','并排'],['flash','闪切'],['a','A'],['b','B']];
+    const actions = modes.map(([mode,name]) => button(name,
+      mode === 'flash' ? '每 0.6 秒交替显示 A / B' : name+'视图', () => {
+        pair.mode = pair.mode === mode ? 'wipe' : mode;
+        draw();
+      }));
+    const follow = button('锁定位置','跟随鼠标或锁定分割位置',() => {
+      cancelWipe();
+      pair.follow = !pair.follow;
+      paintFollow();
+    });
+    function paintFollow() {
+      follow.textContent = pair.follow ? '锁定位置' : '跟随鼠标';
+      follow.setAttribute('aria-pressed',String(pair.follow));
+    }
+    const diff = el('shelfCompareDiff'), toggle = el('shelfDiffToggle');
+    toggle.hidden = items.some(i => i.external && !i.scope);
+    toggle.onclick = () => {
+      if (diff.hidden) renderCompareDiff(items[0],items[1]);
+      else diff.hidden = true;
+      toggle.setAttribute('aria-expanded',String(!diff.hidden));
+    };
+    const swap = button('⇄','交换 A 和 B',() => {
+      items.reverse(); images.reverse(); draw();
+      if (!diff.hidden) renderCompareDiff(items[0],items[1]);
+    });
+    function draw() {
+      cancelWipe();
+      if (compareFlash) { clearInterval(compareFlash); compareFlash = null; }
+      const mode = pair.mode;
+      const blend = mode === 'blend', wipe = mode === 'wipe';
+      pair.side = mode === 'side';
+      pair.single = ['a','b'].indexOf(mode);
       pair.index = Math.max(0,pair.single);
       pair.views = panes.map(()=>({zoom:1,dx:0,dy:0,actual:false}));
+      actions.forEach((b,i)=>b.setAttribute('aria-pressed',String(mode === modes[i][0])));
       panes.forEach((pane,i) => {
         const label = (i ? 'B · ' : 'A · ') + items[i].relative;
         const title = node('span','ms-compare-name',label); title.title = label;
         images[i].draggable = false;
-        images[i].style.width = images[i].style.height = '100%';
-        images[i].style.transform = 'translate(-50%, -50%)';
-        images[i].style.position = 'absolute';
-        images[i].style.left = images[i].style.top = '50%';
-        pane.hidden = pair.flash ? i !== (pair.flashIndex || 0) : (pair.single>=0 && pair.single!==i);
+        Object.assign(images[i].style,{width:'100%',height:'100%',transform:'translate(-50%, -50%)',
+          position:'absolute',left:'50%',top:'50%'});
+        pane.hidden = mode === 'flash' ? i !== 0 : pair.single >= 0 && pair.single !== i;
+        pane.style.clipPath = pane.style.opacity = '';
+        pane.style.willChange = i === 1 && wipe ? 'clip-path' : '';
         pane.replaceChildren(images[i],title);
       });
-      stageView.classList.toggle('side', pair.side);
-      line.hidden = slider.hidden = pair.flash || pair.side || pair.single>=0;
-      if (follow) follow.hidden = pair.flash || pair.side || pair.single>=0;
-      layout.textContent = pair.flash ? '闪切' : (pair.side || pair.single>=0 ? '擦除' : '并排');
-      singles.forEach((b,i)=>b.setAttribute('aria-pressed',String(!pair.flash && pair.single===i)));
-      slider.oninput(); fit();
-    };
-    slider.oninput = () => {
-      line.style.left = slider.value + '%';
-      panes[1].style.clipPath = slider.hidden ? '' : 'inset(0 0 0 ' + slider.value + '%)';
-    };
-    const layout = button('并排','切换对比布局',() => {
-      pair.side = !pair.side && pair.single<0; pair.single=-1; draw();
-    });
-    const singles = ['A','B'].map((label,i)=>button(label,'单图 '+label,()=>{
-      pair.single = pair.single===i ? -1 : i; pair.side=false; draw();
-    }));
-    const follow = button('跟随鼠标','跟随鼠标或锁定分割位置',()=>{
-      pair.follow=!pair.follow;
-      follow.textContent=pair.follow?'锁定位置':'跟随鼠标';
-      follow.setAttribute('aria-pressed',String(pair.follow));
-    });
-    const swap = button('⇄','交换 A 和 B',() => { items.reverse(); images.reverse(); draw(); });
-    const flash = button('闪切','每 0.6 秒交替显示 A / B',() => {
-      pair.flash = !pair.flash;
-      flash.setAttribute('aria-pressed', String(pair.flash));
-      if (pair.flash) {
-        pair.side = false; pair.single = -1; pair.flashIndex = 0; draw();
-        compareFlash = setInterval(() => {
-          if (!pair || !pair.flash) return;
-          pair.flashIndex = (pair.flashIndex || 0) ^ 1;
-          panes.forEach((pane, i) => { pane.hidden = i !== pair.flashIndex; });
-        }, 600);
-      } else {
-        if (compareFlash) { clearInterval(compareFlash); compareFlash = null; }
-        draw();
+      if (mode === 'flash') {
+        compareFlash = setInterval(() => { for (const pane of panes) pane.hidden = !pane.hidden; },600);
       }
-    });
+      stageView.classList.toggle('side',pair.side);
+      line.hidden = follow.hidden = !wipe;
+      slider.hidden = !wipe && !blend;
+      amount.hidden = !blend;
+      paintFollow();
+      slider.value = values[mode] ?? 50;
+      slider.setAttribute('aria-label',blend ? 'B 图不透明度' : '分割位置');
+      slider.oninput(); fit();
+    }
     el('shelfDetailName').textContent = '双图对比';
-    const controls = node('div','ms-line ms-pair-tools'); controls.append(layout,swap,...singles,follow,slider,flash);
+    const controls = node('div','ms-line ms-pair-tools');
+    controls.append(...actions,swap,follow,slider,amount);
     el('shelfZoom').hidden = false;
     stageView.append(...panes,line,controls);
-    if(items.some(item=>item.external&&!item.scope)){
-      const diff=el('shelfCompareDiff');
-      if(diff){diff.replaceChildren();diff.hidden=true;}
-    }else renderCompareDiff(items[0], items[1]);
     box.showModal(); draw(); stageView.focus();
   }
   async function renderCompareDiff(a, b) {
+    const owner = pair;
+    const request = owner.diffRequest = {};
     var host = el('shelfCompareDiff');
     if (!host) return;
     host.hidden = false;
@@ -880,6 +1147,7 @@
     host.append(node('div', 'hint', '正在比较已解析参数…'));
     try {
       var data = await post(base + 'diff', { a: ref(a), b: ref(b) });
+      if (pair !== owner || request !== owner.diffRequest) return;
       host.replaceChildren();
       var head = node('div', 'ms-line');
       head.append(node('strong', '', '参数差异 · ' + data.changed + ' 项不同'));
@@ -912,16 +1180,21 @@
       host.append(head, table);
       fill();
     } catch (e) {
+      if (pair !== owner || request !== owner.diffRequest) return;
       host.replaceChildren(node('div', 'hint', '参数差异读取失败：' + (e && e.message ? e.message : String(e))));
     }
   }
-  el('shelfCompare').onclick = startCompare;
-  function updateCompare() {
-    el('shelfCompare').textContent = '双图对比' + (compare.size ? ' · ' + compare.size : '');
-    el('shelfCompareClear').hidden = !compare.size;
-  }
-  el('shelfCompareClear').onclick = () => { compare.clear(); selected.clear(); syncSelection(); updateCompare(); };
+  el('shelfCompare').onclick = () => {
+    if (!selecting) return setSelecting(true);
+    startCompare();
+  };
+  el('shelfClearSelection').onclick = () => { selected.clear(); syncSelection(); };
   doc.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && active() && selecting && !box.open && !doc.querySelector?.('dialog[open]') && !busy) {
+      e.preventDefault();
+      if (marquee) finishMarquee(false); else setSelecting(false);
+      return;
+    }
     if (!active() || !rows.length || box.open || busy || trash || e.defaultPrevented ||
         e.isComposing || e.altKey || e.ctrlKey || e.metaKey || doc.querySelector?.('dialog[open]') ||
         e.target.isContentEditable || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(e.target.tagName)) return;
@@ -946,17 +1219,25 @@
     const request = detailRequest = new AbortController();
     const item = session.items[index]; session.index = index;
     clearStage(); stopPreview();
+    el('shelfModelInfo').hidden = true;
     el('shelfPrev').disabled = index === 0;
     el('shelfNext').disabled = index === session.items.length - 1;
     el('shelfPosition').textContent = `${index + 1} / ${session.items.length}`;
     el('shelfDetailName').textContent = label(item);
     el('shelfDetailPath').textContent = [item.relative,info(item)].filter(Boolean).join(' · ');
     const stage = el('shelfLightboxStage'), original = media(item, true);
-    stage.append(original); if (item.kind !== 'json') drag(original, item);
+    box.classList.toggle('ms-preview-only', !!item.previewOnly);
+    stage.append(original);
+    if (versioned(item) || listed.includes(item)) drag(original, item);
+    else if (item.kind === 'image') original.draggable = false;
+    el('previewExport').hidden = !versioned(item) || item.kind !== 'image';
+    updateExportInfo();
     el('shelfCopyImage').hidden = item.kind !== 'image';
-    original.onload = () => { if (stage.firstElementChild === original && zoom === 1) fit(); };
     if (original.hidden) stage.dataset.unavailable = '无法预览';
     el('shelfZoom').hidden = item.kind !== 'image';
+    if (item.kind === 'image') original.onload = () => {
+      if (stage.firstElementChild === original) positionPhotos(false);
+    };
     scale(1);
     if (!box.open) box.showModal();
     el('shelfDetailScroll').scrollTop = 0;
@@ -975,7 +1256,9 @@
       }
     }
     if (request.signal.aborted) return false;
-    current = item; renderFields(item); return true;
+    current = item;
+    if (!item.previewOnly) renderFields(item);
+    return true;
   }
   function open(item, items) {
     if (!item || item.trash_id != null) return Promise.resolve(false);
@@ -991,12 +1274,12 @@
   }
   function close() {
     detailRequest?.abort(); session = null;
+    box.classList.remove('ms-preview-only');
     if (immersive) fullscreen(false);
     if (pair) {
       pair.images.forEach(release); pair = null;
       box.classList.remove('ms-compare'); stageView.classList.remove('side');
     }
-    pointer = null;
     clearStage(); stopPreview();
     if (box.open) box.close();
   }
@@ -1005,7 +1288,8 @@
     listRequest?.abort();
     if (!legacy) endPage();
     if (legacy) { grid.querySelectorAll('video').forEach(release); return; }
-    clearGrid(); selected.clear(); errors.clear(); syncSelection();
+    if (selecting && restoreTools) showTools(true);
+    selecting = bulkOpen = false; clearGrid(); selected.clear(); errors.clear(); syncSelection();
   }
   el('shelfSource').onchange = () => { folder = ''; return load(true); };
   el('shelfSourceAdd').onclick = () => {
@@ -1015,21 +1299,41 @@
   el('shelfFolderForm').onsubmit = e => { e.preventDefault(); return changeSource('add'); };
   el('shelfSourceRemove').onclick = () => changeSource('remove');
   el('shelfTag').oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
-  el('shelfTrash').onclick = () => { trash = !trash; modes(); return load(true); };
+  el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
   el('shelfPendingBuild').onclick = () => load(true);
-  el('shelfDensity').oninput = e => grid.style.setProperty('--ms-width', e.target.value + 'px');
+  let densityFrame;
+  el('shelfDensity').oninput = e => {
+    const width = e.target.value + 'px';
+    if (densityFrame) win.cancelAnimationFrame(densityFrame);
+    densityFrame = win.requestAnimationFrame(() => {
+      densityFrame = null;
+      const animated = doc.documentElement.dataset.motion === 'on';
+      const old = [];
+      if (animated) for (const {figure} of cards.values()) {
+        const r = figure.getBoundingClientRect();
+        if (r.bottom > 0 && r.top < win.innerHeight) old.push([figure,r]);
+        if (old.length >= 80) break;
+      }
+      grid.style.setProperty('--ms-width',width);
+      for (const [figure,before] of old) {
+        figure.getAnimations?.().filter(a=>a.id==='density').forEach(a=>a.cancel());
+        const after = figure.getBoundingClientRect();
+        if (after.width) figure.animate?.([{translate:(before.left-after.left)+'px '+(before.top-after.top)+'px',
+          scale:String(before.width/after.width),transformOrigin:'top left'},{translate:'0 0',scale:'1',transformOrigin:'top left'}],
+          {id:'density',duration:190,easing:'cubic-bezier(.2,.8,.3,1)'});
+      }
+    });
+  };
   el('shelfSelectAll').onclick = () => {
     const all = rows.filter(versioned);
-    compare.clear();
+    if (!trash) selecting = true;
     if (selected.size === maxBatch || all.every(i => selected.has(key(i)))) selected.clear();
     else {
-      for (const item of all) { if (selected.size === maxBatch) break; selected.set(key(item),item); compare.set(key(item),item); }
-      updateCompare();
+      for (const item of all) { if (selected.size === maxBatch) break; selected.set(key(item),item); }
       if (all.length > maxBatch) status('一次最多选择 100 项，已选前 100 项。');
     }
     syncSelection();
   };
-  el('shelfClearSelection').onclick = el('shelfCompareClear').onclick;
   el('shelfBatchFavorite').onclick = () => runBatch('favorite', selection(), {enabled:true});
   el('shelfBatchUnfavorite').onclick = () => runBatch('favorite', selection(), {enabled:false});
   el('shelfBatchTags').onclick = tagSelected;
@@ -1046,7 +1350,7 @@
     } else {
       payload.target_rel = (el('shelfBatchTarget').value || '').trim();
     }
-    const labelText = action === 'move' ? '移动' : (action === 'copy' ? '复制' : '重命名');
+    const labelText = action === 'copy' ? '复制' : '重命名';
     if (!win.confirm('确认' + labelText + '所选 ' + items.length + ' 个文件？目标同名文件会被拒绝覆盖。')) return;
     try {
       const res = await post(base + 'files', payload);
@@ -1055,7 +1359,88 @@
       if (res.success > 0) await load(true);
     } catch (e) { status(message(e), true); }
   }
-  if (el('shelfBatchMove')) el('shelfBatchMove').onclick = () => batchFileAction('move');
+  const moveDialog = el('shelfMove'), moveSource = el('shelfMoveSource'), movePath = el('shelfMovePath');
+  let movePlan, browseId = 0;
+  async function browseTarget(path) {
+    const id = ++browseId, bar = el('shelfMoveFolders');
+    movePath.value = path;
+    bar.replaceChildren();
+    el('shelfMoveStatus').textContent = '';
+    if (path) {
+      bar.append(button('根目录','返回目标根目录',() => browseTarget('')),
+        button('↑ 上一级','返回上一级',() => browseTarget(path.split('/').slice(0,-1).join('/'))));
+    }
+    try {
+      const data = await post(base+'destinations',{scope:moveSource.value, folder:path});
+      if (id !== browseId || !moveDialog.open) return;
+      for (const child of data.folders) {
+        bar.append(button(child,'进入 '+child,() => browseTarget([path,child].filter(Boolean).join('/'))));
+      }
+    } catch (e) { if (id === browseId) el('shelfMoveStatus').textContent = message(e); }
+  }
+  function planMove(whole) {
+    if (busy || listRequest || trash || moveDialog.open) return;
+    const scope = filters().scope;
+    const source = sources.find(s => s.scope === scope);
+    if (whole && (!source || !snapshot || !folderMediaCount)) return status('当前目录没有可移动的图片或视频。',true);
+    const items = selection().filter(versioned);
+    if (!whole && !items.length) return;
+    movePlan = whole ? {scope,folder,snapshot,count:folderMediaCount} : {items:items.map(ref)};
+    el('shelfMoveTitle').textContent = whole ? '转移整个目录' : '移动所选';
+    el('shelfMoveSummary').textContent = whole ?
+      `「${source.name}/${folder}」下全部 ${folderMediaCount} 个图片和视频，含子目录及未加载项，忽略筛选。` +
+      (folder ? '保留本级文件夹及子目录结构。' : '保留子目录结构。') + '其他文件及空目录保留在原处。' :
+      `将所选 ${items.length} 个文件直接移入目标目录。`;
+    moveSource.replaceChildren();
+    for (const src of sources.filter(s => s.available !== false)) {
+      const opt = node('option','',src.name);
+      opt.value = src.scope; moveSource.append(opt);
+    }
+    if (source) moveSource.value = scope;
+    if (whole && !folder) {
+      const other = sources.find(s => s.scope !== scope && s.available !== false);
+      if (other) moveSource.value = other.scope;
+    }
+    moveDialog.showModal();
+    return browseTarget('');
+  }
+  moveSource.onchange = () => browseTarget('');
+  movePath.oninput = () => { ++browseId; el('shelfMoveFolders').replaceChildren(); };
+  el('shelfBatchMove').onclick = () => planMove(false);
+  el('shelfMoveFolder').onclick = () => planMove(true);
+  el('shelfMoveCancel').onclick = () => moveDialog.close();
+  el('shelfMoveForm').onsubmit = async e => {
+    e.preventDefault();
+    if (busy || !movePlan || !moveDialog.open) return;
+    const payload = {...movePlan,action:'move',confirm:true,target_scope:moveSource.value,target_rel:movePath.value.trim()};
+    busy = true; syncSelection();
+    ++browseId;
+    moveDialog.close(); movePlan = null;
+    status('正在移动，请等待完成…');
+    let res;
+    try {
+      res = await api(base+'files',{method:'POST',body:JSON.stringify(payload),timeout:0});
+    } catch (err) { status(message(err),true); }
+    finally { busy = false; syncSelection(); }
+    if (!res) return;
+    if (active() && (res.success || refreshDue)) {
+      await load(true);
+      if (payload.items && res.failed && selecting) {
+        for (const [i,r] of res.results.entries()) {
+          const card = cards.get(key(r));
+          if (r.ok || !card || card.item.version !== payload.items[i]?.version) continue;
+          selected.set(key(r),card.item);
+          errors.set(key(r),r.error);
+        }
+        syncSelection();
+      }
+    }
+    const failed = (res.results || []).filter(r => !r.ok);
+    const first = failed[0];
+    status(`移动完成 · 成功 ${res.success}，未移动 ${res.failed}` +
+      (first ? ' · '+first.relative+'（'+first.error+'）' : ''), !!res.failed);
+    el('shelfNotice').title = failed.map(r => r.relative+' · '+r.error).join('\n');
+  };
   if (el('shelfBatchCopy')) el('shelfBatchCopy').onclick = () => batchFileAction('copy');
   if (el('shelfBatchRename')) el('shelfBatchRename').onclick = () => batchFileAction('rename');
   el('shelfDetailRecycle').onclick = () => current && runBatch('recycle',[current]);
@@ -1163,15 +1548,69 @@
   const observer = new win.MutationObserver(() => { if (!active()) leave(); });
   observer.observe(tab, {attributes:true, attributeFilter:['class']});
   observer.observe(tab.closest('main'), {attributes:true, attributeFilter:['hidden']});
-  const cleanCopies = new Map(), chosenCopies = new Map();
-  const shareKey = i => JSON.stringify([i.scope,i.relative,i.version]);
-  const shareEnabled = () => !!el('cleanShare').checked;
-  const shareFor = item => cleanCopies.get(shareKey(item));
-  let listed = [], shareBusy = false;
+  const copies = new Map(), chosenCopies = new Map();
+  let exportMode = 'original', listed = [], shareJob = 0, listGeneration = 0;
+  const shareEnabled = () => exportMode !== 'original';
+  const listScope = () => exportMode === 'encrypted' ? 'encrypted' : 'share';
+  function updateExportInfo() {
+    const encrypted = exportMode === 'encrypted';
+    el('shelfExportInfo').hidden = !encrypted;
+    const info = el('previewExportInfo');
+    info.hidden = el('previewExport').hidden;
+    info.textContent = '直接拖动平移 · Alt 或长按拖出' + (encrypted ? ' · ' + el('shelfExportInfo').textContent : '');
+  }
+  function setExportMode(mode, generate = false) {
+    if (!['original','share','encrypted'].includes(mode)) return;
+    win.dispatchEvent(new CustomEvent('shelf:export-mode', {detail:mode}));
+    el('shelfDragStatus').hidden = true;
+    const previous = listScope();
+    exportMode = mode;
+    el('shelfExport').value = el('previewExport').value = mode;
+    el('cleanShare').checked = mode === 'share';
+    el('encryptedShare').checked = mode === 'encrypted';
+    el('makeShares').hidden = !shareEnabled();
+    el('makeShares').disabled = false;
+    shareJob++;
+    el('shareProgress').textContent = el('shareProgress').title = '';
+    updateExportInfo();
+    listGeneration++;
+    const refresh = !el('sharePanel').hidden && previous !== listScope();
+    if (refresh) {
+      el('sharePanel').hidden = true;
+      el('shareList').setAttribute('aria-expanded','false');
+    }
+    if (generate && shareEnabled()) return createCopies();
+    if (refresh) return listCopies();
+  }
+  function shareFor(item, mode) {
+    if (item.scope === mode) return Promise.resolve(item);
+    if (item.kind !== 'image') throw Error('分享副本仅支持静态图片');
+    const id = JSON.stringify([mode,item.scope,item.relative,item.version]);
+    if (!copies.has(id)) {
+      const request = post(base+'copies', {...ref(item), mode}).then(row => {
+        if (row?.scope !== mode || row.kind !== 'image') throw Error('分享副本类型不符');
+        return row;
+      }).catch(error => {
+        if (copies.get(id) === request) copies.delete(id);
+        throw error;
+      });
+      copies.set(id,request);
+    }
+    return copies.get(id);
+  }
+  function beginExport(id) {
+    if (marquee?.id === id) finishMarquee(false);
+    if (pointer?.id === id) {
+      pointer = null;
+      if (stageView.hasPointerCapture?.(id)) stageView.releasePointerCapture(id);
+    }
+  }
   async function listCopies(append = false) {
     const panel = el('sharePanel'), host = el('shareGrid');
+    const generation = ++listGeneration, scope = listScope();
     try {
-      const result = await read('copies',{offset:append ? listed.length : 0});
+      const result = await read('copies',{scope,offset:append ? listed.length : 0});
+      if (generation !== listGeneration) return;
       panel.hidden = false;
       el('shareList').setAttribute('aria-expanded','true');
       if (!append) {
@@ -1180,9 +1619,9 @@
         host.replaceChildren();
       }
       el('sharePath').onclick = () => copy(result.directory);
-      el('shareTotal').textContent = '无数据副本 · ' + result.count;
+      el('shareTotal').textContent = (scope === 'encrypted' ? '加密配方' : '无数据副本') + ' · ' + result.count;
       for (const item of result.items) {
-        item.external = true; item.source = 'share';
+        item.external = true; item.source = scope;
         const frame = button('',item.name,() => open(item,listed));
         frame.className = 'ms-frame';
         const image = media(item,false);
@@ -1195,42 +1634,42 @@
         listed.push(item);
       }
       el('moreShares').hidden = listed.length >= result.count;
-    } catch(e) { el('shareProgress').textContent = message(e); }
+    } catch(e) { if (generation === listGeneration) el('shareProgress').textContent = message(e); }
   }
   async function createCopies() {
-    if (shareBusy || !shareEnabled()) return;
-    const items = selection(), out = el('shareProgress');
+    if (el('makeShares').disabled || !shareEnabled()) return;
+    const items = selection(), out = el('shareProgress'), mode = exportMode;
     if (!items.length) { out.textContent = '尚未选择图片'; return listCopies(); }
-    shareBusy = true;
-    el('makeShares').disabled = el('cleanShare').disabled = true;
+    const job = ++shareJob;
+    el('makeShares').disabled = true;
     let success = 0;
     const failed = [];
     try {
       for (const [index,item] of items.entries()) {
+        if (job !== shareJob) return;
         out.textContent = '正在生成 ' + (index+1) + ' / ' + items.length;
         try {
-          if (item.kind !== 'image') throw Error('仅支持静态图片');
-          const row = await post(base+'copies',ref(item));
-          if (row.scope !== 'share' || row.kind !== 'image') throw Error('未获得分享副本');
-          cleanCopies.set(shareKey(item),row); success++;
+          await shareFor(item,mode);
+          success++;
         } catch(error) { failed.push(label(item) + ' · ' + message(error)); }
       }
+      if (job !== shareJob) return;
       out.textContent = '已处理 ' + success + ' 张' + (failed.length ? '，失败 ' + failed.length + ' 张 · ' + failed[0] : '');
       out.title = failed.join('\n');
       await listCopies();
-    } finally { shareBusy = false; el('makeShares').disabled = el('cleanShare').disabled = false; }
+    } finally { if (job === shareJob) el('makeShares').disabled = false; }
   }
-  el('cleanShare').onchange = () => {
-    el('makeShares').hidden = !shareEnabled();
-    el('shareProgress').textContent = '';
-    if (shareEnabled()) return createCopies();
-  };
+  el('shelfExport').onchange = el('previewExport').onchange = e => setExportMode(e.target.value);
+  el('cleanShare').onchange = () => setExportMode(el('cleanShare').checked ? 'share' : 'original', true);
+  el('encryptedShare').onchange = () => setExportMode(el('encryptedShare').checked ? 'encrypted' : 'original', true);
   el('makeShares').onclick = createCopies;
   el('moreShares').onclick = () => listCopies(true);
   el('shareList').onclick = () => {
     if (el('sharePanel').hidden) return listCopies();
+    listGeneration++;
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, shareEnabled, shareFor, compareImages:startCompare};
+  win.MediaShelf = {load, open, close, exportMode:() => exportMode, shareFor, beginExport,
+    clearShareCache:() => copies.clear(), compareImages:startCompare};
 })(window, document);

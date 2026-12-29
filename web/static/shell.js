@@ -176,3 +176,16 @@
   document.addEventListener('visibilitychange',()=>document.hidden?clearTimeout(timer):refresh());
   refresh();
 })();
+
+// Native Ctrl +/- and pinch zoom remain in charge of sizing. Animate only the visual transition.
+(()=>{
+  let dpr=window.devicePixelRatio,animation;
+  window.addEventListener('resize',()=>{
+    const previous=dpr;dpr=window.devicePixelRatio;
+    if(previous===dpr||document.documentElement.dataset.motion!=='on'||document.querySelector('dialog[open]'))return;
+    const main=document.querySelector('#app>main');
+    animation?.cancel();
+    animation=main?.animate?.([{scale:String(Math.max(.95,Math.min(1.05,previous/dpr))),opacity:.87},{scale:'1',opacity:1}],
+      {duration:185,easing:'cubic-bezier(.2,.8,.25,1)'});
+  });
+})();

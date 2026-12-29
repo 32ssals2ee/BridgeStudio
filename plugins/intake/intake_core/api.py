@@ -144,10 +144,8 @@ _DEFAULT_TOKEN = ""
 
 _STANDALONE = False
 
-_BUILTIN_VIEWER = ""
-
 def configure(state_dir=None, vault_root=None, output_dir=None, token=None,
-              standalone: bool = False, builtin_viewer=None) -> None:
+              standalone: bool = False) -> None:
     """注入进程级默认值；`None` 表示「保持原值」，空串视为未配置。
 
     只接受进程启动时确定的路径——HTTP 请求参数**不得**传进这里（
@@ -155,7 +153,7 @@ def configure(state_dir=None, vault_root=None, output_dir=None, token=None,
     配置的优先级映射到 `INTAKE_REGISTRY` / `INTAKE_SETTINGS` env 后再调用
     本函数（`--state` / `--vault` 直接走这里）。
     """
-    global _STATE_DIR, _VAULT_ROOT, _OUTPUT_DIR, _DEFAULT_TOKEN, _STANDALONE, _BUILTIN_VIEWER
+    global _STATE_DIR, _VAULT_ROOT, _OUTPUT_DIR, _DEFAULT_TOKEN, _STANDALONE
     if state_dir is not None and str(state_dir).strip():
         _STATE_DIR = Path(state_dir)
     if vault_root is not None and str(vault_root).strip():
@@ -164,8 +162,6 @@ def configure(state_dir=None, vault_root=None, output_dir=None, token=None,
         _OUTPUT_DIR = Path(output_dir)
     if token is not None:
         _DEFAULT_TOKEN = str(token)
-    if builtin_viewer is not None:
-        _BUILTIN_VIEWER = str(builtin_viewer).strip()
     _STANDALONE = bool(standalone)
 
 def standalone_mode() -> bool:

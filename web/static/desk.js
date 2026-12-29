@@ -130,7 +130,7 @@ let editTicket=null;
 function activeEditPanel(doc){
   const panels=window.agentBridgePanels, id=panels?.current();
   const frame=$('#panelFrame'), host=$('#panelHost');
-  if(!['viewer','intake','extractor'].includes(id) || document.hidden || !host || host.hidden ||
+  if(!['intake','extractor'].includes(id) || document.hidden || !host || host.hidden ||
      !frame || frame.hidden || !doc || frame.contentDocument!==doc)return null;
   const path=`/plugin/${id}/`;
   if(frame.dataset.panelUrl!==path || doc.URL!==location.origin+path)return null;
@@ -266,7 +266,7 @@ function sendToPanel(id,readyId,message){
 }
 let galleryJump=0;
 async function openImagePanel(file){
-  const legacy=()=>sendToPanel('viewer','sourceFilter',{type:'bridge.view',file});
+  const legacy=()=>openViewer('/api/image?path='+encodeURIComponent(file),file);
   if(!window.MediaShelf)return legacy();
   const jump=++galleryJump;
   switchPage('gal');

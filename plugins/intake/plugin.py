@@ -528,16 +528,6 @@ def _api_pin(query, body) -> dict:
     return api.pin(body)
 
 
-def _api_viewer(query, body) -> dict:
-    # 面板默认用框架内置查看器；外部 8777 / viewer_exe 仍然优先
-    if _CTX is not None:
-        if not _CTX.can_write():
-            raise CliError("forbidden", "只读账号不能启动查看器。")
-        if not _CTX.is_loopback():
-            raise CliError("forbidden", "查看器只允许本机管理员启动。")
-    return api.viewer(body, builtin_viewer="/plugin/viewer/")
-
-
 def _require_settings_write() -> None:
     if _CTX is not None and not _CTX.can_write():
         raise CliError("forbidden", "只读账号不能修改存储设置")
@@ -748,7 +738,6 @@ def _register_routes(ctx) -> None:
     ctx.register_route("GET", "/api/intake/prompts", _local_route(_api_prompts))
     ctx.register_route("GET", "/api/intake/thumb", _local_route(_api_thumb))
     ctx.register_route("POST", "/api/intake/pin", _local_route(_api_pin))
-    ctx.register_route("POST", "/api/intake/viewer", _local_route(_api_viewer))
     ctx.register_route("POST", "/api/intake/edit", _local_route(_api_edit))
     ctx.register_route("GET", "/api/intake/export", _local_route(_api_export))
     ctx.register_route("GET", "/api/intake/gallery", _local_route(_api_gallery))

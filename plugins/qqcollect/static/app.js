@@ -444,6 +444,7 @@
       img.loading = 'lazy';
       img.alt = item.preview || item.md5;
       img.src = thumbUrl(item.md5, 'thumb');
+      if (!masked) img.dataset.studioOriginal = thumbUrl(item.md5, 'original');
       img.addEventListener('error', function fallbackThumb() {
         img.removeEventListener('error', fallbackThumb);
         img.src = thumbUrl(item.md5, 'original');

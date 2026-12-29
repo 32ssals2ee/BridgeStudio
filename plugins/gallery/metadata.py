@@ -1,6 +1,7 @@
 """只读媒体标签，投影为 transferEdit 参数；不解码帧、不执行工作流、不访问插件状态。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import re
 import struct
 import zlib
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -99,7 +101,9 @@ def _novelai(fields):
     positive = _text(obj.get('prompt')) or _text(fields.get('description'))
     negative = _text(obj.get('uc')) or _text(obj.get('negative_prompt'))
     # 即使 Comment 损坏，也只保留明确标识的来源和可用的回退字段。
-    return _result('novelai', positive, negative, settings)
+    model = next((_text(v, 160) for v in (obj.get('model'), obj.get('model_name'), fields.get('source'))
+                  if re.search(r'(?i)(?:nai|novelai|stable diffusion).*\d', _text(v, 160))), '')
+    return _result('novelai', positive, negative, settings, _basename(model))
 
 
 def _basename(value):
@@ -223,14 +227,33 @@ def _nodes(obj):
     return nodes
 
 
+def _selected(nodes, value, depth=0):
+    """Follow only deterministic switch choices. Never guess among multiple connected inputs."""
+    if depth > 20:
+        return None
+    kind, inputs = nodes.get(_link(value), ('', {}))
+    if kind == 'easy anythingindexswitch':
+        index = _selected(nodes, inputs.get('index'), depth + 1)
+        if type(index) is int and 0 <= index < 256:
+            return _selected(nodes, inputs.get('value' + str(index)), depth + 1)
+        return None
+    if kind == 'any switch (rgthree)':
+        connected = [v for k, v in inputs.items() if k.startswith('any_') and v is not None]
+        return _selected(nodes, connected[0], depth + 1) if len(connected) == 1 else None
+    if kind in ('impactint', 'primitiveint', 'primitiveboolean', 'primitivefloat'):
+        return inputs.get('value')
+    return value
+
+
 def _sampler(nodes):
     # 从实际保存节点逆向找最近采样段；缺保存节点时使用图中首个采样器。
     candidates, pending = [], deque()
     for nid, (kind, _) in nodes.items():
         if ('ksampler' in kind and 'select' not in kind) or 'samplercustom' in kind:
             candidates.append(nid)
-        if kind.startswith('save') or 'videocombine' in kind:
+        if kind.startswith('save') or 'videocombine' in kind or kind == 'bridgestudiosaveimage':
             pending.append(nid)
+    fallback = nodes[candidates[0]][1] if candidates else {}
     known, seen = set(candidates), set()
     while pending:
         nid = pending.popleft()
@@ -238,8 +261,19 @@ def _sampler(nodes):
             return nodes[nid][1]
         if nid not in seen and nid in nodes:
             seen.add(nid)
-            pending.extend(_link(v) for v in nodes[nid][1].values() if _link(v))
-    return nodes[candidates[0]][1] if candidates else {}
+            kind, inputs = nodes[nid]
+            if kind in ('easy anythingindexswitch', 'any switch (rgthree)'):
+                # An unresolved route must not fall back to an arbitrary sampler on another branch.
+                fallback = {}
+                selected = _link(_selected(nodes, [nid, 0]))
+                if selected:
+                    pending.append(selected)
+                continue
+            if kind == 'easy blocker' and _selected(nodes, inputs.get('continue')) is False:
+                fallback = {}
+                continue
+            pending.extend(_link(v) for v in inputs.values() if _link(v))
+    return fallback
 
 
 def _explicit_blank(value):
@@ -357,12 +391,13 @@ def _stack(inputs):
 
 def _model(nodes, ref):
     model, loras, seen = '', [], set()
-    nid = _link(ref)
+    nid = _link(_selected(nodes, ref))
     while nid in nodes and nid not in seen and len(seen) < 64:
         seen.add(nid)
         kind, inputs = nodes[nid]
         if 'loader' in kind:
-            model = _basename(inputs.get('ckpt_name') or inputs.get('unet_name')) or model
+            model = _basename(_selected(nodes, inputs.get('ckpt_name') or inputs.get('unet_name')
+                                        or inputs.get('model_name') or inputs.get('diffusion_model'))) or model
             name = _basename(inputs.get('lora_name') or inputs.get('lora_名称'))
             if name and 'lora' in kind and len(loras) < 32:
                 item = {'name': name}
@@ -375,8 +410,75 @@ def _model(nodes, ref):
                         item[key] = weight
                 loras.append(item)
         loras.extend(reversed(list(_stack(inputs))[:max(0, 32 - len(loras))]))
-        nid = _link(inputs.get('model')) or _link(inputs.get('模型'))
+        nid = _link(_selected(nodes, inputs.get('model') or inputs.get('模型')))
     return model, loras[::-1]
+
+
+def _model_chain(nodes, sampler):
+    # Walk the selected output's latent/image path, ignoring unrelated loaders and preview branches.
+    models, seen = [], set()
+    for _ in range(64):
+        guider = nodes.get(_link(sampler.get('guider')), ('', {}))[1]
+        if 'latent_image' in sampler or 'guider' in sampler:
+            model, _ = _model(nodes, sampler.get('model', guider.get('model')))
+            if model and model not in models:
+                models.append(model)
+        ref = next((sampler[k] for k in ('latent_image', 'samples', 'pixels', 'images', 'image', 'in')
+                    if _link(sampler.get(k))), None)
+        key = _link(_selected(nodes, ref))
+        if not key or key not in nodes or key in seen:
+            break
+        seen.add(key)
+        sampler = nodes[key][1]
+    return models[::-1]
+
+
+def _topology(nodes):
+    """Match wiring, not filenames or prompt contents. Collapse only Studio-inserted LoRA chains."""
+    if not nodes or len(nodes) > 512:
+        return None
+    inserted = {nid for nid, (kind, _) in nodes.items() if kind in ('loraloader', 'loraloadermodelonly')
+                and re.fullmatch('bs_lora_[0-9]+_[0-9]+_*', nid)}
+    if len(nodes) - len(inserted) > 64:
+        return None
+    result = []
+    for nid, (kind, inputs) in nodes.items():
+        if nid in inserted:
+            continue
+        links = []
+        for port, value in inputs.items():
+            parent = _link(value)
+            if not parent:
+                continue
+            seen = set()
+            while parent in inserted:
+                if parent in seen or value[1] not in (0, 1):
+                    return None
+                seen.add(parent)
+                value = nodes[parent][1].get(('model', 'clip')[value[1]])
+                parent = _link(value)
+            if parent not in nodes or not isinstance(port, str):
+                return None
+            links.append((port, parent, value[1]))
+        result.append((nid, kind, tuple(sorted(links))))
+    return tuple(sorted(result))
+
+
+@lru_cache(maxsize=1)
+def _builtin_templates():
+    # Only shipped templates. No custom libraries, filenames from metadata, or running backends.
+    root = Path(__file__).resolve().parents[2] / 'workflows' / '_builtin'
+    templates = {}
+    for wid in ('moss', 'anima', 'krea2', 'mimi_moss_k2', 'mimi_moss_k2_native'):
+        try:
+            title = _text(json.loads((root / (wid + '.json')).read_text(encoding='utf-8')).get('name'), 160)
+            for file in root.glob(wid + '.*api.json'):
+                shape = _topology(_nodes(json.loads(file.read_text(encoding='utf-8'))))
+                if shape and title:
+                    templates[shape] = title if shape not in templates else ''
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+    return templates
 
 
 def _comfy(obj, *, details=False):
@@ -412,6 +514,13 @@ def _comfy(obj, *, details=False):
     model, loras = _model(nodes, sampler.get('model', guider.get('model')))
     if pos or neg or settings or loras:
         result = _result('comfyui', pos, neg, settings, model, loras)
+        if not details:
+            chain = _model_chain(nodes, sampler)
+            if len(chain) > 1:
+                result['model_chain'] = chain
+            match = _builtin_templates().get(_topology(nodes))
+            if match:
+                result['workflow_match'] = match
         if details and neg == '':
             result['empty_negative'] = True
         return result
@@ -441,13 +550,46 @@ def _swarmui_loras(raw):
     return out
 
 
+def workflow_identity(graph):
+    """A saved UI workflow can retain its ID across edits. Also require the same node inventory."""
+    uid = _text(graph.get('id'), 36).lower()
+    nodes = graph.get('nodes')
+    if (not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', uid)
+            or not uid.strip('0-') or not isinstance(nodes, list) or not 0 < len(nodes) <= _MAX_NODES):
+        return ''
+    kinds = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            return ''
+        key = _text(_id(node.get('id')), 128)
+        kind = _text(node.get('type'), 128)
+        if not key or not kind or key in kinds:
+            return ''
+        kinds[key] = kind
+    return hashlib.sha256(json.dumps([uid, kinds], sort_keys=True).encode()).hexdigest()
+
+
+def _workflow_name(workflow):
+    # ComfyUI 常把执行图放在 prompt，界面图和标题另存为 workflow。
+    # 不把图内节点标题、自由文本或本机路径当成工作流名。
+    if not isinstance(workflow.get('nodes'), list):
+        return ''
+    extra = workflow.get('extra')
+    for container in (workflow, extra if isinstance(extra, dict) else {}):
+        for key in ('workflow_name', 'workflowName', 'name', 'title'):
+            name = _basename(container.get(key))
+            if name and name.isprintable() and len(name) <= 160:
+                return name
+    return ''
+
+
 def _parse(fields, png, *, details=False):
     if png and any(_text(fields.get(k), 128).casefold() == 'novelai' for k in ('software', 'source')):
         return _novelai(fields)
     # VideoHelperSuite 的 comment 常为 {prompt, workflow}；原生视频也可各自单独存标签。
-    candidates = [fields.get(k) for k in ('prompt', 'workflow', 'comment', 'description', 'parameters')]
-    for value in candidates:
-        obj = _object(value)
+    workflow = _object(fields.get('workflow'))
+    for field in ('prompt', 'workflow', 'comment', 'description', 'parameters'):
+        obj = workflow if field == 'workflow' else _object(fields.get(field))
         if not obj:
             continue
         p = obj.get("sui_image_params")
@@ -455,10 +597,19 @@ def _parse(fields, png, *, details=False):
             settings = _settings({**p, "cfg": p.get("cfgscale", p.get("cfg")), "sampler_name": p.get("sampler")})
             return _result("swarmui", p.get("prompt"), p.get("negativeprompt") or p.get("negative_prompt"),
                            settings, _basename(p.get("model")), _swarmui_loras(p.get("loras"))[:32])
-        for graph in (obj, _object(obj.get('prompt')), _object(obj.get('workflow'))):
+        nested = _object(obj.get('workflow'))
+        for graph in (obj, _object(obj.get('prompt')), nested):
             if graph:
                 result = _comfy(graph, details=details)
                 if result:
+                    title = _workflow_name(workflow) or _workflow_name(nested) or _workflow_name(graph)
+                    if title:
+                        result.pop('workflow_match', None)
+                        result['workflow_name'] = title
+                    elif not details and not result.get('workflow_match'):
+                        identity = workflow_identity(workflow) or workflow_identity(nested) or workflow_identity(graph)
+                        if identity:
+                            result['workflow_identity'] = identity
                     return result
     for key in ('parameters', 'comment', 'description'):
         result = _a1111(fields.get(key), details=details)

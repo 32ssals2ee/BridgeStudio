@@ -28,6 +28,38 @@ from agentbridge.services import progress
 import server
 
 
+if sys.platform == 'win32':
+    class DesktopActivation(unittest.TestCase):
+        def test_existing_window_handshake_and_absent_window(self):
+            import _winapi as win
+            import mmap
+            import runpy
+            import uuid
+
+            activate = runpy.run_path(str(ROOT / 'companions/desktop/desktop_host.py'))['_activate_window']
+            name = 'BridgeStudio-test-' + uuid.uuid4().hex
+            prefix = 'Local\\' + name
+            self.assertFalse(activate(name))
+            wake = win.CreateEventW(0, False, False, prefix + '-activate')
+            self.addCleanup(win.CloseHandle, wake)
+
+            def reply():
+                if win.WaitForSingleObject(wake, 3000) != win.WAIT_OBJECT_0:
+                    return
+                with mmap.mmap(-1, 16, tagname=prefix + '-request') as slot:
+                    nonce = uuid.UUID(bytes_le=slot[:])
+                    event = win.OpenEventW(2, False, prefix + '-ready-' + nonce.hex)
+                    try:
+                        win.SetEvent(event)
+                    finally:
+                        win.CloseHandle(event)
+
+            responder = threading.Thread(target=reply)
+            responder.start()
+            self.addCleanup(responder.join)
+            self.assertTrue(activate(name))
+
+
 class HttpSlotLifecycle(unittest.TestCase):
     def setUp(self):
         # Keep the real dispatcher and shutdown event, but never create a socket.

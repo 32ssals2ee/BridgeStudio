@@ -199,10 +199,10 @@
     return bar;
   }
   function destination(item) {
-    const page = {gallery:'viewer',vault:'viewer',upload:'viewer',asset:'intake',prompt:'intake',
+    const page = {asset:'intake',prompt:'intake',
       'intake-style':'intake',style:'style',extractor:'extractor',preset:'',qqcollect:'qqcollect'}[item.type];
     const fragment = '#annotation=' + encodeURIComponent(JSON.stringify(ref(item)));
-    if (item.type === 'gallery') return '/?tab=gal' + fragment;
+    if (['gallery','vault','upload'].includes(item.type)) return '/?tab=gal' + fragment;
     return (page ? '/plugin/' + page + '/' : '/?tab=gen') + fragment;
   }
   function target() {

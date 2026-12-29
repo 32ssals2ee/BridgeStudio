@@ -20,7 +20,7 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.31.1-*.zip
 
 默认只监听回环地址，Web 端口为 `8196`。在运行 Studio 的电脑上直接打开 `http://127.0.0.1:8196/`。桌面窗口本身不显示端口；需要核对实际端口时，查看实例 `config.json` 的 `web_port`，或运行 `Bridge Studio.exe --status`（独立后台会在输出中给出 `port=`），`启动面板.cmd` / Python 前台启动还会在终端打印本机与局域网地址。服务端看到回环来源，且 `Host` 为 `127.0.0.1`、`localhost` 或 `[::1]` 并匹配实际监听端口时，普通直连页面默认建立管理员会话，不用输入令牌。更改端口后，地址栏也要使用新端口。
 
-管理员 token 仍可用于显式认证。首次启动若没有可用身份，Studio 会生成 token 并写入本实例的 `config.json`，不在终端显示。未带有效会话或凭据直接调用受保护 API 不会自动登录。局域网（LAN）和反向代理访问需要认证。
+管理员 token 仍可用于显式认证。首次启动若没有可用身份，Studio 会生成 token 并写入本实例的 `config.json`，不在终端显示。本机直连的 Image Meta Inspector 3.8 可免登录探测、扫描、入库、读写标签并唤起已有桌面窗口。普通 API 客户端仍须认证。监听非回环地址（包括 0.0.0.0）后，网页和节点都需要验证。
 
 **Windows 后台运行与托盘入口**　后台模式仅保留图标，不发送气泡或悬浮提示。纯后台启动（`Bridge Studio.exe --start`）会自动在通知区域添加 Bridge Studio 托盘图标；`启动面板.cmd` / `bin\comfyctl-web.cmd` 默认带 `--tray`，手动运行 `py/main.py web --tray` 也可启用（不传则不加）。单击或双击托盘图标会用默认浏览器打开当前实例的面板地址；右键菜单可「打开程序所在目录」或「退出后台服务」。通知区域图标被折叠时，可在 Windows 任务栏设置中把它设为显示；托盘仅在 Windows 生效，启动失败不影响 Web 服务本身。
 

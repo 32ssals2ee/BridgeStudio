@@ -1,4 +1,4 @@
-# Image Meta Inspector 3.7 · 保存与读图
+# Image Meta Inspector 3.8 · 保存与读图
 
 **只想看收到的图？** 打开 BridgeStudio → 画风档案库 → 选择文件，选未压缩转发的 PNG 原文件。解析不等于入库，核对后再选库确认。不需要安装 ComfyUI 节点。
 
@@ -15,7 +15,7 @@
 
 本组件为 Bridge Studio 项目原创并随仓库分发，遵循仓库根目录的 [CC BY-NC 4.0 许可](../../LICENSE)：独立转发时请保留署名 **LeafOwO**、来源仓库链接 `https://github.com/LeafOwO/BridgeStudio`、许可链接与修改说明；禁止商业使用。
 
-选择图片后可解析元数据并在本地分类。可粘贴或拖入图片直接作为输入，也可复制当前原图；解析支持 MOSS Layout / Flux3 / Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、`widgets_values_named` 工作流和常见 LoRA 加载器与栈字段。接入 Studio 时，使用当前实例的回环地址与界面授权，先临时扫描，核对图片和目标集合，再明确确认写入。切换图片后重新扫描，不沿用旧的确认结果。连不上时先检查实例、端口、登录和 `intake` 插件状态；不要把访问令牌存进共享工作流。节点面板路由默认只接受本机回环同源请求，Studio 地址也限制为本机回环（如确需局域网可在受控环境设置 `IMAGE_META_INSPECTOR_ALLOW_REMOTE=1` 并自行加访问控制）。
+选择图片后可解析元数据并在本地分类。可粘贴或拖入图片直接作为输入，也可复制当前原图；解析支持 MOSS Layout / Flux3 / Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、`widgets_values_named` 工作流和常见 LoRA 加载器与栈字段。点「打开 Studio」优先唤起当前实例的桌面窗口，没有窗口时用系统浏览器打开画风档案库。新版 Studio 仅监听回环且启用本机自动登录时无需填写令牌。显式关闭自动登录或开放网络监听时仍需验证。连接后先临时扫描，核对图片和目标集合，再明确确认写入。切换图片后重新扫描，不沿用旧的确认结果。连不上时先检查实例、端口、登录和 `intake` 插件状态；不要把访问令牌存进共享工作流。节点面板路由默认只接受本机回环同源请求，Studio 地址也限制为本机回环（如确需局域网可在受控环境设置 `IMAGE_META_INSPECTOR_ALLOW_REMOTE=1` 并自行加访问控制）。
 
 ### 保存图像 · BridgeStudio（BridgeStudioSaveImage）
 

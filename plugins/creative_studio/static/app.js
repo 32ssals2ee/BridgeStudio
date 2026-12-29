@@ -289,7 +289,12 @@ async function jobsView(offset=0){
       });
       line.append(retry);
     }
-    for(const path of j.outputs){const a=el('a','line',path);a.href='/api/image?path='+encodeURIComponent(path);a.target='_blank';a.rel='noopener';line.append(a);}
+    for(const path of j.outputs){const a=el('a','line',path);a.href='/api/image?path='+encodeURIComponent(path);a.target='_blank';a.rel='noopener';
+      if(/\.(png|jpe?g|webp|gif)$/i.test(path))a.onclick=e=>{
+        if(e.ctrlKey||e.metaKey||window===parent)return;
+        try{if(parent.StudioImages){e.preventDefault();parent.StudioImages.open(a.href,path);}}catch{}
+      };
+      line.append(a);}
     line.append(btn('恢复为新页',()=>{modal.close();const p=M.page(j.title+' · 记录');p.sections=[M.section('当时的提示词',j.text||j.params.positive||'')];p.negative=j.params.negative||'';S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');}));
     return line;
   }),!items.length?hint('暂无记录'):div(),row(offset?btn('上一页',()=>jobsView(offset-100)):null,items.length===100?btn('下一页',()=>jobsView(offset+100)):null));

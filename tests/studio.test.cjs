@@ -22,13 +22,7 @@ function harness(){
     $:s=>el(s.slice(1)),renderLoraMini(){}});
   function run(text){return vm.runInContext(text,context);}
   function studio(){for(const f of ['workflow','desk','jobs'])run(src('web/static/'+f+'.js'));}
-  function viewer(){
-    const script=src('plugins/viewer/static/app.js');
-    const init=script.lastIndexOf('\n  wire();');
-    assert.ok(init>0);
-    run(script.slice(0,init)+`\n  Object.assign(globalThis, {wire,loadMeta,metaState,invalidateMeta,viewerState:state,mergeItems,metaKey});\n})();`);
-  }
-  return {context,el,fields,run,studio,viewer,listeners,messages};
+  return {context,el,fields,run,studio,listeners,messages};
 }
 
 test('style workflow chips escape both the label and data attribute', () => {
@@ -45,7 +39,7 @@ test('style workflow chips escape both the label and data attribute', () => {
   assert.ok(chips.innerHTML.includes('>全部</div>'));
 });
 
-function editHarness(panel='viewer'){
+function editHarness(panel='extractor'){
   const h=harness();h.studio();
   const frame=h.el('panelFrame'), host=h.el('panelHost'), origin=h.context.location.origin;
   const nav={panel,generation:1,now:0,clicks:0};
@@ -83,7 +77,7 @@ test('hidden, switched, navigated and expired edit messages cannot change draft,
     switching:h=>{h.nav.panel='intake';h.frame.dataset.panelUrl='/plugin/intake/';},
     switched:h=>{h.nav.panel='extractor';h.frame.dataset.panelUrl='/plugin/extractor/';
       h.frame.contentDocument={URL:h.context.location.origin+h.frame.dataset.panelUrl};h.nav.generation++;},
-    reopened:h=>{h.host.hidden=true;h.nav.panel='';h.nav.generation++;h.host.hidden=false;h.nav.panel='viewer';h.nav.generation++;},
+    reopened:h=>{h.host.hidden=true;h.nav.panel='';h.nav.generation++;h.host.hidden=false;h.nav.panel='extractor';h.nav.generation++;},
     reload:h=>h.frame.contentDocument={URL:h.frame.contentDocument.URL},
     detached:h=>h.frame.contentDocument=null,
     wrongDocument:h=>h.frame.contentDocument.URL=h.context.location.origin+'/plugin/style/',
@@ -104,7 +98,7 @@ test('hidden, switched, navigated and expired edit messages cannot change draft,
 });
 
 test('edit tickets require active sender and current document; wrong source, missing and stale replies are inert',()=>{
-  for (const id of ['viewer','intake','extractor']) {
+  for (const id of ['intake','extractor']) {
     const h=editHarness(id);
     h.host.hidden=true;assert.equal(h.issue(),null);h.host.hidden=false;
     assert.equal(h.context.window.beginBridgeEdit({URL:h.frame.contentDocument.URL}),null);
@@ -119,19 +113,8 @@ test('edit tickets require active sender and current document; wrong source, mis
   assert.equal(editHarness('lora_hub').issue(),null);
 });
 
-test('real viewer send queued before close cannot overwrite after reopening the same document',()=>{
-  const h=editHarness(), v=harness();v.viewer();v.context.document.addEventListener=()=>{};
-  h.frame.contentDocument=v.context.document;v.context.document.URL=h.context.location.origin+'/plugin/viewer/';
-  v.context.parent.beginBridgeEdit=h.context.window.beginBridgeEdit;
-  v.context.wire();
-  const item={meta:{positive:'from viewer',groups:[],size:[]}};
-  v.context.viewerState.filtered=[item];v.context.viewerState.index=0;v.context.loadMeta(item);
-  v.el('sendStudio').onclick(); assert.ok(v.messages[0].ticket);
-  h.host.hidden=true;h.nav.generation++;v.el('sendStudio').onclick();assert.equal(v.messages.length,1);
-  h.host.hidden=false;h.nav.generation++;h.deliver(null,{data:v.messages[0]});
-  assert.equal(h.el('positive').value,'A');assert.equal(h.nav.clicks,0);
-  v.el('sendStudio').onclick();h.deliver(null,{data:v.messages[1]});
-  assert.equal(h.el('positive').value,'from viewer');assert.equal(h.nav.clicks,1);
+test('retired viewer cannot request an edit ticket',()=>{
+  const h=editHarness('viewer');assert.ok(!h.issue());
 });
 
 test('batch preserves decimal seed precision and stops on a partial failure',async()=>{
@@ -226,42 +209,6 @@ test('gallery uses the chosen visible slot and ignores stale responses',async()=
 test('invalid count does not submit',async()=>{
   const h=harness();h.studio();h.el('positive').value='example';h.el('copies').value='17';let calls=0;h.context.post=()=>calls++;
   await h.context.generate();assert.equal(calls,0);
-});
-
-test('viewer keys separate same-named sources during merge and metadata lookup',()=>{
-  const h=harness();h.viewer();
-  const row={name:'same.png',path:'same.png',kind:'vault',scope:'one',url:'url1'};
-  const second={...row,scope:'two',url:'url2'};
-  const list=h.context.mergeItems([row],[row,second,second,{...row,kind:'upload'}]);
-  assert.equal(list.length,4);
-  assert.equal(new Set(list.map(h.context.metaKey)).size,4);
-});
-
-test('viewer ignores a late response even on cache hit',async()=>{
-  const h=harness();h.viewer();let complete,signal;
-  h.context.fetch=(url,options)=>{signal=options.signal;return new Promise(resolve=>complete=resolve);};
-  const cached={positive:'B',groups:[],size:[]};h.context.metaState.cache['output::b:2']=cached;
-  h.context.loadMeta({path:'a',source:'output',mtime:1});h.context.loadMeta({path:'b',source:'output',mtime:2});
-  assert.equal(signal.aborted,true);assert.equal(h.context.metaState.data,cached);
-  complete({ok:true,json:async()=>({ok:true,data:{positive:'stale'}})});await new Promise(setImmediate);
-  assert.equal(h.context.metaState.data,cached);
-});
-
-test('temporary viewer metadata keeps the original decimal seed',()=>{
-  const h=harness();h.viewer();
-  const sampler=JSON.parse('{"seed":9007199254740993,"seed_text":"9007199254740993"}');
-  h.context.loadMeta({meta:{positive:'A',groups:[],size:[],sampler}});
-  assert.equal(h.context.metaState.data.sampler.seed,'9007199254740993');
-});
-
-test('viewer sends the exact seed, size and sampler to the editor',()=>{
-  const h=harness();h.viewer();h.context.document.addEventListener=()=>{};
-  h.context.parent.beginBridgeEdit=doc=>{assert.equal(doc,h.context.document);return 'current';};
-  h.context.wire();
-  const item={meta:{positive:'B',size:[768,1024],sampler:{seed_text:'18446744073709551615',seed:1,sampler:'sample'},groups:[]}};
-  h.context.viewerState.filtered=[item];h.context.viewerState.index=0;h.context.loadMeta(item);h.el('sendStudio').onclick();
-  const message=h.messages[0];assert.equal(message.type,'bridge.edit');assert.equal(message.settings.seed,'18446744073709551615');
-  assert.equal(message.settings.sampler_name,'sample');assert.equal(message.settings.width,768);assert.equal(message.settings.height,1024);
 });
 
 function accountSettingsHarness(origin='http://127.0.0.1:8196'){

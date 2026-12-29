@@ -159,7 +159,7 @@ class InspectorTests(unittest.TestCase):
 
     def test_independent_node_and_routes(self):
         n = self.node
-        self.assertEqual(self.package.__version__, "3.7")
+        self.assertEqual(self.package.__version__, "3.8")
         self.assertEqual(self.package.WEB_DIRECTORY, "./web")
         self.assertEqual(list(self.package.NODE_CLASS_MAPPINGS), ["ImageMetaInspector", "BridgeStudioSaveImage"])
         inspector = self.package.NODE_CLASS_MAPPINGS["ImageMetaInspector"]
@@ -176,7 +176,7 @@ class InspectorTests(unittest.TestCase):
         n.register_routes()
         self.assertEqual(len(self.server.routes), 6)
         status, hello = self.route("hello")
-        self.assertEqual((status, hello["data"]["version"]), (200, "3.7"))
+        self.assertEqual((status, hello["data"]["version"]), (200, "3.8"))
         self.assertEqual(hello["data"]["outputs"], list(inspector.RETURN_NAMES))
         self.assertEqual(self.route("report", {"image": NAME})[1]["positive"], "paper boat")
         self.assertTrue(self.route("push", {"prompt": "test"})[1]["broadcast"])
@@ -1177,6 +1177,21 @@ class InspectorTests(unittest.TestCase):
                 action({"action": "asset", "asset_id": key})
         self.http.assert_not_called()
 
+    def test_open_studio_uses_existing_desktop_then_local_browser_only(self):
+        n = self.node
+        with patch.object(n, "_framework_http", return_value={"activated": True}) as call, \
+                patch("webbrowser.open_new_tab", return_value=True) as browser:
+            self.assertTrue(n.framework_action({"action": "open"})["activated"])
+            call.assert_called_once_with("POST", BASE + "/api/desktop/activate", payload={}, timeout=12)
+            browser.assert_not_called()
+            call.return_value = {"activated": False}
+            self.assertTrue(n.framework_action({"action": "open"})["activated"])
+            browser.assert_called_once_with(BASE + "/#panel=intake")
+            with patch.dict(os.environ, {n.ALLOW_REMOTE_ENV: "1"}):
+                self.assertFalse(n.framework_action({"action": "open"})["activated"])
+            self.assertEqual(call.call_count, 2)
+            self.assertEqual(browser.call_count, 1)
+
     def test_new_base_only(self):
         n = self.node
         os.environ.update(AGENT_BRIDGE_URL="http://127.0.0.1:8190", AGENT_BRIDGE_TOKEN="synthetic-only")
@@ -1207,6 +1222,10 @@ class InspectorTests(unittest.TestCase):
             self.assertNotIn(marker, req.full_url)
         self.node.framework_probe()
         self.assertFalse(self.http.call_args.args[0].has_header("Authorization"))
+        self.assertEqual(self.http.call_args.args[0].get_header("X-bridge-client"), "image-meta-inspector")
+        with patch.dict(os.environ, {self.node.ALLOW_REMOTE_ENV: "1"}):
+            self.node.framework_probe()
+            self.assertFalse(self.http.call_args.args[0].has_header("X-bridge-client"))
         for status in (401, 403, 302):
             self.http.reset_mock()
             detail = {"error": {"code": "test", "message": marker, "hint": marker}}

@@ -135,9 +135,9 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
 .theme-swatch { width:16px; height:16px; border-radius:50%; background:linear-gradient(125deg,var(--accent) 50%,var(--accent2) 50%); }
 #themePicker { max-width:340px; }
 /* Overlays use opaque surfaces, not full-screen filters. */
-.setup-mask, .share-mask, #viewer { position:fixed; inset:0; display:none; overflow:auto; }
+.setup-mask, .share-mask { position:fixed; inset:0; display:none; overflow:auto; }
 .setup-mask { background:var(--bg); z-index:50; padding:24px 16px 48px; }
-.setup-mask.on, #viewer.on { display:block; }
+.setup-mask.on { display:block; }
 .setup-box { max-width:720px; margin:auto; }
 .setup-box h2 { margin:0 0 4px; font-size:24px; }
 .setup-box .sub { color:var(--dim); font-size:14px; }

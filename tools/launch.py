@@ -170,11 +170,12 @@ def main() -> int:
     print(f"  本机：{local_url}")
     print(f"  手机：{phone_url}")
     print(line)
-    login = "本机回环自动登录" if cfg.get("local_auto_login") else "本机请在 /login 输入本实例的令牌"
+    local_only = str(cfg.get("web_host") or "127.0.0.1") in ("127.0.0.1", "localhost", "::1")
+    login = "本机回环自动登录" if local_only and cfg.get("local_auto_login") else "本机请在 /login 输入本实例的令牌"
     print(f"  {login}；手机/LAN 仍需登录。")
     print("  手机扫码：登录面板后点右上角 📱，二维码一次性、2 分钟有效。")
     print()
-    if not cfg.get("web_host") or str(cfg.get("web_host")) in ("127.0.0.1", "localhost", "::1"):
+    if local_only:
         print("  当前只监听本机。要让手机访问，把 config.json 的 web_host 改成 0.0.0.0 或本机局域网 IP。\n")
     else:
         print("  来源网段由 config.json 的 web_allowed_cidrs 限制（默认仅私网 + 回环）。\n")
