@@ -79,6 +79,31 @@ class CommunityPNG(unittest.TestCase):
         with self.assertRaises(ValueError):
             bs.decode(stripped[:-12] + block + stripped[-12:])
 
+    def test_bs03_interoperability_and_rotation(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        src = original()
+        first, second = bs.encode(src, TEXT), bs.encode(src, TEXT)
+        self.assertIsNone(bs.version(src))
+        self.assertEqual(bs.version(first), 'BS03')
+        def envelope(raw):
+            return next(v for k, v, _ in bs._chunks(raw) if k == bs.CHUNK)
+        payload = envelope(first)
+        self.assertEqual(payload[:12], b'BS03BSKEY001')
+        self.assertNotEqual(payload[12:24], envelope(second)[12:24])
+        key = bs.REPOSITORY_KEYS[b'BSKEY001']
+        aad = payload[:24] + first[16:29] + TEXT.encode()
+        body = zlib.decompress(AESGCM(key).decrypt(payload[12:24], payload[24:], aad))
+        self.assertEqual(json.loads(body)['prompt'], GRAPH)
+        legacy = b'BS02' + hashlib.sha256(body).digest() + zlib.compress(body)
+        old = replace(first, bs.CHUNK, lambda _: bs._chunk(bs.CHUNK, legacy))
+        self.assertEqual(bs.version(old), 'BS02')
+        self.assertEqual(bs.decode(old), bs.decode(first))
+        for offset in (4, 12, 24, len(payload) - 1):
+            changed = bytearray(payload)
+            changed[offset] ^= 1
+            with self.assertRaises(ValueError):
+                bs.version(replace(first, bs.CHUNK, lambda _: bs._chunk(bs.CHUNK, bytes(changed))))
+
     def test_legacy_rgb(self):
         img = Image.new('RGB', (12, 10), 'blue')
         data = json.dumps(dict(pixels=hashlib.sha256(img.tobytes()).hexdigest(),

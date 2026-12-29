@@ -1,30 +1,32 @@
-# BridgeShare：用一张 PNG 交流配方
+# BridgeShare · 源文件下载与加密
 
-这是公开格式，不是加密、访问控制、数字签名或作者认证。普通 PNG 文本查看器能读到正向词；任何实现本协议的软件都能读出压缩块的**全部**内容。无需登录、密钥或联网。使用者仍需遵守作品和模型许可。
+**这是公开仓库共享密钥，不是保密交付。** 普通 PNG 文本工具只看到正向提示词。任何拿到仓库的人都能解密，也可以重新封装，所以校验通过不等于作者可信。不要放入私人密钥、账号信息或不愿公开的节点。请遵守作品、依赖和仓库许可。
 
-## 使用
+## 本地版本记录
 
-在 [Image Meta Inspector](../companions/ComfyUI-Image-Meta-Inspector/README.md) 选择带 ComfyUI API `prompt` 的原始 PNG。点击「社区配方」，检查完整内容，确认后下载新文件。不会替换原图。不支持只含 UI 工作流、截图、私有加密图或再次封装社区图。原图没有 `workflow` 时只保留 API 图，不虚构画布布局。
+| Git 标签 | 图片协议 | 变更 |
+| --- | --- | --- |
+| BS-v0.2.0 | 写 BS03，读 BS01–03 | 普通/加密双下载、自动解密标记、仓库密钥 BSKEY001、便携依赖锁 |
+| BS-v0.1.1 | 写 BS02，读 BS01–02 | 拒绝推测正向、多采样器误配、超长正向和可能改变显示的色彩信息 |
+| BS-v0.1.0 | 写 BS02，读 BS01–02 | 公开正向、完整配方预览、采集读取 |
 
-已分享的 PNG 可通过同一个「社区配方」按钮只读查看完整图数据。新版节点安装后需重启 ComfyUI 并刷新页面。当前只导出可从唯一活动采样器追踪到正向词的图；多采样器、仅有推测文本或编辑器草稿的图仍能本地查看，但不支持导出。公开正向词上限为 16,384 字符；采集还受图结构和总元数据等限制。
+上游 BridgeStudio 0.21.8 和 Inspector 3.7 的版本独立保留。应用版本变化不要求换协议；换密钥时新增唯一 8 字节标识并保留旧键，禁止复用标识替换旧值。分支自定义密钥请使用独立标识。没有远程取钥或密码尝试。
 
-**先审再发。** 包括断开的节点、备注、提示词、资源名和自定义节点输入。常见凭据、网址或本机路径会阻止导出，但自动检查不能保证识别所有隐私信息。请在源工作流清理后再试。不要把不可信配方直接运行。导入社区图片只做解析，不会安装节点、访问图内网址、执行任务或自动写入库。
+## 操作
 
-手动收图可发送 PNG 原图或文件附件。QQ 自动采集仅筛选图片消息，不采文件附件，且跳过长边不超过 768 像素的图。避免截图、转码或清洗元数据。若保留正向词但丢失社区块，无法据此还原原配方。QQ 不同客户端与中转服务可能有不同表现。
+在 [Image Meta Inspector](../companions/ComfyUI-Image-Meta-Inspector/README.md) 中选择带 ComfyUI API `prompt` 的普通 PNG。独立节点需在 ComfyUI 的 Python 环境安装 `cryptography`（实测 46.0.3、49.0.0），升级后重启该实例并刷新页面。旧版便携运行时未包含此依赖，须使用新版。缺少依赖时不降级写明文。
+
+- **下载普通源文件**：原始字节，包含原有元数据；不做隐私清理。
+- **下载加密源文件**：预览全部配方，核对断开节点、备注、资源名和自定义输入，确认后下载新 PNG。不覆盖原图，不自动上传，不执行工作流。自动检查不能保证识别所有隐私。只有能从唯一活动采样器追踪到正向词的图才能加密，公开词最多 16,384 字符。仅有草稿、推测词或 UI 工作流不支持加密。
+- 已封装的图自动解析，只读查看配方。BS01/02 不是加密图。原图没有画布工作流时只还原 API 图。不要运行来源不明的工作流。
+- 手动收图可传 PNG 原图或文件；QQ 自动采集仅筛选图片消息，不采附件，跳过长边不超过 768 像素的图，另有图结构和元数据限制。截图、压缩、转码或清除元数据可能导致无法还原。
 
 ## 线格式
 
-- 单帧 PNG，8 位 RGB 或 RGBA，最多 16,000,000 像素、8 MiB、8192 块。只保留 IHDR、IDAT、IEND；不重新编码像素。源图的透明键、动画、ICC、显式色彩标记（如 gAMA、sRGB）、EXIF 等不支持，其他附加信息不会复制。标准输入 `prompt` 和可选 `workflow` 均为 JSON 对象，接受 tEXt、zTXt、iTXt。
-- 导出在 IHDR 后、首个 IDAT 前放置一个未压缩 iTXt（关键字 `Positive Prompt`，语言和翻译关键字为空，UTF-8）及一个私有辅助块 `brSg`。不写明文 `prompt`、`workflow`、`parameters`、负向或 LoRA 表。
-- `brSg` 数据 = ASCII `BS02`（4 字节）+ 解压前所对应的原始 JSON 字节的 SHA-256（32 字节二进制）+ 单个 zlib 流。块负载 ≤ 1 MiB，展开 ≤ 2 MiB。校验 PNG CRC、数量、边界、流结束和 JSON 重复键。不得拼接第二条流。
-- JSON 为 UTF-8：`prompt` 为完整 API 节点图，`workflow` 为 UI 图或 null，`pixels` 是逐行、无填充的 RGB/RGBA 字节 SHA-256 小写十六进制，`ihdr` 是 IHDR 13 字节的小写十六进制，`positive` 与公开正向词完全相同。节点上限 2048。摘要用于检测意外损坏，不证明数据来源。
-- 兼容最初的 `BS01` RGB 试验图：只含 `prompt`、`workflow`、`pixels`，外部正向词须匹配图中一个 CLIPTextEncode 文本。未知版本、像素或摘要不一致不作为有效分享图。
+- 单帧 8 位 RGB/RGBA PNG，最多 16,000,000 像素、8 MiB、8192 块。源 `prompt` 和可选 `workflow` 为 JSON 对象，接受 tEXt、zTXt、iTXt。透明键、动画、ICC、显式色彩标记（如 gAMA、sRGB）、EXIF 等不支持。加密导出保留 IHDR、连续 IDAT、IEND，不重编码像素。
+- IHDR 后、首个 IDAT 前存一个未压缩 iTXt（`Positive Prompt`，空语言及翻译关键字，UTF-8）及一个 `brSg` 块。不另写明文负向、LoRA、`prompt`、`workflow` 或 `parameters`。
+- `brSg` BS03 负载：`BS03`（ASCII 4 字节）+ `key_id`（8 字节）+ 每次新生成的随机 nonce（12 字节）+ 密文 + GCM 标签（16 字节）。AES-256-GCM 的附加认证数据为前述 24 字节头 + 原始 IHDR 数据 13 字节 + 正向 UTF-8 字节。密文对应单个 zlib 流；先验证再解压。负载 ≤ 1 MiB，展开 ≤ 2 MiB。未知标识、标签错误、拼接流或数据不一致均拒绝。
+- UTF-8 JSON：`prompt` 完整 API 图、`workflow` UI 图或 null、`pixels` 逐行 RGB/RGBA 原始字节 SHA-256 小写十六进制、`ihdr` 13 字节头数据的小写十六进制、`positive` 与公开正向完全相同。节点最多 2048 个，拒绝重复键。
+- 兼容 BS02：版本 + 原始 JSON 的 SHA-256（32 字节）+ zlib 流。BS01 结构相似但 JSON 只有 `prompt`、`workflow`、`pixels`，公开正向须匹配一个 CLIPTextEncode 文本。
 
-## 开发验证
-
-主实现位于 [agentbridge](../py/agentbridge/bridge_share.py)，[独立节点副本](../companions/ComfyUI-Image-Meta-Inspector/bridge_share.py) 随整个插件目录安装，不依赖 Studio 服务。修改时同步两份；离线测试检查一致性。`encode(raw, positive)` 返回新 PNG；`decode(raw)` 对普通图返回 None，对有效样本返回配方，对损坏的社区图抛出 ValueError。`as_tags` 将其交给已有解析器；不把整个图塞进可执行入口。
-
-```sh
-python -I -B -X utf8 tests/offline.py tests/test_bridge_share.py
-python -I -B -X utf8 tests/run_release.py
-```
+主实现 [agentbridge](../py/agentbridge/bridge_share.py) 与[节点副本](../companions/ComfyUI-Image-Meta-Inspector/bridge_share.py) 同步分发，测试检查一致性。运行 `python -I -B -X utf8 tests/run_release.py` 进行完整离线回归。

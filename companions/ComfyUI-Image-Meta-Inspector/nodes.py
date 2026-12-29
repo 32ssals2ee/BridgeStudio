@@ -145,12 +145,25 @@ def build_report(
 ) -> dict:
     """解析一张图并返回面板要显示的文本；full=False 时跳过 report_json 重字段。"""
     path = _resolve_input_image(image)
-    report = P.analyze(
-        path,
+    options = dict(
         lora_index=_index_from(("loras",)),
         model_index=_index_from(("diffusion_models", "unet", "checkpoints")),
         extra_metadata=extra_metadata,
     )
+    # 粘贴内容不是图片来源。只给从同一份已验证字节解析出的面板报告标版本。
+    raw = b""
+    version = None
+    if not (extra_metadata or '').strip() and os.path.getsize(path) <= bridge_share.MAX_FILE:
+        with open(path, "rb") as fh:
+            raw = fh.read(bridge_share.MAX_FILE + 1)
+        try:
+            version = bridge_share.version(raw)
+        except ValueError:
+            pass  # 损坏的分享图仍走普通报告的容错路径，绝不标记。
+    if version:
+        report = P.analyze_metadata(P.read_png_text(raw), path=path, size=P.png_size(raw), **options)
+    else:
+        report = P.analyze(path, **options)
 
     settings = dict(report.get("settings") or {})
     settings.pop("width", None)
@@ -192,6 +205,8 @@ def build_report(
         "settings_text": _settings_text(settings),
         "overview": overview,
     }
+    if version:
+        built["bridge_share"] = version
     if full:
         built["report_json"] = json.dumps(report, ensure_ascii=False, indent=2)
     return built
@@ -841,17 +856,25 @@ def request_allowed(request) -> bool:
     return True
 
 
+_SHARE_NOTICE = "仅正向提示词公开；配方已加密，但密钥在公开仓库中，任何人都能解密。导出前请检查敏感信息。"
+
+
 def share_png(payload: dict) -> dict | bytes:
     image, action = payload.get("image"), payload.get("action")
-    if not isinstance(image, str) or not image or action not in ("preview", "export"):
+    if not isinstance(image, str) or not image or action not in ("preview", "export", "original"):
         raise ValueError
     with open(_resolve_input_image(image), "rb") as fh:
         raw = fh.read(bridge_share.MAX_FILE + 1)
     if len(raw) > bridge_share.MAX_FILE or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError
+    if action == "original":
+        # 原图不要求可提取唯一正向，但必须是合法的 ComfyUI 图，且不能含私有分享块。
+        _, fields, _, pixels = bridge_share._checked(bridge_share._image, raw, False)
+        bridge_share._validate(dict(prompt=fields.get("prompt"), workflow=fields.get("workflow"), pixels=pixels))
+        return raw
     digest = hashlib.sha256(raw).hexdigest()
     if action == "export" and (payload.get("confirmed") is not True or payload.get("content_id") != digest):
-        raise FrameworkError("preview_required", "图片已变化或未确认，请重新预览。")
+        raise FrameworkError("preview_required", "图片已变化或未确认，请重新预览。" + _SHARE_NOTICE)
     # 仅从本次读取的原图取词，不接受面板覆盖、推送字段或客户端配方。
     tags = P.read_png_text(raw)
     if not tags.get("prompt"):
@@ -861,8 +884,10 @@ def share_png(payload: dict) -> dict | bytes:
         if recipe:
             if action != "preview":
                 raise ValueError
-            return {"ok": True, "shared": True, "preview": json.dumps(
-                {"positive": tags[bridge_share.PUBLIC], **recipe}, ensure_ascii=False, indent=2)}
+            version = bridge_share.version(raw)
+            notice = _SHARE_NOTICE if version == "BS03" else "旧版分享图未加密，仅支持只读预览。"
+            return {"ok": True, "shared": True, "bridge_share": version, "notice": notice,
+                    "preview": json.dumps({"positive": tags[bridge_share.PUBLIC], **recipe}, ensure_ascii=False, indent=2)}
     positive, reason = P.share_positive(tags["prompt"])
     if reason:
         raise FrameworkError("ambiguous_positive", reason)
@@ -872,7 +897,8 @@ def share_png(payload: dict) -> dict | bytes:
     recipe = bridge_share.decode(shared)
     if not recipe:
         raise ValueError
-    return {"ok": True, "content_id": digest, "preview": json.dumps({"positive": positive, **recipe}, ensure_ascii=False, indent=2)}
+    return {"ok": True, "content_id": digest, "notice": _SHARE_NOTICE,
+            "preview": json.dumps({"positive": positive, **recipe}, ensure_ascii=False, indent=2)}
 
 
 def register_routes() -> None:
@@ -950,6 +976,7 @@ def register_routes() -> None:
             return web.json_response({"ok": False, "error": "元数据解析失败，详见 ComfyUI 控制台日志"}, status=500)
         return web.json_response({
             "ok": True,
+            **({"bridge_share": built["bridge_share"]} if "bridge_share" in built else {}),
             "summary": built["summary"],
             "category": built["category"],
             "positive": built["positive"],
@@ -982,7 +1009,8 @@ def register_routes() -> None:
             return web.json_response({"ok": False, "error": "仅支持 input 内 8 MiB 以内的原始 ComfyUI PNG，请检查配方格式及敏感信息。"}, status=400)
         headers = {"Cache-Control": "no-store"}
         if isinstance(result, bytes):
-            headers["Content-Disposition"] = 'attachment; filename="BridgeShare.png"'
+            filename = "Original.png" if payload["action"] == "original" else "BridgeShare.png"
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
             return web.Response(body=result, content_type="image/png", headers=headers)
         return web.json_response(result, headers=headers)
 
@@ -1191,6 +1219,7 @@ class ImageMetaInspector:
         built = build_report(image, extra_metadata, prompt_chars)
 
         sections = json.dumps({
+            **({"bridge_share": built["bridge_share"]} if "bridge_share" in built else {}),
             "overview": built["overview"],
             "positive": built["positive"],
             "negative": built["negative"],

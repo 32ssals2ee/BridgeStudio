@@ -1,4 +1,4 @@
-"""BridgeShare PNG codec. Public data, not encryption or proof of authorship.
+"""BridgeShare PNG codec. Public-key-material AES-GCM, not secrecy or authorship.
 
 Keep the standalone Inspector copy byte-identical (checked by release tests).
 No workflow execution, external lookups, credentials or local file references.
@@ -8,10 +8,19 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import struct
 import zlib
 
+VERSION = '0.2.0'
+FORMAT = b'BS03'
+# Intentionally public interoperability material. Never put a personal key here.
+# Allocate a new 8-byte identifier on rotation; retain old entries for reading.
+WRITE_KEY = b'BSKEY001'
+REPOSITORY_KEYS = {
+    WRITE_KEY: bytes.fromhex('bab984ffe55db9e1f941c8ac8924dbfe50d2fe6c391f3494c396b83eb0f6bfa9'),
+}
 MAX_FILE = 8 * 1024 * 1024
 MAX_BODY = 2 * 1024 * 1024
 MAX_PACKED = 1024 * 1024
@@ -169,6 +178,23 @@ def _image(raw, shared):
     return image, fields, packed, pixels
 
 
+def _crypt(data, header, ihdr, positive, *, decrypt=False):
+    # Authenticate the exact public text and image header before decompression.
+    key = REPOSITORY_KEYS.get(header[4:12])
+    _check(len(header) == 24 and key is not None)
+    try:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as exc:
+        raise ValueError('BridgeShare BS03 requires cryptography') from exc
+    cipher = AESGCM(key)
+    operation = cipher.decrypt if decrypt else cipher.encrypt
+    try:
+        return operation(header[12:], data, header + ihdr + positive.encode('utf-8'))
+    except InvalidTag as exc:
+        raise ValueError('BridgeShare: invalid encrypted recipe') from exc
+
+
 def _read(raw):
     if not raw.startswith(PNG) or CHUNK not in raw:
         return None
@@ -179,12 +205,16 @@ def _read(raw):
     positive = tags.get(PUBLIC)
     _check(positive and len(positive.encode()) <= MAX_BODY and '\0' not in positive)
     version = packed[:4]
-    _check(version in (b'BS01', b'BS02'))
-    body = _inflate(packed[36:])
-    _check(hashlib.sha256(body).digest() == packed[4:36])
+    if version == FORMAT:
+        _check(len(packed) > 40)
+        body = _inflate(_crypt(packed[24:], packed[:24], raw[16:29], positive, decrypt=True))
+    else:
+        _check(version in (b'BS01', b'BS02'))
+        body = _inflate(packed[36:])
+        _check(hashlib.sha256(body).digest() == packed[4:36])
     obj = _json(body)
     _check(isinstance(obj, dict))
-    if version == b'BS02':
+    if version in (b'BS02', FORMAT):
         _check(obj.pop('positive', None) == positive)
         _check(obj.pop('ihdr', None) == raw[16:29].hex())
     _validate(obj)
@@ -194,7 +224,7 @@ def _read(raw):
                    and node.get('inputs', {}).get('text') == positive
                    for node in obj['prompt'].values()))
     _check(obj['pixels'] == pixels)
-    return obj, positive
+    return obj, positive, version.decode('ascii')
 
 
 def _checked(fn, *args):
@@ -210,11 +240,17 @@ def decode(raw: bytes) -> dict | None:
     return result[0] if result else None
 
 
+def version(raw: bytes) -> str | None:
+    """Only report a version for a fully verified file."""
+    result = _checked(_read, raw)
+    return result[2] if result else None
+
+
 def as_tags(raw: bytes, tags: dict) -> dict:
     result = _checked(_read, raw)
     if not result:
         return tags
-    obj, positive = result
+    obj, positive, _ = result
     result = {'prompt': _dump(obj['prompt']), PUBLIC: positive}
     if obj['workflow'] is not None:
         result['workflow'] = _dump(obj['workflow'])
@@ -232,7 +268,8 @@ def _encode(raw, positive):
     _review(obj)
     body = _dump(obj).encode()
     _check(len(body) <= MAX_BODY)
-    packed = b'BS02' + hashlib.sha256(body).digest() + zlib.compress(body, 9)
+    header = FORMAT + WRITE_KEY + os.urandom(12)
+    packed = header + _crypt(zlib.compress(body, 9), header, raw[16:29], positive)
     _check(len(packed) <= MAX_PACKED)
     image[33:33] = _chunk(b'iTXt', _PREFIX + positive.encode()) + _chunk(CHUNK, packed)
     _check(len(image) <= MAX_FILE)

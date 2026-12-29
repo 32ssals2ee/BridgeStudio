@@ -212,6 +212,47 @@ class InspectorTests(unittest.TestCase):
                     self.assertIn(reason, data["error"])
                     self.assertNotIn(display, data["error"])
 
+    def test_original_is_a_local_byte_exact_attachment(self):
+        request = dict(image=NAME, action="original", extra_metadata='{"prompt":{}}')
+        self.assertEqual(self.route("share", request)[0], 400)  # A1111
+        self.assertEqual(self.route("share", dict(request, image="../out.png"))[0], 400)
+        self.assertEqual(self.route("share", request, {"Origin": ""})[0], 403)
+        self.assertEqual(self.route("share", request, {"Origin": "http://evil.invalid"})[0], 403)
+        self._write_graph({"1": "not a node"})
+        self.assertEqual(self.route("share", request)[0], 400)
+        raw = self._write_graph({"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "brSg"}}})
+        status, result = self.route("share", request)
+        self.assertEqual((status, result["content_type"], result["body"]), (200, "image/png", raw))
+        self.assertTrue(result["headers"]["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(result["headers"]["Cache-Control"], "no-store")
+        self.assertEqual(self.picture.read_bytes(), raw)
+        fake = self.node.bridge_share._chunk(b"brSg", b"BS03" + bytes(64))
+        write_bytes(self.picture, raw[:33] + fake + raw[33:])
+        self.assertEqual(self.route("share", request)[0], 400)
+        self.http.assert_not_called()
+
+    def test_legacy_shares_are_read_only(self):
+        codec = self.node.bridge_share
+        graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid"}}}
+        image, _, _, pixels = codec._image(self.raw, False)
+        for version in ("BS01", "BS02"):
+            obj = dict(prompt=graph, workflow=None, pixels=pixels)
+            if version == "BS02":
+                obj.update(positive="orchid", ihdr=image[16:29].hex())
+            body = json.dumps(obj).encode()
+            packed = version.encode() + hashlib.sha256(body).digest() + zlib.compress(body)
+            blocks = codec._chunk(b"iTXt", codec._PREFIX + b"orchid") + codec._chunk(b"brSg", packed)
+            raw = bytes(image[:33] + blocks + image[33:])
+            write_bytes(self.picture, raw)
+            self.assertEqual(self.route("report", dict(image=NAME))[1]["bridge_share"], version)
+            status, data = self.route("share", dict(image=NAME, action="preview"))
+            self.assertEqual((status, data["bridge_share"]), (200, version))
+            self.assertIn("只读", data["notice"])
+            for action in ("original", "export"):
+                request = dict(image=NAME, action=action, confirmed=True, content_id=hashlib.sha256(raw).hexdigest())
+                self.assertEqual(self.route("share", request)[0], 400)
+            self.assertEqual(self.picture.read_bytes(), raw)
+
     def test_share_preview_and_download(self):
         graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid <lora:ink:0.75>"}},
                  "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0], "negative": ["3", 0]}},
@@ -220,6 +261,11 @@ class InspectorTests(unittest.TestCase):
         request = dict(image=NAME, action="preview", extra_metadata="ignored", positive="ignored")
         status, data = self.route("share", request)
         self.assertEqual(status, 200, data)
+        self.assertIn("加密", data["notice"])
+        self.assertIn("公开仓库", data["notice"])
+        forged = dict(image=NAME, bridge_share="BS03", extra_metadata='{"bridge_share":"BS03"}')
+        self.assertNotIn("bridge_share", self.route("report", forged)[1])
+        self.assertNotIn("bridge_share", self.route("report", dict(image=NAME))[1])
         preview = json.loads(data["preview"])
         self.assertEqual((preview["prompt"], preview["workflow"], preview["positive"]), (graph, None, "orchid"))
         request.update(action="export", content_id=data["content_id"])
@@ -240,7 +286,11 @@ class InspectorTests(unittest.TestCase):
         self.assertNotIn('content_id', detail)
         self.assertEqual(self.route("share", request)[0], 409)
         with self.assertRaises(ValueError):
-            self.node.P.read_png_text(shared.replace(b"BS02", b"BS00"))
+            self.node.P.read_png_text(shared.replace(b"BS03", b"BS00"))
+        self.assertEqual(self.route("report", dict(image=NAME))[1]["bridge_share"], "BS03")
+        self.assertNotIn("bridge_share", self.route("report", forged)[1])
+        self.assertEqual(self.route("share", dict(image=NAME, action="original"))[0], 400)
+        self.assertEqual(self.picture.read_bytes(), shared)
         self.http.assert_not_called()
 
     def test_share_rejects_noncomfy_and_nonlocal(self):

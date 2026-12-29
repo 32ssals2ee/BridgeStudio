@@ -261,7 +261,65 @@ test('a late image upload never overwrites a newer selection or a replaced graph
   }
 });
 
-test('community download requires reviewing the server recipe and an unchanged selection', async () => {
+test('mounted download row respects report format, keeps recipes read-only and resets on selection', async () => {
+  const node = makeNode('1');
+  node.widget.value = 'dir/source.png [input]';
+  node.addDOMWidget = () => ({});
+  const {runtime, api, context} = loadRuntime({nodes: [node]});
+  const calls = [], downloads = [];
+  let dialog, read, format;
+  context.AbortController = AbortController;
+  context.setTimeout = fn => { read = fn; };
+  context.document.body = {appendChild(el) { dialog = el; }};
+  context.document.createElement = tag => ({
+    tag, children: [], style: {}, append(...children) { this.children.push(...children); },
+    appendChild(child) { this.children.push(child); }, setAttribute() {},
+    addEventListener(name, fn) { this['on' + name] = fn; }, showModal() {}, remove() {},
+    close(value) { this.returnValue = value; this.onclose(); },
+    click() { downloads.push(this.download); URL.revokeObjectURL(this.href); },
+  });
+  api.fetchApi = async (path, init) => {
+    if (path === '/image_meta_inspector/report') return {ok: true, json: async () => ({
+      ok: true, overview: 'report', bridge_share: format, metadata: {bridge_share: 'BS03'},
+    })};
+    calls.push([path, init.method, JSON.parse(init.body)]);
+    return {ok: true, json: async () => ({shared: true, preview: 'full recipe'}),
+      blob: async () => new Blob(['png'], {type: 'image/png'})};
+  };
+  runtime.mount(node);
+  await read();
+  const {original, encrypted, label, recipe} = node.__imiDownloads;
+  const [info, row] = node.__imiWrap.children[2].children;
+  assert.equal(info.children[0].textContent, 'BridgeShare v0.2.0 · Local');
+  assert.equal(runtime.version, '3.7');
+  assert.deepEqual(row.children.map(b => b.textContent), ['下载普通源文件', '下载加密源文件']);
+  assert.equal(recipe.hidden, true);
+  assert.equal(original.disabled, false);
+  await original.onclick();
+  assert.deepEqual(calls, [['/image_meta_inspector/share', 'POST', {image: node.widget.value, action: 'original'}]]);
+  assert.deepEqual(downloads, ['source.png']);
+  for (format of ['BS03', 'BS01', 'BS02']) {
+    node.widget.value = format + '.png';
+    runtime.onWidgetChanged(node, 'image');
+    assert.equal(label.textContent, '');
+    await read();
+    assert.equal(label.textContent, format === 'BS03' ? '已解密 · 完整配方已读取' : `旧版 · ${format}`);
+    assert.equal(original.disabled, true);
+    assert.equal(encrypted.disabled, true);
+    assert.equal(recipe.hidden, false);
+    await original.onclick();
+    const task = recipe.onclick();
+    await flush();
+    assert.equal(dialog.children.length, 4);
+    assert.equal(dialog.children[2].textContent, 'full recipe');
+    dialog.children[3].onclick();
+    await task;
+  }
+  assert.deepEqual(calls.slice(1).map(c => c[2].action), ['preview', 'preview', 'preview']);
+  assert.deepEqual(downloads, ['source.png']);
+});
+
+test('encrypted download requires reviewing the server recipe and an unchanged selection', async () => {
   for (const action of ['cancel', 'accept', 'changed', 'shared']) {
     const node = makeNode('1');
     node.widget.value = 'original.png';
@@ -295,7 +353,7 @@ test('community download requires reviewing the server recipe and an unchanged s
       assert.equal(downloads.length, 0);
       continue;
     }
-    assert.match(dialog.children[1].textContent, /公开整个配方.*隐私/);
+    assert.match(dialog.children[1].textContent, /仓库密钥公开.*不保密.*公开整个配方.*隐私/);
     assert.equal(dialog.children[2].textContent, '<private>');
     if (action === 'changed') node.widget.value = 'other.png';
     dialog.children[action === 'cancel' ? 3 : 4].onclick();

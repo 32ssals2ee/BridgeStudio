@@ -10,7 +10,8 @@ const FRAMEWORK_PATH = "/image_meta_inspector/framework";
 const RELOAD_PATH = "/image_meta_inspector/reload";
 const PUSH_EVENT = "image_meta_inspector.push";
 const SETTINGS_KEY = "ImageMetaInspector.framework";
-const PANEL_HEIGHT = 216;
+const PANEL_HEIGHT = 274;
+const SHARE_LABEL = 'BridgeShare v0.2.0 · Local';
 const STUDIO = 'http://127.0.0.1:8196';
 function studioAddress(raw) {
   if (!raw) return '';
@@ -35,7 +36,7 @@ const CONTENT_VIEWS = ["positive_view", "negative_view", "lora_view", "settings_
 
 const CSS = `
 .imi-wrap,.imi-wrap *{box-sizing:border-box}
-.imi-wrap{--ink:#eef1fa;--quiet:#a8b1c8;--accent:#c5b6ff;--edge:#373b4d;display:grid;grid-template-rows:29px minmax(0,1fr) 31px;gap:4px;padding:5px 7px 4px;height:100%;min-height:0;background:#191b25;color:var(--ink);border:1px solid var(--edge);border-radius:10px;font:12px/1.45 system-ui,'Microsoft YaHei',sans-serif;overflow:hidden;isolation:isolate;container-type:inline-size;color-scheme:dark}
+.imi-wrap{--ink:#eef1fa;--quiet:#a8b1c8;--accent:#c5b6ff;--edge:#373b4d;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:29px minmax(0,1fr) auto 31px;gap:4px;padding:5px 7px 4px;height:100%;min-height:0;background:#191b25;color:var(--ink);border:1px solid var(--edge);border-radius:10px;font:12px/1.45 system-ui,'Microsoft YaHei',sans-serif;overflow:hidden;isolation:isolate;container-type:inline-size;color-scheme:dark}
 .imi-tabs,.imi-foot,.imi-row,.imi-chips,.imi-summary{display:flex;align-items:center;gap:4px;min-width:0}
 .imi-tabs{border-bottom:1px solid var(--edge);gap:1px;overflow:auto;scrollbar-width:none}
 .imi-wrap button,.imi-wrap input,.imi-wrap textarea{font:inherit;margin:0;line-height:1.35;box-shadow:none;letter-spacing:normal;text-transform:none}
@@ -52,7 +53,10 @@ const CSS = `
 .imi-wrap .imi-body{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:1px 2px;min-height:0;scrollbar-color:#474c61 transparent;user-select:text}
 .imi-wrap pre{font:12px/1.54 ui-monospace,Consolas,'Microsoft YaHei',monospace;color:#e3e6f1;white-space:pre-wrap;overflow-wrap:anywhere;background:none;margin:0;padding:1px 0;border:none;user-select:text}
 .imi-summary{flex-wrap:wrap;margin-bottom:5px}.imi-summary span{padding:2px 6px;background:#282e40;color:#c7d5f6;border-radius:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.imi-foot{border-top:1px solid var(--edge);padding-top:4px}.imi-wrap .imi-dot{min-height:20px;width:15px;padding:0;display:grid;place-items:center}
+.imi-share-info{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:3px;color:var(--quiet);font-size:11px;margin-bottom:4px}
+.imi-downloads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+.imi-wrap .imi-downloads button{min-width:0;white-space:normal;overflow-wrap:anywhere;padding-inline:3px}
+.imi-foot{border-top:1px solid var(--edge);padding-top:4px;overflow-x:auto;scrollbar-width:none}.imi-wrap .imi-dot{min-height:20px;width:15px;padding:0;display:grid;place-items:center}
 .imi-wrap .imi-dot:before{content:'';width:7px;height:7px;border-radius:50%;background:#858ca3}.imi-wrap .imi-dot.on:before{background:#79dcb4}.imi-wrap .imi-dot.warn:before{background:#eab974}
 .imi-status{color:var(--quiet);flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}
 .imi-wrap .ok,.imi-result{color:#87dfc0}.imi-wrap .err{color:#ffac9e}.imi-line,.imi-result{font-size:11px;overflow-wrap:anywhere;line-height:1.45}.imi-wrap .dim{color:var(--quiet)}
@@ -210,14 +214,33 @@ function createRuntime() {
         } catch (error) { setStatus(node, "复制图片失败 · " + error.message, "err"); }
       },
     }));
-    if (node.__imiShareBtn) node.__imiShareBtn.disabled = !currentImage(node) || !!st.sharing;
+    renderDownloads(node);
+  }
+
+  function renderDownloads(node) {
+    const controls = node.__imiDownloads;
+    if (!controls) return;
+    const st = stateOf(node), image = currentImage(node);
+    const shared = image && st.sharedImage === image;
+    controls.label.textContent = shared ? st.shareNote : '';
+    controls.recipe.hidden = !shared;
+    controls.recipe.disabled = !!st.sharing;
+    controls.original.disabled = controls.encrypted.disabled = !image || !!st.sharing || !!shared;
+  }
+
+  function updateShareInfo(node, format) {
+    const st = stateOf(node);
+    st.shareNote = format === 'BS03' ? '已解密 · 完整配方已读取'
+      : ['BS01', 'BS02'].includes(format) ? `旧版 · ${format}` : '';
+    st.sharedImage = st.shareNote ? currentImage(node) : '';
+    renderDownloads(node);
   }
 
   function confirmShare(image, preview, shared) {
     return new Promise(resolve => {
       const dialog = el('dialog', {style: 'max-width:min(85vw,760px);max-height:85vh'}, [
         el('h3', {text: 'BridgeShare · ' + image}),
-        el('p', {text: shared ? '社区配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '分享此 PNG 会公开整个配方，包括正负提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
+        el('p', {text: shared ? '只读配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '仓库密钥公开，加密源文件不保密。分享此 PNG 会公开整个配方，包括正负提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
         el('pre', {text: preview, style: 'max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere'}),
         el('button', {text: shared ? '关闭' : '取消', onclick: () => dialog.close()}),
         !shared && el('button', {text: '确认公开配方并下载新文件', onclick: () => dialog.close('download')}),
@@ -231,10 +254,13 @@ function createRuntime() {
     });
   }
 
-  async function exportShare(node) {
+  async function exportShare(node, mode = 'encrypted') {
     const image = currentImage(node), st = stateOf(node);
     if (!image || st.sharing || node.isUploading) return;
-    const current = () => graphNodes().includes(node) && currentImage(node) === image && !node.isUploading;
+    const original = mode === 'original';
+    const readOnly = mode === 'recipe' || st.sharedImage === image;
+    if (original && readOnly) return;
+    const current = () => node.__imi === st && graphNodes().includes(node) && currentImage(node) === image && !node.isUploading;
     async function post(data) {
       const res = await api.fetchApi('/image_meta_inspector/share', {
         method: 'POST', mode: 'same-origin', redirect: 'error', headers: {'Content-Type': 'application/json'},
@@ -244,22 +270,29 @@ function createRuntime() {
       return res;
     }
     st.sharing = true;
+    renderDownloads(node);
     try {
-      const {preview, content_id, shared} = await (await post({action: 'preview'})).json();
-      if (shared && preview && current()) {
-        await confirmShare(image, preview, true);
-        return;
+      let request = {action: 'original'};
+      if (!original) {
+        const {preview, content_id, shared} = await (await post({action: 'preview'})).json();
+        if (!current()) return;
+        if (!preview) throw Error('未收到分享预览');
+        if (shared) {
+          await confirmShare(image, preview, true);
+          return;
+        }
+        if (readOnly || !content_id) throw Error('配方状态已变化，请重新读图');
+        if (!await confirmShare(image, preview) || !current()) return;
+        request = {action: 'export', confirmed: true, content_id};
       }
-      if (!preview || !content_id) throw Error('未收到分享预览');
-      if (!current() || !await confirmShare(image, preview) || !current()) return;
-      const blob = await (await post({action: 'export', confirmed: true, content_id})).blob();
-      if (!current()) return;
+      const blob = await (await post(request)).blob();
+      if (!current() || st.sharedImage === image) return;
       if (blob.type !== 'image/png' || !blob.size) throw Error('未收到 PNG');
       const link = document.createElement('a');
-      link.download = `BridgeShare-${Date.now()}.png`;
+      link.download = original ? image.split(/[\\/]/).pop().replace(/ \[input\]$/, '') : `BridgeShare-${Date.now()}.png`;
       link.href = URL.createObjectURL(blob);
       try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 30000); }
-      setStatus(node, '已请求下载社区 PNG，原图未改动', 'ok');
+      setStatus(node, original ? '已请求下载普通源文件' : '已请求下载加密源文件，原图未改动', 'ok');
     } catch (error) {
       if (current()) setStatus(node, '导出失败 · ' + error.message, 'err');
     } finally {
@@ -764,7 +797,8 @@ function createRuntime() {
       data.settings,
       data.settings_json === "{}" ? "" : data.settings_json
     );
-    if (!overview && !positive && !negative && !lora && !settings) return false;
+    updateShareInfo(node, data.bridge_share);
+    if (!overview && !positive && !negative && !lora && !settings && !stateOf(node).shareNote) return false;
     setView(node, "report_view", overview);
     setView(node, "positive_view", positive);
     setView(node, "negative_view", negative);
@@ -843,6 +877,7 @@ function createRuntime() {
 
   function onWidgetChanged(node, name, delay) {
     if (name === 'image') {
+      updateShareInfo(node, null);
       invalidateScan(node);
       for (const [key] of VIEWS) setView(node, key, '');
       renderPanel(node);
@@ -1125,10 +1160,18 @@ function createRuntime() {
       onclick: () => window.open(loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO, '_blank', 'noopener,noreferrer') });
     const gear = el('button', { class: 'imi-btn', text: '设置', title: '连接设置和热重载',
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
-    const share = el('button', {class: 'imi-btn', text: '社区配方', title: '查看社区图完整配方，或预览并导出社区 PNG',
+    const original = el('button', {class: 'imi-btn', text: '下载普通源文件', title: '下载原始普通 PNG，保留原有元数据',
+      onclick: () => exportShare(node, 'original')});
+    const encrypted = el('button', {class: 'imi-btn', text: '下载加密源文件', title: '先预览完整配方。仓库密钥公开，不保密',
       onclick: () => exportShare(node)});
-    wrap.append(tabs, body, el('div', { class: 'imi-foot' }, [dot, status, openBtn, gear, share, upload]));
-    node.__imiShareBtn = share;
+    const recipe = el('button', {class: 'imi-btn', text: '查看只读配方', onclick: () => exportShare(node, 'recipe')});
+    const label = el('span', {class: 'ok', role: 'status'});
+    node.__imiDownloads = {original, encrypted, recipe, label};
+    const share = el('div', {}, [
+      el('div', {class: 'imi-share-info'}, [el('span', {text: SHARE_LABEL}), label, recipe]),
+      el('div', {class: 'imi-downloads'}, [original, encrypted]),
+    ]);
+    wrap.append(tabs, body, share, el('div', { class: 'imi-foot' }, [dot, status, openBtn, gear, upload]));
     node.__imiTabs = tabs;
     node.__imiBody = body;
     node.__imiDot = dot;
@@ -1221,6 +1264,7 @@ function createRuntime() {
     }
     const wrap = node.__imiWrap;
     if (wrap?.parentNode) wrap.parentNode.removeChild(wrap);
+    node.__imiDownloads = null;
     node.__imiWrap = null;
     node.__imiTabs = null;
     node.__imiBody = null;
