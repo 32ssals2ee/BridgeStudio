@@ -24,9 +24,6 @@
     if (typeof window.toast === 'function') window.toast(msg, ms);
   }
   var localAdmin = false;
-  function isLocalHost() {
-    return ['localhost', '127.0.0.1', '[::1]', '::1'].indexOf(location.hostname) >= 0;
-  }
 
   // ---- 实例选择与管理工作（K-01 / K-17） ----
   function fillInstanceSelect(data) {
@@ -227,10 +224,6 @@
 
   // ---- 后台任务与下载队列（K-06 / K-05） ----
   var bgTimer = 0, bgBusy = false;
-  function fmtTime(ts) {
-    if (!ts) return '';
-    try { return new Date(ts * 1000).toLocaleTimeString(); } catch (e) { return ''; }
-  }
   function renderTasks(rows) {
     var box = el('backgroundTasks');
     if (!box) return;

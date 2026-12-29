@@ -295,6 +295,30 @@ function launchHarness(){
   h.run(src('web/static/status.js'));
   return h;
 }
+test('identical log batches preserve selection while filters, batch names and empty hints still update',async()=>{
+  const h=harness(), view=h.el('comfyText'), run=h.el('logRun');
+  const log={batches:['comfy-log-a.log'],name:'comfy-log-a.log',text:'ready\nERROR: missing file\n解析失败'};
+  h.el('comfyLogs').querySelector=()=>{};
+  h.context.document.addEventListener=()=>{};
+  h.context.Option=class {};
+  h.context.api=async()=>log;
+  let writes=0, value='';
+  Object.defineProperty(view,'value',{get:()=>value,set:text=>{value=text;writes++;}});
+  h.run(src('web/static/status.js'));
+  const refresh=h.el('comfyRefresh').onclick;
+  await refresh();assert.equal(view.value,log.text);
+  h.el('logErrors').checked=true;h.el('logErrors').onchange();
+  assert.equal(view.value,'ERROR: missing file\n解析失败');
+  h.el('logFind').value='error';h.el('logFind').oninput();
+  assert.equal(view.value,'ERROR: missing file');
+  h.el('logFollow').checked=true;view.scrollHeight=900;view.scrollTop=42;
+  log.name='comfy-log-b.log';log.batches.push(log.name);
+  await refresh();assert.equal(writes,3);assert.equal(view.scrollTop,42);assert.equal(run.value,log.name);
+  log.text='';await refresh();assert.equal(view.value,'');assert.equal(view.scrollTop,900);
+  assert.match(view.placeholder,/本批暂无输出/);
+  log.name='';log.batches=[];await refresh();
+  assert.equal(writes,4);assert.equal(run.value,'');assert.match(view.placeholder,/暂无捕获日志/);
+});
 test('local launch is explicit, single-flight and becomes an open link', async()=>{
   const h=launchHarness(), calls=[], opened=[];
   const state={local_launcher:true,comfy_url:'http://127.0.0.1:8188',comfy_up:false};

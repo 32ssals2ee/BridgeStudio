@@ -218,11 +218,13 @@ document.addEventListener('visibilitychange', ()=>{
   if (!panel?.querySelector) return;
   const view=$('#comfyText'), run=$('#logRun'), feedback=$('#logFeedback'), model=$('#logModel');
   const call=(path,body={})=>api('/api/'+path,{method:'POST',body:JSON.stringify(body)});
+  const errorLine=/error|exception|failed|traceback|错误|失败/i;
   let data='',pending=false,stop=false,timer;
   function render(){
     const query=$('#logFind').value.toLowerCase();
-    view.value=data.split('\n').filter(line=>line.toLowerCase().includes(query) &&
-      (!$('#logErrors').checked || /error|exception|failed|traceback|错误|失败/i.test(line))).join('\n');
+    const errors=$('#logErrors').checked;
+    view.value=query || errors ? data.split('\n').filter(line=>
+      (!errors || errorLine.test(line)) && (!query || line.toLowerCase().includes(query))).join('\n') : data;
     if($('#logFollow').checked) view.scrollTop=view.scrollHeight;
   }
   async function refresh(clear=false){
@@ -230,13 +232,16 @@ document.addEventListener('visibilitychange', ()=>{
     pending=true;
     try {
       const r=await call('status/comfy-log',{name:run.value,clear});
-      if(run.dataset.list!==r.batches.join(',')){
+      const list=r.batches.join(',');
+      if(run.dataset.list!==list){
         run.replaceChildren(...r.batches.map(x=>new Option(x.slice(10,-4),x)));
-        run.dataset.list=r.batches.join(',');
+        run.dataset.list=list;
       }
-      run.value=r.name;
+      if(run.value!==r.name) run.value=r.name;
+      const placeholder=r.name?'本批暂无输出':'暂无捕获日志，外部启动的 ComfyUI 请查看原启动终端。';
+      if(view.placeholder!==placeholder) view.placeholder=placeholder;
+      if(data===r.text) return;
       data=r.text;
-      view.placeholder=r.name?'本批暂无输出':'暂无捕获日志，外部启动的 ComfyUI 请查看原启动终端。';
       render();
     } catch(e){feedback.textContent=e.message;}
     finally {pending=false;}
@@ -254,13 +259,14 @@ document.addEventListener('visibilitychange', ()=>{
     catch {feedback.textContent='剪贴板不可用';}
   };
   $('#logFind').oninput=$('#logErrors').onchange=render;
+  $('#logFollow').onchange=()=>{if($('#logFollow').checked) view.scrollTop=view.scrollHeight;};
   $('#comfyRefresh').onclick=run.onchange=()=>refresh();
   $('#comfyClear').onclick=()=>{if(run.value && confirm('清空当前批次日志？')) refresh(true);};
   $('#comfyCopy').onclick=()=>copyLog(selected()||view.value);
   $('#copyReply').onclick=()=>copyLog($('#logReply').textContent);
   $('#askLog').onclick=async()=>{
     $('#logQuestion').hidden=false;
-    $('#logExcerpt').value=(selected()||view.value.split('\n').filter(x=>/error|exception|failed|traceback|错误|失败/i.test(x)).slice(-20).join('\n')).slice(0,12000);
+    $('#logExcerpt').value=(selected()||view.value.split('\n').filter(x=>errorLine.test(x)).slice(-20).join('\n')).slice(0,12000);
     try {
       const r=await call('creative_studio/settings');
       model.replaceChildren(...r.models.map(m=>new Option(m.model+' · '+new URL(m.url).host,m.id)));
