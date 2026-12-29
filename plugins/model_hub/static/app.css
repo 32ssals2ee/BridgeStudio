@@ -357,3 +357,9 @@ tbody tr:last-child td { border-bottom: 0; }
   main { padding: 12px; }
   .notice { margin: 10px 12px 0; }
 }
+
+main, .panel { grid-template-columns: minmax(0, 1fr); }
+.panel > *, .mast > *, .toolbar > *, .batchBar > * { min-width: 0; overflow-wrap: anywhere; }
+#trashBox summary { cursor: pointer; color: var(--primary); }
+#trashRows { max-height: 40vh; overflow: auto; }
+#trashRows .row { padding: 8px 0; border-top: 1px solid var(--line); }

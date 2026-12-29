@@ -80,7 +80,7 @@ async function doScan(body, displayName, file) {
       setStatus(ingestStatus, '解析完成（' + sourceLabel(meta.source) + '）。确认目标后入库。', 'ok');
     } else {
       var warnings = meta && Array.isArray(meta.warnings) && meta.warnings.length
-        ? '：' + meta.warnings.join(' / ')
+        ? '：' + meta.warnings.map(explainWarning).join(' / ')
         : '。';
       setStatus(ingestStatus, '未解析到可用元数据，无法入库' + warnings, 'warn');
     }
@@ -145,12 +145,24 @@ function scanGroup(group) {
   return box;
 }
 
+function explainWarning(value) {
+  var messages = {
+    negative_empty:'没有反向提示词', positive_empty:'没有正向提示词', no_text_chunk:'图片未包含可读的文本信息',
+    no_metadata:'没有找到生成参数，可能已被分享平台移除', empty_file:'文件为空', no_sampler_node:'未找到采样器节点',
+    no_model_node:'未找到模型节点', groups_empty:'未识别出模型组合', group_from_scan:'模型组合来自扫描结果，请核对',
+    prompt_chunk_absent:'缺少提示词信息', prompt_chunk_unusable:'无法读取提示词信息', a1111_unmatched:'未匹配到 A1111 参数',
+    model_chain_cycle:'模型节点存在循环', model_chain_depth_exceeded:'模型节点层级过深',
+    text_budget_exceeded:'提示词内容超出读取上限', text_depth_exceeded:'提示词节点层级过深', text_cycle:'提示词节点存在循环'
+  };
+  return Object.prototype.hasOwnProperty.call(messages,value) ? messages[value] : value;
+}
+
 function appendWarnings(warnings, container) {
   var list = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
   if (!list.length) return;
   var ul = el('ul', 'warn-list');
   list.forEach(function (warning) {
-    ul.appendChild(el('li', null, warning));
+    ul.appendChild(el('li', null, explainWarning(warning)));
   });
   container.appendChild(ul);
 }

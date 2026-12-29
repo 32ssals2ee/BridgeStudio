@@ -115,6 +115,9 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>在创作台选择工作流，先只改一项容易核对的字段。核对尺寸、步数、采样器、调度器、种子、参考图和 LoRA 权重。预检只检查计划，不代表任务已提交。修改后重新预检。</li>
 <li>明确需要消耗算力时再生成一张。保存任务编号，在任务中心确认状态，在实际输出目录核对文件。结果正常后再调高数量。缺模型或节点时先在目标 ComfyUI 修复，不要反复排队。</li>
 </ol>
+<p><strong>参数帮助</strong>　将鼠标移到字段旁的问号上，点按或用 Tab 键聚焦也能查看提示。次数控制独立提交的任务数，每批张数控制单个任务同时生成的张数。模型标为不可用时，核对工作流原文件名与当前实例中的模型，再手动选择兼容版本。</p>
+<p><strong>模型回收站</strong>　在本机管理员面板打开「模型库 → 模型回收站」，核对当前实例、相对路径和批次，点击「恢复」并确认。目标目录必须可写，已有的同名文件会保留。如有冲突，请先确认哪一份需要保留。</p>
+<p><strong>AI 思考强度</strong>　在创作中心右栏拖动滑条，或用方向键调节。点 ∞ 切到极高，点 ↺ 恢复接口默认。设置按模型保存，实际支持的档位和用量取决于服务。点击「本页待审」核对修改，点击「网关建议」刷新外部建议。</p>
 <h3 id="use-6">多张参考图与独立种子</h3>
 <p>导入时，设置向导和工作流工具台会把 <code>LoadImage</code> 与 <code>LoadImageMask</code> 的文件名列为独立输入。到「生成参数 → 图片输入」核对节点号和下游节点。点「选图」上传，或从图库「用作参考图」选择目标。手工填写时请用 ComfyUI 的 <code>input</code> 目录内的相对文件名。点「交换」可对调两个同类输入，「撤回填入」可恢复上一步草稿，已上传的文件会保留。</p>
 <p>当 <code>RandomNoise</code> 直连 <code>SamplerCustomAdvanced</code> 的噪声输入时，创作台会显示外接噪声种子。多个采样器共用同一来源时只显示一项。多种子工作流可以将某项从「随策略」切到「已固定」。例如初始值为 0 和 37，固定第二项后选择「逐张递增」，前两次将使用 (0, 37) 和 (1, 37)。重新加载工作流后固定开关重置。</p>
@@ -272,7 +275,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 </ul>
 <h3 id="creative-studio-7">AI 查词、问卷与选段</h3>
 <ol>
-<li>在 AI 对话选择模型。「思考」按模型记住接口默认、关闭、较低、中等、较高或极高。通用兼容服务如需在关闭时发送 <code>chat_template_kwargs</code>，可在设置为该模型勾选。实际效果取决于模型和服务。接口在输出前以 400 或 422 明确拒绝思考参数时，最多去掉该参数重试一次。已经输出思考或正文后，不因断流重试或改用后备。</li>
+<li>在 AI 对话选择模型。拖动「思考」滑条或用方向键切换档位，按模型记住接口默认、关闭、较低、中等、较高或极高。点 ∞ 选极高，点 ↺ 恢复接口默认。滑条跟随工作台的动画开关，也尊重系统的减少动态效果设置。通用兼容服务如需在关闭时发送 <code>chat_template_kwargs</code>，可在设置为该模型勾选。实际效果取决于模型和服务。接口在输出前以 400 或 422 明确拒绝思考参数时，最多去掉该参数重试一次。已经输出思考或正文后，不因断流重试或改用后备。</li>
 <li>「本地查词」默认关闭。开启后模型可按需查本机「画师与图鉴」，同名角色优先参考发送前匹配的自建角色。查词本身不联网，结果会作为参考发给已确认的模型。使用远程模型时，命中词、译文、作品与匹配角色特征会离开本机。未导入词库或缺少中文译文时，可改用英文查询。每次最多四轮模型回复，每轮最多六组查询，每组最多 24 个候选。不会自动下载词库。</li>
 <li>在输入框写想法后点「先提问」，可以要求单选、多选、分组问卷或选择文稿段落。模型需按约定格式作答才能显示卡片。选择答案后仍需确认发送。只有当前页最新问题可回答，选段时锁定项不可选。建议会显示原文与修改，点「采纳」才写入。模型返回格式不符时可查看原文并「重试格式化」，重试也需要确认。</li>
 <li>可展开回复下的查询记录和模型返回的思考。它们只在当前页面临时显示，不写入工程、历史消息或后续模型请求。回复正文和提交的选项答案仍随对话保存。</li>
@@ -303,7 +306,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <div class="lang">json</div><pre><code>{&quot;id&quot;:&quot;list1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.catalog&quot;,&quot;payload&quot;:{&quot;limit&quot;:10}}
 {&quot;id&quot;:&quot;read1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.page&quot;,&quot;payload&quot;:{&quot;id&quot;:&quot;PAGE_ID&quot;}}
 {&quot;id&quot;:&quot;suggest1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.suggest&quot;,&quot;confirm&quot;:true,&quot;payload&quot;:{&quot;id&quot;:&quot;PAGE_ID&quot;,&quot;section&quot;:&quot;SECTION_ID&quot;,&quot;original&quot;:&quot;雨夜&quot;,&quot;text&quot;:&quot;雨夜的车站&quot;}}</code></pre>
-<p>在 AI 栏点击待审可刷新建议。本插件没有通过网关开放配置、密钥、长期记忆、聊天、模型请求或直接生成。宿主其余既有能力保持原策略。</p></section><section id="previz-guide"><a class="back" href="#home">回到首页 ↑</a><h2>构图预演（Frustum 3D 与外部姿势参考库）· 试验版</h2><div class="toc"><a href="#previz-guide-1">标准四步工作流</a><a href="#previz-guide-2">场景 Spec 与 CLI</a><a href="#previz-guide-3">MOSS 输出语义消费规则</a><a href="#previz-guide-4">提示词避坑清单（MOSS 实测沉淀）</a><a href="#previz-guide-5">27 种投影速查</a><a href="#previz-guide-6">外部姿势参考库注意事项</a></div><blockquote>本页对应 <code>previz</code> 1.0.0（Bridge Studio 0.21.0 新增，<strong>试验版</strong>）。掌握基本操作与 MOSS 输出消费规则即可先摆 3D 场景、再写生图提示词。完整扩展/接口说明见<a href="#previz">插件说明</a>。</blockquote>
+<p>在 AI 栏点击「网关建议」可刷新外部建议。点击「本页待审」可跳到当前页的修改对比，逐条采纳或拒绝。本插件没有通过网关开放配置、密钥、长期记忆、聊天、模型请求或直接生成。宿主其余既有能力保持原策略。</p></section><section id="previz-guide"><a class="back" href="#home">回到首页 ↑</a><h2>构图预演（Frustum 3D 与外部姿势参考库）· 试验版</h2><div class="toc"><a href="#previz-guide-1">标准四步工作流</a><a href="#previz-guide-2">场景 Spec 与 CLI</a><a href="#previz-guide-3">MOSS 输出语义消费规则</a><a href="#previz-guide-4">提示词避坑清单（MOSS 实测沉淀）</a><a href="#previz-guide-5">27 种投影速查</a><a href="#previz-guide-6">外部姿势参考库注意事项</a></div><blockquote>本页对应 <code>previz</code> 1.0.0（Bridge Studio 0.21.0 新增，<strong>试验版</strong>）。掌握基本操作与 MOSS 输出消费规则即可先摆 3D 场景、再写生图提示词。完整扩展/接口说明见<a href="#previz">插件说明</a>。</blockquote>
 <h3 id="previz-guide-1">标准四步工作流</h3>
 <ol>
 <li><strong>搭建 3D 场景</strong>：打开「构图预演（试验版）」。选择画幅/投影（27 种）、相机（FOV/Yaw/Pitch/Roll 或自由机位）、主光源；添加人偶/方块/平面（或点击场景预设）；选择姿势库或打开「自由摆姿」调关节；需要时添加 2D 排版框、参考底图或手绘透视草图。</li>

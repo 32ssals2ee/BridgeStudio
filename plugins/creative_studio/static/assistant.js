@@ -1,8 +1,75 @@
 'use strict';
 const replyInfo=new WeakMap();
 const effortChoices=[['default','接口默认'],['off','关闭思考'],['low','较低'],['medium','中等'],['high','较高'],['xhigh','极高']];
-async function tuneModel(m,patch){
-  S.config=await api('configure',{tune:m.id,effort:m.effort||'default',...patch});
+const effortNotes=[
+  '由模型服务决定思考强度','关闭请求需接口支持','适合快速润色','兼顾速度与推理深度',
+  '适合复杂构图，响应可能较慢','推理更深入，耗时和用量可能增加'
+];
+// Serialize changes across model switches. Never send with a half-saved setting.
+let tuning=Promise.resolve();
+const wantedEffort=new Map();
+function saveEffort(id,effort){
+  wantedEffort.set(id,effort);
+  tuning=tuning.then(async()=>{
+    if(wantedEffort.get(id)!==effort)return;
+    try{S.config=await api('configure',{tune:id,effort});}
+    catch(e){notify('思考强度未保存，已恢复上次设置。'+e.message);}
+    finally{
+      if(wantedEffort.get(id)===effort)wantedEffort.delete(id);
+    }
+  });
+  return tuning;
+}
+function effortControl(m){
+  const level=el('strong'),note=el('span','effortNote'),name=el('span','effortModel',m?.model);
+  name.title=m?.model||'';
+  const input=el('input'),stars=el('span','effortStars');
+  const last=effortChoices.length-1;
+  Object.assign(input,{type:'range',min:0,max:last,step:1});
+  input.setAttribute('aria-label','思考强度');
+  note.id='effortNote';input.setAttribute('aria-describedby',note.id);
+  const track=el('div','effortTrack',stars,el('span','effortThumb'),input);
+  const max=btn('∞',()=>choose(last),'effortMax','极高思考强度');
+  const reset=btn('↺',()=>choose(0),'effortReset','重置为接口默认');
+  max.setAttribute('aria-label',max.title);reset.setAttribute('aria-label',reset.title);
+  const card=el('section','effortCard',level,name,reset,note,el('div','effortLine',track,max));
+  input.disabled=max.disabled=reset.disabled=!m||!!S.task;
+  for(let i=0;i<26;i++){
+    const dot=el('i');
+    dot.style.left=(i*37%97+1)+'%';dot.style.top=(i*53%83+6)+'%';
+    dot.style.animationDelay=(-i*.37)+'s';stars.append(dot);
+  }
+  function paint(i){
+    const label=effortChoices[i][1];
+    input.value=i;input.setAttribute('aria-valuetext',label);
+    level.textContent='思考 · '+label;
+    note.textContent=m?effortNotes[i]:'请先配置对话模型';
+    card.style.setProperty('--position',i/last);
+    card.style.setProperty('--speed',(7-i)+'s');
+    max.setAttribute('aria-pressed',String(i===last));
+  }
+  function sync(){
+    const saved=S.config.models.find(x=>x.id===m?.id)?.effort;
+    const value=wantedEffort.get(m?.id)||saved;
+    paint(Math.max(0,effortChoices.findIndex(([v])=>v===value)));
+  }
+  async function choose(i){
+    if(input.disabled)return;
+    paint(i);
+    await saveEffort(m.id,effortChoices[i][0]);
+    if(card.isConnected&&!input.matches(':active'))sync();
+  }
+  // The native control snaps to whole levels. Follow the pointer between stops.
+  input.onpointermove=e=>{
+    if(!input.matches(':active')||input.disabled)return;
+    const r=input.getBoundingClientRect(),diameter=track.offsetHeight;
+    const fraction=(e.clientX-r.left-diameter/2)/Math.max(1,r.width-diameter);
+    card.style.setProperty('--position',Math.min(1,Math.max(0,fraction)));
+  };
+  input.onpointerup=input.onpointercancel=()=>paint(+input.value);
+  input.oninput=()=>paint(+input.value);
+  input.onchange=run(()=>choose(+input.value));
+  sync();return card;
 }
 function updateTrace(container,r){
   const searches=r.lookups||[],refs=r.refs||[];
@@ -65,7 +132,8 @@ function optionCard(card,chat,message){
   if(box.disabled)box.append(hint('只读 · 仅当前页最新问题可回答'));
   return box;
 }
-function settingsView(){
+async function settingsView(){
+  await tuning;
   const c=S.config;
   const model=field('','模型名称',()=>{}),url=field('http://127.0.0.1:1234/v1','兼容服务根地址',()=>{}),
     key=field('','API Key，可留空',()=>{},'password');
@@ -95,7 +163,7 @@ function newChat(){
 }
 async function inbox(){
   S.inbox=(await api('state')).suggestions;assistant();
-  if(!S.inbox.length)notify('暂无待审建议');
+  if(!S.inbox.length)notify('暂无网关建议');
   else dialog('网关待审建议',...S.inbox.map(x=>{
     const group=S.doc.series.find(s=>s.pages.some(p=>p.id===x.page)),page=group?.pages.find(p=>p.id===x.page);
     return div(row(el('strong','grow',(page?.title||'页面已移除')+' · '+x.title),
@@ -131,10 +199,7 @@ function assistant(){
   if(!model.value&&conf.models.length)model.selectedIndex=0;
   S.model=model.value;
   const current=conf.models.find(m=>m.id===S.model);
-  const effort=select(effortChoices,current?.effort||'default',async v=>{
-    try{await tuneModel(current,{effort:v});}finally{assistant();}
-  },'思考强度');
-  effort.disabled=!current||!!S.task;
+  const effort=effortControl(current);
   const messages=el('div','messages');
   for(const m of c?.messages||[]){
     const card=m.role==='assistant'&&!m.failed&&CreativeReplies.options(m.content);
@@ -168,12 +233,16 @@ function assistant(){
   if(!S.task&&c?.messages.some(m=>m.role==='user')){
     controls.prepend(btn('重发',()=>ask('chat',c.messages.slice().reverse().find(m=>m.role==='user').content)));
   }
-  root.replaceChildren(row(el('strong','grow','AI 对话'),btn('待审 '+S.inbox.length,inbox),btn('＋',newChat,'','新对话')),
+  const reviews=reviewPatches(),count=(S.p.pending||[]).length+S.inbox.filter(x=>x.page===S.p.id).length;
+  if(count)messages.append(reviews);
+  const jump=()=>reviews.scrollIntoView({block:'start'});
+  root.replaceChildren(row(el('strong','grow','AI 对话'),count?btn('本页待审 '+count,jump,'active'):null,
+    btn('网关建议 '+S.inbox.length,inbox),btn('＋',newChat,'','新对话')),
     row(c?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.chat[S.s.id]=id;assistant();},'会话'):hint('新对话'),
       conf.models.length?model:btn('配置模型',settingsView,'active')),
     row(preset,check('后备',S.fallback,v=>S.fallback=v)),
-    row(hint('思考'),effort,check('本地查词',S.lookup,v=>S.lookup=v),check('提示词技能',S.craft!==false,v=>{S.craft=v;assistant();})),messages,reviewPatches(),
-    S.attachment?row(hint(S.attachment.name),btn('×',()=>{S.attachment=null;assistant();},'','移除附件')):div(),
+    effort,row(check('本地查词',S.lookup,v=>S.lookup=v),check('提示词技能',S.craft!==false,v=>{S.craft=v;assistant();})),messages,
+    ...(S.attachment?[row(hint(S.attachment.name),btn('×',()=>{S.attachment=null;assistant();},'','移除附件'))]:[]),
     promptBox,controls);
   messages.scrollTop=messages.scrollHeight;
 }
@@ -188,6 +257,7 @@ async function stopAI(){
   if(task.id)await api('poll',{id:task.id,stop:true});notify('已停止');
 }
 async function ask(mode,request,focus,targets){
+  await tuning;
   if(S.task)return notify('上一条回复尚未结束');
   const first=S.config.models.find(m=>m.id===S.model);
   if(!first)return settingsView();

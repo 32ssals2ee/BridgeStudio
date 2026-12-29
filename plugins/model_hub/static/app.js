@@ -412,6 +412,40 @@
     }
   }
 
+  let trashVersion = 0;
+  async function loadTrash() {
+    const box = $('trashRows'), version = ++trashVersion;
+    box.textContent = '正在读取回收站…';
+    try {
+      const { items } = await api('trash');
+      if (version !== trashVersion) return;
+      box.textContent = items.length ? '' : '回收站为空';
+      for (const item of items) {
+        const path = item.root_id + '/' + item.rel;
+        const row = el('div', '', 'row');
+        const restore = el('button', '恢复');
+        restore.type = 'button';
+        restore.onclick = async () => {
+          if (!confirm('确认恢复到当前实例的原位置？\n' + path + '\n不会覆盖同名文件。')) return;
+          restore.disabled = true;
+          try {
+            const result = await api('trash/restore', { id: item.id, confirm: true });
+            if (!result.restored.length) throw Error(result.failed[0]?.error || '未能恢复模型');
+            setNotice('已恢复 ' + path, 'ok');
+            await Promise.all([loadTrash(), loadModels({ quiet: true, refresh: true })]);
+          } catch (err) {
+            setNotice(err.message, 'error');
+            restore.disabled = false;
+          }
+        };
+        row.append(el('span', path + ' · ' + fmtBytes(item.size) + ' · ' + item.batch, 'grow'), restore);
+        box.append(row);
+      }
+    } catch (err) {
+      if (version === trashVersion) box.textContent = '读取回收站失败：' + err.message;
+    }
+  }
+
   async function trashSelected() {
     if (!$('trashConfirm').checked) {
       setNotice('请先勾选“确认移入回收站”。', 'warn');
@@ -425,6 +459,7 @@
     try {
       const result = await api('trash', { items, confirm: true });
       $('trashConfirm').checked = false;
+      if ($('trashBox').open) loadTrash();
       const trashed = (result.trashed || []).length;
       const failed = (result.failed || []).length;
       setNotice('已移入回收站：成功 ' + trashed + '，失败 ' + failed + '。', failed ? 'warn' : 'ok');
@@ -1107,6 +1142,7 @@
       renderModelTable();
     });
     $('moveSelected').addEventListener('click', moveSelected);
+    $('trashBox').addEventListener('toggle', () => { if ($('trashBox').open) loadTrash(); });
     $('trashSelected').addEventListener('click', trashSelected);
     $('hashSelected').addEventListener('click', hashSelected);
     $('hashAll').addEventListener('click', hashAll);

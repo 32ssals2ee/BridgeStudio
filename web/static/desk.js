@@ -4,6 +4,7 @@ const draftFields=()=>[...document.querySelectorAll('#params [data-k]'),...docum
 const fieldFor = key => draftFields().find(el=>el.dataset.k===key);
 function setField(el,value){
   if(el.type==='checkbox') el.checked = value===true || value==='true' || value===1;
+  else if(el.dataset.lookup)setLookupValue(el,value);
   else el.value = value ?? '';
 }
 function draft(){
@@ -23,7 +24,7 @@ function applyDraft(data){
   $('#negative').value=data.negative;
   for(const [key,val] of data.fields){
     const el=fieldFor(key);
-    if(el&&(!el.options||[...el.options].some(o=>o.value===String(val))))setField(el,val);
+    if(el&&(el.dataset.lookup||!el.options||[...el.options].some(o=>o.value===String(val))))setField(el,val);
   }
   if(typeof applyVariantVisibility==='function' && state.detail) applyVariantVisibility(state.detail);
   if(data.loraDrafts && state.loraDrafts && state.loraDetail===state.detail){
@@ -103,7 +104,7 @@ $('#preflight').onclick=async()=>{
   const wf=state.wf, box=$('#validation');box.hidden=false;box.textContent='正在核对节点与输入…';
   $('#preflight').disabled=true;
   try{
-    const report=await studio('check',{workflow:wf,params:collectParams()});
+    const report=await studio('check',{workflow:wf,params:collectParams(true)});
     if(wf!==state.wf)return;
     box.className=report.valid?'good':'bad';
     box.textContent=[`已检查 ${report.checked_nodes}/${report.total_nodes} 个节点 · ${report.error_count} 错误 · ${report.warning_count} 提醒`,
@@ -239,6 +240,14 @@ function receiveHost(data){
 }
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin || e.source!==$('#panelFrame').contentWindow)return;
+  if(e.data?.type==='bridge.workflows.changed'){
+    const frame=$('#panelFrame'),path='/plugin/toolflow/';
+    if(window.agentBridgePanels?.current()==='toolflow'&&!frame.hidden&&!$('#panelHost').hidden&&
+       frame.dataset.panelUrl===path&&frame.contentDocument?.URL===location.origin+path){
+      loadWorkflows(null,true).catch(err=>toast('工作流列表更新失败：'+err.message));
+    }
+    return;
+  }
   if(e.data?.type==='bridge.host')receiveHost(e.data);
   if(e.data?.type==='bridge.edit')receiveEdit(e.data);
   if(e.data?.type==='bridge.lora.request' || e.data?.type==='bridge.lora') receiveLora(e.source,e.data);

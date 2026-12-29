@@ -767,7 +767,18 @@ class InspectorTests(unittest.TestCase):
         prompt, rows = P._split_caption_rows(hostile)
         elapsed = time.perf_counter() - started
         self.assertIsInstance(rows, list)
+        # Python versions differ in the nesting limit accepted by json.loads.
+        # A valid array is layout data even when only the iterative parser can read it.
         self.assertEqual(prompt, "")
+        try:
+            json.loads(hostile)
+        except RecursionError:
+            self.assertEqual(rows, [])
+        else:
+            self.assertTrue(rows)
+        with patch.object(P.json, "loads", side_effect=RecursionError):
+            self.assertEqual(P._split_caption_rows("caption [[1]]"), ("caption", []))
+            self.assertEqual(P._split_caption_rows("caption [[1,]]"), ("caption [[1,]]", []))
         self.assertLess(elapsed, 0.8)
         # 所有后缀都非法时同样快速返回
         broken = "prompt " + "[" * 6000 + "x" + "]" * 6000

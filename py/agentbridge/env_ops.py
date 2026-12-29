@@ -181,6 +181,20 @@ def python_candidates(cfg: dict | None = None) -> list[dict]:
             add(comfy / "python_embeded" / "python.exe", "comfy_dir:python_embeded")
             add(comfy / "python_embedded" / "python.exe", "comfy_dir:python_embedded")
 
+            # Portable layouts often put ComfyUI/ next to venv/ or python_embeded/.
+            # Only consider an existing interpreter in this specific layout.
+            if comfy.name.casefold() == "comfyui" and (comfy / "main.py").is_file() and (comfy / "comfy").is_dir():
+                for name in venv_names:
+                    env = comfy.parent / name
+                    if (env / "pyvenv.cfg").is_file():
+                        for exe in (env / "Scripts/python.exe", env / "bin/python"):
+                            if exe.is_file():
+                                add(exe, f"comfy_parent:{name}")
+                for name in ("python_embeded", "python_embedded"):
+                    exe = comfy.parent / name / "python.exe"
+                    if exe.is_file():
+                        add(exe, f"comfy_parent:{name}")
+
     for name in ("python", "python3"):
         found = shutil.which(name)
         if found:

@@ -26,7 +26,7 @@
       throw Error('当前 LoRA 组已变化，请重新打开对照');
     const stack=checkedLoraStack(state.loraStack);
     if(!stack[index]?.active)throw Error('请选择已启用的 LoRA');
-    const params=collectParams();
+    const params=collectParams(true);
     if(d.prompt_slot&&!params[d.prompt_slot]&&!params.__studio_words?.length)throw Error('请先填写画面描述');
     params[key]=stack;
     return {workflow:state.wf,params,key,index,weights:values};
@@ -160,7 +160,7 @@
         if(manual)row.misses=0;
         try{
           const result=await api('/api/job?id='+encodeURIComponent(row.prompt_id));
-          row.status=result.status||'unknown';
+          row.status=result.status==='success'?'done':(result.status||'unknown');
           const image=(result.outputs||[]).find(x=>x.kind==='image'&&x.url)||result.images?.[0];
           if(row.status==='done'&&image?.url){
             const url=new URL(image.url,location.origin);

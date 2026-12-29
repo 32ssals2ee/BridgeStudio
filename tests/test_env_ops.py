@@ -235,6 +235,24 @@ class EnvTestBase(unittest.TestCase):
 
 
 class InspectTests(EnvTestBase):
+    def test_portable_comfy_sibling_requires_layout_and_respects_override(self):
+        sibling = self.make_python("venv/Scripts/python.exe")
+        fallback = self.make_python("system/python.exe")
+        cfg = {"comfy_dir": str(self.comfy)}
+
+        def present():
+            return [Path(p["path"]) for p in env_ops.python_candidates(cfg) if p["exists"]]
+
+        with patch.object(env_ops.shutil, "which", return_value=str(fallback)):
+            self.assertEqual(present(), [fallback])
+            (self.comfy / "main.py").touch()
+            (self.comfy / "comfy").mkdir()
+            self.assertEqual(present(), [fallback])
+            (self.base / "venv/pyvenv.cfg").touch()
+            self.assertEqual(present(), [sibling, fallback])
+            cfg["comfy_python"] = str(fallback)
+            self.assertEqual(present(), [fallback, sibling])
+
     def test_requirements_parsing_missing_and_version_compare(self):
         py = self.make_python(dev=True)
         self.write_config({"comfy_dir": str(self.comfy), "comfy_python": str(py)})

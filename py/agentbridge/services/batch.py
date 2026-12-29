@@ -309,7 +309,7 @@ def submit(batch: dict, continue_on_error: bool = False) -> dict:
         run_api.validate_remote_images(spec, base_raw, remote)
     # image 字段的图只传一次，N 条共用同一份引用（defaults 里的路径也要过一遍）
     base_params = run_api._stage_images(
-        spec, {**(spec.get("defaults") or {}), **base_raw}, remote=remote
+        spec, {**(spec.get("defaults") or {}), **base_raw}, remote=remote, client=client
     )
 
     for job in batch["jobs"]:

@@ -49,6 +49,21 @@ class StudioTests(unittest.TestCase):
         mock.start()
         cls.addClassCleanup(mock.stop)
 
+    def test_batch_stages_once_and_submits_each_caption(self):
+        from agentbridge.services import batch, run_api
+        picks = [dict(scene={}, caption=word, hash=word) for word in ('tea', 'coffee')]
+        plan = batch.build_jobs('krea2', 'test', 2, {}, picks=picks)
+        with patch.object(batch, 'ComfyClient') as factory, \
+                patch.object(run_api, '_stage_images', wraps=run_api._stage_images) as stage:
+            client = factory.return_value
+            client.submit.side_effect = ['first', 'second']
+            result = batch.submit(plan)
+        stage.assert_called_once()
+        self.assertIs(stage.call_args.kwargs['client'], client)
+        self.assertEqual([j['prompt_id'] for j in result['jobs']], ['first', 'second'])
+        self.assertEqual([call.args[0]['51']['inputs']['text'] for call in client.submit.call_args_list],
+                         ['tea', 'coffee'])
+
     def test_overview(self):
         data = studio.overview({})
         self.assertIn('studio', data['plugins'])

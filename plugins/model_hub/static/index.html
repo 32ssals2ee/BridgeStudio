@@ -51,6 +51,12 @@
         <button id="trashSelected" type="button" class="danger">移入回收站</button>
       </div>
 
+      <details id="trashBox">
+        <summary>模型回收站 · 查看与恢复</summary>
+        <p class="muted">恢复到原目录，不会覆盖同名文件。请先确认当前实例和模型根目录。</p>
+        <div id="trashRows" aria-live="polite"></div>
+      </details>
+
       <p id="libraryNote" class="muted" role="status"></p>
 
       <div class="tableWrap">

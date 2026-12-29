@@ -134,3 +134,27 @@ test('brief missing jobs recover automatically, repeated misses pause until manu
   assert.match(ui('Rows').children[0].children[1].textContent,/已完成/);
   assert.deepEqual(sent.map(x=>x.action),['preview','submit']);
 });
+
+test('sweep validates missing model options before preview or confirmation',async()=>{
+  const {ui,ctx,sent}=setup();
+  const collect=ctx.collectParams;
+  ctx.collectParams=validate=>{if(validate)throw Error('主模型不可用');return collect();};
+  await ui('Preview').onclick();
+  assert.equal(sent.length,0);
+  assert.match(ui('Status').textContent,/主模型不可用/);
+  ctx.collectParams=collect;
+  await ui('Preview').onclick();
+  ctx.collectParams=validate=>{if(validate)throw Error('主模型不可用');return collect();};
+  await ui('Submit').onclick();
+  assert.deepEqual(sent.map(x=>x.action),['preview']);
+});
+
+test('sweep displays images for the success terminal state',async()=>{
+  const {ui,ctx}=setup();
+  await ui('Preview').onclick();await ui('Submit').onclick();
+  ctx.api=async()=>({status:'success',outputs:[{kind:'image',url:'/api/image?path=ok.png'}]});
+  await ui('Refresh').onclick();
+  const row=ui('Rows').children[0];
+  assert.match(row.children[1].textContent,/已完成/);
+  assert.equal(row.children[2].src,'/api/image?path=ok.png');
+});
