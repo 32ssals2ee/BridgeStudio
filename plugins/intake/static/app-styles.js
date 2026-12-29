@@ -327,8 +327,9 @@ function dedupeCard(group, index) {
 
   main.appendChild(dedupeBlock('LoRA 串', item.loras_text, 'LoRA 串'));
   main.appendChild(dedupeBlock('权重行', item.loras_rows, '行列表'));
-  main.appendChild(dedupeBlock('正向提示词', item.positive, '提示词'));
-  if (item.negative) main.appendChild(dedupeBlock('负向提示词', item.negative, '反向提示词'));
+  for (const [label, text] of LOGIC.promptFields(item)) {
+    if (text) main.appendChild(dedupeBlock(label, text, label));
+  }
   body.appendChild(main);
   card.appendChild(body);
 

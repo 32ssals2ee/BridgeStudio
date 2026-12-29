@@ -112,6 +112,6 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -I -B -X utf8 py/main.py web --host 127.0.0.1 --open
 ```
 
-源码声明 Python 3.10+；基础依赖（`requests` 与 `Pillow`）见 `requirements.txt` / `pyproject.toml`；完整回归需要 Node.js 和 Windows x64 桌面构建环境。
+源码声明 Python 3.10+；基础依赖（`requests`、`Pillow` 与 `cryptography`）见 `requirements.txt` / `pyproject.toml`；完整回归需要 Node.js 和 Windows x64 桌面构建环境。
 
 首次使用建议保持离线，先用一张自备测试图完成扫描、取消和确认入库，再配置外部服务。查看[用户手册](user.md)了解图库、工作流和任务操作。

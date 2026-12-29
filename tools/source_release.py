@@ -91,6 +91,11 @@ GROUPS['web/static'] += ' studio-edits.js'
 GROUPS['py/agentbridge/services'] += ' studio_edits.py'
 GROUPS['plugins/creative_studio/static'] += ' studio-tools.js studio-ui.css icons.js'
 GROUPS['plugins/creative_studio'] += ' LUCIDE-LICENSE.txt'
+GROUPS['docs/images'] = 'studio.png composition.png storyboard.png ai-craft.png'
+GROUPS['docs'] += ' screenshots.json bridge-share.md'
+GROUPS['py/agentbridge'] += ' bridge_share.py'
+GROUPS['companions/ComfyUI-Image-Meta-Inspector'] += ' bridge_share.py'
+GROUPS['tests'] += ' test_bridge_share.py'
 GROUPS['plugins/creative_studio/skills/prompt-craft'] = 'SKILL.md LICENSE'
 GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'aesthetic-craft.md anime-ip-pack.md bridge-previz.md cinematic-lighting.md critique-and-rules.md '
@@ -98,8 +103,6 @@ GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'kinetic-type-poster.md manga-and-storyboard.md micro-anatomy.md moss-layout.md '
     'moss_pitfalls.json multi-engine-guide.md onboarding-aesthetic.md personal_profile.json '
     'perspectives-27.md reverse-engineer.md starter_bank.json structure-bank.md user_bank.json')
-GROUPS['docs/images'] = 'studio.png composition.png storyboard.png'
-GROUPS['docs'] += ' screenshots.json'
 GROUPS['tests'] += ' bench_plugin_bus.py installer_smoke.py'
 GROUPS['companions/desktop'] += ' MaintenanceGate.cs Registration.cs Setup.cs SetupPlan.cs build_setup.py portable-manifests.json'
 

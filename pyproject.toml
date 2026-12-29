@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "CC-BY-NC-4.0"
 license-files = ["LICENSE"]
-dependencies = ["requests==2.34.2", "Pillow==12.3.0"]
+dependencies = ["requests==2.34.2", "Pillow==12.3.0", "cryptography==49.0.0"]
 
 [project.optional-dependencies]
 media = ["segno>=1.6"]

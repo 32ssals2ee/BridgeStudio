@@ -69,7 +69,7 @@ class InspectorTests(unittest.TestCase):
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=ROOT / "tests", prefix="imi-")))
         pkg = tmp / "inspector_fixture"
         pkg.mkdir()
-        for filename in ("nodes.py", "__init__.py", "parsers.py"):
+        for filename in ("nodes.py", "__init__.py", "parsers.py", "bridge_share.py"):
             write_bytes(pkg / filename, (SOURCE / filename).read_bytes())
         inbox = tmp / "input"
         inbox.mkdir()
@@ -83,7 +83,8 @@ class InspectorTests(unittest.TestCase):
         mods["nodes"].LoadImage.INPUT_TYPES.return_value = {"required": {"image": ([NAME],)}}
         cls.server = SimpleNamespace(routes=Routes(), send_sync=Mock())
         mods["server"].PromptServer = SimpleNamespace(instance=cls.server)
-        mods["aiohttp"].web = SimpleNamespace(json_response=lambda body, status=200: (status, body))
+        mods["aiohttp"].web = SimpleNamespace(json_response=lambda body, status=200, **kw: (status, body),
+                                              Response=lambda **kw: (200, kw))
         spec = importlib.util.spec_from_file_location(pkg.name, pkg / "__init__.py")
         cls.package = importlib.util.module_from_spec(spec)
         mods[pkg.name] = cls.package
@@ -144,7 +145,7 @@ class InspectorTests(unittest.TestCase):
                         "Content-Type": "application/json"}
         base_headers.update(headers or {})
         request = SimpleNamespace(json=AsyncMock(return_value=payload), headers=base_headers,
-                                  method="POST", remote="127.0.0.1")
+                                  method="POST", remote="127.0.0.1", scheme="http")
         with patch.object(asyncio, "to_thread", AsyncMock(side_effect=lambda fn, *a: fn(*a))):
             with self.assertRaises(StopIteration) as done:
                 call(request).send(None)
@@ -160,7 +161,7 @@ class InspectorTests(unittest.TestCase):
         n = self.node
         self.assertEqual(self.package.__version__, "3.7")
         self.assertEqual(self.package.WEB_DIRECTORY, "./web")
-        self.assertEqual(list(self.package.NODE_CLASS_MAPPINGS), ["ImageMetaInspector"])
+        self.assertEqual(list(self.package.NODE_CLASS_MAPPINGS), ["ImageMetaInspector", "BridgeStudioSaveImage"])
         inspector = self.package.NODE_CLASS_MAPPINGS["ImageMetaInspector"]
         self.assertEqual(inspector.RETURN_TYPES, ("IMAGE", "MASK") + ("STRING",) * 10)
         self.assertEqual(inspector.RETURN_NAMES, ("图像", "遮罩", "正向提示词", "负向提示词", "LoRA 串",
@@ -173,7 +174,7 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(result["result"], ("pixels", "mask", *(report[k] for k in keys)))
         self.assertEqual(result["result"][2:4], ("paper boat", "blur"))
         n.register_routes()
-        self.assertEqual(len(self.server.routes), 5)
+        self.assertEqual(len(self.server.routes), 6)
         status, hello = self.route("hello")
         self.assertEqual((status, hello["data"]["version"]), (200, "3.7"))
         self.assertEqual(hello["data"]["outputs"], list(inspector.RETURN_NAMES))
@@ -181,6 +182,459 @@ class InspectorTests(unittest.TestCase):
         self.assertTrue(self.route("push", {"prompt": "test"})[1]["broadcast"])
         self.assertEqual(self.server.send_sync.call_args.args[0], "image_meta_inspector.push")
         self.http.assert_not_called()
+
+    def _saver(self):
+        from PIL import Image
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=self.picture.parent)))
+        args = SimpleNamespace(disable_metadata=False)
+        stack.enter_context(patch.dict(sys.modules, {'comfy.cli_args': SimpleNamespace(args=args)}))
+        paths = self.node.folder_paths
+        stack.enter_context(patch.object(paths, 'get_output_directory', return_value=str(root), create=True))
+        stack.enter_context(patch.object(paths, 'get_save_image_path', create=True,
+                                         return_value=(str(root), 'A%batch_num%', 1, '', 'A%batch_num%')))
+        saver = self.package.NODE_CLASS_MAPPINGS['BridgeStudioSaveImage']()
+        saver._image = lambda _: Image.new('RGB', (1, 1), (10, 20, 30))
+        graph = {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': '小船'}},
+                 '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}}}
+        graph['3'] = {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}}
+        graph['4'] = {'class_type': 'BridgeStudioSaveImage', 'inputs': {'images': ['3', 0]}}
+        return saver, root, [SimpleNamespace(shape=(1, 1, 3))], graph, args
+
+    def test_save_defaults_to_one_ordinary_file(self):
+        from PIL import Image
+        saver, root, batch, graph, _ = self._saver()
+        modes, options = saver.INPUT_TYPES()['required']['mode']
+        self.assertEqual(modes, ['普通源文件', '加密源文件', '普通 + 加密'])
+        self.assertEqual(options['default'], '普通源文件')
+        with patch.object(self.node.bridge_share, 'encode') as encode:
+            result = saver.save_images(batch, prompt=graph, unique_id='4')
+            encode.assert_not_called()
+        item, = result['ui']['images']
+        self.assertEqual(item['subfolder'], '')
+        self.assertEqual(list(root.iterdir()), [root / item['filename']])
+        with Image.open(root / item['filename']) as image:
+            self.assertEqual(json.loads(image.text['prompt']), graph)
+
+    def test_save_pair_batch_collision_and_preview(self):
+        from PIL import Image
+        saver, root, batch, graph, _ = self._saver()
+        old = root / 'A0_00001_.png'
+        old.write_bytes(b'original')
+        images = batch * 2
+        workflow = {'nodes': []}
+        result = saver.save_images(images, mode='普通 + 加密', unique_id='4', prompt=graph, extra_pnginfo={'workflow': workflow, 'note': 'local'})
+        self.assertIs(result['result'][0], images)
+        self.assertEqual(old.read_bytes(), b'original')
+        self.assertEqual(len(result['ui']['images']), 2)
+        self.assertEqual(len(list(root.rglob('*.png'))), 5)
+        for i, item in enumerate(result['ui']['images']):
+            stem = f'A{i}_{i+2:05}_'
+            self.assertEqual(item['filename'], stem + 'encrypted.png')
+            path = root / item['subfolder'] / item['filename']
+            with Image.open(path) as share, Image.open(root / (stem + '.png')) as plain:
+                self.assertEqual(share.text, {'Positive Prompt': '小船'})
+                self.assertIn('note', plain.text)
+                self.assertEqual(share.tobytes(), plain.tobytes())
+            obj = self.node.bridge_share.decode(path.read_bytes())
+            self.assertEqual((obj['prompt'], obj['workflow']), (graph, workflow))
+
+    def test_save_modes_fail_closed(self):
+        from PIL import Image
+        saver, root, batch, graph, args = self._saver()
+        for prefix in ('../escape', 'album/BridgeStudio/test'):
+            with self.assertRaises(ValueError):
+                saver.save_images(batch, filename_prefix=prefix, prompt=graph, unique_id='4')
+        other = dict(graph, **{'3': {'class_type': 'LoadImage', 'inputs': {}}})
+        for source in (other, {}):
+            with self.assertRaises(ValueError):
+                saver.save_images(batch, mode='加密源文件', prompt=source, unique_id='4')
+        with patch.object(self.node.bridge_share, 'encode', side_effect=ValueError('failed')):
+            with self.assertRaises(ValueError):
+                saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+        self.assertFalse(list(root.rglob('*.png')))
+        saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+        self.assertFalse(list(root.glob('*.png')))
+        self.assertEqual(len(list(root.rglob('*_encrypted.png'))), 1)
+        args.disable_metadata = True
+        with self.assertRaises(ValueError):
+            saver.save_images(batch, mode='加密源文件', prompt=graph)
+        saver.save_images(batch, prompt=graph)
+        with Image.open(next(root.glob('*.png'))) as img:
+            self.assertFalse(img.text)
+
+    def test_share_length_guard_at_both_exits(self):
+        saver, root, batch, graph, _ = self._saver()
+        limit = self.node.bridge_share.MAX_EXPORT_CHARS
+        self.assertEqual(limit, self.node.P._SHARE_TEXT_LIMIT)
+        graph['2']['inputs']['negative'] = ['5', 0]
+        graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': '雾' * limit}}
+        graph['1']['inputs']['text'] = ['6', 0]
+        graph['6'] = {'class_type': 'PrimitiveStringMultiline', 'inputs': {'value': '星' * limit}}
+        self.assertEqual(self.node.P.save_positive(graph, '4'), '星' * limit)
+        for key, field in [('6', 'value'), ('5', 'text')]:
+            with self.subTest(key=key):
+                graph[key]['inputs'][field] += '尾'
+                original = self._write_graph(graph)
+                status, data = self.route('share', dict(image=NAME, action='encrypted'))
+                self.assertEqual(status, 409)
+                self.assertRegex(data['error'], '16,385.*16,384')
+                self.assertEqual(self.picture.read_bytes(), original)
+                with self.assertRaisesRegex(ValueError, '未保存任何图片.*16,385'):
+                    saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+                self.assertFalse(list(root.rglob('*.png')))
+                graph[key]['inputs'][field] = graph[key]['inputs'][field][:-1]
+        graph['5']['inputs']['text'] += '尾'
+        with self.assertRaisesRegex(ValueError, '1 张普通图、0 张加密图'):
+            saver.save_images(batch, mode='普通 + 加密', prompt=graph, unique_id='4')
+        plain, = root.rglob('*.png')
+        self.assertEqual(json.loads(self.node.P.read_png_text(plain.read_bytes())['prompt']), graph)
+
+    def test_negative_json_length_checked_before_wrapper_extraction(self):
+        _, _, _, graph, _ = self._saver()
+        graph['2']['inputs']['negative'] = ['5', 0]
+        raw = json.dumps({'negative': 'fog', 'extra': 'x' * 16384})
+        graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': raw}}
+        for value in (raw, ['6', 0]):
+            graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': value}}
+            with self.assertRaisesRegex(ValueError, '独立负向条件.*16,384'):
+                self.node.P.save_positive(graph, '4')
+
+    def test_failed_batch_keeps_ordinary_files(self):
+        saver, root, batch, graph, _ = self._saver()
+        with patch.object(self.node.bridge_share, 'encode', side_effect=[b'sealed', ValueError('limit')]):
+            with self.assertRaisesRegex(ValueError, '3 张普通图、1 张加密图'):
+                saver.save_images(batch * 3, mode='普通 + 加密', prompt=graph, unique_id='4')
+        self.assertEqual(len(list(root.glob('*.png'))), 3)
+        self.assertEqual([p.read_bytes() for p in root.rglob('*_encrypted.png')], [b'sealed'])
+
+    def _write_graph(self, graph):
+        text = b"prompt\0" + json.dumps(graph).encode()
+        block = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+        raw = self.raw[:33] + block + self.raw[33:]
+        write_bytes(self.picture, raw)
+        return raw
+
+    def test_json_prompt_has_one_neutral_label(self):
+        # Use a pure ComfyUI source, not the default A1111 parameters fixture.
+        self.raw = self.raw[:33] + self.raw[45 + int.from_bytes(self.raw[33:37], 'big'):]
+        text = '{"summary":{"caption":"a  b"},"items":[{"bbox":[1,2,3,4]}],"negative":"fog"}'
+        self._write_graph({'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': text}},
+                           '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}},
+                           '3': {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}},
+                           '4': {'class_type': 'SaveImage', 'inputs': {'images': ['3', 0]}}})
+        for expected in (None, 'BS04'):
+            report = self.route('report', dict(image=NAME))[1]
+            self.assertEqual((report['prompt_kind'], report['positive'], report.get('bridge_share')),
+                             ('json', text, expected))
+            self.assertIn('提示词（', report['summary'])
+            self.assertNotIn('负向：', report['summary'])
+            preview = self.route('share', dict(image=NAME, action='preview'))[1]
+            self.assertEqual(json.loads(preview['preview'])['prompt_text'], text)
+            if not expected:
+                write_bytes(self.picture, self.route('share', dict(image=NAME, action='encrypted'))[1]['body'])
+
+    def test_literal_encoder_json_is_not_a_plugin_wrapper(self):
+        raw = '{"positive":"cat","negative":"dog","extra":"a  b"}'
+        for kind, fields in (
+            ('CLIPTextEncodeSDXLRefiner', ('text',)),
+            ('CLIPTextEncodeSDXL', ('text_g', 'text_l')),
+            ('CLIPTextEncodeFlux', ('clip_l', 't5xxl')),
+            ('CLIPTextEncodeSD3', ('clip_l', 'clip_g', 't5xxl')),
+            ('CLIPTextEncodeHunyuanDiT', ('bert', 'mt5xl')),
+            ('TextEncodeQwenImageEdit', ('prompt',)),
+            ('TextEncodeQwenImageEditPlus', ('prompt',)),
+        ):
+            with self.subTest(kind=kind):
+                graph = {'1': {'class_type': kind, 'inputs': dict.fromkeys(fields, raw)},
+                         '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}}}
+                self.assertEqual(self.node.P.share_positive(json.dumps(graph)), (raw, ''))
+
+    def test_encoder_bracketed_prose_is_not_json(self):
+        graph = self._prompt_graph('CLIPTextEncodeSDXL', {'text_g': '[cat]', 'text_l': 'garden'})
+        graph['3']['inputs']['positive'] = ['1', 0]
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ('[cat] garden', ''))
+
+    def test_ambiguous_encoder_json_is_display_only(self):
+        raw = '{"positive":"cat","negative":"dog"}'
+        for other in ('{"positive":"cat","negative":"fog"}', 'cat', ['6', 0]):
+            with self.subTest(other=other):
+                _, _, _, graph, _ = self._saver()
+                graph['1'] = {'class_type': 'CLIPTextEncodeFlux', 'inputs': {'clip_l': raw, 't5xxl': other}}
+                graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': 'cat'}}
+                self.assertIn(raw, self.node.P.parse_comfy_prompt(graph)['positive'])
+                self._write_graph(graph)
+                for action in ('preview', 'encrypted'):
+                    self.assertEqual(self.route('share', dict(image=NAME, action=action))[0], 409)
+                with self.assertRaises(ValueError):
+                    self.node.P.save_positive(graph, '4')
+
+    def test_public_text_matches_both_png_exports(self):
+        from io import BytesIO
+        from PIL import Image
+        raw = '{"positive":"cat","negative":"dog","other":"house"}'
+        for kind, inputs, expected in (
+            ('StringConcatenate', {'string_a': ['6', 0], 'string_b': ['6', 0]}, 'catcat'),
+            ('PrimitiveString', {'value': raw}, raw),
+            ('PrimitiveStringMultiline', {'value': raw}, raw),
+            ('StringConcatenate', {'string_a': ['6', 0], 'string_b': ['6', 0], 'delimiter': ' / '}, 'cat / cat'),
+            ('JoinStringMulti', {'string_1': ['6', 0], 'string_2': ['6', 0], 'delimiter': '+'}, 'cat+cat'),
+        ):
+            with self.subTest(kind=kind):
+                saver, root, batch, graph, _ = self._saver()
+                graph['1']['inputs']['text'] = ['5', 0]
+                graph['5'] = {'class_type': kind, 'inputs': inputs}
+                graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': 'cat'}}
+                self._write_graph(graph)
+                saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+                saved = next(root.rglob('*_encrypted.png')).read_bytes()
+                shared = self.route('share', dict(image=NAME, action='encrypted'))[1]['body']
+                for data in (saved, shared):
+                    with Image.open(BytesIO(data)) as image:
+                        self.assertEqual(image.text, {'Prompt' if expected == raw else 'Positive Prompt': expected})
+                    self.assertEqual(self.node.bridge_share.decode(data)['prompt'], graph)
+
+    def test_uncertain_strings_never_reach_public_png(self):
+        for kind, inputs in (
+            ('promptComposerTextMultiple', {'active': False, 'text_1': 'DRAFT', 'text_in_opt': 'LIVE'}),
+            ('promptComposerTextMultiple', {'active': ['6', 0], 'text_1': 'DRAFT'}),
+            ('JoinStringMulti', {'return_list': True, 'string_1': 'LIVE', 'string_2': 'DRAFT'}),
+            ('JoinStringMulti', {'inputcount': 1, 'string_1': 'LIVE', 'string_2': 'DRAFT'}),
+            ('StringConcatenate', {'string_a': ['5', 0], 'string_b': 'DRAFT'}),
+            ('StringConcatenate', {'string_a': ['6', 1], 'string_b': 'DRAFT'}),
+        ):
+            with self.subTest(kind=kind, inputs=inputs):
+                saver, root, batch, graph, _ = self._saver()
+                graph['1']['inputs']['text'] = ['5', 0]
+                graph['5'] = {'class_type': kind, 'inputs': inputs}
+                graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': 'cat'}}
+                self._write_graph(graph)
+                for action in ('preview', 'encrypted'):
+                    status, data = self.route('share', dict(image=NAME, action=action))
+                    self.assertEqual(status, 409)
+                    self.assertNotIn('DRAFT', str(data))
+                with self.assertRaises(ValueError):
+                    saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+                self.assertFalse(list(root.rglob('*.png')))
+
+    def test_share_follows_conditioning_output_slots(self):
+        _, _, _, graph, _ = self._saver()
+        graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'garden'}}
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            graph['6'] = {'class_type': kind, 'inputs': {'positive': ['1', 0], 'negative': ['5', 0]}}
+            for slot, expected, other in ((0, '小船', 'garden'), (1, 'garden', '小船')):
+                with self.subTest(kind=kind, slot=slot):
+                    graph['2']['inputs'] = {'positive': ['6', slot], 'negative': ['6', 1 - slot]}
+                    parsed = self.node.P.parse_comfy_prompt(graph)
+                    self.assertEqual((parsed['positive'], parsed['negative']), (expected, other))
+                    self.assertEqual(self.node.P.save_positive(graph, '4'), expected)
+                    self._write_graph(graph)
+                    preview = self.route('share', dict(image=NAME, action='preview'))[1]
+                    self.assertEqual(json.loads(preview['preview'])['positive'], expected)
+                    shared = self.route('share', dict(image=NAME, action='encrypted'))[1]['body']
+                    self.assertEqual(self.node.P.read_png_text(shared)['Positive Prompt'], expected)
+            graph['2']['inputs']['positive'] = ['6', 2]
+            with self.assertRaises(ValueError):
+                self.node.P.save_positive(graph, '4')
+            self._write_graph(graph)
+            self.assertEqual(self.route('share', dict(image=NAME, action='encrypted'))[0], 409)
+
+    def test_share_requires_traceable_image_outputs(self):
+        _, _, _, graph, _ = self._saver()
+        graph.pop('4')
+        graph['5'] = {'class_type': 'LoadImage', 'inputs': {}}
+        for kind in (None, 'BridgeStudioSaveImage', 'SaveImage', 'CustomSave'):
+            with self.subTest(kind=kind):
+                if kind:
+                    graph['4'] = {'class_type': kind, 'inputs': {'images': ['5', 0]}}
+                    graph['6'] = {'class_type': 'PreviewImage', 'inputs': {'images': ['3', 0]}}
+                raw = self._write_graph(graph)
+                self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ('小船', ''))
+                for action in ('preview', 'encrypted', 'export'):
+                    status, data = self.route('share', dict(image=NAME, action=action, confirmed=True,
+                                                           content_id=hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(status, 409, data)
+                    self.assertIn('图像来源', data['error'])
+                self.assertEqual(self.route('share', dict(image=NAME, action='original'))[1]['body'], raw)
+        graph['4'] = {'class_type': 'SaveImage', 'inputs': {'images': ['3', 0]}}
+        self._write_graph(graph)
+        self.assertEqual(self.route('share', dict(image=NAME, action='encrypted'))[0], 200)
+
+    def test_share_rejects_display_guesses_and_multiple_samplers(self):
+        negative = {"class_type": "CLIPTextEncode", "inputs": {"text": "negative only"}}
+        sampler = {"class_type": "KSampler", "inputs": {"positive": ["1", 0]}}
+        draft = {"class_type": "WeiLinPromptUIWithoutLora", "inputs": {"temp_str": '[{"text":"draft"}]'}}
+        for graph, display, reason in (
+            ({"1": negative}, "negative only", "无法从采样器"),
+            ({"1": negative, "2": {"class_type": "KSampler", "inputs": {"negative": ["1", 0]}},
+              "3": {"class_type": "Note", "inputs": {"text": "unconnected private note"}}},
+             "unconnected private note", "无法从采样器"),
+            ({"1": draft, "2": sampler}, "draft", "无法从采样器"),
+            ({"1": negative, "2": sampler, "3": sampler}, "negative only", "多采样器"),
+        ):
+            with self.subTest(display=display, reason=reason):
+                raw = self._write_graph(graph)
+                self.assertEqual(self.node.P.analyze_metadata({"prompt": json.dumps(graph)})["positive"], display)
+                for action in ("preview", "export"):
+                    status, data = self.route("share", dict(image=NAME, action=action, confirmed=True,
+                                                           content_id=hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(status, 409, data)
+                    self.assertIn(reason, data["error"])
+                    self.assertNotIn(display, data["error"])
+
+    def test_share_rejects_unresolved_positive_branches_and_zero_out(self):
+        for kind, inputs, display, reason in (
+            ("ComfySwitchNode", {"switch": False, "on_false": ["a", 0], "on_true": ["b", 0]},
+             "orchid\n\nprivate draft", "分支"),
+            ("CustomRouter", {"left": ["a", 0], "right": ["b", 0]}, "orchid\n\nprivate draft", "分支"),
+            ("Switch", {"input1": ["b", 0], "input2": "", "select": 2}, "private draft", "分支"),
+            ("ConditioningZeroOut", {"conditioning": ["b", 0]}, "private draft", "置零"),
+        ):
+            with self.subTest(kind=kind):
+                graph = {
+                    "a": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid"}},
+                    "b": {"class_type": "CLIPTextEncode", "inputs": {"text": "private draft"}},
+                    "c": {"class_type": kind, "inputs": inputs},
+                    "d": {"class_type": "FluxGuidance", "inputs": {"conditioning": ["c", 0]}},
+                    "e": {"class_type": "KSampler", "inputs": {"positive": ["d", 0]}},
+                }
+                raw = self._write_graph(graph)
+                self.assertEqual(self.node.P.parse_comfy_prompt(graph)["positive"], display)
+                for action in ("preview", "export", "encrypted"):
+                    status, data = self.route("share", dict(image=NAME, action=action, confirmed=True,
+                                                           content_id=hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(status, 409, data)
+                    self.assertIn(reason, data["error"])
+                    self.assertNotIn("private draft", data["error"])
+                self.assertEqual(self.route("share", dict(image=NAME, action="original"))[1]["body"], raw)
+
+    def test_share_keeps_explicit_joins_and_unrelated_switches(self):
+        graph = {
+            "s": {"class_type": "Switch", "inputs": {"input1": ["x", 0], "input2": ["y", 0]}},
+            "a": {"class_type": "PrimitiveString", "inputs": {"value": "orchid"}},
+            "b": {"class_type": "JoinStringMulti", "inputs": {"string_1": ["a", 0], "string_2": "garden"}},
+            "c": {"class_type": "CLIPTextEncode", "inputs": {"text": ["b", 0], "clip": ["s", 0]}},
+            "n": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["c", 0]}},
+            "g": {"class_type": "CFGGuider", "inputs": {"positive": ["c", 0], "negative": ["n", 0],
+                                                       "model": ["s", 0]}},
+            "k": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["g", 0]}},
+        }
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ("orchid garden", ""))
+        graph["a"] = {"class_type": "Switch", "inputs": {"text_1": "orchid", "text_2": "private draft"}}
+        positive, reason = self.node.P.share_positive(json.dumps(graph))
+        self.assertEqual(positive, "")
+        self.assertIn("分支", reason)
+
+    def test_share_distinguishes_control_switch_from_prompt_switch(self):
+        graph = self._prompt_graph("StringConcatenate", {"string_a": ["a", 0], "string_b": "garden", "delimiter": " "})
+        graph["a"] = {"class_type": "CR Text", "inputs": {"text": "orchid"}}
+        graph["s"] = {"class_type": "Switch", "inputs": {"on_true": 2, "on_false": 3}}
+        graph["f"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["2", 0], "guidance": ["s", 0]}}
+        graph["3"]["inputs"]["positive"] = ["f", 0]
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ("orchid garden", ""))
+        graph["s"]["inputs"]["on_true"] = ["draft", 0]
+        graph["draft"] = {"class_type": "CR Text", "inputs": {"text": "private draft"}}
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph))[0], "")
+
+    def test_original_is_a_local_byte_exact_attachment(self):
+        request = dict(image=NAME, action="original", extra_metadata='{"prompt":{}}')
+        self.assertEqual(self.route("share", request)[0], 400)  # A1111
+        self.assertEqual(self.route("share", dict(request, image="../out.png"))[0], 400)
+        self.assertEqual(self.route("share", request, {"Origin": ""})[0], 403)
+        self.assertEqual(self.route("share", request, {"Origin": "http://evil.invalid"})[0], 403)
+        self._write_graph({"1": "not a node"})
+        self.assertEqual(self.route("share", request)[0], 400)
+        raw = self._write_graph({"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "brSg"}}})
+        status, result = self.route("share", request)
+        self.assertEqual((status, result["content_type"], result["body"]), (200, "image/png", raw))
+        self.assertTrue(result["headers"]["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(result["headers"]["Cache-Control"], "no-store")
+        self.assertEqual(self.picture.read_bytes(), raw)
+        fake = self.node.bridge_share._chunk(b"brSg", b"BS03" + bytes(64))
+        write_bytes(self.picture, raw[:33] + fake + raw[33:])
+        self.assertEqual(self.route("share", request)[0], 400)
+        self.http.assert_not_called()
+
+    def test_legacy_shares_are_read_only(self):
+        codec = self.node.bridge_share
+        graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid"}}}
+        image, _, _, pixels = codec._image(self.raw, False)
+        for version in ("BS01", "BS02"):
+            obj = dict(prompt=graph, workflow=None, pixels=pixels)
+            if version == "BS02":
+                obj.update(positive="orchid", ihdr=image[16:29].hex())
+            body = json.dumps(obj).encode()
+            packed = version.encode() + hashlib.sha256(body).digest() + zlib.compress(body)
+            blocks = codec._chunk(b"iTXt", codec._PREFIX + b"orchid") + codec._chunk(b"brSg", packed)
+            raw = bytes(image[:33] + blocks + image[33:])
+            write_bytes(self.picture, raw)
+            self.assertEqual(self.route("report", dict(image=NAME))[1]["bridge_share"], version)
+            status, data = self.route("share", dict(image=NAME, action="preview"))
+            self.assertEqual((status, data["bridge_share"]), (200, version))
+            self.assertIn("只读", data["notice"])
+            for action in ("original", "export"):
+                request = dict(image=NAME, action=action, confirmed=True, content_id=hashlib.sha256(raw).hexdigest())
+                self.assertEqual(self.route("share", request)[0], 400)
+            self.assertEqual(self.picture.read_bytes(), raw)
+
+    def test_share_preview_and_download(self):
+        graph = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "orchid <lora:ink:0.75>"}},
+                 "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0], "negative": ["3", 0]}},
+                 "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "a much longer negative prompt"}},
+                 "4": {"class_type": "VAEDecode", "inputs": {"samples": ["2", 0]}},
+                 "5": {"class_type": "SaveImage", "inputs": {"images": ["4", 0]}}}
+        raw = self._write_graph(graph)
+        request = dict(image=NAME, action="preview", extra_metadata="ignored", positive="ignored")
+        status, data = self.route("share", request)
+        self.assertEqual(status, 200, data)
+        self.assertIn("加密", data["notice"])
+        self.assertIn("公开仓库", data["notice"])
+        forged = dict(image=NAME, bridge_share="BS03", extra_metadata='{"bridge_share":"BS03"}')
+        self.assertNotIn("bridge_share", self.route("report", forged)[1])
+        self.assertNotIn("bridge_share", self.route("report", dict(image=NAME))[1])
+        preview = json.loads(data["preview"])
+        self.assertEqual((preview["prompt"], preview["workflow"], preview["positive"]), (graph, None, "orchid"))
+        code, direct = self.route('share', dict(image=NAME, action='encrypted'))
+        self.assertEqual(code, 200)
+        self.assertEqual(self.node.bridge_share.version(direct['body']), 'BS03')
+        self.assertEqual(self.node.bridge_share.decode(direct['body'])['prompt'], graph)
+        request.update(action="export", content_id=data["content_id"])
+        self.assertEqual(self.route("share", request)[0], 409)
+        request.update(confirmed=True)
+        status, response = self.route("share", request)
+        self.assertEqual((status, response["content_type"]), (200, "image/png"))
+        self.assertEqual(self.picture.read_bytes(), raw)
+        shared = response["body"]
+        self.assertNotIn(b"paper boat", shared)
+        self.assertEqual(self.node.P.read_png_text(shared)["Positive Prompt"], "orchid")
+        write_bytes(self.picture, shared)
+        self.assertEqual(self.node.build_report(NAME)["positive"], "orchid")
+        status, detail = self.route('share', dict(image=NAME, action='preview'))
+        self.assertEqual(status, 200)
+        self.assertTrue(detail['shared'])
+        self.assertEqual(json.loads(detail['preview']), preview)
+        self.assertNotIn('content_id', detail)
+        self.assertEqual(self.route("share", request)[0], 409)
+        with self.assertRaises(ValueError):
+            self.node.P.read_png_text(shared.replace(b"BS03", b"BS00"))
+        self.assertEqual(self.route("report", dict(image=NAME))[1]["bridge_share"], "BS03")
+        self.assertNotIn("bridge_share", self.route("report", forged)[1])
+        self.assertEqual(self.route("share", dict(image=NAME, action="original"))[0], 400)
+        self.assertEqual(self.picture.read_bytes(), shared)
+        self.http.assert_not_called()
+
+    def test_share_rejects_noncomfy_and_nonlocal(self):
+        request = dict(image=NAME, action="preview")
+        self.assertEqual(self.route("share", request)[0], 400)
+        self.assertEqual(self.route("share", dict(request, image="../out.png"))[0], 400)
+        for origin in ("https://127.0.0.1:8188", "http://localhost:8188", ""):
+            self.assertEqual(self.route("share", request, {"Origin": origin})[0], 403)
+        with patch.dict(os.environ, {self.node.ALLOW_REMOTE_ENV: "1", self.node.REMOTE_TOKEN_ENV: "abc"}):
+            headers = {"Authorization": "Bearer abc", "Host": "example.org", "Origin": "http://example.org"}
+            self.assertEqual(self.route("share", request, headers)[0], 403)
+            with patch.object(self.node, "_request_peer", return_value="192.0.2.5"):
+                self.assertEqual(self.route("share", request, {"Authorization": "Bearer abc"})[0], 403)
 
     def test_routes_reject_cross_origin_and_remote_host(self):
         for headers in ({"Host": "example.invalid:8188"},
@@ -322,6 +776,19 @@ class InspectorTests(unittest.TestCase):
         broken_elapsed = time.perf_counter() - started
         self.assertEqual((prompt, rows), (broken, []))
         self.assertLess(broken_elapsed, 0.8)
+
+    def test_deep_caption_keeps_prefix_and_rejects_malformed_suffix(self):
+        P = self.node.P
+        nested = "[" * 10000
+        tail = "]" * 10000
+        valid = nested + '{"desc":"a ] b","boxes":[{},true,null,1]}' + tail
+        self.assertTrue(P._valid_deep_caption_array(valid))
+        prompt, _ = P._split_caption_rows("paper boat " + valid)
+        self.assertEqual(prompt, "paper boat")
+        for body in ('1,', '{"a" 1}', '{"a":}', '[1 2]', '{1:2}', '"bad'):
+            broken = nested + body + tail
+            self.assertFalse(P._valid_deep_caption_array(broken))
+            self.assertEqual(P._split_caption_rows("fog " + broken), ("fog " + broken, []))
 
     def test_moss_layout_nodes_reconstruct_bbox(self):
         P = self.node.P

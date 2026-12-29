@@ -22,6 +22,7 @@
 
 | 组件 | 便携版中必须一起保留的材料 |
 |---|---|
+| BridgeShare BS03：cryptography 49.0.0、cffi 2.1.1、pycparser 3.12 | 保留 `runtime/packages/` 下对应的 `.dist-info/licenses/` 目录及其中所有许可文本。 |
 | CPython 3.14.7 x64 及其原生依赖 | `runtime/LICENSE.txt`：PSF License v2、历史许可、微软运行库说明和随附库声明；标准库文件内的专有声明也保留。运行时是按文件选择的子集，导入路径由 `python314._pth` 限定。 |
 | Microsoft.Web.WebView2 SDK 1.0.4370.26 | `desktop/LICENSE.txt` 与 `desktop/NOTICE.txt`；保留 Microsoft 版权、三条款及第三方声明，不使用贡献者名义背书。仅附 Core、WinForms 与 x64 Loader，不附 Evergreen 浏览器运行时。 |
 | Pillow 12.3.0 | MIT-CMU；保留完整 `licenses/LICENSE`，其中包括图像编解码器、字体、色彩等原生组件的独立许可与声明。 |
@@ -34,7 +35,7 @@ Python 包的许可路径相对 `runtime/packages` 下各包的 `.dist-info` 目
 
 [运行时锁](tools/runtime-win64.json)和[桌面构建器](companions/desktop/build.py)固定具体文件摘要，不替代来源认证。Node.js、构建工具、可选二维码库、ComfyUI、模型、AstrBot、第三方服务及作品不随包分发，分别适用各自的许可或使用条款。
 
-源码的 `requirements.txt` 固定了上表六个 Python 运行依赖的版本。可选二维码组件不在这份锁定清单中；跨平台的二进制文件不保证相同。
+源码的 `requirements.txt` 固定了主要运行依赖的版本。Python 3.10 源码安装使用 pycparser 2.23；Python 3.11 及以上使用 3.12。可选二维码组件不在这份锁定清单中；跨平台的二进制文件不保证相同。
 
 ## 创作中心与出图参数功能设计参考
 

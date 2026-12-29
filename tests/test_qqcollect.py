@@ -193,6 +193,11 @@ class MockCaps:
                 {"id": "promptlib", "name": "提示词库", "type": "prompt-json", "enabled": True, "default": True},
                 {"id": "stylelib", "name": "画风库", "type": "style-md", "enabled": True},
             ]}}
+        if name == "asset.list":
+            return {"result": {"scope": "current", "items": [{"id": 123, "has_style": True,
+                                                            "preview_sha256": "different"}]}}
+        if name == "asset.source":
+            return {"result": {"collections": ["stylelib"], "style": self.stored_style}}
         if name == "asset.contribute":
             value = self.next_id
             self.next_id += 1
@@ -773,6 +778,59 @@ class ActionTests(Isolated):
         self.assertEqual(job["kept"], 1, job)
         return md5, png
 
+    def test_recipe_families_are_read_only_scoped_and_exact(self):
+        self.config(blacklist=['99999'])
+        core = 'agentbridge_plugin_qqcollect.qqcollect_core.'
+        store = sys.modules[core + 'store'].Store(self.root)
+        pixels = sys.modules[core + 'thumbs'].pixel_key
+        one = pixels(png_bytes('a'))
+        self.assertTrue(one)
+        self.assertEqual(one, pixels(png_bytes('b')))
+        two = pixels(png_bytes('a', color=(11, 20, 30)))
+        self.assertNotEqual(one, two)
+        def add(i, names='AB', weight=.3, key=one, sender='12345', group=GROUP):
+            meta = dict(model='base', positive=str(i), pixel_key=key, groups=[dict(loras=[
+                dict(name=n, model_weight=.5, clip_weight=weight, active=True) for n in names])])
+            store.insert_image('%032x' % i, dict(group_code=group, file='x.png', ext='png',
+                                                 time=i, sender_qq=sender), meta)
+        add(1); add(2); add(3, weight=.4, key=two); add(4, 'BA'); add(5, 'ABA')
+        add(6, sender='99999'); add(7, group='11111'); add(8); add(9, ''); add(10, '')
+        store.mark_deleted('%032x' % 8, 'trash', 1)
+        rows = self.invoke('recipes', query={'group': GROUP})
+        self.assertEqual(len(rows), 5)
+        r = rows[0]
+        self.assertEqual((r['count'], r['works'], r['variants']), (3, 2, 2))
+        self.assertEqual([v['md5'] for v in r['covers']], ['%032x' % i for i in (3, 2)])
+        self.assertEqual(self.invoke('recipes', query={'group': GROUP, 'limit': '1', 'offset': '1'}), rows[1:2])
+        items = self.invoke('items', query={'recipe': r['recipe_key'], 'group': GROUP})
+        self.assertEqual([v['md5'] for v in items['items']], ['%032x' % i for i in (3, 2, 1)])
+        with self.assertRaises(CliError):
+            self.invoke('items', query={'recipe': 'bad'})
+        self.assertFalse(any(c['name'] in ('asset.contribute', 'run.submit') for c in self.caps.calls))
+
+    def test_recipe_upgrade_uses_stored_metadata_without_originals(self):
+        import sqlite3
+        mod = sys.modules['agentbridge_plugin_qqcollect.qqcollect_core.store']
+        with tempfile.TemporaryDirectory() as folder:
+            store = mod.Store(Path(folder))
+            db = sqlite3.connect(store.db_path)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute('CREATE TABLE images(md5 TEXT PRIMARY KEY, group_code TEXT, deleted_at INTEGER, '
+                           'msg_time INTEGER, model TEXT, source TEXT, lora_text TEXT, meta_json TEXT)')
+                for i in (1, 2):
+                    meta = dict(model='test', groups=[dict(loras=[dict(name='A', model_weight=i)])])
+                    db.execute('INSERT INTO images VALUES(?,?,NULL,?,?,?,?,?)',
+                               ('%032x' % i, GROUP, i, 'test', 'comfyui', mod._norm_lora_text(['A']), json.dumps(meta)))
+                mod.Store._schema(db)
+                mod.Store._schema(db)
+                db.commit()
+            finally:
+                db.close()
+            rows = store.recipes()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]['works'], rows[0]['variants']), (2, 2))
+
     def test_favorite_mirror_bookmark_and_filters(self):
         md5, _ = self.seed_collected()
         res = self.invoke("favorite", {"md5": md5, "enabled": True})
@@ -839,6 +897,27 @@ class ActionTests(Isolated):
         # 恢复后重采同 md5：软删记录存在时跳过，不覆盖待删
         self.invoke("restore", {"md5": md5})
         self.assertEqual(self.invoke("status")["counts"]["images"], 1)
+
+    def test_style_check_is_scoped_read_only_and_ignores_preview(self):
+        md5, _ = self.seed_collected()
+        preview = self.invoke("ingest/preview", {"md5": md5})
+        request = {"md5": md5, "targets": ["stylelib"]}
+        self.assertIsNone(self.invoke("ingest/preview", request)["style_match"])
+        self.caps.enabled.update(("asset.list", "asset.source"))
+        from copy import deepcopy
+        self.caps.stored_style = dict(deepcopy(preview), slug="other", sampler={"seed": 999})
+        self.assertEqual(self.invoke("ingest/preview", request), {"style_match": True})
+        lookups = [c["payload"] for c in self.caps.calls if c["name"] == "asset.list"]
+        self.assertEqual(lookups[-1], {"collection": "stylelib", "q": preview["positive"], "limit": 24})
+        self.assertEqual(self.caps.calls[-1]["payload"], {"scope": "current", "id": 123})
+        for change in ({"positive": "another style"}, {"negative": "different"}, {"model": "other"},
+                       {"targets": ["promptlib"]}):
+            self.assertFalse(self.invoke("ingest/preview", dict(request, **change))["style_match"])
+        self.caps.stored_style["groups"][0]["loras"][0]["clip_weight"] = 0.12345
+        self.assertFalse(self.invoke("ingest/preview", request)["style_match"])
+        self.assertFalse(any(c["name"] == "asset.contribute" for c in self.caps.calls))
+        self.caps.stored_style = preview
+        self.assertEqual(self.invoke("ingest", request)["id"], 7)
 
     def test_ingest_image_prompt_and_extractor(self):
         md5, _ = self.seed_collected()
@@ -983,6 +1062,13 @@ class ActionTests(Isolated):
         item = self.invoke("items", query={})["items"][0]
         self.assertEqual(item["sender_qq"], "10002")
         self.assertTrue(item["starred"])
+
+    def test_bridge_share_is_a_download_hint_not_a_recipe(self):
+        block = struct.pack('>I', 4) + b'brSgBS02' + struct.pack('>I', zlib.crc32(b'brSgBS02'))
+        prefix = b'\x89PNG\r\n\x1a\n' + block
+        self.assertTrue(self.qce.prefix_has_meta(prefix))
+        self.assertFalse(self.qce.prefix_needs_tail(prefix))
+        self.assertTrue(self.qce.tail_has_meta(b'pixel data' + block))
 
     def test_late_png_metadata_after_large_idat_is_downloaded(self):
         import random

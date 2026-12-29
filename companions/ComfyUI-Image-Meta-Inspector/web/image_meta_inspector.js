@@ -10,7 +10,8 @@ const FRAMEWORK_PATH = "/image_meta_inspector/framework";
 const RELOAD_PATH = "/image_meta_inspector/reload";
 const PUSH_EVENT = "image_meta_inspector.push";
 const SETTINGS_KEY = "ImageMetaInspector.framework";
-const PANEL_HEIGHT = 216;
+const PANEL_HEIGHT = 352;
+const DOWNLOAD_VERSION = 'BridgeShare v0.3.1 · Local';
 const STUDIO = 'http://127.0.0.1:8196';
 function studioAddress(raw) {
   if (!raw) return '';
@@ -26,8 +27,8 @@ const META_TAB = "__meta";
 // [后端控件名, 标签名]；这些控件仍然存在，只是被隐藏当数据槽用
 const VIEWS = [
   ["report_view", "概览"],
-  ["positive_view", "正向"],
-  ["negative_view", "负向"],
+  ["positive_view", "正向提示词"],
+  ["negative_view", "负向提示词"],
   ["lora_view", "LoRA"],
   ["settings_view", "参数"],
 ];
@@ -35,7 +36,7 @@ const CONTENT_VIEWS = ["positive_view", "negative_view", "lora_view", "settings_
 
 const CSS = `
 .imi-wrap,.imi-wrap *{box-sizing:border-box}
-.imi-wrap{--ink:#eef1fa;--quiet:#a8b1c8;--accent:#c5b6ff;--edge:#373b4d;display:grid;grid-template-rows:29px minmax(0,1fr) 31px;gap:4px;padding:5px 7px 4px;height:100%;min-height:0;background:#191b25;color:var(--ink);border:1px solid var(--edge);border-radius:10px;font:12px/1.45 system-ui,'Microsoft YaHei',sans-serif;overflow:hidden;isolation:isolate;container-type:inline-size;color-scheme:dark}
+.imi-wrap{--ink:#eef1fa;--quiet:#a8b1c8;--accent:#c5b6ff;--edge:#373b4d;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:29px minmax(0,1fr) auto auto auto;gap:4px;padding:5px 7px 4px;height:100%;min-height:0;background:#191b25;color:var(--ink);border:1px solid var(--edge);border-radius:10px;font:12px/1.45 system-ui,'Microsoft YaHei',sans-serif;overflow:hidden;isolation:isolate;container-type:inline-size;color-scheme:dark}
 .imi-tabs,.imi-foot,.imi-row,.imi-chips,.imi-summary{display:flex;align-items:center;gap:4px;min-width:0}
 .imi-tabs{border-bottom:1px solid var(--edge);gap:1px;overflow:auto;scrollbar-width:none}
 .imi-wrap button,.imi-wrap input,.imi-wrap textarea{font:inherit;margin:0;line-height:1.35;box-shadow:none;letter-spacing:normal;text-transform:none}
@@ -52,7 +53,17 @@ const CSS = `
 .imi-wrap .imi-body{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:1px 2px;min-height:0;scrollbar-color:#474c61 transparent;user-select:text}
 .imi-wrap pre{font:12px/1.54 ui-monospace,Consolas,'Microsoft YaHei',monospace;color:#e3e6f1;white-space:pre-wrap;overflow-wrap:anywhere;background:none;margin:0;padding:1px 0;border:none;user-select:text}
 .imi-summary{flex-wrap:wrap;margin-bottom:5px}.imi-summary span{padding:2px 6px;background:#282e40;color:#c7d5f6;border-radius:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.imi-foot{border-top:1px solid var(--edge);padding-top:4px}.imi-wrap .imi-dot{min-height:20px;width:15px;padding:0;display:grid;place-items:center}
+.imi-section{border-top:1px solid var(--edge);padding-top:6px;display:grid;gap:5px;min-width:0}
+.imi-heading{font-weight:650;color:var(--ink);letter-spacing:.2px}
+.imi-share-info,.imi-connection,.imi-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.imi-share-info{color:var(--quiet);font-size:11px;justify-content:space-between}
+.imi-connection{gap:2px}.imi-connection .imi-status{flex:1;margin-left:2px}
+.imi-tools .imi-status:empty{display:none}.imi-tools .imi-status{white-space:normal;overflow-wrap:anywhere;flex:1 1 135px;max-height:34px;overflow:auto}
+.imi-wrap .imi-downloads button{min-height:30px;border-color:#4c526a}
+.imi-wrap .imi-downloads button:last-child{color:#e2dcff;background:#352f50;border-color:#645889}
+.imi-downloads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+.imi-wrap .imi-downloads button{min-width:0;white-space:normal;overflow-wrap:anywhere;padding-inline:3px}
+.imi-foot{display:grid;grid-template-columns:1fr 1fr;gap:4px}.imi-wrap .imi-dot{min-height:20px;width:15px;padding:0;display:grid;place-items:center}
 .imi-wrap .imi-dot:before{content:'';width:7px;height:7px;border-radius:50%;background:#858ca3}.imi-wrap .imi-dot.on:before{background:#79dcb4}.imi-wrap .imi-dot.warn:before{background:#eab974}
 .imi-status{color:var(--quiet);flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}
 .imi-wrap .ok,.imi-result{color:#87dfc0}.imi-wrap .err{color:#ffac9e}.imi-line,.imi-result{font-size:11px;overflow-wrap:anywhere;line-height:1.45}.imi-wrap .dim{color:var(--quiet)}
@@ -139,11 +150,7 @@ function createRuntime() {
 
   function labelOf(node) {
     const tab = stateOf(node).tab;
-    const found = VIEWS.find(([key]) => key === tab);
-    if (found) return found[1];
-    if (tab === META_TAB) return "元数据";
-    if (tab === INTAKE_TAB) return "入库";
-    return "设置";
+    return tabsFor(node).find(([key]) => key === tab)?.[1] ?? "连接设置";
   }
 
   function setTab(node, tab) {
@@ -169,13 +176,16 @@ function createRuntime() {
 
   function tabsFor(node) {
     const st = stateOf(node);
-    const tabs = [...VIEWS, [META_TAB, "元数据"]];
+    const tabs = VIEWS.filter(([key]) => !st.jsonPrompt || key !== 'negative_view')
+      .map(view => st.jsonPrompt && view[0] === 'positive_view' ? ['positive_view', '提示词'] : view);
+    tabs.push([META_TAB, "元数据"]);
     if (st.scan) tabs.push([INTAKE_TAB, "入库"]);
     return tabs;
   }
 
   function renderTabs(node) {
     const st = stateOf(node);
+    if (st.jsonPrompt && st.tab === 'negative_view') st.tab = 'positive_view';
     const bar = node.__imiTabs;
     if (!bar) return;
     bar.textContent = "";
@@ -186,16 +196,18 @@ function createRuntime() {
         onclick: () => setTab(node, key),
       }));
     }
-    bar.appendChild(el("div", { class: "spacer" }));
+    const tools = node.__imiTools;
+    tools.textContent = '';
+    tools.appendChild(node.__imiStatus);
     const copyable = VIEWS.some(([key]) => key === st.tab);
-    bar.appendChild(el("button", {
+    tools.appendChild(el("button", {
       class: "imi-btn",
-      text: "复制",
+      text: copyable ? `复制${labelOf(node)}` : "复制",
       title: `复制「${labelOf(node)}」全文`,
       disabled: !copyable,
       onclick: () => copyActive(node),
     }));
-    bar.appendChild(el("button", {
+    tools.appendChild(el("button", {
       class: "imi-btn", text: "复制图片", title: "复制当前原图到剪贴板",
       onclick: async () => {
         try {
@@ -210,6 +222,100 @@ function createRuntime() {
         } catch (error) { setStatus(node, "复制图片失败 · " + error.message, "err"); }
       },
     }));
+    tools.appendChild(el('button', {class: 'imi-btn', text: '重新读取', onclick: () => scheduleRead(node, 0)}));
+    renderDownloads(node);
+  }
+
+  function renderDownloads(node) {
+    const controls = node.__imiDownloads;
+    if (!controls) return;
+    const st = stateOf(node), image = currentImage(node);
+    const shared = image && st.sharedImage === image;
+    controls.label.textContent = shared ? st.shareNote : '提示词可见 · BridgeStudio 解密';
+    controls.recipe.hidden = !image;
+    controls.recipe.textContent = shared ? '查看只读配方' : '预览配方';
+    controls.recipe.disabled = !!st.sharing;
+    controls.original.disabled = controls.encrypted.disabled = !image || !!st.sharing || !!shared;
+  }
+
+  function updateShareInfo(node, format) {
+    const st = stateOf(node);
+    st.shareNote = ['BS03', 'BS04'].includes(format) ? '已解密 · 可查看配方'
+      : ['BS01', 'BS02'].includes(format) ? `旧版 · ${format}` : '';
+    st.sharedImage = st.shareNote ? currentImage(node) : '';
+    renderDownloads(node);
+  }
+
+  function showShareGuide() {
+    const dialog = el('dialog', {style: 'max-width:min(85vw,480px);max-height:80vh;overflow:auto;line-height:1.65',
+      'aria-label': '如何分享与读取 PNG'}, [
+      el('h3', {text: '如何分享与读取 PNG'}),
+      el('p', {text: '生成时保存：搜索「保存图像 · BridgeStudio」，接到 VAE 解码后。默认只存普通图；选「普通 + 加密」后，分享 BridgeStudio 子目录里的 _encrypted.png。'}),
+      el('p', {text: '已有普通图：在这里选择带配方的 ComfyUI PNG，点「下载加密源文件」。只发 PNG 原文件，不要截图或转码。'}),
+      el('p', {text: '收到分享图：在这里选图即可解密，点「查看只读配方」。本地操作无需连接 Studio；如需入库，可在 Studio 的画风档案库选择原文件。'}),
+      el('p', {text: '普通工具可见正向提示词或完整 JSON。仓库密钥公开，分享前请核对完整配方和工作流备注。'}),
+      el('button', {text: '关闭', onclick: () => dialog.close()}),
+    ]);
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
+  function showRecipe(image, preview, shared) {
+    return new Promise(resolve => {
+      const dialog = el('dialog', {style: 'max-width:min(85vw,760px);max-height:85vh'}, [
+        el('h3', {text: 'BridgeShare · ' + image}),
+        el('p', {text: shared ? '只读配方 · 数据校验通过。这不证明作者身份。下方仅展示数据，不执行工作流。' : '仓库密钥公开，加密源文件不保密。分享此 PNG 会公开整个配方，包括提示词、模型、全部节点及工作流（如有）。可能含路径、备注、密钥等隐私，自动检查不能保证安全。请逐项核对原图内容，面板修改不会写入。'}),
+        el('pre', {text: preview, style: 'max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere'}),
+        el('button', {text: '关闭', onclick: () => dialog.close()}),
+      ]);
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve();
+      });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+    });
+  }
+
+  async function exportShare(node, mode = 'encrypted') {
+    const image = currentImage(node), st = stateOf(node);
+    if (!image || st.sharing || node.isUploading) return;
+    const original = mode === 'original';
+    if (mode !== 'recipe' && st.sharedImage === image) return;
+    const current = () => node.__imi === st && graphNodes().includes(node) && currentImage(node) === image && !node.isUploading;
+    async function post(data) {
+      const res = await api.fetchApi('/image_meta_inspector/share', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({image, ...data}),
+      });
+      if (!res.ok) throw Error((await res.json()).error || '无法导出');
+      return res;
+    }
+    st.sharing = true;
+    renderDownloads(node);
+    try {
+      if (mode === 'recipe') {
+        const {preview, shared} = await (await post({action: 'preview'})).json();
+        if (!current()) return;
+        if (!preview) throw Error('未收到配方预览');
+        await showRecipe(image, preview, shared);
+        return;
+      }
+      const blob = await (await post({action: original ? 'original' : 'encrypted'})).blob();
+      if (!current() || st.sharedImage === image) return;
+      if (blob.type !== 'image/png' || !blob.size) throw Error('未收到 PNG');
+      const link = document.createElement('a');
+      link.download = original ? image.split(/[\\/]/).pop().replace(/ \[input\]$/, '') : `BridgeShare-${Date.now()}_encrypted.png`;
+      link.href = URL.createObjectURL(blob);
+      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 30000); }
+      setStatus(node, original ? '已请求下载普通源文件' : '已请求下载。分享请选 _encrypted.png，原图未改动。', 'ok');
+    } catch (error) {
+      if (current()) setStatus(node, '导出失败 · ' + error.message, 'err');
+    } finally {
+      st.sharing = false;
+      renderTabs(node);
+    }
   }
 
   function renderBody(node) {
@@ -387,13 +493,11 @@ function createRuntime() {
         : data.online ? `框架在线 ${data.base || ""}${data.version ? ` v${data.version}` : ""}`
         : `框架离线：${data.error || "未启动 Studio"}`;
     }
-    if (stateOf(node).busy || stateOf(node).scan) return;
-    if (data?.online && !data?.needs_token) {
-      setStatus(node, `Studio 在线 · ${(data.libraries || []).filter(l => l.enabled !== false).length} 个库`, 'ok');
-    } else if (data?.needs_token) {
-      setStatus(node, "Studio 需要令牌 · 点设置", "err");
-    } else if (data) {
-      setStatus(node, 'Studio 离线 · 可本地解析');
+    const connection = node.__imiConnection;
+    if (connection) {
+      connection.textContent = !data ? '未检测' : data.needs_token ? '需要令牌'
+        : data.online ? `已连接 · ${(data.libraries || []).filter(l => l.enabled !== false).length} 个库` : '未连接';
+      connection.title = dot?.title || '';
     }
   }
 
@@ -485,6 +589,7 @@ function createRuntime() {
     });
     baseInput.addEventListener('input', () => { tokenInput.value = ''; });
     return el("div", { class: "imi-meta" }, [
+      el("div", { class: "imi-line dim", text: "连接 BridgeStudio 以使用资源库。读图和下载无需连接。" }),
       el("div", { class: "imi-line dim", text: "只记住地址 · 令牌仅在当前页面有效" }),
       el("div", { class: "imi-row" }, [el("label", { text: "地址" }), baseInput]),
       el("div", { class: "imi-row" }, [el("label", { text: "令牌" }), tokenInput]),
@@ -543,7 +648,6 @@ function createRuntime() {
       el("div", { class: "imi-row" }, [
         el("span", { class: "imi-line dim", text: "报告字数" }),
         num,
-        el("button", { class: "imi-btn", text: "重读", onclick: () => scheduleRead(node, 0) }),
       ]),
     ]);
   }
@@ -580,7 +684,7 @@ function createRuntime() {
           st.tab = 'report_view';
           st.scan = st.receipt = null;
         }
-        setStatus(node, e.code === 'unauthorized' ? '请在设置中填写 Studio 令牌' : e.message || '操作失败，请检查 Studio', 'err');
+        setStatus(node, e.code === 'unauthorized' ? '请在连接设置中填写 Studio 令牌' : e.message || '操作失败，请检查 Studio', 'err');
       }
     } finally {
       if (node.__imi === st && st.generation === generation) {
@@ -708,7 +812,15 @@ function createRuntime() {
       data.settings,
       data.settings_json === "{}" ? "" : data.settings_json
     );
-    if (!overview && !positive && !negative && !lora && !settings) return false;
+    updateShareInfo(node, data.bridge_share);
+    if (!overview && !positive && !negative && !lora && !settings && !stateOf(node).shareNote) return false;
+    const st = stateOf(node);
+    const jsonPrompt = data.prompt_kind === 'json';
+    if (jsonPrompt !== !!st.jsonPrompt) {
+      st.jsonPrompt = jsonPrompt;
+      if (st.note?.startsWith('已复制「')) setStatus(node, '');
+      renderTabs(node);
+    }
     setView(node, "report_view", overview);
     setView(node, "positive_view", positive);
     setView(node, "negative_view", negative);
@@ -730,6 +842,7 @@ function createRuntime() {
     if (token !== node.__metaInspectorToken) return;
     const image = currentImage(node);
     if (!image) {
+      stateOf(node).jsonPrompt = false;
       for (const [name] of VIEWS) setView(node, name, "");
       renderPanel(node);
       return;
@@ -787,6 +900,8 @@ function createRuntime() {
 
   function onWidgetChanged(node, name, delay) {
     if (name === 'image') {
+      stateOf(node).jsonPrompt = false;
+      updateShareInfo(node, null);
       invalidateScan(node);
       for (const [key] of VIEWS) setView(node, key, '');
       renderPanel(node);
@@ -975,6 +1090,7 @@ function createRuntime() {
       if (!Array.isArray(values) || values.includes(fields.image)) {
         if (widget && widget.value !== fields.image) {
           widget.value = fields.image;
+          stateOf(node).jsonPrompt = false;
           for (const [key] of VIEWS) setView(node, key, '');
           if (Object.keys(fields).length === 1) scheduleRead(node);
         }
@@ -1065,11 +1181,35 @@ function createRuntime() {
     const status = el('div', { class: 'imi-status', role: 'status', 'aria-live': 'polite' });
     const upload = el('button', { class: 'imi-btn primary', text: '扫描入库', title: '临时扫描，确认后才写入资源库',
       onclick: () => stateOf(node).scan ? setTab(node, INTAKE_TAB) : doScan(node) });
-    const openBtn = el('button', { class: 'imi-btn', text: 'Studio ↗', title: '打开 Bridge Studio',
-      onclick: () => window.open(loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO, '_blank', 'noopener,noreferrer') });
-    const gear = el('button', { class: 'imi-btn', text: '设置', title: '连接设置和热重载',
+    const openBtn = el('button', { class: 'imi-btn', text: '打开 Studio ↗', title: '打开画风档案库，手动选择 PNG 原文件',
+      onclick: () => window.open((loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO) + '/#panel=intake', '_blank', 'noopener,noreferrer') });
+    const gear = el('button', { class: 'imi-btn', text: '连接设置', title: '配置 BridgeStudio 地址和令牌，或重载节点',
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
-    wrap.append(tabs, body, el('div', { class: 'imi-foot' }, [dot, status, openBtn, gear, upload]));
+    const original = el('button', {class: 'imi-btn', text: '下载普通源文件', title: '下载原始普通 PNG，保留原有元数据',
+      onclick: () => exportShare(node, 'original')});
+    const encrypted = el('button', {class: 'imi-btn', text: '下载加密源文件', title: '仅保存到本机，不上传。仓库密钥公开，任何人都能读取完整配方。',
+      onclick: () => exportShare(node)});
+    const recipe = el('button', {class: 'imi-btn', text: '查看只读配方', onclick: () => exportShare(node, 'recipe')});
+    const label = el('span', {role: 'status'});
+    node.__imiDownloads = {original, encrypted, recipe, label};
+    const tools = el('div', {class: 'imi-tools', role: 'group', 'aria-label': '本地读图'});
+    const share = el('div', {class: 'imi-section', role: 'group', 'aria-label': '源文件下载'}, [
+      el('div', {class: 'imi-share-info'}, [
+        el('span', {class: 'imi-heading', text: '源文件下载', title: DOWNLOAD_VERSION}),
+        el('button', {class: 'imi-btn', text: '如何分享？', onclick: showShareGuide}),
+      ]),
+      el('div', {class: 'imi-downloads'}, [original, encrypted]),
+      el('div', {class: 'imi-share-info'}, [label, recipe]),
+      el('div', {class: 'imi-line dim', text: '加密不保密：任何人都能用 BridgeStudio 读取配方。加密版不保留额外 PNG 备注，请另存普通原件。'}),
+    ]);
+    const connection = el('span', {class: 'imi-status', text: '未检测', role: 'status'});
+    const studio = el('div', {class: 'imi-section', role: 'group', 'aria-label': 'BridgeStudio'}, [
+      el('div', {class: 'imi-connection'}, [el('span', {class: 'imi-heading', text: 'BridgeStudio'}), dot, connection, gear]),
+      el('div', {class: 'imi-foot'}, [openBtn, upload]),
+    ]);
+    wrap.append(tabs, body, tools, share, studio);
+    node.__imiTools = tools;
+    node.__imiConnection = connection;
     node.__imiTabs = tabs;
     node.__imiBody = body;
     node.__imiDot = dot;
@@ -1162,6 +1302,8 @@ function createRuntime() {
     }
     const wrap = node.__imiWrap;
     if (wrap?.parentNode) wrap.parentNode.removeChild(wrap);
+    node.__imiTools = node.__imiConnection = null;
+    node.__imiDownloads = null;
     node.__imiWrap = null;
     node.__imiTabs = null;
     node.__imiBody = null;
@@ -1275,6 +1417,7 @@ function createRuntime() {
     resolveNodes,
     // 纯逻辑入口同时暴露给离线回归测试与面板调试。
     isImageFile,
+    exportShare,
     pasteTargetNode,
     bindNodeSurface,
   };
@@ -1304,6 +1447,23 @@ if (!window.__imiBound) {
   app.registerExtension({
     name: "ImageMetaInspector.Display",
     async beforeRegisterNodeDef(nodeType, nodeData) {
+      if (nodeData.name === 'BridgeStudioSaveImage') {
+        const created = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+          const result = created?.apply(this, arguments);
+          // Display labels only: keep API names, widget order and saved values intact.
+          for (const widget of this.widgets || []) {
+            if (widget.name === 'filename_prefix') widget.label = '文件名前缀';
+            if (widget.name === 'mode') widget.label = '保存方式';
+          }
+          const input = this.inputs?.find(slot => slot.name === 'images');
+          if (input) input.label = '图像';
+          this.color = '#40385d';
+          this.bgcolor = '#242432';
+          return result;
+        };
+        return;
+      }
       if (nodeData.name !== NODE_TYPE) return;
 
       const onNodeCreated = nodeType.prototype.onNodeCreated;

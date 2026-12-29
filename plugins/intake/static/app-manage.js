@@ -89,7 +89,7 @@ function assetFields(item, body) {
   const stack = (data.groups || []).filter(g => g.active !== false).flatMap(g => g.loras || [])
     .filter(l => l.name && l.active !== false)
     .map(l => `<lora:${l.name}:${l.model_weight ?? 1}:${l.clip_weight ?? l.model_weight ?? 1}>`).join(' ');
-  for (const [label, text] of [['正向提示词', data.positive], ['负向提示词', data.negative], ['LoRA', stack]]) {
+  for (const [label, text] of [...LOGIC.promptFields(data), ['LoRA', stack]]) {
     body.append(dedupeBlock(label, text, label));
   }
   const params = el('div', 'asset-params');

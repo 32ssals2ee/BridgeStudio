@@ -20,7 +20,7 @@ from collections import OrderedDict
 
 import folder_paths  # pyright: ignore[reportMissingImports]
 
-from . import parsers as P
+from . import bridge_share, parsers as P
 
 CATEGORY = "Image Meta"
 LOGGER = logging.getLogger(__name__)
@@ -145,12 +145,25 @@ def build_report(
 ) -> dict:
     """解析一张图并返回面板要显示的文本；full=False 时跳过 report_json 重字段。"""
     path = _resolve_input_image(image)
-    report = P.analyze(
-        path,
+    options = dict(
         lora_index=_index_from(("loras",)),
         model_index=_index_from(("diffusion_models", "unet", "checkpoints")),
         extra_metadata=extra_metadata,
     )
+    # 粘贴内容不是图片来源。只给从同一份已验证字节解析出的面板报告标版本。
+    raw = b""
+    version = None
+    if not (extra_metadata or '').strip() and os.path.getsize(path) <= bridge_share.MAX_FILE:
+        with open(path, "rb") as fh:
+            raw = fh.read(bridge_share.MAX_FILE + 1)
+        try:
+            version = bridge_share.version(raw)
+        except ValueError:
+            pass  # 损坏的分享图仍走普通报告的容错路径，绝不标记。
+    if version:
+        report = P.analyze_metadata(P.read_png_text(raw), path=path, size=P.png_size(raw), **options)
+    else:
+        report = P.analyze(path, **options)
 
     settings = dict(report.get("settings") or {})
     settings.pop("width", None)
@@ -171,6 +184,7 @@ def build_report(
     lora_rows = P.lora_rows(report)
     lora_text = lora_tags or lora_rows  # 保持单行可粘贴；clip 明细不混进该框
 
+    report["prompt_kind"] = "json" if bridge_share.is_json_prompt(report.get("positive")) else "nl"
     category = P.category_line(report)
     missing = "\n".join(report.get("missing") or [])
     overview = category + (("\n缺失模型:\n" + missing) if missing else "")
@@ -179,6 +193,7 @@ def build_report(
         overview += "\nclip 权重明细: " + detail
 
     built = {
+        "prompt_kind": report["prompt_kind"],
         "positive": report.get("positive") or "",
         "negative": report.get("negative") or "",
         "category": category,
@@ -192,6 +207,8 @@ def build_report(
         "settings_text": _settings_text(settings),
         "overview": overview,
     }
+    if version:
+        built["bridge_share"] = version
     if full:
         built["report_json"] = json.dumps(report, ensure_ascii=False, indent=2)
     return built
@@ -277,7 +294,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _ERRORS = {
     "unauthorized": "框架需要授权，请使用面板现有的授权入口。",
-    "forbidden": "框架拒绝访问，请检查当前账号的操作权限。",
+    "forbidden": "Studio 拒绝访问。请检查权限，或点「打开 Studio」在画风档案库选择原文件。",
     "bad_param": "框架未接受参数，请检查图片格式、目标库或标签。",
     "not_found": "未找到资源或接口。",
     "asset_deleted": "资源已在回收站，请先恢复。",
@@ -666,6 +683,7 @@ def module_info() -> dict:
         "routes": [
             "GET  /image_meta_inspector/hello",
             "POST /image_meta_inspector/report",
+            "POST /image_meta_inspector/share",
             "POST /image_meta_inspector/framework",
             "POST /image_meta_inspector/push",
             "POST /image_meta_inspector/reload",
@@ -840,6 +858,74 @@ def request_allowed(request) -> bool:
     return True
 
 
+_SHARE_NOTICE = "仅提示词以明文显示；配方已加密，但密钥在公开仓库中，任何人都能解密。导出前请检查敏感信息。"
+
+
+def _recipe_preview(text, recipe):
+    key = "prompt_text" if bridge_share.is_json_prompt(text) else "positive"
+    return json.dumps({key: text, **recipe}, ensure_ascii=False, indent=2)
+
+
+class _MissingCrypto(ValueError):
+    pass
+
+
+def _encode_share(raw, positive):
+    try:
+        return bridge_share.encode(raw, positive)
+    except (ValueError, ImportError, RuntimeError) as exc:
+        if isinstance(exc, ImportError) or isinstance(exc.__cause__, ImportError):
+            raise _MissingCrypto("请在 ComfyUI 的 Python 环境安装 cryptography 后重启。") from exc
+        if len(raw) > bridge_share.MAX_FILE:
+            raise ValueError("原图超过 8 MiB，无法加密。") from exc
+        raise ValueError("无法封装，请检查 PNG 格式、配方大小及敏感字段。") from exc
+
+
+def share_png(payload: dict) -> dict | bytes:
+    image, action = payload.get("image"), payload.get("action")
+    if not isinstance(image, str) or not image or action not in ("preview", "export", "original", "encrypted"):
+        raise ValueError
+    with open(_resolve_input_image(image), "rb") as fh:
+        raw = fh.read(bridge_share.MAX_FILE + 1)
+    if len(raw) > bridge_share.MAX_FILE or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError
+    if action == "original":
+        # 原图不要求可提取唯一正向，但必须是合法的 ComfyUI 图，且不能含私有分享块。
+        _, fields, _, pixels = bridge_share._checked(bridge_share._image, raw, False)
+        bridge_share._validate(dict(prompt=fields.get("prompt"), workflow=fields.get("workflow"), pixels=pixels))
+        return raw
+    digest = hashlib.sha256(raw).hexdigest()
+    if action == "export" and (payload.get("confirmed") is not True or payload.get("content_id") != digest):
+        raise FrameworkError("preview_required", "图片已变化或未确认，请重新预览。" + _SHARE_NOTICE)
+    # 仅从本次读取的原图取词，不接受面板覆盖、推送字段或客户端配方。
+    tags = P.read_png_text(raw)
+    if not tags.get("prompt"):
+        raise ValueError
+    if bridge_share.PUBLIC in tags:
+        recipe = bridge_share.decode(raw)
+        if recipe:
+            if action != "preview":
+                raise ValueError
+            version = bridge_share.version(raw)
+            notice = _SHARE_NOTICE if version in ("BS03", "BS04") else "旧版分享图未加密，仅支持只读预览。"
+            return {"ok": True, "shared": True, "bridge_share": version, "notice": notice,
+                    "preview": _recipe_preview(tags[bridge_share.PUBLIC], recipe)}
+    positive, reason = P.share_positive(tags["prompt"], require_output=True)
+    if reason:
+        raise FrameworkError("ambiguous_positive", reason)
+    try:
+        shared = _encode_share(raw, positive)
+    except _MissingCrypto as exc:
+        raise FrameworkError("missing_dependency", str(exc)) from exc
+    if action in ("export", "encrypted"):
+        return shared
+    recipe = bridge_share.decode(shared)
+    if not recipe:
+        raise ValueError
+    return {"ok": True, "content_id": digest, "notice": _SHARE_NOTICE,
+            "preview": _recipe_preview(positive, recipe)}
+
+
 def register_routes() -> None:
     """注册面板路由，不需要执行工作流：
 
@@ -866,6 +952,7 @@ def register_routes() -> None:
         existing = {getattr(r, "path", "") for r in instance.routes}
         wanted = {
             "/image_meta_inspector/report",
+            "/image_meta_inspector/share",
             "/image_meta_inspector/framework",
             "/image_meta_inspector/push",
             "/image_meta_inspector/reload",
@@ -914,6 +1001,8 @@ def register_routes() -> None:
             return web.json_response({"ok": False, "error": "元数据解析失败，详见 ComfyUI 控制台日志"}, status=500)
         return web.json_response({
             "ok": True,
+            "prompt_kind": built["prompt_kind"],
+            **({"bridge_share": built["bridge_share"]} if "bridge_share" in built else {}),
             "summary": built["summary"],
             "category": built["category"],
             "positive": built["positive"],
@@ -927,6 +1016,29 @@ def register_routes() -> None:
             "settings": json.loads(built["settings_json"]),
             "overview": built["overview"],
         })
+
+    @instance.routes.post("/image_meta_inspector/share")
+    async def _share(request):
+        host = request.headers.get("Host", "").lower()
+        origin = request.headers.get("Origin", "").lower()
+        if (not request_allowed(request) or not _loopback_ip(_request_peer(request))
+                or not _loopback_host(_request_hostname(host)) or origin != f"{request.scheme}://{host}"):
+            return web.json_response({"ok": False, "error": "仅允许本机同源界面导出。"}, status=403)
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError
+            result = await asyncio.to_thread(share_png, payload)
+        except FrameworkError as error:
+            return web.json_response({"ok": False, "error": error.message}, status=409)
+        except (ValueError, OSError, TypeError, AttributeError, RecursionError):
+            return web.json_response({"ok": False, "error": "仅支持 input 内 8 MiB 以内的原始 ComfyUI PNG，请检查配方格式及敏感信息。"}, status=400)
+        headers = {"Cache-Control": "no-store"}
+        if isinstance(result, bytes):
+            filename = "Original.png" if payload["action"] == "original" else "BridgeShare_encrypted.png"
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+            return web.Response(body=result, content_type="image/png", headers=headers)
+        return web.json_response(result, headers=headers)
 
     @instance.routes.post("/image_meta_inspector/framework")
     async def _framework(request):
@@ -1027,12 +1139,13 @@ def register_routes() -> None:
 
 class ImageMetaInspector:
     NAME = "ImageMetaInspector"
+    SEARCH_ALIASES = ["BridgeStudio", "读图", "图片解密", "读取配方"]
     CATEGORY = CATEGORY
     FUNCTION = "inspect"
     DESCRIPTION = (
         "读取图片元数据（A1111 parameters / ComfyUI prompt / workflow），自动分类，"
         "把提示词与 <lora:名:权重> 串分开输出；面板直接显示解析报告。"
-        "独立解析无需框架；可选连接 Bridge Studio 扫描和入库。"
+        "自动解密 BridgeStudio 分享图，无需连接 Studio。生成时请用「保存图像 · BridgeStudio」。"
     )
 
     RETURN_TYPES = (
@@ -1133,6 +1246,8 @@ class ImageMetaInspector:
         built = build_report(image, extra_metadata, prompt_chars)
 
         sections = json.dumps({
+            "prompt_kind": built["prompt_kind"],
+            **({"bridge_share": built["bridge_share"]} if "bridge_share" in built else {}),
             "overview": built["overview"],
             "positive": built["positive"],
             "negative": built["negative"],
@@ -1164,10 +1279,143 @@ class ImageMetaInspector:
         }
 
 
+class BridgeStudioSaveImage:
+    NORMAL = "普通源文件"
+    ENCRYPTED = "加密源文件"
+    MODES = (NORMAL, ENCRYPTED, "普通 + 加密")
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("图像",)
+    FUNCTION = "save_images"
+    OUTPUT_NODE = True
+    CATEGORY = "image"
+    SEARCH_ALIASES = ["BridgeStudio", "保存图像", "加密保存", "Save Image"]
+    DESCRIPTION = (
+        "接到 VAE 解码后，默认只保存普通源文件。选「普通 + 加密」可同时留档，预览分享版。"
+        "分享 BridgeStudio 子目录的 _encrypted.png，用 Image Meta Inspector 或画风档案库读取。"
+        "提示词可见，任何人都能用公开密钥解密。加密版不保留额外 PNG 备注。"
+        "仅加密失败时该张不留普通副本；重要作品请选择「普通 + 加密」并启用元数据。"
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "images": ("IMAGE",),
+            "filename_prefix": ("STRING", {"default": "ComfyUI", "tooltip": "文件名前缀，可含子目录和 %batch_num%"}),
+            "mode": (list(cls.MODES), {"default": cls.MODES[0], "tooltip": cls.DESCRIPTION}),
+        }, "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"}}
+
+    @staticmethod
+    def _image(tensor):
+        import numpy as np
+        from PIL import Image
+        return Image.fromarray(np.clip(255.0 * tensor.cpu().numpy(), 0, 255).astype(np.uint8))
+
+    @staticmethod
+    def _write(files):
+        # Reserve both names exclusively before writing either member of a pair.
+        from contextlib import ExitStack
+        created = []
+        try:
+            with ExitStack() as stack:
+                for path, data in files:
+                    stream = stack.enter_context(open(path, "xb"))
+                    created.append((path, stream, data))
+                for _, stream, data in created:
+                    stream.write(data)
+        except BaseException:
+            for path, _, _ in created:
+                os.unlink(path)
+            raise
+
+    def save_images(self, images, filename_prefix="ComfyUI", mode=MODES[0], prompt=None, extra_pnginfo=None, unique_id=None):
+        from io import BytesIO
+        from comfy.cli_args import args
+        from PIL.PngImagePlugin import PngInfo
+
+        if mode not in self.MODES or not len(images):
+            raise ValueError("请选择保存方式并连接图像。")
+        ordinary = mode != self.ENCRYPTED
+        encrypted = mode != self.NORMAL
+        failure = None
+        if encrypted:
+            try:
+                if args.disable_metadata or not prompt:
+                    raise ValueError("加密保存需要启用元数据并提供生成配方。")
+                positive = P.save_positive(prompt, unique_id)
+            except ValueError as exc:
+                if not ordinary:
+                    raise ValueError(f"未保存任何图片：{exc} 仅加密模式不留普通副本。") from exc
+                failure = exc
+        metadata = PngInfo()
+        if not args.disable_metadata:
+            if prompt is not None:
+                graph = json.dumps(prompt)
+                metadata.add_text("prompt", graph)
+            for key, value in (extra_pnginfo or {}).items():
+                if key != "prompt":
+                    metadata.add_text(key, json.dumps(value))
+
+        root = folder_paths.get_output_directory()
+        prefix = filename_prefix.replace("\\", "/")
+        if (not prefix or prefix.startswith("/") or ":" in prefix or ".." in prefix.split("/")
+                or not _is_within(os.path.join(root, prefix), root)):
+            raise ValueError("文件名前缀必须位于输出目录内。")
+        if any(part.rstrip(' .').casefold() == 'bridgestudio' for part in prefix.split('/')[:-1]):
+            raise ValueError("BridgeStudio 子目录保留给加密文件，请换用其他前缀。")
+        height, width = images[0].shape[:2]
+        folder, name, counter, sub, _ = folder_paths.get_save_image_path(prefix, root, width, height)
+        shared = os.path.join(folder, "BridgeStudio")
+        if not _is_within(folder, root) or (encrypted and not _is_within(shared, folder)):
+            raise ValueError("保存路径超出输出目录。")
+        if encrypted and not failure:
+            os.makedirs(shared, exist_ok=True)
+            _, _, next_shared, _, _ = folder_paths.get_save_image_path(name, shared, width, height)
+            counter = max(counter, next_shared)
+        results = []
+        sealed_count = 0
+        for index, tensor in enumerate(images):
+            buffer = BytesIO()
+            self._image(tensor).save(buffer, format="PNG", pnginfo=metadata, compress_level=4)
+            raw = buffer.getvalue()
+            sealed = None
+            if encrypted and not failure:
+                try:
+                    sealed = _encode_share(raw, positive)
+                except (ValueError, ImportError, RuntimeError) as exc:
+                    if not ordinary:
+                        raise ValueError(f"第 {index + 1} 张加密失败，已保存 {sealed_count} 张加密图：{exc}") from exc
+                    failure = exc
+            batch = name.replace("%batch_num%", str(index))
+            while True:
+                stem = f"{batch}_{counter:05}_"
+                counter += 1
+                files = []
+                if sealed is not None:
+                    files.append((os.path.join(shared, stem + "encrypted.png"), sealed))
+                if ordinary:
+                    files.append((os.path.join(folder, stem + ".png"), raw))
+                try:
+                    self._write(files)
+                    break
+                except FileExistsError:
+                    continue
+            if sealed is not None:
+                sealed_count += 1
+            results.append({"filename": os.path.basename(files[0][0]), "type": "output",
+                            "subfolder": os.path.join(sub, "BridgeStudio") if sealed is not None else sub})
+        if failure:
+            note = "普通图没有生成配方。" if args.disable_metadata or not prompt else ""
+            raise ValueError(f"第 {sealed_count + 1} 张起停止加密：{failure} 已保存 {len(results)} 张普通图、"
+                             f"{sealed_count} 张加密图。{note}请勿把普通图当作加密图分享。") from failure
+        return {"ui": {"images": results}, "result": (images,)}
+
+
 NODE_CLASS_MAPPINGS = {
     "ImageMetaInspector": ImageMetaInspector,
+    "BridgeStudioSaveImage": BridgeStudioSaveImage,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ImageMetaInspector": "Image Meta Inspector（元数据解析 / 分类 / 框架入库）",
+    "BridgeStudioSaveImage": "保存图像 · BridgeStudio",
 }

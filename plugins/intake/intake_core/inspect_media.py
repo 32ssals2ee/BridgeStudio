@@ -105,6 +105,7 @@ def _checked_png(raw):
     fields = {}
     offset, remaining = 8, _MAX_METADATA
     seen_data = False
+    shared = False
     for index in range(8192):
         length, kind = struct.unpack_from('>I4s', raw, offset)
         end = offset + 8 + length
@@ -117,8 +118,13 @@ def _checked_png(raw):
             remaining -= used
             if kind != b'iCCP' and key in keep and body:
                 fields[key] = body
+        elif kind == b'brSg':
+            shared = True
         elif kind == b'IEND':
             _check(seen_data and length == 0 and end + 4 == len(raw))
+            if shared:
+                # 保留完整块链供 parse_png_text 验证；协议只允许像素、公开 iTXt 和 brSg。
+                return raw
             _check(sum(map(len, fields.values())) <= _MAX_METADATA, '绘图元数据超过 2 MiB。')
             for key, body in fields.items():
                 chunk = b'tEXt' + key + b'\0' + body
@@ -221,7 +227,14 @@ def validate_image_bytes(raw):
     _pixels(size)
     if kind == 'png':
         raw = _checked_png(raw)
-        fields = metadata.parse_png_text(raw)
+        try:
+            fields = metadata.parse_png_text(raw)
+        except ValueError:
+            raise CliError('bad_param', 'BridgeShare 图片校验失败。') from None
+        if 'Positive Prompt' in fields:
+            _string(fields['Positive Prompt'])
+            _check(sum(len(v.encode('utf-8')) for v in fields.values()) <= _MAX_METADATA,
+                   '绘图元数据超过 2 MiB。')
         _check_graph(fields)
         _check_numeric_runs(fields['parameters'])
     else:

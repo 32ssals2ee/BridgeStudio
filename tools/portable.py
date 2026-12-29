@@ -93,6 +93,8 @@ def build(home, packages, output, sdk, setup=None):
         python = root / 'runtime/python.exe'
         check = ('import sys, pathlib, sqlite3, ssl, requests, urllib3, certifi, json, logging.config; '
                  'from PIL import Image,features; assert features.check("webp"); '
+                 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; '
+                 'assert len(AESGCM.generate_key(bit_length=256)) == 32; '
                  'assert all(pathlib.Path(p).is_relative_to(sys.prefix) for p in sys.path); '
                  'print("runtime",sys.version.split()[0],"Pillow",Image.__version__,"requests",requests.__version__)')
         for args in (['-c', check], [str(root / 'py/main.py'), '--version'],

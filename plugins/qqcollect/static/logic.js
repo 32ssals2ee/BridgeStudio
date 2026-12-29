@@ -57,13 +57,21 @@
     return out;
   }
 
+  function promptLabels(text, short) {
+    if (typeof text === 'string' && /^\s*[\[{]/.test(text)) {
+      try { JSON.parse(text); return ['提示词', '独立负向条件']; } catch (e) { /* 普通文本 */ }
+    }
+    return short ? ['正向', '负向'] : ['正向提示词', '负向提示词'];
+  }
+
   function recipeLines(item) {
     if (!item || typeof item !== 'object') return [];
     var lines = [];
     var pos = String(item.positive != null ? item.positive : (item.preview || '')).trim();
     var neg = String(item.negative || '').trim();
-    if (pos) lines.push('正向: ' + pos);
-    if (neg) lines.push('负向: ' + neg);
+    var labels = promptLabels(pos, true);
+    if (pos) lines.push(labels[0] + ': ' + pos);
+    if (neg) lines.push(labels[1] + ': ' + neg);
     var meta = item.meta || {};
     var model = item.model || meta.model || '';
     if (model) lines.push('模型: ' + model);
@@ -196,6 +204,7 @@
   }
 
   var exported = {
+    promptLabels: promptLabels,
     formatTime: formatTime, formatSize: formatSize, shortModel: shortModel, normWeight: normWeight,
     loraLine: loraLine, flattenLoras: flattenLoras, recipeLines: recipeLines, recipeText: recipeText, joinRecipes: joinRecipes,
     loraTagsText: loraTagsText, jaccard: jaccard, itemLoraNames: itemLoraNames, similarItems: similarItems,

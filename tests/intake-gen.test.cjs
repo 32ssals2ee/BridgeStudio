@@ -6,6 +6,28 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 const source=readFileSync(join(__dirname,'../plugins/intake/static/app-gen.js'),'utf8');
 
+test('scan badge distinguishes verified encryption from legacy and ordinary files', () => {
+  const {scanLabel} = require('../plugins/intake/static/logic.js');
+  for (const version of ['BS03', 'BS04', 'BS01', 'BS02', undefined, 'unknown']) {
+    const meta = {ok:true, bridge_share_version:version, name:'demo_encrypted.png'};
+    const suffix = ['BS03', 'BS04'].includes(version) ? ' · 已解密' :
+      ['BS01', 'BS02'].includes(version) ? ' · 旧版未加密' : '';
+    assert.equal(scanLabel(meta, 'ComfyUI'), 'ComfyUI' + suffix);
+    assert.equal(scanLabel({...meta, ok:false}, 'ComfyUI'), 'ComfyUI');
+  }
+});
+
+test('intake labels preserve JSON, independent conditions and ordinary prompts', () => {
+  const {promptFields} = require('../plugins/intake/static/logic.js');
+  for (const positive of [' {"negative":"keep"}', '[{"caption":"船"}]']) {
+    assert.deepEqual(promptFields({positive}), [['提示词', positive]]);
+    assert.deepEqual(promptFields({positive, negative:'blur'}), [['提示词', positive], ['独立负向条件', 'blur']]);
+  }
+  for (const positive of ['[sky:cloud:0.5]', 'a boat']) {
+    assert.deepEqual(promptFields({positive, negative:'blur'}), [['正向提示词', positive], ['负向提示词', 'blur']]);
+  }
+});
+
 class El {
   constructor(tag){
     this.tag=tag;this.className='';this.children=[];this.parentNode=null;

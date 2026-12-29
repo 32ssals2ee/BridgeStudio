@@ -200,6 +200,18 @@ def parse_png_text(data: bytes):
     if not isinstance(data, (bytes, bytearray)) or bytes(data[:8]) != _PNG_SIG:
         return None
     out = {key: "" for key in _PNG_TEXT_KEYS}
+    if b'brSg' in data:
+        # 普通公开 iTXt 不在白名单内；只有协议校验通过才能用于正向回退。
+        try:
+            from agentbridge.bridge_share import as_tags
+        except ImportError:  # 独立模式不支持社区图，不能将它当普通 PNG 降级解析。
+            if any(kind == b'brSg' for kind, _ in _png_chunks(data)):
+                raise ValueError('BridgeShare unavailable') from None
+        else:
+            tags = as_tags(bytes(data), out, include_version=True)
+            if 'Positive Prompt' in tags:
+                out.update(tags)
+                return out
     budget = MAX_PNG_TEXT_BYTES
     chunks_seen = 0
     try:
@@ -685,6 +697,29 @@ MAX_TEXT_STEPS = 4096
 MAX_TEXT_OUTPUT = 1024 * 1024
 
 
+def _conditioning_source(nodes: dict, link, res: dict):
+    """双路条件节点按实际输出槽选源，不能按采样器端口名猜测。"""
+    seen = set()
+    while (key := _link(link, nodes)) is not None:
+        node = nodes[key]
+        if node.get('class_type') not in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            return key
+        if key in seen:
+            _warn(res, 'text_cycle')
+            return None
+        if len(seen) >= MAX_DEPTH:
+            _warn(res, 'text_depth_exceeded')
+            return None
+        seen.add(key)
+        slot = link[1]
+        inputs = node.get('inputs')
+        if (type(slot) is not int or slot not in (0, 1) or not isinstance(inputs, dict)
+                or node.get('_mode') in (2, 4)):
+            return None
+        link = inputs.get(('positive', 'negative')[slot])
+    return None
+
+
 def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int = 0,
                   _state: dict | None = None) -> str:
     """从 conditioning 节点回溯提示词文本。
@@ -747,31 +782,37 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
             return _done(_collect_text(nodes, linked, res, guarded, depth + 1, _state))
         return _done("")
 
-    if lowered.startswith("joinstringmulti") or lowered.startswith("joinstring"):
-        delimiter = inputs.get("delimiter")
+    if lowered == "stringconcatenate" or lowered.startswith("joinstring"):
+        native = lowered == "stringconcatenate"
+        delimiter = inputs.get("delimiter", "" if native else " ")
         if not isinstance(delimiter, str):
-            delimiter = " "
-        delimiter = delimiter[:32]
-        keys = [k for k in inputs if _STRING_KEY_RE.fullmatch(k)]
-        keys.sort(key=lambda k: int(_STRING_KEY_RE.fullmatch(k).group(1)))
+            return _done("")
+        if native:
+            keys = ["string_a", "string_b"]
+        else:
+            keys = [k for k in inputs if _STRING_KEY_RE.fullmatch(k)]
+            keys.sort(key=lambda k: int(_STRING_KEY_RE.fullmatch(k).group(1)))
         parts = []
         total = 0
         for key in keys:
             value = inputs.get(key)
             if isinstance(value, str):
-                piece = value.strip()
+                piece = value
             else:
                 linked = _link(value, nodes)
-                piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state).strip() if linked else ""
-            if piece:
-                parts.append(piece)
-                total += len(piece) + len(delimiter)
-                if total > MAX_TEXT_OUTPUT:
-                    break
+                if not linked:
+                    return _done("")
+                piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state)
+            # 按边拼接，不能单独 strip 各段，否则会改写跨段 JSON 字符串。
+            total += len(piece) + (len(delimiter) if parts else 0)
+            if total > MAX_TEXT_OUTPUT:
+                _warn(res, "text_budget_exceeded")
+                return _done("")
+            parts.append(piece)
         return _done(delimiter.join(parts))
 
-    if lowered.startswith("primitivestring") or lowered in ("string", "stringliteral"):
-        value = inputs.get("value")
+    if lowered.startswith("primitivestring") or lowered in ("string", "stringliteral", "cr text"):
+        value = inputs.get("text" if lowered == "cr text" else "value")
         if isinstance(value, str):
             return _done(value)
         linked = _link(value, nodes)
@@ -978,7 +1019,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
     link_source = {}
     for link in workflow.get("links") or []:
         if isinstance(link, (list, tuple)) and len(link) >= 5:
-            link_source[str(link[0])] = str(link[1])
+            link_source[str(link[0])] = [str(link[1]), link[2]]
 
     nodes = {}
     for raw in workflow.get("nodes") or []:
@@ -993,7 +1034,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
             name = entry.get("name")
             link_id = entry.get("link")
             if name and link_id is not None and str(link_id) in link_source:
-                inputs[name] = [link_source[str(link_id)], 0]
+                inputs[name] = link_source[str(link_id)]
 
         widgets = raw.get("widgets_values")
         if isinstance(widgets, dict):
@@ -1019,7 +1060,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
 # ComfyUI 解析
 # --------------------------------------------------------------------------- #
 
-def _parse_comfy(prompt_text: str, workflow_text: str, res: dict) -> bool:
+def _parse_comfy(prompt_text: str, workflow_text: str, res: dict, public_positive: str = '') -> bool:
     nodes = {}
     prompt_obj = _load_json(prompt_text)
     if isinstance(prompt_obj, dict):
@@ -1070,8 +1111,8 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict) -> bool:
     first_sampler = order[0] if order else None
     if first_sampler:
         inputs = (nodes.get(first_sampler) or {}).get("inputs") or {}
-        positive_id = _link(inputs.get("positive"), nodes)
-        negative_id = _link(inputs.get("negative"), nodes)
+        positive_id = _conditioning_source(nodes, inputs.get("positive"), res)
+        negative_id = _conditioning_source(nodes, inputs.get("negative"), res)
         res["positive"] = _collect_text(nodes, positive_id, res)
         res["negative"] = _collect_text(nodes, negative_id, res)
         res["sampler"] = _sampler_fields(inputs)
@@ -1092,6 +1133,8 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict) -> bool:
         res["model"]["vae"] = _loader_in_chain(nodes, _first_of(nodes, "vaeloader"), "vae",
                                                ("vaeloader",), "vae_name")
 
+    if not res["positive"] and len(public_positive) <= MAX_TEXT_OUTPUT:
+        res["positive"] = public_positive.strip()
     if not res["positive"]:
         _warn(res, "positive_empty")
     if not res["negative"]:
@@ -1257,7 +1300,6 @@ def parse_a1111(text: str):
     return result
 
 
-MAX_NAI_TEXT = 16384
 MAX_NAI_METADATA = 2 * 1024 * 1024
 MAX_STEALTH_PIXELS = 16_000_000
 
@@ -1265,7 +1307,7 @@ MAX_STEALTH_PIXELS = 16_000_000
 def _nai_text(value) -> str:
     if not isinstance(value, str):
         return ""
-    return value.strip()[:MAX_NAI_TEXT]
+    return value.strip()
 
 
 def parse_nai_json(payload):
@@ -1313,9 +1355,8 @@ def parse_nai_json(payload):
                 chars.append(text)
     if chars:
         extra = "\n".join(chars)
-        room = MAX_NAI_TEXT - len(positive) - (1 if positive else 0)
-        if room > 0:
-            positive = (positive + "\n" if positive else "") + extra[:room]
+        # 保留原文；受限的采集入口由 inspect_media._string 明确拒绝超长正文。
+        positive = (positive + "\n" if positive else "") + extra
     loras = []
     lw = obj.get("lora_unet_weights")
     cw = obj.get("lora_clip_weights")
@@ -1483,7 +1524,11 @@ def parse_bytes(data: bytes) -> dict:
     except Exception as error:  # noqa: BLE001
         _warn(result, "size_failed:%s" % type(error).__name__)
 
-    text = parse_png_text(data)
+    try:
+        text = parse_png_text(data)
+    except ValueError:
+        _warn(result, 'invalid_bridge_share')
+        return result
     if text is None:
         kind = sniff_ext(data)
         comment = ""
@@ -1525,7 +1570,9 @@ def parse_bytes(data: bytes) -> dict:
 
     if prompt_text or workflow_text:
         try:
-            if _parse_comfy(prompt_text, workflow_text, result):
+            if _parse_comfy(prompt_text, workflow_text, result, text.get('Positive Prompt', '')):
+                if 'bridge_share_version' in text:
+                    result['bridge_share_version'] = text['bridge_share_version']
                 return result
         except Exception as error:  # noqa: BLE001
             _warn(result, "comfy_parse_failed:%s" % type(error).__name__)

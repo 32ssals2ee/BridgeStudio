@@ -19,6 +19,9 @@ sys.path.insert(0, str(ROOT / 'plugins' / 'intake'))
 from intake_core import inspect_media as media
 from intake_core.errors import CliError
 
+with patch.object(sys, 'path', [str(ROOT / 'py'), *sys.path]):
+    from agentbridge.bridge_share import encode
+
 inspect_media = media.inspect_media
 PARAMS = ('paper boat <lora:wash:0:0.75>\nNegative prompt: blur\n'
           'Steps: 24, Sampler: Euler a, Schedule type: normal, CFG scale: 5.5, '
@@ -150,6 +153,124 @@ class ImageTests(unittest.TestCase):
             self.assertTrue({'icc_profile', 'exif', 'xmp', 'comment'}.isdisjoint(decoded.info))
         json.dumps(result, allow_nan=False, ensure_ascii=False).encode('utf8')
 
+    def shared(self, graph, positive='公开正向'):
+        from PIL.PngImagePlugin import PngInfo
+        info = PngInfo()
+        info.add_text('prompt', json.dumps(graph))
+        info.add_text('workflow', json.dumps({'nodes': []}))
+        buf = io.BytesIO()
+        self.Image.new('RGB', (320, 120)).save(buf, 'PNG', pnginfo=info)
+        return encode(buf.getvalue(), positive)
+
+    def test_bridge_share_inspect_and_import_metadata(self):
+        from tempfile import TemporaryDirectory
+        graph = {'1': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0], 'seed': 17}},
+                 '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': ['3', 0]}},
+                 '3': {'class_type': 'CustomString', 'inputs': {}}}
+        raw = self.shared(graph)
+        result = inspect_media(image_payload(raw))
+        self.assertTrue(result['matched'] and result['has_metadata'])
+        self.assertEqual((result['positive'], result['sampler']['seed']), ('公开正向', 17))
+        self.preview(result, (160, 60))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'share.png'
+            path.write_bytes(raw)
+            clean = media.validate_image_file(path)
+            meta = media.metadata.parse_bytes(clean)
+            self.assertEqual(meta['positive'], '公开正向')
+            self.assertNotIn('positive_empty', meta['warnings'])
+            self.assertEqual(json.loads(media.metadata.parse_png_text(clean)['workflow']), {'nodes': []})
+        graph['2']['inputs']['text'] = '节点正向'
+        self.assertEqual(inspect_media(image_payload(self.shared(graph)))['positive'], '节点正向')
+
+    def test_nested_string_concatenation_matches_share(self):
+        import runpy
+        inspector = runpy.run_path(str(ROOT / 'companions' / 'ComfyUI-Image-Meta-Inspector' / 'parsers.py'))
+        graph = {
+            '6': {'class_type': 'VAEDecode', 'inputs': {'samples': ['1', 0]}},
+            '7': {'class_type': 'SaveImage', 'inputs': {'images': ['6', 0]}},
+            '1': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0]}},
+            '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': ['3', 0]}},
+            '3': {'class_type': 'JoinStringMulti', 'inputs': {
+                'string_1': ['4', 0], 'string_2': ['5', 0], 'delimiter': ', ', 'inputcount': 2}},
+            '4': {'class_type': 'PrimitiveString', 'inputs': {'value': 'portrait'}},
+            '5': {'class_type': 'StringConcatenate', 'inputs': {
+                'string_a': 'blue', 'string_b': 'eyes', 'delimiter': ' '}},
+        }
+        def check(expected):
+            text, reason = inspector['share_positive'](json.dumps(graph), require_output=True)
+            self.assertEqual((text, reason), (expected, ''))
+            self.assertEqual(inspector['save_positive'](graph, '7'), expected)
+            for payload in (drawing(graph), image_payload(self.shared(graph, text))):
+                self.assertEqual(inspect_media(payload)['positive'], expected)
+
+        for inputs, expected in (
+            (graph['5']['inputs'], 'portrait, blue eyes'),
+            ({'string_a': ['4', 0], 'string_b': ['4', 0], 'delimiter': ' / '}, 'portrait, portrait / portrait'),
+            ({'string_a': 'a', 'string_b': 'b'}, 'portrait, ab'),
+            ({'string_a': 'blue ', 'string_b': 'eyes'}, 'portrait, blue eyes'),
+        ):
+            graph['5']['inputs'] = inputs
+            check(expected)
+
+        graph['3']['inputs']['delimiter'] = ''
+        graph['4']['inputs']['value'] = '{"subject":"'
+        graph['5']['inputs'] = {'string_a': 'cat', 'string_b': '"}'}
+        check('{"subject":"cat"}')
+
+        graph['2']['inputs']['text'] = ['5', 0]
+        graph['4'] = {'class_type': 'CR Text', 'inputs': {'text': 'blue '}}
+        graph['5']['inputs'] = {'string_a': ['4', 0], 'string_b': 'eyes', 'delimiter': ''}
+        check('blue eyes')
+        graph['4']['inputs']['text'] = ' eyes'
+        graph['5']['inputs'] = {'string_a': 'blue', 'string_b': ['4', 0], 'delimiter': ''}
+        check('blue eyes')
+
+    def test_bridge_share_conditioning_matches_source_png(self):
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            for slot in (0, 1):
+                for public in ('paper boat', '{"caption":"paper boat","negative":"rain"}'):
+                    with self.subTest(kind=kind, slot=slot, public=public):
+                        graph = self.conditioning_graph(kind, slot)
+                        graph[str(1 + slot)]['inputs']['text'] = public
+                        graph[str(2 - slot)]['inputs']['text'] = 'independent fog'
+                        source = inspect_media(drawing(graph))
+                        shared = inspect_media(image_payload(self.shared(graph, public)))
+                        for result in (source, shared):
+                            self.assertEqual(result['positive'], public)
+                            self.assertEqual(result['negative'], 'independent fog')
+                            self.assertEqual(result['sampler']['seed'], 17)
+                        self.assertEqual(shared['groups'], source['groups'])
+
+    def test_scan_version_requires_verified_community_png(self):
+        graph = self.conditioning_graph('ControlNetApplyAdvanced', 0)
+        for public, version in [('boat', 'BS03'), ('{"caption":"boat"}', 'BS04')]:
+            raw = self.shared(graph, public)
+            meta = media.metadata.parse_bytes(media.validate_image_bytes(raw))
+            self.assertEqual(meta['bridge_share_version'], version)
+            self.assertEqual(meta['source'], 'comfyui')
+        plain = png(chunk(b'tEXt', b'bridge_share_version\0BS04'),
+                    chunk(b'tEXt', b'prompt\0' + json.dumps(graph).encode()))
+        self.assertNotIn('bridge_share_version', media.metadata.parse_bytes(plain))
+        self.assertNotIn('bridge_share_version', media.metadata.parse_bytes(raw[:-12]))
+
+    def test_bridge_share_fail_closed_and_graph_limits(self):
+        graph = {'1': {'class_type': 'KSampler', 'inputs': {}}}
+        public = chunk(b'iTXt', b'Positive Prompt\0\0\0\0\0unverified')
+        ordinary = png(public, chunk(b'tEXt', b'prompt\0' + json.dumps(graph).encode()))
+        self.assertFalse(inspect_media(image_payload(ordinary))['matched'])
+        invalid = png(public, chunk(b'brSg', b'bad'), chunk(b'tEXt', b'parameters\0' + PARAMS.encode()))
+        self.assertFalse(media.metadata.parse_bytes(invalid)['ok'])
+        # Simulate a legacy writer without the current export cap; intake must still reject it.
+        with patch('agentbridge.bridge_share.MAX_EXPORT_CHARS', 16385):
+            oversized = self.shared(graph, 'x' * 16385)
+        for raw in (invalid, oversized,
+                    self.shared({str(i): graph['1'] for i in range(33)})):
+            with self.assertRaises(CliError):
+                media.validate_image_bytes(raw)
+            with self.assertRaises(CliError):
+                inspect_media(image_payload(raw))
+
     def test_plain_png_and_unknown_metadata(self):
         for data in (image_payload(png()), image_payload(png(chunk(b'tEXt', b'Author\0synthetic-private'))),
                      drawing({'1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': 'paper'}}}),
@@ -179,6 +300,40 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(result['sampler']['seed_text'], str(2**64 - 1))
             self.assertEqual(result['groups'][0]['loras'][0]['model_weight'], 0.0)
             self.preview(result, (160, 60))
+
+    @staticmethod
+    def conditioning_graph(kind, slot):
+        return {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'paper boat'}},
+                '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'fog'}},
+                '3': {'class_type': kind, 'inputs': {'positive': ['1', 0], 'negative': ['2', 0]}},
+                '4': {'class_type': 'KSampler', 'inputs': {'positive': ['3', slot],
+                                                           'negative': ['3', 1 - slot], 'seed': 17}}}
+
+    def test_comfy_conditioning_output_slots(self):
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            for slot in (0, 1):
+                with self.subTest(kind=kind, slot=slot):
+                    result = inspect_media(drawing(self.conditioning_graph(kind, slot)))
+                    self.assertEqual((result['positive'], result['negative']),
+                                     ('fog', 'paper boat') if slot else ('paper boat', 'fog'))
+
+    def test_comfy_chained_conditioning_and_unusable_slots(self):
+        graph = self.conditioning_graph('ControlNetApplyAdvanced', 0)
+        graph['5'] = {'class_type': 'InpaintModelConditioning',
+                      'inputs': {'positive': ['3', 1], 'negative': ['3', 0]}}
+        sampler = graph['4']['inputs']
+        sampler.update(positive=['5', 0], negative=['5', 1])
+        result = inspect_media(drawing(graph))
+        self.assertEqual((result['positive'], result['negative']), ('fog', 'paper boat'))
+        for bad in (['5', 2], ['5', -1], ['5', True], ['missing', 0]):
+            with self.subTest(link=bad):
+                sampler['positive'] = bad
+                result = inspect_media(drawing(graph))
+                self.assertEqual((result['positive'], result['negative']), ('', 'paper boat'))
+        sampler['positive'] = ['5', 0]
+        graph['3']['inputs']['negative'] = ['3', 1]
+        with self.assertRaises(CliError):
+            inspect_media(drawing(graph))
 
     def test_comfy_graph_and_lora_only(self):
         graph = {'1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': 'base.safetensors'}},
@@ -430,9 +585,10 @@ class NovelAITests(unittest.TestCase):
         ]}])
         huge = self.meta(prompt='x' * 20000,
                          v4_prompt={"caption": {"base_caption": 'x' * 20000, "char_captions": []}})
-        result = inspect_media(image_payload(png(chunk(b'tEXt', b'Comment\0' + json.dumps(huge).encode()),
-                                                 size=(832, 1216))))
-        self.assertEqual(len(result['positive']), 16384)
+        raw = png(chunk(b'tEXt', b'Comment\0' + json.dumps(huge).encode()), size=(832, 1216))
+        self.assertEqual(media.metadata.parse_bytes(raw)['positive'], 'x' * 20000)
+        with self.assertRaisesRegex(CliError, '16384'):
+            inspect_media(image_payload(raw))
 
     def test_nai_empty_v4_negative_falls_back_to_uc(self):
         meta = self.meta(v4_negative_prompt={"caption": {"base_caption": "   ", "char_captions": []}},
