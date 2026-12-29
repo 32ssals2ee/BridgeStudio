@@ -71,7 +71,7 @@ def member(z, name, data):
     z.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=6)
 
 
-def build(home, packages, output, sdk):
+def build(home, packages, output, sdk, setup=None):
     if sys.platform != 'win32' or output.exists() or output.suffix != '.zip':
         raise ValueError('Use Windows and select a new .zip file')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +125,11 @@ def build(home, packages, output, sdk):
             if z.testzip() is not None:
                 raise ValueError('CRC check failed')
             print('portable', version, 'files', len(z.namelist()), 'bytes', staged.stat().st_size)
+        if setup is not None:
+            spec = importlib.util.spec_from_file_location('build_setup', root / 'companions/desktop/build_setup.py')
+            installer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installer)
+            installer.build(staged, work, version, setup)
         staged.rename(output)
 
 
@@ -134,5 +139,7 @@ if __name__ == '__main__':
     parser.add_argument('--packages', type=Path, required=True)
     parser.add_argument('--webview-sdk', type=Path, required=True, help='Verified flat WebView2 SDK directory')
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--setup', type=Path, help='Also create a standalone per-user Windows installer')
     args = parser.parse_args()
-    build(args.python_home.resolve(), args.packages.resolve(), args.out.resolve(), args.webview_sdk.resolve())
+    build(args.python_home.resolve(), args.packages.resolve(), args.out.resolve(), args.webview_sdk.resolve(),
+          args.setup.resolve() if args.setup else None)

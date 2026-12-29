@@ -1,5 +1,13 @@
 # 安装与快速开始
 
+## Windows x64 安装包
+
+1. 在 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases) 下载以 `-win64-setup.exe` 结尾的附件。用 PowerShell 执行 `Get-FileHash .\BridgeStudio-*-win64-setup.exe`，按文件名核对该版 `SHA256SUMS`。如该版本只有 ZIP，可按下节使用便携版。
+2. 首次安装双击后点「立即安装」，完成后从开始菜单打开 Bridge Studio。程序默认放在 `%LOCALAPPDATA%\Programs\Bridge Studio`。无需管理员权限或单独安装 Python。安装程序需要 .NET Framework 4.8，桌面窗口还需要 WebView2。
+3. 已有旧版请先[备份并退出后台](maintenance.md)。首次升级便携版点「选择目录」，选含原版 `Bridge Studio.exe` 的目录。以后运行新版安装包会自动定位该目录，点「升级或修复」即可。升级规则及停机要求见[升级与卸载](upgrade.md)。
+
+## ZIP 下载
+
 从可信发行渠道取得所需 ZIP 和独立的 `SHA256SUMS`，在下载目录执行下方命令并按文件名逐一核对摘要。匹配后解压到新的本地 NTFS 目录。不要覆盖正在使用的实例，也不要在网络共享、压缩包内部或链接目录中运行维护工具。
 
 ```powershell
@@ -55,6 +63,10 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.30.0-*.zip
 UI 格式工作流需要 ComfyUI 在线以读取 `object_info` 做转换；缺少自定义节点、子图等复杂结构会以 `missing_classes` / `unsupported` 报告，不会静默猜测。导入后在创作台核对提示词槽位、字段映射和默认值，再运行预检。
 
 ## 保留数据卸载
+
+**安装版**在 Windows「设置 → 应用 → 已安装的应用」找到 Bridge Studio，选择「卸载」，核对目录和预览后确认。安装器只移除能校验的程序文件、安装登记和它创建且未改动的快捷方式。保留配置、资料、修改项、清单和卸载器。重新使用时运行安装包并选择原目录。
+
+### 便携版卸载与恢复
 
 程序根目录的 **卸载 Bridge Studio.exe** 是独立 x64 .NET Framework 4.8 工具，不依赖 Python、WebView、网络或提权。双击后先显示实际包根、待处理文件数量、大小、清单摘要和保留项，确认后才移动程序文件；用户配置、`.state`、库、素材、工作流、外置目录、非随包插件和被修改文件保留。
 

@@ -15,7 +15,9 @@ namespace BridgeRemoval
         [STAThread]
         static int Main(string[] args)
         {
-            bool ui = args.Length == 0;
+            string executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string root = System.IO.Path.GetDirectoryName(executable);
+            bool ui = args.Length == 0 || args.SequenceEqual(new[] { "--installed" });
             try
             {
                 if (ui)
@@ -30,7 +32,11 @@ namespace BridgeRemoval
                     Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
                     Console.SetError(new System.IO.StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
                 }
-                return RemovalPlan.Exclusive(delegate { return Run(args); });
+                return new MaintenanceGate(root).Exclusive(delegate {
+                    if (Registration.Owns(root) || args.FirstOrDefault() == "--installed")
+                        return Installed(executable, args);
+                    return Run(executable, args);
+                });
             }
             catch (Exception ex)
             {
@@ -41,7 +47,34 @@ namespace BridgeRemoval
             }
         }
 
-        static int Run(string[] args)
+        static int Installed(string executable, string[] args)
+        {
+            var options = args.Skip(args.FirstOrDefault() == "--installed" ? 1 : 0).ToArray();
+            bool preview = options.SequenceEqual(new[] { "--dry-run" });
+            if (options.Length != 0 && !preview)
+            {
+                Console.Error.WriteLine("安装版仅支持 --dry-run 预览。卸载请双击并确认，修复请重新运行安装包。");
+                return 2;
+            }
+            using (var plan = new RemovalPlan(executable))
+            {
+                plan.Scan(false, true);
+                if (preview)
+                {
+                    Console.WriteLine(plan.Summary);
+                    Console.WriteLine(plan.Details);
+                    Console.WriteLine("COUNT=" + plan.Count);
+                    return plan.Result;
+                }
+                if (!Confirm(plan, false, true)) return 0;
+                plan.Uninstall();
+                MessageBox.Show("已卸载 Bridge Studio。用户数据、修改项、卸载器和清单保留在原目录。\r\n" +
+                    System.IO.Path.GetDirectoryName(executable), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return plan.Result;
+            }
+        }
+
+        static int Run(string executable, string[] args)
         {
             bool ui = args.Length == 0;
             bool restore = !ui && args[0] == "--restore";
@@ -62,7 +95,7 @@ namespace BridgeRemoval
             string ticket;
             if (ui || preview)
             {
-                using (var plan = new RemovalPlan())
+                using (var plan = new RemovalPlan(executable))
                 {
                     plan.Scan(restore);
                     if (preview)
@@ -78,7 +111,7 @@ namespace BridgeRemoval
                 }
             }
             else ticket = options[1];
-            using (var plan = new RemovalPlan())
+            using (var plan = new RemovalPlan(executable))
             {
                 plan.Scan(restore);
                 plan.Commit(ticket);
@@ -91,7 +124,7 @@ namespace BridgeRemoval
             }
         }
 
-        static bool Confirm(RemovalPlan plan, bool restore)
+        static bool Confirm(RemovalPlan plan, bool restore, bool installed = false)
         {
             using (var form = new Form { Text = Title, StartPosition = FormStartPosition.CenterScreen,
                        ClientSize = new Size(820, 550), MinimumSize = new Size(630, 430), AutoScaleMode = AutoScaleMode.Dpi })
@@ -101,7 +134,7 @@ namespace BridgeRemoval
                 var panel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(6), FlowDirection = FlowDirection.RightToLeft };
                 var cancel = new Button { Text = "取消", Width = 100, Height = 32, DialogResult = DialogResult.Cancel };
                 var apply = new Button { Text = restore ? "确认恢复程序" : "确认卸载，保留数据", Width = 190, Height = 32,
-                    Enabled = plan.Count > 0, DialogResult = DialogResult.OK };
+                    Enabled = installed || plan.Count > 0, DialogResult = DialogResult.OK };
                 panel.Controls.Add(cancel);
                 panel.Controls.Add(apply);
                 form.Controls.Add(text);
