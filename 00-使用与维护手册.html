@@ -142,7 +142,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>群聊采集器 · AstrBot 插件版（群聊采集箱）：默认关闭。需要同机适配器和明确的群清单，只接收新事件。待审候选保存在内存里，重启前先处理需要保留的内容；支持按发送者 QQ 黑名单/特别关心过滤，收到缩略图不代表拿到了有参数的原图。见<a href="#inbox">采集箱</a>。</li>
 </ul>
 <h3 id="use-12">下次打开之前</h3>
-<p>记录正在使用的实例、工作流名称、输出位置和未完成的任务编号。关闭网页不代表独立后台已停，退出 Studio 也不等于取消 ComfyUI 已收到的任务。要换机器、升级或腾出空间，先看<a href="#care">日常维护</a>；出现异常先查<a href="#fix">按症状排障</a>。</p></section><section id="features"><a class="back" href="#home">回到首页 ↑</a><h2>35 个顶层插件速查</h2><div class="toc"><a href="#features-1">核心底座模块（15）</a><a href="#features-2">扩展工作台（20）</a></div><p>随包提供 <strong>15 个核心底座模块</strong> 与 <strong>20 个扩展工作台</strong>。部分插件没有独立按钮，实际加载结果和可用权限以当前实例为准。<code>plugins/hello</code> 是注册示例。</p>
+<p>记录正在使用的实例、工作流名称、输出位置和未完成的任务编号。关闭网页不代表独立后台已停，退出 Studio 也不等于取消 ComfyUI 已收到的任务。要换机器、升级或腾出空间，先看<a href="#care">日常维护</a>；出现异常先查<a href="#fix">按症状排障</a>。</p></section><section id="features"><a class="back" href="#home">回到首页 ↑</a><h2>35 个顶层插件速查</h2><div class="toc"><a href="#features-1">核心底座模块（15）</a><a href="#features-2">扩展工作台（20）</a><a href="#features-3">提示词工作台的智能搭配</a></div><p>随包提供 <strong>15 个核心底座模块</strong> 与 <strong>20 个扩展工作台</strong>。部分插件没有独立按钮，实际加载结果和可用权限以当前实例为准。<code>plugins/hello</code> 是注册示例。</p>
 <h3 id="features-1">核心底座模块（15）</h3>
 <table>
 <tr><th>功能</th><th>插件 ID 与版本</th><th>适合做什么</th></tr>
@@ -170,7 +170,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td>图库</td><td><code>gallery</code> 2.1.0</td><td>添加媒体目录、筛选图片视频、补录、回收或重抽；首页优先复用带文件树变更签名的快照。</td></tr>
 <tr><td>图库查看器</td><td><code>viewer</code> 1.5.0</td><td>临时查看、复制、回填；需要留存请转入库。</td></tr>
 <tr><td>画风档案库</td><td><code>intake</code> 1.9.0</td><td>先扫描，再选库确认；区分保存内容和集合引用，支持多库与跨库去重，可从档案生成工作流配方；元数据解析支持 ComfyUI/A1111 与 NovelAI V4–V5（含 stealth）。</td></tr>
-<tr><td>抽取器终端</td><td><code>extractor</code> 2.5.0</td><td>选择提示词库和槽位；抽取草稿不等于已提交；支持从画师与图鉴加入标签。</td></tr>
+<tr><td>提示词工作台（原抽取器）</td><td><code>extractor</code> 3.0.0</td><td>多库检索、收藏、从图鉴添加标签。进入「智能搭配」可抽词、组合画风、预览并确认批量跑图。</td></tr>
 <tr><td>画师与图鉴</td><td><code>tag_library</code> 1.0.0</td><td><a href="#tag-library">按需下载或离线合并 Anima 社区标签</a>，按类别检索和复制。衣橱预设另行导入。两种数据均不随包。</td></tr>
 <tr><td>构图预演（试验版）</td><td><code>previz</code> 1.0.0</td><td>Frustum 3D 视锥预演、MOSS 编译、姿势/视角/场景扩展库、无头渲染；外部姿势参考库仅本地登记，素材不随包。</td></tr>
 <tr><td>收藏与标记</td><td><code>annotations</code> 1.1.0</td><td>跨库查询标记；翻译正文前确认是否允许外发。</td></tr>
@@ -186,12 +186,30 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td>文件与终端</td><td><code>console</code> 1.0.0</td><td>本机管理员限定根目录浏览、纯文本编辑（乐观锁+备份）与系统终端入口。</td></tr>
 <tr><td>ComfyUI 原生界面</td><td><code>webui</code> 1.0.0</td><td>桌面版点顶栏 ComfyUI，在独立页签打开当前本机实例。自动检测就绪，返回工作台保留画布，关闭页签不停止服务。可按批次看启动日志；远程实例或网页版用浏览器打开。</td></tr>
 </table>
-<p>外装的 <a href="#inspector">ComfyUI 节点</a>和 <a href="#bot">AstrBot 适配器</a>不计入以上 35 个顶层插件，需单独安装。</p></section><section id="creative-studio"><a class="back" href="#home">回到首页 ↑</a><h2>创作中心 B+ · 本地开发版</h2><div class="toc"><a href="#creative-studio-1">一个作品的五种视图</a><a href="#creative-studio-2">写词与资料</a><a href="#creative-studio-3">本地 WD14 打标</a><a href="#creative-studio-4">AI 与隐私</a><a href="#creative-studio-5">AI 查词、问卷与选段</a><a href="#creative-studio-6">内置 prompt-craft 提示词技能</a><a href="#creative-studio-7">区域与分镜</a><a href="#creative-studio-8">本地 AI 网关</a></div><p>基于 Bridge Studio 0.21.8。从本机管理员面板的「创作」进入「创作中心」。首次设置可选择离线进入。无需安装 Penna。</p>
+<p>外装的 <a href="#inspector">ComfyUI 节点</a>和 <a href="#bot">AstrBot 适配器</a>不计入以上 35 个顶层插件，需单独安装。</p>
+<h3 id="features-3">提示词工作台的智能搭配</h3>
+<p>从「素材 → 提示词工作台 → 智能搭配」进入。原抽取器沿用同一插件 ID、库目录、收藏与批次历史。关闭弹窗可回到多库管理。桌面分栏显示搭配设置、本次预览和批次历史，窄屏按顺序排列。</p>
+<ul>
+<li><strong>统一资源库</strong>沿用原来的随机跑图。可按提示词库、画风库和标签筛选，勾选去重时同一提示词和画风组合只出现一次。</li>
+<li><strong>本地提示词池、Anima 衣橱 V6</strong> 供本机管理员使用。「仅抽一条提示词」无需选择工作流，点「追加到新增草稿」后可编辑，再自行保存。衣橱需另装于本机 ComfyUI，使用 SFW 档，不自动选角或场景。读取衣橱目录及抽取会访问本机节点，分级和正文仍需核对。</li>
+<li><strong>角色与场景</strong>可按作品或主题筛选，每页 24 条。用空格分隔多个关键词，可同时匹配名称、别名、分组和 ID。点卡片直接单选。勾选「多选角色」可跨页选 1 至 4 位，点击已选名字移除，再点「确定选用」。关闭目录会放弃未确认的多选。所选角色和场景用于单抽和批量，重新打开智能搭配时清空。场景须为 0 级，不保留角色的场景请先清除角色。</li>
+<li><strong>显示本机缩略图</strong>默认关闭。开启后按需读取可见卡片的本机图片，缺图时仍可按文字选择。图片不写入资料库。角色图可能是本机自定义内容，请自行核对。<strong>浏览服装</strong>仅展示 0 级条目和当前启用状态，工作台不会切换全局服装。</li>
+<li><strong>字段锁定与权重</strong>需先勾选「单抽后显示字段锁定与权重」并单抽。勾选有值的字段即可保留它，其他字段可调整抽取权重（0 至 3，默认 1）。锁定和调权各限 16 项。点击「换种子重抽未锁字段」会更新组合种子，也可按当前设置预览整批。权重影响节点抽选，实际取值受角色、场景等约束。节点未保留锁定值时会停止预览。遇到冲突或快照过期，请清除锁定与权重后重新单抽。仅支持节点声明的 0 级可选字段，旧版节点可关闭微调继续使用。</li>
+<li><strong>批量跑图</strong>每次 1 至 50 张。池和衣橱可保留工作流默认画风，也可随机组合已入库画风。抽词种子从填写值逐次递增，留空自动生成，与采样种子独立。去重针对合并画风前的抽取正文。若不够、超时或结果过大，请减少张数或放宽去重条件。</li>
+<li><strong>确认提交</strong>前请展开预览核对正文和参数。修改设置后须重新预览。池和衣橱的正文保存在服务端临时预览中，确认时不会重新抽取。预览最多保留 15 分钟，服务重启或预览过多会提前失效。确认后先预检整批，再逐项排队。中途出现提交失败时先查批次历史和队列，以免重复提交。</li>
+</ul></section><section id="creative-studio"><a class="back" href="#home">回到首页 ↑</a><h2>创作中心 B+ · 本地开发版</h2><div class="toc"><a href="#creative-studio-1">一个作品的五种视图</a><a href="#creative-studio-2">随机搭配</a><a href="#creative-studio-3">写词与资料</a><a href="#creative-studio-4">本地 WD14 打标</a><a href="#creative-studio-5">AI 与隐私</a><a href="#creative-studio-6">AI 查词、问卷与选段</a><a href="#creative-studio-7">内置 prompt-craft 提示词技能</a><a href="#creative-studio-8">区域与分镜</a><a href="#creative-studio-9">本地 AI 网关</a></div><p>基于 Bridge Studio 0.21.8。从本机管理员面板的「创作」进入「创作中心」。首次设置可选择离线进入。无需安装 Penna。</p>
 <h3 id="creative-studio-1">一个作品的五种视图</h3>
 <p>写词、构图、区域、分镜、反推共用当前系列与页签。拖动左右栏边线调整宽度，双击恢复。桌面侧栏搜索工具，窄屏使用底部分组。资料库的素材列表可同时查询画风、提示词、抽取器和 LoRA 预设。</p>
 <p>「构图」直接嵌入现有预演。每页独立保存镜头和场景，切页后恢复。点「提取镜头」把描述追加为新段落，点「转区域」把投影框带回同一页，保留手工画框和锁定区域。关闭 previz 插件时该模式隐藏，重新启用后刷新。构图预演旧链接仍可用。</p>
 <p>底部「工作流」可直接选择工作流和编辑本次 LoRA 草稿，不写入工作流默认值。右侧「记住偏好」允许把指定消息保存为长期偏好，未启用时不会自动发送。</p>
-<h3 id="creative-studio-2">写词与资料</h3>
+<h3 id="creative-studio-2">随机搭配</h3>
+<p>在本机管理员面板打开「资料库 → 素材 → 随机搭配」。选择已配置的本地提示词池，或选择本机 ComfyUI 上独立安装的 Anima 衣橱 V6。抽词种子留空时随机生成，填 0 也有效。点「抽取预览」后检查正文，再点「追加到本页」创建新段落。关闭弹窗会放弃预览，不会提交出图。</p>
+<ul>
+<li>本地池无需连接 ComfyUI，模板里的角色占位符可在追加后自行填写。</li>
+<li>衣橱仅在抽取时访问当前回环实例，先检查版本，再请求 SFW 全段抽取，不自动选角或选场景。分级来自节点，请自行核对文本。切换节点版本、词库或全局服装设置可能改变同一种子的结果。</li>
+<li>命令行可用 <code>comfyctl prompt preview --source wardrobe --seed 42</code> 或 <code>comfyctl prompt preview --source pool --pool demo</code>，将 demo 换成自己的池 ID。单次预览不需要旧的内置随机引擎。</li>
+</ul>
+<h3 id="creative-studio-3">写词与资料</h3>
 <ul>
 <li>左栏新建系列，顶部加页，拖动页签或段落标题可重排。Ctrl 点选多页也可从左栏全选。双击页签可改名、复制、移动。带锁定内容的页需先解锁才能删除。</li>
 <li>选中文字后点锁定会拆出单独的段落。段名、译文及笔记不进入最终提示词。以【主体】等行首标签组织文本后使用自动分段。历史列表的左箭头指向父版本，切回旧版本后可继续另开分支。</li>
@@ -199,7 +217,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>工程导出包含文稿、聊天、笔记和角色参考图，限私人备份。历史版本、模型配置、长期偏好和出图记录保留在本机。单个当前工程上限 8 MiB，历史显示最近 500 个版本。多个窗口并发保存遇到冲突时，先导出保留副本，再刷新合并。</li>
 <li>反推页支持本地选图、拖入、粘贴和从图库选择。预览与视觉对话使用白底 JPEG。约 4 MB 以内且不超过 2400 万像素的 PNG、JPEG、WebP 会读取原图内嵌参数，并直接使用原图打标。其他图片在本地按需缩小并转为保留透明度的 PNG 打标，跳过元数据提取。</li>
 </ul>
-<h3 id="creative-studio-3">本地 WD14 打标</h3>
+<h3 id="creative-studio-4">本地 WD14 打标</h3>
 <p>在运行环境中准备 numpy 与 onnxruntime，把可信的方形 NHWC 或 NCHW float32 单图模型 <code>model.onnx</code> 和配套 <code>selected_tags.csv</code> 放到 <code>.state/creative_studio/models/模型名/</code>。目录名限 1 至 64 个英文字母、数字、下划线或连字符。标准包不含推理依赖和权重。</p>
 <p>在「反推」中选择模型和设备，点「运行打标」。默认使用 CPU，自动模式优先尝试 CUDA、DirectML。加速需要本机安装对应运行时与驱动。设备不可用或初始化失败会回退 CPU，结果上方显示实际会话的首选执行提供程序。连续打标复用最近一个模型，换模型、文件大小或修改时间变化时重载，空闲 10 分钟后释放缓存。透明图可勾选「排除常见背景标签」，再将选中标签加入正文。</p>
 <p>模型需要特殊预处理时，可在同目录添加 <code>profile.json</code>，只写需要覆盖的选项。以下为默认值。</p>
@@ -212,7 +230,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
   &quot;sigmoid&quot;: &quot;auto&quot;
 }</code></pre>
 <p><code>background</code> 是合成和补边的 RGB 颜色。小图不需放大时设置 <code>upscale</code> 为 false。插值还可选 bilinear、lanczos。通道可换成 RGB，<code>normalize</code> 为 true 时将输入除以 255。自动模式在任一输出超出 0 到 1 时对整组执行 sigmoid。已知模型始终输出 logits 可设为 true，已输出概率可设为 false。</p>
-<h3 id="creative-studio-4">AI 与隐私</h3>
+<h3 id="creative-studio-5">AI 与隐私</h3>
 <ul>
 <li>设置中填写兼容 Chat Completions 的根地址和模型名，例如本机 http://127.0.0.1:1234/v1，客户端自动追加 /chat/completions。远程仅接受 HTTPS。Windows 密钥用当前用户 DPAPI 加密，其他系统仅支持无需密钥的本地代理。写作技能按文本处理。</li>
 <li>每个系列有自己的会话。发送前确认目标和资料范围，启用后备才会尝试其他模型，按添加顺序最多 7 个后备。有部分回复后不再切换。停止会阻止后续内容写入，连接读超时前服务端可能仍在处理。</li>
@@ -220,21 +238,21 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>改稿、润色与翻译显示原文和建议，确认后才进正文。已锁定或已改动的原文不能直接采纳。AI 对话不自动执行脚本或提交生成。模型输出仍需检查。</li>
 <li>工坊数据库在数据根目录的 .state/creative_studio/ 下，默认仅限本机管理员面板。关闭宿主后备份整个目录。禁用插件不会删除数据，退回原版前备份该目录和原有数据。不要公开个人工程与数据库。</li>
 </ul>
-<h3 id="creative-studio-5">AI 查词、问卷与选段</h3>
+<h3 id="creative-studio-6">AI 查词、问卷与选段</h3>
 <ol>
 <li>在 AI 对话选择模型。「思考」按模型记住接口默认、关闭、较低、中等、较高或极高。通用兼容服务如需在关闭时发送 <code>chat_template_kwargs</code>，可在设置为该模型勾选。实际效果取决于模型和服务。接口在输出前以 400 或 422 明确拒绝思考参数时，最多去掉该参数重试一次。已经输出思考或正文后，不因断流重试或改用后备。</li>
 <li>「本地查词」默认关闭。开启后模型可按需查本机「画师与图鉴」，同名角色优先参考发送前匹配的自建角色。查词本身不联网，结果会作为参考发给已确认的模型。使用远程模型时，命中词、译文、作品与匹配角色特征会离开本机。未导入词库或缺少中文译文时，可改用英文查询。每次最多四轮模型回复，每轮最多六组查询，每组最多 24 个候选。不会自动下载词库。</li>
 <li>在输入框写想法后点「先提问」，可以要求单选、多选、分组问卷或选择文稿段落。模型需按约定格式作答才能显示卡片。选择答案后仍需确认发送。只有当前页最新问题可回答，选段时锁定项不可选。建议会显示原文与修改，点「采纳」才写入。模型返回格式不符时可查看原文并「重试格式化」，重试也需要确认。</li>
 <li>可展开回复下的查询记录和模型返回的思考。它们只在当前页面临时显示，不写入工程、历史消息或后续模型请求。回复正文和提交的选项答案仍随对话保存。</li>
 </ol>
-<h3 id="creative-studio-6">内置 prompt-craft 提示词技能</h3>
+<h3 id="creative-studio-7">内置 prompt-craft 提示词技能</h3>
 <ul>
 <li>随包内置 <a href="https://github.com/Luxvanyu/prompt-craft">prompt-craft</a> v11.0（MIT）的 <code>SKILL.md</code> 与参考卡，位于 <code>plugins/creative_studio/skills/prompt-craft/</code>。AI 对话、改稿、润色、翻译、先提问、反推、区域与分镜的模型请求默认附带该技能；「AI 排障」不加载。可在 AI 对话取消勾选「提示词技能」关闭。</li>
 <li>默认发送 <code>SKILL.md</code> 全文，让模型按技能规则按需读取参考卡：模型整条回复只写一个或多个 <code>&lt;prompt-craft-ref&gt;文件名&lt;/prompt-craft-ref&gt;</code> 时，后台从 <code>references/</code> 白名单读取（单文件上限 128 KiB，每轮最多 2 张，合计仍受 4 轮请求上限约束）；其他回复即使夹带该标签也按普通回复处理。读取记录显示在回复下的查询记录中。</li>
 <li>随包未附带技能脚本、网页预览与测试，按技能中的无脚本降级规则执行。参考卡与 <code>SKILL.md</code> 随普通请求发给所选模型，不额外联网；来源与许可见根目录 <code>THIRD_PARTY.md</code>。</li>
 <li>3D 视锥与构图预演联动：内置参考卡 <code>references/bridge-previz.md</code> 说明用本框架「构图预演（previz）」承接技能的 Frustum 3D——27 个投影 ID 与 <code>perspectives-27.md</code> 一一对应，可在「创作中心 → 构图」或 <code>/plugin/previz/</code> 摆机位并导出 <code>layout.json</code> 与 <code>3d.png</code>（<code>comfyctl previz render --spec ... --out ... --out-json ...</code>）。导出的 <code>moss_draft_skeleton</code> 可回「区域」导入，布局 JSON 含与技能视锥证明同口径的 <code>verification</code> 字段；上游 <code>scripts/frustum_preview.py</code> 与 <code>assets/frustum_3d_moss.html</code> 不随包分发。</li>
 </ul>
-<h3 id="creative-studio-7">区域与分镜</h3>
+<h3 id="creative-studio-8">区域与分镜</h3>
 <ul>
 <li>区域模式可添加矩形、椭圆和多边形。拖动选中框或右下角调整范围，面板可设角色、前后顺序、文字、顶点与人偶。除构图直接转入外，也可导入带 moss_draft_skeleton 的 JSON 或布局文件。居中 yxyx 仅转换一次。导出保留外接框和形状描述。</li>
 <li>在「区域」勾选「包含自动空间关系」，可实时预览英文方位、面积、人物景别、贴边裁切和遮挡。开关按页保存，默认关闭。列表下方图层在前，编号对应图层。隐藏、画外区域和重叠不超过较小框 5% 的关系会被忽略。椭圆、多边形及斜切区域按外接框估计，密集布局最多描述靠前的 64 组。导出、复制、回填与提交共用同一份布局，手写镜头优先，原文和对白保持不变。</li>
@@ -242,7 +260,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>在创作台选好工作流、变体、参考素材和 LoRA 后，工坊可回填本次草稿或预览选页提交。负向为空时沿用原设置。布局 JSON 只交给明确支持该格式的工作流，使用前清空质量前缀，核对画布和工作流分辨率。离线编辑无需 ComfyUI，提交与刷新结果需要后端。</li>
 <li>出图记录独立于 queue_cache，保存版本、当时参数和任务编号。点更新结果核对历史并记录可定位的图库文件。超时显示回执未知，先核对任务中心，勿重复提交。仅明确失败的任务支持从记录重试。</li>
 </ul>
-<h3 id="creative-studio-8">本地 AI 网关</h3>
+<h3 id="creative-studio-9">本地 AI 网关</h3>
 <p>通过 bin/agent.cmd 的 list 查询 creative_studio 提供方。先调用 creative.catalog 取得页面 id，再对被授权的页面调用 creative.page。其 items 各段中 enabled 为可编辑状态。creative.suggest 只提交一条待审建议，需要顶层 confirm 为 true。将下列示例中的页面与段落编号替换为查询结果，original 必须与原文完全一致。</p>
 <div class="lang">json</div><pre><code>{&quot;id&quot;:&quot;list1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.catalog&quot;,&quot;payload&quot;:{&quot;limit&quot;:10}}
 {&quot;id&quot;:&quot;read1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.page&quot;,&quot;payload&quot;:{&quot;id&quot;:&quot;PAGE_ID&quot;}}
