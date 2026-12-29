@@ -1364,6 +1364,52 @@ def _find_trailing_json_array_start(text: str) -> int:
         return -1
     return -1
 
+def _valid_deep_caption_array(text: str) -> bool:
+    """仅在 JSON 解码触及递归上限时，迭代校验数组，不构造深层对象。"""
+    if not text.startswith("["):
+        return False
+    decoder = json.JSONDecoder()
+    # 栈顶是下一个语法项。只把标量交给 raw_decode，容器不递归。
+    stack = ["value"]
+    i = 0
+    while stack:
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if i == len(text):
+            return False
+        token = stack.pop()
+        ch = text[i]
+        if token in ("]", "}"):
+            if ch == ",":
+                stack.extend((token, "value" if token == "]" else "key"))
+            elif ch != token:
+                return False
+            i += 1
+        elif token == ":":
+            if ch != ":":
+                return False
+            i += 1
+        elif token == "value" and ch in "[{":
+            end = "]" if ch == "[" else "}"
+            i += 1
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            if i < len(text) and text[i] == end:
+                i += 1
+            else:
+                stack.extend((end, "value" if ch == "[" else "key"))
+        else:
+            if token == "key":
+                if ch != '"':
+                    return False
+                stack.extend(("value", ":"))
+            try:
+                _, i = decoder.raw_decode(text, i)
+            except ValueError:
+                return False
+    return i == len(text)
+
+
 def _split_caption_rows(text: str) -> tuple[str, list]:
     raw = str(text or "")
     stripped = raw.rstrip()
@@ -1389,7 +1435,12 @@ def _split_caption_rows(text: str) -> tuple[str, list]:
     for i in candidates:
         try:
             rows = json.loads(stripped[i:])
-        except (TypeError, ValueError, RecursionError):
+        except RecursionError:
+            # 不把合法的超深布局误当提示词，也不能吞掉格式错误的原文。
+            if _valid_deep_caption_array(stripped[i:]):
+                return stripped[:i].rstrip(), []
+            continue
+        except (TypeError, ValueError):
             continue
         if isinstance(rows, list):
             return stripped[:i].rstrip(), rows

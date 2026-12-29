@@ -657,6 +657,19 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual((prompt, rows), (broken, []))
         self.assertLess(broken_elapsed, 0.8)
 
+    def test_deep_caption_keeps_prefix_and_rejects_malformed_suffix(self):
+        P = self.node.P
+        nested = "[" * 10000
+        tail = "]" * 10000
+        valid = nested + '{"desc":"a ] b","boxes":[{},true,null,1]}' + tail
+        self.assertTrue(P._valid_deep_caption_array(valid))
+        prompt, _ = P._split_caption_rows("paper boat " + valid)
+        self.assertEqual(prompt, "paper boat")
+        for body in ('1,', '{"a" 1}', '{"a":}', '[1 2]', '{1:2}', '"bad'):
+            broken = nested + body + tail
+            self.assertFalse(P._valid_deep_caption_array(broken))
+            self.assertEqual(P._split_caption_rows("fog " + broken), ("fog " + broken, []))
+
     def test_moss_layout_nodes_reconstruct_bbox(self):
         P = self.node.P
         state = {"version": 1, "width": 1024, "height": 1024, "summary": "scene cap",
