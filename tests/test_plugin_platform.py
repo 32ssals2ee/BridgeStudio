@@ -317,6 +317,8 @@ class PluginPlatformTests(unittest.TestCase):
                 plugins.call_route(ping, {})
             gamma2 = next(c for c in plugins.discover() if c.plugin_id == "gamma")
             self.assertIs(gamma2.store.get("ping"), True)
+            self.assertEqual(gamma2.consume_service("alpha.svc"), {"version": "1"})
+            self.assertEqual(gamma2.consume_service("alpha.svc", provider_plugin="alpha"), {"version": "1"})
             self.assertTrue(old_root.is_dir())
 
     def test_logs_redaction_and_admin_only_routes(self):

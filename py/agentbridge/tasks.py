@@ -6,12 +6,13 @@ N 条，不落盘；HTTP 线程只负责登记/查询/请求取消，不阻塞�
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
 import traceback
 import uuid
-from collections import OrderedDict, deque
+from collections import OrderedDict
 
 MAX_ACTIVE = 32
 HISTORY_KEEP = 50
@@ -27,6 +28,7 @@ class TaskHandle:
         self._event = cancel_event
         self._lock = threading.Lock()
         self._process = None
+        self._callbacks = []
 
     @property
     def id(self) -> str:
@@ -55,39 +57,42 @@ class TaskHandle:
 
     def bind_process(self, proc) -> None:
         with self._lock:
-            self._process = proc
-            if self._event.is_set() and proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-            if self._event.is_set():
-                raise CancelledError("任务已取消")
+            if not self.cancelled:
+                self._process = proc
+                return
+        self._stop_process(proc)
+        raise CancelledError("任务已取消")
+
+    @staticmethod
+    def _stop_process(proc) -> None:
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+        except Exception as exc:
+            print(f"[tasks] 终止子进程失败：{type(exc).__name__}", file=sys.stderr)
+
+    @staticmethod
+    def _notify(callback) -> None:
+        try:
+            callback()
+        except Exception as exc:
+            print(f"[tasks] 取消回调失败：{type(exc).__name__}", file=sys.stderr)
 
     def on_cancel(self, callback) -> None:
-        """登记取消回调（例如终止子进程/清理临时文件）。"""
+        """取消前登记由取消方调用，取消后登记则立即执行一次。"""
         with self._lock:
-            self._task.setdefault("_cancel_callbacks", []).append(callback)
-            if self._event.is_set():
-                try:
-                    callback()
-                except Exception:
-                    pass
+            if not self.cancelled:
+                self._callbacks.append(callback)
+                return
+        self._notify(callback)
 
     def _fire_cancel(self) -> None:
         with self._lock:
-            callbacks = list(self._task.get("_cancel_callbacks") or [])
-            proc = self._process
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-        for fn in callbacks:
-            try:
-                fn()
-            except Exception:
-                pass
+            callbacks, self._callbacks = self._callbacks, []
+            proc, self._process = self._process, None
+        self._stop_process(proc)
+        for callback in callbacks:
+            self._notify(callback)
 
     def wait(self, timeout: float | None = None) -> bool:
         return self._event.wait(timeout)
@@ -95,21 +100,17 @@ class TaskHandle:
 
 _lock = threading.RLock()
 _tasks: "OrderedDict[str, dict]" = OrderedDict()
-_handles: dict[str, TaskHandle] = {}
-_events: dict[str, threading.Event] = {}
 
 
-def _new_id() -> str:
-    return uuid.uuid4().hex[:12]
-
-
-def _prune_locked() -> None:
-    done = [tid for tid, t in _tasks.items() if t["status"] in ("done", "failed", "cancelled")]
-    while len(done) > HISTORY_KEEP:
-        tid = done.pop(0)
-        _tasks.pop(tid, None)
-        _handles.pop(tid, None)
-        _events.pop(tid, None)
+def _remove_done_locked(plugin_id: str | None = None, *, keep: int = 0) -> int:
+    ids = [tid for tid, task in _tasks.items()
+           if task["status"] in ("done", "failed", "cancelled")
+           and (plugin_id is None or task["plugin"] == plugin_id)]
+    if keep:
+        ids = ids[:-keep]
+    for tid in ids:
+        del _tasks[tid]
+    return len(ids)
 
 
 def _public(task: dict) -> dict:
@@ -119,17 +120,12 @@ def _public(task: dict) -> dict:
 
 
 def start(title: str, fn, *, subtitle: str = "", plugin: str = "", cancellable: bool = True,
-          meta: dict | None = None) -> dict:
+          meta: dict | None = None, owner=None) -> dict:
     """登记并在后台线程执行 fn(handle)。返回任务快照。"""
     if not isinstance(title, str) or not title.strip():
         raise ValueError("任务标题不能为空")
     title = title.strip()[:120]
-    with _lock:
-        active = sum(1 for t in _tasks.values() if t["status"] in ("queued", "running"))
-        if active >= MAX_ACTIVE:
-            raise RuntimeError("后台任务过多，请等待现有任务完成")
-    tid = _new_id()
-    event = threading.Event()
+    tid = uuid.uuid4().hex[:12]
     now = time.time()
     task = {
         "id": tid,
@@ -149,63 +145,55 @@ def start(title: str, fn, *, subtitle: str = "", plugin: str = "", cancellable: 
         "updated_at": now,
         "finished_at": None,
     }
-    handle = TaskHandle(task, event)
+    handle = TaskHandle(task, threading.Event())
     with _lock:
+        active = sum(t["status"] in ("queued", "running") for t in _tasks.values())
+        if active >= MAX_ACTIVE:
+            raise RuntimeError("后台任务过多，请等待现有任务完成")
+        task["_handle"] = handle
+        task["_owner"] = owner
         _tasks[tid] = task
-        _handles[tid] = handle
-        _events[tid] = event
-        _prune_locked()
+        _remove_done_locked(keep=HISTORY_KEEP)
+
+    def finish_locked(status, **fields):
+        finished = time.time()
+        task.update(status=status, updated_at=finished, finished_at=finished, **fields)
+        del task["_handle"], task["_owner"]
 
     def runner():
         with _lock:
             task["status"] = "running"
             task["updated_at"] = time.time()
         try:
+            handle.check_cancel()
             result = fn(handle)
-            if event.is_set() or handle.cancelled:
-                raise CancelledError("任务已取消")
+            try:
+                json.dumps(result)
+            except (TypeError, ValueError):
+                result = None
             with _lock:
-                task["status"] = "done"
-                try:
-                    import json
-                    json.dumps(result)
-                    task["result"] = result
-                except (TypeError, ValueError):
-                    task["result"] = None
-                task["updated_at"] = time.time()
-                task["finished_at"] = task["updated_at"]
+                handle.check_cancel()
+                finish_locked("done", result=result)
         except CancelledError:
             with _lock:
-                task["status"] = "cancelled"
-                task["cancel_requested"] = True
-                task["updated_at"] = time.time()
-                task["finished_at"] = task["updated_at"]
-        except BaseException as exc:  # noqa: BLE001 - 任务失败只落状态
+                finish_locked("cancelled", cancel_requested=True)
+        except BaseException as exc:  # 任务失败只落状态
             trace = traceback.format_exc()[-1500:]
             with _lock:
-                task["status"] = "cancelled" if event.is_set() else "failed"
-                task["error"] = str(exc)[:800]
-                task["error_type"] = type(exc).__name__
-                task["_trace"] = trace
-                task["updated_at"] = time.time()
-                task["finished_at"] = task["updated_at"]
+                finish_locked("cancelled" if handle.cancelled else "failed",
+                              error=str(exc)[:800], error_type=type(exc).__name__, _trace=trace)
             try:
                 from . import plugin_logs
                 plugin_logs.log(plugin or "host", "error", f"任务失败：{title}：{type(exc).__name__}: {exc}",
                                 category="task", detail=trace)
-            except Exception:
-                pass
+            except Exception as log_error:
+                print(f"[tasks] 写入错误日志失败：{type(log_error).__name__}", file=sys.stderr)
 
-    thread = threading.Thread(target=runner, name=f"bridge-task-{tid}", daemon=True)
-    with _lock:
-        task["_thread"] = thread
     try:
-        thread.start()
+        threading.Thread(target=runner, name=f"bridge-task-{tid}", daemon=True).start()
     except Exception:
         with _lock:
-            task["status"] = "failed"
-            task["error"] = "无法启动后台线程"
-            task["finished_at"] = time.time()
+            finish_locked("failed", error="无法启动后台线程")
     return get(tid) or _public(task)
 
 
@@ -235,35 +223,22 @@ def cancel(task_id: str) -> dict:
         task = _tasks.get(tid)
         if task is None:
             raise KeyError(tid)
-        handle = _handles.get(tid)
-        event = _events.get(tid)
-        if task["status"] in ("done", "failed", "cancelled"):
+        if task["status"] in ("done", "failed", "cancelled") or task["cancel_requested"]:
             return _public(task)
         if not task.get("cancellable", True):
             raise PermissionError("该任务不支持取消")
         task["cancel_requested"] = True
         task["updated_at"] = time.time()
-        if event is not None:
-            event.set()
-    if handle is not None:
-        handle._fire_cancel()
-    with _lock:
-        task = _tasks.get(tid)
-        if task and task["status"] in ("queued", "running"):
-            # 立即反映取消请求；工作线程若及时响应会把状态标成 cancelled。
-            task["detail"] = (task.get("detail") or "") + "（正在取消…）"
-        return _public(task) if task else {"id": tid, "status": "cancelled"}
+        task["detail"] = (task.get("detail") or "") + "（正在取消…）"
+        handle = task["_handle"]
+        handle._event.set()
+    handle._fire_cancel()
+    return get(tid) or {"id": tid, "status": "cancelled"}
 
 
 def clear_done() -> dict:
     with _lock:
-        removed = [tid for tid, t in list(_tasks.items())
-                   if t["status"] in ("done", "failed", "cancelled")]
-        for tid in removed:
-            _tasks.pop(tid, None)
-            _handles.pop(tid, None)
-            _events.pop(tid, None)
-    return {"removed": len(removed)}
+        return {"removed": _remove_done_locked()}
 
 
 def wait(task_id: str, timeout: float = 10.0) -> dict | None:
@@ -277,38 +252,30 @@ def wait(task_id: str, timeout: float = 10.0) -> dict | None:
 
 
 def cancel_all() -> int:
-    n = 0
+    return _cancel_running()
+
+
+def cancel_for_plugin(plugin_id: str, *, owner=None) -> int:
+    """未指定 owner 时取消该插件全部任务，重载退役时只取消旧上下文的任务。"""
+    return _cancel_running(plugin_id, owner)
+
+
+def _cancel_running(plugin_id=None, owner=None) -> int:
     with _lock:
-        ids = [tid for tid, t in _tasks.items() if t["status"] in ("queued", "running")]
+        ids = [tid for tid, task in _tasks.items()
+               if task["status"] in ("queued", "running")
+               and (plugin_id is None or task["plugin"] == plugin_id)
+               and (owner is None or task.get("_owner") is owner)]
+    count = 0
     for tid in ids:
         try:
             cancel(tid)
-            n += 1
-        except Exception:
-            pass
-    return n
-
-
-def cancel_for_plugin(plugin_id: str) -> int:
-    n = 0
-    with _lock:
-        ids = [tid for tid, t in _tasks.items()
-               if t.get("plugin") == plugin_id and t["status"] in ("queued", "running")]
-    for tid in ids:
-        try:
-            cancel(tid)
-            n += 1
-        except Exception:
-            pass
-    return n
+            count += 1
+        except (KeyError, PermissionError):
+            continue
+    return count
 
 
 def clear_plugin(plugin_id: str) -> int:
     with _lock:
-        removed = [tid for tid, t in list(_tasks.items())
-                   if t.get("plugin") == plugin_id and t["status"] in ("done", "failed", "cancelled")]
-        for tid in removed:
-            _tasks.pop(tid, None)
-            _handles.pop(tid, None)
-            _events.pop(tid, None)
-    return len(removed)
+        return _remove_done_locked(plugin_id)

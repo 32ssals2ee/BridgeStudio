@@ -324,7 +324,7 @@ def reset(plugin_id: str, schema: list[dict] | None, keys: list[str] | None = No
 
 def _notify(plugin_id: str, values: dict) -> None:
     with _lock:
-        callbacks = list(_listeners.get(plugin_id) or [])
+        callbacks = [fn for _, fn in _listeners.get(plugin_id, ())]
     for fn in callbacks:
         try:
             fn(copy.deepcopy(values))
@@ -334,16 +334,20 @@ def _notify(plugin_id: str, values: dict) -> None:
                             category="settings")
 
 
-def add_listener(plugin_id: str, fn) -> None:
+def add_listener(plugin_id: str, fn, *, owner=None) -> None:
     if not callable(fn):
         return
     with _lock:
-        _listeners.setdefault(plugin_id, []).append(fn)
+        _listeners.setdefault(plugin_id, []).append((owner, fn))
 
 
-def remove_listeners(plugin_id: str) -> None:
+def remove_listeners(plugin_id: str, *, owner=None) -> None:
     with _lock:
-        _listeners.pop(plugin_id, None)
+        listeners = _listeners.pop(plugin_id, ())
+        if owner is not None:
+            kept = [item for item in listeners if item[0] is not owner]
+            if kept:
+                _listeners[plugin_id] = kept
 
 
 class PluginSettings:
@@ -368,5 +372,4 @@ class PluginSettings:
         return set_values(self._ctx.plugin_id, self.schema, values)
 
     def on_change(self, fn) -> None:
-        if callable(fn):
-            add_listener(self._ctx.plugin_id, fn)
+        add_listener(self._ctx.plugin_id, fn, owner=self._ctx)

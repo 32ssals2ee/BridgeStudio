@@ -363,6 +363,32 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(any(t["id"] == row["id"] for t in tasks.list_tasks(include_done=True)))
         self.assertFalse(any(t["id"] == row["id"] for t in tasks.list_tasks(include_done=False)))
 
+    def test_reload_cancels_one_owner_and_fires_each_callback_once(self):
+        prior, current = object(), object()
+        started = threading.Event()
+        release = threading.Event()
+        callbacks = []
+
+        def old(handle):
+            handle.on_cancel(lambda: callbacks.append("registered"))
+            started.set()
+            if handle.wait(3):
+                handle.on_cancel(lambda: callbacks.append("late"))
+            release.wait(3)
+
+        first = tasks.start("旧版", old, plugin="same", owner=prior)
+        second = tasks.start("新版", lambda h: release.wait(3), plugin="same", owner=current)
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertEqual(tasks.cancel_for_plugin("same", owner=prior), 1)
+            self.assertTrue(tasks.cancel(first["id"])["cancel_requested"])
+            self.assertFalse(tasks.get(second["id"])["cancel_requested"])
+        finally:
+            release.set()
+        self.assertEqual(tasks.wait(first["id"], 3)["status"], "cancelled")
+        self.assertEqual(tasks.wait(second["id"], 3)["status"], "done")
+        self.assertCountEqual(callbacks, ["registered", "late"])
+
     def test_task_cancel_and_failure_and_plugin_cleanup(self):
         started = threading.Event()
 
@@ -387,7 +413,6 @@ class TaskTests(unittest.TestCase):
         self.assertIn("boom", done2["error"])
 
         def wait_forever(handle):
-            started2.set() if False else None
             while True:
                 handle.check_cancel()
                 time.sleep(0.02)

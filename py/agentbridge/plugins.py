@@ -81,7 +81,7 @@ _loading = False
 _in_worker = False
 
 # 跨插件服务与事件（K-11）；插件退役时自动清理其提供/订阅。
-_services: dict[tuple[str, str], object] = {}
+_services: dict[tuple[str, "PluginContext"], object] = {}
 _event_subs: dict[str, list[tuple["PluginContext", Callable]]] = {}
 _EVENT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*:[A-Za-z0-9_.-]{1,80}\Z")
 _UI_KINDS = ("titlebar", "status")
@@ -664,7 +664,6 @@ class PluginContext:
         self._capability_arities: dict[str, tuple[Callable, int]] = {}
         self._ui_slots: list[dict] = []
         self._drops: list[dict] = []
-        self._event_tokens: list[tuple[str, Callable]] = []
         for kind in ("titlebar", "status"):
             for item in (manifest_ui or {}).get(kind, []):
                 self._ui_slots.append({**item, "kind": kind})
@@ -760,7 +759,7 @@ class PluginContext:
         """在宿主任务中心后台执行 fn(handle)。"""
         from . import tasks
         return tasks.start(title, fn, subtitle=subtitle, plugin=self.plugin_id,
-                           cancellable=cancellable, meta=meta)
+                           cancellable=cancellable, meta=meta, owner=self)
 
     def enqueue_download(self, url: str, target_dir, filename: str, **kwargs) -> dict:
         from . import downloads
@@ -771,16 +770,18 @@ class PluginContext:
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,80}", name):
             raise ValueError(f"服务名不合法：{name!r}")
         with _discover_lock:
-            _services[(name, self.plugin_id)] = provider
+            _services[(name, self)] = provider
 
     def consume_service(self, name: str, *, provider_plugin: str | None = None):
         with _discover_lock:
             if provider_plugin:
-                if (name, provider_plugin) not in _services:
-                    raise KeyError(f"没有插件 {provider_plugin} 提供服务 {name}")
-                return _services[(name, provider_plugin)]
-            matches = [obj for (svc, pid), obj in _services.items()
-                       if svc == name and any(c.plugin_id == pid for c in (_loaded or ()))]
+                # setup 期间可显式选择先注册的服务。候选失败后旧提供者仍在。
+                for (svc, owner), provider in reversed(_services.items()):
+                    if svc == name and owner.plugin_id == provider_plugin:
+                        return provider
+                raise KeyError(f"没有插件 {provider_plugin} 提供服务 {name}")
+            matches = [provider for (svc, owner), provider in _services.items()
+                       if svc == name and owner in (_loaded or ())]
             if not matches:
                 raise KeyError(f"没有插件提供服务 {name}")
             if len(matches) > 1:
@@ -789,8 +790,9 @@ class PluginContext:
 
     def list_services(self) -> list[dict]:
         with _discover_lock:
-            loaded_ids = {c.plugin_id for c in (_loaded or ())}
-            return sorted(({"name": svc, "plugin": pid} for (svc, pid) in _services if pid in loaded_ids),
+            loaded = set(_loaded or ())
+            return sorted(({"name": svc, "plugin": owner.plugin_id}
+                           for svc, owner in _services if owner in loaded),
                           key=lambda x: (x["name"], x["plugin"]))
 
     def emit(self, event: str, payload: dict | None = None) -> int:
@@ -819,7 +821,6 @@ class PluginContext:
             raise ValueError("事件处理程序不可调用")
         with _discover_lock:
             _event_subs.setdefault(event, []).append((self, fn))
-            self._event_tokens.append((event, fn))
         return fn
 
     # ---- 插件 UI 贡献点（K-23）----
@@ -1090,7 +1091,8 @@ def _setup_local(ctx: PluginContext, entry: Path) -> None:
             raise AttributeError("plugin.py 必须定义 setup(ctx)")
         setup(ctx)
     except BaseException:
-        _drop_package(mod_name)
+        # setup 可能已注册服务、事件或启动任务，失败时只退役本次候选。
+        _retire(ctx)
         raise
 
 
@@ -1120,35 +1122,26 @@ def _publish_package(ctx: PluginContext) -> None:
         sys.modules.pop(key, None)
 
 
-def _cleanup_context_extras(ctx: PluginContext) -> None:
-    pid = getattr(ctx, "plugin_id", None)
-    if not isinstance(pid, str) or not pid:
-        return
-    try:
-        with _discover_lock:
-            for key in [k for k in _services if k[1] == pid]:
-                _services.pop(key, None)
-            for event in list(_event_subs):
-                kept = [(c, fn) for c, fn in _event_subs[event] if c is not ctx]
-                if kept:
-                    _event_subs[event] = kept
-                else:
-                    _event_subs.pop(event, None)
-        tokens = getattr(ctx, "_event_tokens", None)
-        if isinstance(tokens, list):
-            tokens.clear()
-        plugin_settings.remove_listeners(pid)
-        try:
-            from . import tasks
-            tasks.cancel_for_plugin(pid)
-        except Exception:
-            pass
-    except Exception:
-        pass
-
-
 def _retire(ctx: PluginContext, *, replaced: bool = False) -> None:
-    _cleanup_context_extras(ctx)
+    with _discover_lock:
+        # 同一 id 的新旧插件可能同时存在，移除旧版时保留候选的注册和任务。
+        for key in [key for key in _services if key[1] is ctx]:
+            del _services[key]
+        for event, subscribers in list(_event_subs.items()):
+            kept = [(owner, fn) for owner, fn in subscribers if owner is not ctx]
+            if kept:
+                _event_subs[event] = kept
+            else:
+                del _event_subs[event]
+        same_id = any(c is not ctx and c.plugin_id == ctx.plugin_id for c in _loaded or ())
+        owner = ctx if replaced or same_id else None
+    plugin_settings.remove_listeners(ctx.plugin_id, owner=owner)
+    tasks = sys.modules.get(f"{__package__}.tasks")
+    if tasks is not None:
+        try:
+            tasks.cancel_for_plugin(ctx.plugin_id, owner=owner)
+        except Exception as exc:
+            print(f"[plugin:{ctx.plugin_id}] 取消后台任务失败：{type(exc).__name__}", file=sys.stderr)
     worker_obj = getattr(ctx, "_worker", None)
     if worker_obj is not None:
         worker_obj.close()
@@ -1157,8 +1150,8 @@ def _retire(ctx: PluginContext, *, replaced: bool = False) -> None:
     for fn in reversed(callbacks):
         try:
             fn()
-        except Exception:
-            print(f"[plugin:{ctx.plugin_id}] 退役回调失败", file=sys.stderr)
+        except (Exception, SystemExit) as exc:
+            print(f"[plugin:{ctx.plugin_id}] 退役回调失败：{type(exc).__name__}", file=sys.stderr)
     public = f"agentbridge_plugin_{ctx.plugin_id}"
     package = getattr(ctx, "_package", None)
     if package is None:
@@ -1218,7 +1211,6 @@ def discover(refresh: bool = False) -> list[PluginContext]:
                 except OSError:
                     entries = []
             for entry in entries:
-                ctx = None
                 if entry.name.startswith(("_", ".")):
                     continue
                 if not _dir_entry_safe(entry):
@@ -1228,40 +1220,14 @@ def discover(refresh: bool = False) -> list[PluginContext]:
                 d = Path(entry.path)
                 if not (d / "manifest.json").exists():
                     continue
-                fallback = None
-                try:
-                    ctx, plugin_entry = _prepare(d)
-                    if ctx.manifest.get("execution") == "process":
-                        from .worker import attach
-                        attach(ctx, plugin_entry)
-                    else:
-                        old = previous.get(entry.name)
-                        if old and old.root == d and old._worker is None:
-                            fallback = old
-                        _setup_local(ctx, plugin_entry)
+                ctx, error = _activate_context(d, publish=False, previous=previous.get(entry.name))
+                if ctx is not None:
                     loaded.append(ctx)
-                except (Exception, SystemExit) as exc:
-                    if fallback is not None:
-                        loaded.append(fallback)
-                    if ctx is not None and getattr(ctx, "_worker", None) is not None:
-                        with _discover_lock:
-                            if getattr(ctx._worker, "_children", None):
-                                _retiring_failed.add(ctx)
-                    error_text = f"{type(exc).__name__}: {exc}"
-                    category = _error_category(exc, error_text)
-                    errors.append(
-                        {
-                            "dir": entry.name,
-                            "error": error_text,
-                            "trace": traceback.format_exc()[-800:],
-                            "kind": "reload_fallback" if fallback is not None else "activate",
-                            "category": category,
-                        }
-                    )
-                    plugin_logs.log(entry.name, "error", error_text, category=category,
-                                    detail=traceback.format_exc()[-1500:])
-                    action = "刷新失败，保留旧版" if fallback else "跳过"
-                    print(f"[plugins] {action} {entry.name}: {exc}", file=sys.stderr)
+                if error is not None:
+                    error["trace"] = error["trace"][-800:]
+                    errors.append(error)
+                    action = "刷新失败，保留旧版" if ctx is not None else "跳过"
+                    print(f"[plugins] {action} {entry.name}: {error['error']}", file=sys.stderr)
             for pid, old in preserved.items():
                 loaded.append(old)
                 old_err = next(
@@ -1305,38 +1271,39 @@ def discover(refresh: bool = False) -> list[PluginContext]:
         return _loaded
 
 
-def _activate_context(directory: Path, *, publish: bool = True):
+def _activate_context(directory: Path, *, publish: bool = True, previous=None):
     global _loading
     previous_loading = _loading
     _loading = True
-    ctx = None
+    ctx = fallback = None
     try:
-        try:
-            ctx, entry = _prepare(Path(directory))
-            if ctx.manifest.get("execution") == "process":
-                from .worker import attach
-                attach(ctx, entry)
-            else:
-                _setup_local(ctx, entry)
-                if publish:
-                    _publish_package(ctx)
-            return ctx, None
-        except (Exception, SystemExit) as exc:
-            if ctx is not None and getattr(ctx, "_worker", None) is not None:
-                with _discover_lock:
-                    if getattr(ctx._worker, "_children", None):
-                        _retiring_failed.add(ctx)
-            error_text = f"{type(exc).__name__}: {exc}"
-            category = _error_category(exc, error_text)
-            plugin_logs.log(Path(directory).name, "error", error_text, category=category,
-                            detail=traceback.format_exc()[-1500:])
-            return None, {
-                "dir": Path(directory).name,
-                "error": error_text,
-                "trace": traceback.format_exc()[-1500:],
-                "kind": "activate",
-                "category": category,
-            }
+        ctx, entry = _prepare(directory)
+        if ctx.manifest.get("execution") == "process":
+            from .worker import attach
+            attach(ctx, entry)
+        else:
+            # 扫描刷新只在本地入口执行失败时回退，仍严格处理清单错误和进程插件。
+            if previous is not None and previous.root == directory and previous._worker is None:
+                fallback = previous
+            _setup_local(ctx, entry)
+            if publish:
+                _publish_package(ctx)
+        return ctx, None
+    except (Exception, SystemExit) as exc:
+        worker = getattr(ctx, "_worker", None)
+        if getattr(worker, "_children", None):
+            _retiring_failed.add(ctx)
+        error_text = f"{type(exc).__name__}: {exc}"
+        category = _error_category(exc, error_text)
+        trace = traceback.format_exc()[-1500:]
+        plugin_logs.log(directory.name, "error", error_text, category=category, detail=trace)
+        return fallback, {
+            "dir": directory.name,
+            "error": error_text,
+            "trace": trace,
+            "kind": "reload_fallback" if fallback is not None else "activate",
+            "category": category,
+        }
     finally:
         _loading = previous_loading
 
@@ -1363,8 +1330,8 @@ def _retry_retiring_failed():
     try:
         from . import worker as _worker
         _worker.retry_pending()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[plugins] 重试关闭进程插件失败：{type(exc).__name__}", file=sys.stderr)
     with _discover_lock:
         loaded = list(_loaded or [])
         candidates = list(_retiring_failed)
@@ -1378,8 +1345,8 @@ def _restore_after_uninstall(plugin_id, old_disabled, old_errors, was_loaded, di
     global _errors
     try:
         _write_disabled(old_disabled)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[plugin:{plugin_id}] 还原启用状态失败：{type(exc).__name__}", file=sys.stderr)
     _errors = list(old_errors)
     if not was_loaded:
         return False

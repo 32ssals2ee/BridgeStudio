@@ -242,6 +242,50 @@ class PluginManageTests(unittest.TestCase):
         host.set_enabled('beta', False)
         self.assertEqual(self._item('alpha')['impacts'], [])
 
+    def test_reload_retires_only_the_replaced_or_failed_generation(self):
+        from agentbridge import tasks
+
+        host = self.plugins
+        manifest = dict(id='beta', name='Beta', version='2.1.0', api=2, entry='plugin.py',
+                        settings=[dict(id='key', type='string', label='Key')])
+        code = """
+def setup(ctx):
+    state = {"events": [], "task": ctx.run_task("wait", lambda h: h.wait(10))["id"]}
+    ctx.provide_service("beta.svc", state)
+    ctx.on("beta:changed", state["events"].append)
+    ctx.settings.on_change(lambda values: ctx.emit("beta:changed", values))
+    ctx.register_retire(lambda: state.update(retired=True))
+"""
+        _write_plugin(self.pdir, 'beta', manifest, code)
+        self.assertFalse(host.reload_plugin('beta').get('fallback'))
+        beta = next(c for c in host.discover() if c.plugin_id == 'beta')
+        old = beta.consume_service('beta.svc')
+        try:
+            _write_plugin(self.pdir, 'beta', manifest, code + '    raise RuntimeError("failed setup")\n')
+            self.assertTrue(host.reload_plugin('beta')['fallback'])
+            self.assertIs(beta.consume_service('beta.svc', provider_plugin='beta'), old)
+            beta.settings.set({'key': 'first'})
+            self.assertEqual(old['events'], [{'key': 'first'}])
+            active = tasks.list_tasks(plugin='beta', include_done=False)
+            self.assertEqual([t['id'] for t in active if not t['cancel_requested']], [old['task']])
+
+            _write_plugin(self.pdir, 'beta', manifest, code)
+            new = next(c for c in host.discover(refresh=True) if c.plugin_id == 'beta')
+            state = new.consume_service('beta.svc')
+            self.assertTrue(old['retired'])
+            self.assertEqual(tasks.wait(old['task'], 2)['status'], 'cancelled')
+            self.assertFalse(tasks.get(state['task'])['cancel_requested'])
+            new.settings.set({'key': 'second'})
+            self.assertEqual(state['events'], [{'key': 'second'}])
+            self.assertEqual(old['events'], [{'key': 'first'}])
+        finally:
+            host.set_enabled('beta', False)
+        self.assertEqual(tasks.wait(state['task'], 2)['status'], 'cancelled')
+        self.assertEqual(new.emit('beta:changed'), 0)
+        with self.assertRaises(KeyError):
+            new.consume_service('beta.svc', provider_plugin='beta')
+        tasks.clear_plugin('beta')
+
     def test_dependency_hints_are_bounded_and_never_block_activation(self):
         manifest = dict(id='beta', name='Beta', version='2.1.0', api=2, entry='plugin.py')
         use = dict(provider='alpha', operation='  读取\n画风  ', capability='alpha.echo')
