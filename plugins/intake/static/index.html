@@ -57,6 +57,13 @@
           <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
         </div>
 
+        <details class="hint" id="share-guide">
+          <summary>收到 BridgeStudio 加密 PNG？如何读取或分享？</summary>
+          <p>直接在上方选择 PNG 原文件，自动解析配方。先核对提示词、LoRA 和采样参数，再选择目标库。截图、转码或清除元数据后可能无法恢复。</p>
+          <p>自己分享：安装随包的 ComfyUI 伴随组件 ComfyUI-Image-Meta-Inspector，搜索「保存图像 · BridgeStudio」，接到 VAE 解码后，选「普通 + 加密」。已有普通图可用 Image Meta Inspector 下载加密源文件。</p>
+          <p>提示词可见 · BridgeStudio 解密。仓库密钥公开，分享前请检查完整配方和工作流备注。</p>
+        </details>
+
         <div class="path-block">
           <label class="field-label" for="path-input">或使用图库 / 输出目录内的绝对路径</label>
           <div class="row">

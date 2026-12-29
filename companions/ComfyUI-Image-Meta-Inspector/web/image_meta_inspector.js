@@ -246,6 +246,21 @@ function createRuntime() {
     renderDownloads(node);
   }
 
+  function showShareGuide() {
+    const dialog = el('dialog', {style: 'max-width:min(85vw,480px);max-height:80vh;overflow:auto;line-height:1.65',
+      'aria-label': '如何分享与读取 PNG'}, [
+      el('h3', {text: '如何分享与读取 PNG'}),
+      el('p', {text: '生成时保存：搜索「保存图像 · BridgeStudio」，接到 VAE 解码后。默认只存普通图；选「普通 + 加密」后，分享 BridgeStudio 子目录里的 _encrypted.png。'}),
+      el('p', {text: '已有普通图：在这里选择带配方的 ComfyUI PNG，点「下载加密源文件」。只发 PNG 原文件，不要截图或转码。'}),
+      el('p', {text: '收到分享图：在这里选图即可解密，点「查看只读配方」。本地操作无需连接 Studio；如需入库，可在 Studio 的画风档案库选择原文件。'}),
+      el('p', {text: '普通工具可见正向提示词或完整 JSON。仓库密钥公开，分享前请核对完整配方和工作流备注。'}),
+      el('button', {text: '关闭', onclick: () => dialog.close()}),
+    ]);
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
   function showRecipe(image, preview, shared) {
     return new Promise(resolve => {
       const dialog = el('dialog', {style: 'max-width:min(85vw,760px);max-height:85vh'}, [
@@ -1166,8 +1181,8 @@ function createRuntime() {
     const status = el('div', { class: 'imi-status', role: 'status', 'aria-live': 'polite' });
     const upload = el('button', { class: 'imi-btn primary', text: '扫描入库', title: '临时扫描，确认后才写入资源库',
       onclick: () => stateOf(node).scan ? setTab(node, INTAKE_TAB) : doScan(node) });
-    const openBtn = el('button', { class: 'imi-btn', text: '打开 Studio ↗', title: '打开 Bridge Studio',
-      onclick: () => window.open(loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO, '_blank', 'noopener,noreferrer') });
+    const openBtn = el('button', { class: 'imi-btn', text: '打开 Studio ↗', title: '打开画风档案库，手动选择 PNG 原文件',
+      onclick: () => window.open((loadSettings().base || studioAddress(stateOf(node).probe?.base) || STUDIO) + '/#panel=intake', '_blank', 'noopener,noreferrer') });
     const gear = el('button', { class: 'imi-btn', text: '连接设置', title: '配置 BridgeStudio 地址和令牌，或重载节点',
       onclick: () => setTab(node, stateOf(node).tab === SETTINGS_TAB ? 'report_view' : SETTINGS_TAB) });
     const original = el('button', {class: 'imi-btn', text: '下载普通源文件', title: '下载原始普通 PNG，保留原有元数据',
@@ -1179,7 +1194,10 @@ function createRuntime() {
     node.__imiDownloads = {original, encrypted, recipe, label};
     const tools = el('div', {class: 'imi-tools', role: 'group', 'aria-label': '本地读图'});
     const share = el('div', {class: 'imi-section', role: 'group', 'aria-label': '源文件下载'}, [
-      el('span', {class: 'imi-heading', text: '源文件下载', title: DOWNLOAD_VERSION}),
+      el('div', {class: 'imi-share-info'}, [
+        el('span', {class: 'imi-heading', text: '源文件下载', title: DOWNLOAD_VERSION}),
+        el('button', {class: 'imi-btn', text: '如何分享？', onclick: showShareGuide}),
+      ]),
       el('div', {class: 'imi-downloads'}, [original, encrypted]),
       el('div', {class: 'imi-share-info'}, [label, recipe]),
     ]);
@@ -1428,6 +1446,23 @@ if (!window.__imiBound) {
   app.registerExtension({
     name: "ImageMetaInspector.Display",
     async beforeRegisterNodeDef(nodeType, nodeData) {
+      if (nodeData.name === 'BridgeStudioSaveImage') {
+        const created = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+          const result = created?.apply(this, arguments);
+          // Display labels only: keep API names, widget order and saved values intact.
+          for (const widget of this.widgets || []) {
+            if (widget.name === 'filename_prefix') widget.label = '文件名前缀';
+            if (widget.name === 'mode') widget.label = '保存方式';
+          }
+          const input = this.inputs?.find(slot => slot.name === 'images');
+          if (input) input.label = '图像';
+          this.color = '#40385d';
+          this.bgcolor = '#242432';
+          return result;
+        };
+        return;
+      }
       if (nodeData.name !== NODE_TYPE) return;
 
       const onNodeCreated = nodeType.prototype.onNodeCreated;

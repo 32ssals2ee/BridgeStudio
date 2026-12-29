@@ -33,7 +33,7 @@ function loadRuntime({nodes = []} = {}) {
   const app = {
     graph: {_nodes: nodes},
     canvas: {},
-    registerExtension() {},
+    registerExtension(ext) { this.extension = ext; },
     workflowManager: {},
   };
   const context = {
@@ -109,6 +109,18 @@ async function flush() {
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
 }
+
+test('save labels leave native SaveImage, API keys and saved selections intact', async () => {
+  const {app} = loadRuntime();
+  class Save { onNodeCreated() { this.widgets = [{name:'filename_prefix'}, {name:'mode', value:'普通 + 加密'}]; } }
+  class Native {}
+  await app.extension.beforeRegisterNodeDef(Native, {name:'SaveImage'});
+  assert.equal(Native.prototype.onNodeCreated, undefined);
+  await app.extension.beforeRegisterNodeDef(Save, {name:'BridgeStudioSaveImage'});
+  const node = new Save();
+  node.onNodeCreated();
+  assert.deepEqual(node.widgets, [{name:'filename_prefix', label:'文件名前缀'}, {name:'mode', label:'保存方式', value:'普通 + 加密'}]);
+});
 
 test('isImageFile only accepts well-known bitmap types and extensions', () => {
   const {runtime} = loadRuntime();
@@ -347,7 +359,15 @@ test('mounted download row respects report format, keeps recipes read-only and r
   const {original, encrypted, label, recipe} = node.__imiDownloads;
   const [, , tools, share, studio] = node.__imiWrap.children;
   const [heading, row, info] = share.children;
-  assert.equal(heading.textContent, '源文件下载');
+  assert.equal(heading.children[0].textContent, '源文件下载');
+  const guide = heading.children[1];
+  assert.equal(guide.textContent, '如何分享？');
+  guide.onclick();
+  assert.match(dialog.children[1].textContent, /保存图像 · BridgeStudio/);
+  assert.match(dialog.children[3].textContent, /画风档案库/);
+  assert.deepEqual(calls, []);
+  dialog.children.at(-1).onclick();
+  dialog = null;
   assert.deepEqual(info.children, [label, recipe]);
   assert.equal(tools.children.at(-1).textContent, '重新读取');
   assert.equal(studio.children[0].children[0].textContent, 'BridgeStudio');

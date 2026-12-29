@@ -294,7 +294,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _ERRORS = {
     "unauthorized": "框架需要授权，请使用面板现有的授权入口。",
-    "forbidden": "框架拒绝访问，请检查当前账号的操作权限。",
+    "forbidden": "Studio 拒绝访问。请检查权限，或点「打开 Studio」在画风档案库选择原文件。",
     "bad_param": "框架未接受参数，请检查图片格式、目标库或标签。",
     "not_found": "未找到资源或接口。",
     "asset_deleted": "资源已在回收站，请先恢复。",
@@ -1121,12 +1121,13 @@ def register_routes() -> None:
 
 class ImageMetaInspector:
     NAME = "ImageMetaInspector"
+    SEARCH_ALIASES = ["BridgeStudio", "读图", "图片解密", "读取配方"]
     CATEGORY = CATEGORY
     FUNCTION = "inspect"
     DESCRIPTION = (
         "读取图片元数据（A1111 parameters / ComfyUI prompt / workflow），自动分类，"
         "把提示词与 <lora:名:权重> 串分开输出；面板直接显示解析报告。"
-        "独立解析无需框架；可选连接 Bridge Studio 扫描和入库。"
+        "自动解密 BridgeStudio 分享图，无需连接 Studio。生成时请用「保存图像 · BridgeStudio」。"
     )
 
     RETURN_TYPES = (
@@ -1269,7 +1270,12 @@ class BridgeStudioSaveImage:
     FUNCTION = "save_images"
     OUTPUT_NODE = True
     CATEGORY = "image"
-    DESCRIPTION = "提示词可见 · BridgeStudio 解密。双份保存时预览加密版，普通版保留完整元数据。"
+    SEARCH_ALIASES = ["BridgeStudio", "保存图像", "加密保存", "Save Image"]
+    DESCRIPTION = (
+        "接到 VAE 解码后，默认只保存普通源文件。选「普通 + 加密」可同时留档，预览分享版。"
+        "分享 BridgeStudio 子目录的 _encrypted.png，用 Image Meta Inspector 或画风档案库读取。"
+        "提示词可见 · BridgeStudio 解密。共享密钥公开，不用于保密。"
+    )
 
     @classmethod
     def INPUT_TYPES(cls):
