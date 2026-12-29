@@ -4,7 +4,13 @@ ComfyUI 的可选节点，注册名 `ImageMetaInspector`。将本组件目录完
 
 选择图片后可解析元数据并在本地分类。可粘贴或拖入图片直接作为输入，也可复制当前原图；解析支持 MOSS Layout / Flux3 / Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、`widgets_values_named` 工作流和常见 LoRA 加载器与栈字段。接入 Studio 时，使用当前实例的回环地址与界面授权，先临时扫描，核对图片和目标集合，再明确确认写入。切换图片后重新扫描，不沿用旧的确认结果。连不上时先检查实例、端口、登录和 `intake` 插件状态；不要把访问令牌存进共享工作流。节点面板路由默认只接受本机回环同源请求，Studio 地址也限制为本机回环（如确需局域网可在受控环境设置 `IMAGE_META_INSPECTOR_ALLOW_REMOTE=1` 并自行加访问控制）。
 
-### BridgeShare v0.2.3 · 源文件加密
+### 保存图像 · BridgeStudio（BridgeStudioSaveImage）
+
+将 VAE 解码或分块解码的 IMAGE 接到本节点，不必再并联原生 SaveImage。默认「普通 + 加密」一次采样、每张保存两份，预览加密版。也可以单选「普通源文件」或「加密源文件」。无需连接 Studio。例：前缀 `album/画稿` → `output/album/画稿_00001_.png` 和 `output/album/BridgeStudio/画稿_00001_encrypted.png`。支持 `%batch_num%`，已有文件不覆盖。BridgeStudio 子目录专供加密版。
+
+只分享 `_encrypted.png`。加密只认当前图像可追溯到唯一活动采样器的生成配方，不读取 LoadImage 文件里的配方；旧图请用读图节点。禁用元数据、无法确认来源或超出协议限制时，仅加密模式不写普通图；双份模式保留普通图（禁用元数据时不附配方），从失败张起停止加密，批次结束报错并列出数量。磁盘或目录错误会中断保存。
+
+### BridgeShare v0.3.0 · 源文件加密
 
 节点从上到下分为本地读图、源文件下载和 BridgeStudio。前两项不要求连接 Studio 服务；只有使用资源库功能才需要配置连接。
 

@@ -161,7 +161,7 @@ class InspectorTests(unittest.TestCase):
         n = self.node
         self.assertEqual(self.package.__version__, "3.7")
         self.assertEqual(self.package.WEB_DIRECTORY, "./web")
-        self.assertEqual(list(self.package.NODE_CLASS_MAPPINGS), ["ImageMetaInspector"])
+        self.assertEqual(list(self.package.NODE_CLASS_MAPPINGS), ["ImageMetaInspector", "BridgeStudioSaveImage"])
         inspector = self.package.NODE_CLASS_MAPPINGS["ImageMetaInspector"]
         self.assertEqual(inspector.RETURN_TYPES, ("IMAGE", "MASK") + ("STRING",) * 10)
         self.assertEqual(inspector.RETURN_NAMES, ("图像", "遮罩", "正向提示词", "负向提示词", "LoRA 串",
@@ -182,6 +182,80 @@ class InspectorTests(unittest.TestCase):
         self.assertTrue(self.route("push", {"prompt": "test"})[1]["broadcast"])
         self.assertEqual(self.server.send_sync.call_args.args[0], "image_meta_inspector.push")
         self.http.assert_not_called()
+
+    def _saver(self):
+        from PIL import Image
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=self.picture.parent)))
+        args = SimpleNamespace(disable_metadata=False)
+        stack.enter_context(patch.dict(sys.modules, {'comfy.cli_args': SimpleNamespace(args=args)}))
+        paths = self.node.folder_paths
+        stack.enter_context(patch.object(paths, 'get_output_directory', return_value=str(root), create=True))
+        stack.enter_context(patch.object(paths, 'get_save_image_path', create=True,
+                                         return_value=(str(root), 'A%batch_num%', 1, '', 'A%batch_num%')))
+        saver = self.package.NODE_CLASS_MAPPINGS['BridgeStudioSaveImage']()
+        saver._image = lambda _: Image.new('RGB', (1, 1), (10, 20, 30))
+        graph = {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': '小船'}},
+                 '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}}}
+        graph['3'] = {'class_type': 'VAEDecode', 'inputs': {'samples': ['2', 0]}}
+        graph['4'] = {'class_type': 'BridgeStudioSaveImage', 'inputs': {'images': ['3', 0]}}
+        return saver, root, [SimpleNamespace(shape=(1, 1, 3))], graph, args
+
+    def test_save_pair_batch_collision_and_preview(self):
+        from PIL import Image
+        saver, root, batch, graph, _ = self._saver()
+        old = root / 'A0_00001_.png'
+        old.write_bytes(b'original')
+        images = batch * 2
+        workflow = {'nodes': []}
+        result = saver.save_images(images, unique_id='4', prompt=graph, extra_pnginfo={'workflow': workflow, 'note': 'local'})
+        self.assertIs(result['result'][0], images)
+        self.assertEqual(old.read_bytes(), b'original')
+        self.assertEqual(len(result['ui']['images']), 2)
+        self.assertEqual(len(list(root.rglob('*.png'))), 5)
+        for i, item in enumerate(result['ui']['images']):
+            stem = f'A{i}_{i+2:05}_'
+            self.assertEqual(item['filename'], stem + 'encrypted.png')
+            path = root / item['subfolder'] / item['filename']
+            with Image.open(path) as share, Image.open(root / (stem + '.png')) as plain:
+                self.assertEqual(share.text, {'Positive Prompt': '小船'})
+                self.assertIn('note', plain.text)
+                self.assertEqual(share.tobytes(), plain.tobytes())
+            obj = self.node.bridge_share.decode(path.read_bytes())
+            self.assertEqual((obj['prompt'], obj['workflow']), (graph, workflow))
+
+    def test_save_modes_fail_closed(self):
+        from PIL import Image
+        saver, root, batch, graph, args = self._saver()
+        for prefix in ('../escape', 'album/BridgeStudio/test'):
+            with self.assertRaises(ValueError):
+                saver.save_images(batch, filename_prefix=prefix, prompt=graph, unique_id='4')
+        other = dict(graph, **{'3': {'class_type': 'LoadImage', 'inputs': {}}})
+        for source in (other, {}):
+            with self.assertRaises(ValueError):
+                saver.save_images(batch, mode='加密源文件', prompt=source, unique_id='4')
+        with patch.object(self.node.bridge_share, 'encode', side_effect=ValueError('failed')):
+            with self.assertRaises(ValueError):
+                saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+        self.assertFalse(list(root.rglob('*.png')))
+        saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+        self.assertFalse(list(root.glob('*.png')))
+        self.assertEqual(len(list(root.rglob('*_encrypted.png'))), 1)
+        args.disable_metadata = True
+        with self.assertRaises(ValueError):
+            saver.save_images(batch, prompt=graph)
+        saver.save_images(batch, mode='普通源文件', prompt=graph)
+        with Image.open(next(root.glob('*.png'))) as img:
+            self.assertFalse(img.text)
+
+    def test_failed_batch_keeps_ordinary_files(self):
+        saver, root, batch, graph, _ = self._saver()
+        with patch.object(self.node.bridge_share, 'encode', side_effect=[b'sealed', ValueError('limit')]):
+            with self.assertRaisesRegex(ValueError, '3 张普通图、1 张加密图'):
+                saver.save_images(batch * 3, prompt=graph, unique_id='4')
+        self.assertEqual(len(list(root.glob('*.png'))), 3)
+        self.assertEqual([p.read_bytes() for p in root.rglob('*_encrypted.png')], [b'sealed'])
 
     def _write_graph(self, graph):
         text = b"prompt\0" + json.dumps(graph).encode()

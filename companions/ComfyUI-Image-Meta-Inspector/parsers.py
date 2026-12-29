@@ -2229,6 +2229,29 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
 
 # ---------------------------------------------------------------- ComfyUI UI 图
 
+def save_positive(prompt: dict, unique_id: str) -> str:
+    """Follow only known pixel/latent inputs, never a sibling output or a mask."""
+    current = prompt.get(str(unique_id), {})
+    link = current.get('inputs', {}).get('images')
+    ports = {'VAEDecode': 'samples', 'VAEDecodeTiled': 'samples', 'ImageScale': 'image',
+             'ImageScaleBy': 'image', 'ImageUpscaleWithModel': 'image', 'ImageCrop': 'image',
+             'ImagePadForOutpaint': 'image', 'SaveImage': 'images', 'BridgeStudioSaveImage': 'images'}
+    seen = set()
+    while _is_link(link) and link[0] not in seen:
+        seen.add(link[0])
+        node = prompt.get(link[0], {})
+        kind = node.get('class_type', '')
+        if _is_sampler(kind) and node.get('_mode') not in (2, 4):
+            positive, reason = share_positive(json.dumps(prompt))
+            if not positive:
+                raise ValueError(reason or '未找到可公开的提示词。')
+            return positive
+        if kind not in ports or link[1] != 0:
+            break
+        link = node.get('inputs', {}).get(ports[kind])
+    raise ValueError('无法确认图像来源，请把保存节点接到 VAE 解码输出或改用普通源文件。')
+
+
 def share_positive(prompt: str) -> tuple[str, str]:
     """仅从原始 API 图提取可公开正向词，返回正文与拒绝原因。"""
     graph = _load_json(prompt)

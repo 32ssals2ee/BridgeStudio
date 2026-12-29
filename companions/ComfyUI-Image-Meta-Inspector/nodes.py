@@ -1260,10 +1260,134 @@ class ImageMetaInspector:
         }
 
 
+class BridgeStudioSaveImage:
+    MODES = ("普通 + 加密", "普通源文件", "加密源文件")
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("图像",)
+    FUNCTION = "save_images"
+    OUTPUT_NODE = True
+    CATEGORY = "image"
+    DESCRIPTION = "提示词可见 · BridgeStudio 解密。双份保存时预览加密版，普通版保留完整元数据。"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "images": ("IMAGE",),
+            "filename_prefix": ("STRING", {"default": "ComfyUI", "tooltip": "文件名前缀，可含子目录和 %batch_num%"}),
+            "mode": (list(cls.MODES), {"default": cls.MODES[0], "tooltip": cls.DESCRIPTION}),
+        }, "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"}}
+
+    @staticmethod
+    def _image(tensor):
+        import numpy as np
+        from PIL import Image
+        return Image.fromarray(np.clip(255.0 * tensor.cpu().numpy(), 0, 255).astype(np.uint8))
+
+    @staticmethod
+    def _write(files):
+        # Reserve both names exclusively before writing either member of a pair.
+        from contextlib import ExitStack
+        created = []
+        try:
+            with ExitStack() as stack:
+                for path, data in files:
+                    stream = stack.enter_context(open(path, "xb"))
+                    created.append((path, stream, data))
+                for _, stream, data in created:
+                    stream.write(data)
+        except BaseException:
+            for path, _, _ in created:
+                os.unlink(path)
+            raise
+
+    def save_images(self, images, filename_prefix="ComfyUI", mode=MODES[0], prompt=None, extra_pnginfo=None, unique_id=None):
+        from io import BytesIO
+        from comfy.cli_args import args
+        from PIL.PngImagePlugin import PngInfo
+
+        if mode not in self.MODES or not len(images):
+            raise ValueError("请选择保存方式并连接图像。")
+        ordinary = mode != self.MODES[2]
+        encrypted = mode != self.MODES[1]
+        failure = None
+        if encrypted:
+            try:
+                if args.disable_metadata or not prompt:
+                    raise ValueError("加密保存需要启用元数据并提供生成配方。")
+                positive = P.save_positive(prompt, unique_id)
+            except ValueError as exc:
+                if not ordinary:
+                    raise
+                failure = exc
+        metadata = PngInfo()
+        if not args.disable_metadata:
+            if prompt is not None:
+                graph = json.dumps(prompt)
+                metadata.add_text("prompt", graph)
+            for key, value in (extra_pnginfo or {}).items():
+                if key != "prompt":
+                    metadata.add_text(key, json.dumps(value))
+
+        root = folder_paths.get_output_directory()
+        prefix = filename_prefix.replace("\\", "/")
+        if (not prefix or prefix.startswith("/") or ":" in prefix or ".." in prefix.split("/")
+                or not _is_within(os.path.join(root, prefix), root)):
+            raise ValueError("文件名前缀必须位于输出目录内。")
+        if any(part.rstrip(' .').casefold() == 'bridgestudio' for part in prefix.split('/')[:-1]):
+            raise ValueError("BridgeStudio 子目录保留给加密文件，请换用其他前缀。")
+        height, width = images[0].shape[:2]
+        folder, name, counter, sub, _ = folder_paths.get_save_image_path(prefix, root, width, height)
+        shared = os.path.join(folder, "BridgeStudio")
+        if not _is_within(folder, root) or (encrypted and not _is_within(shared, folder)):
+            raise ValueError("保存路径超出输出目录。")
+        if encrypted and not failure:
+            os.makedirs(shared, exist_ok=True)
+            _, _, next_shared, _, _ = folder_paths.get_save_image_path(name, shared, width, height)
+            counter = max(counter, next_shared)
+        results = []
+        sealed_count = 0
+        for index, tensor in enumerate(images):
+            buffer = BytesIO()
+            self._image(tensor).save(buffer, format="PNG", pnginfo=metadata, compress_level=4)
+            raw = buffer.getvalue()
+            sealed = None
+            if encrypted and not failure:
+                try:
+                    sealed = bridge_share.encode(raw, positive)
+                except (ValueError, ImportError, RuntimeError) as exc:
+                    if not ordinary:
+                        raise ValueError(f"第 {index + 1} 张加密失败，已保存 {sealed_count} 张加密图：{exc}") from exc
+                    failure = exc
+            batch = name.replace("%batch_num%", str(index))
+            while True:
+                stem = f"{batch}_{counter:05}_"
+                counter += 1
+                files = []
+                if sealed is not None:
+                    files.append((os.path.join(shared, stem + "encrypted.png"), sealed))
+                if ordinary:
+                    files.append((os.path.join(folder, stem + ".png"), raw))
+                try:
+                    self._write(files)
+                    break
+                except FileExistsError:
+                    continue
+            if sealed is not None:
+                sealed_count += 1
+            results.append({"filename": os.path.basename(files[0][0]), "type": "output",
+                            "subfolder": os.path.join(sub, "BridgeStudio") if sealed is not None else sub})
+        if failure:
+            raise ValueError(f"第 {sealed_count + 1} 张起停止加密：{failure}。已保存 {len(results)} 张普通图、"
+                             f"{sealed_count} 张加密图。请勿把普通图当作加密图分享。") from failure
+        return {"ui": {"images": results}, "result": (images,)}
+
+
 NODE_CLASS_MAPPINGS = {
     "ImageMetaInspector": ImageMetaInspector,
+    "BridgeStudioSaveImage": BridgeStudioSaveImage,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ImageMetaInspector": "Image Meta Inspector（元数据解析 / 分类 / 框架入库）",
+    "BridgeStudioSaveImage": "保存图像 · BridgeStudio",
 }
