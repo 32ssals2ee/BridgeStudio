@@ -241,10 +241,6 @@ def _decompress_limited(blob: bytes, limit: int = MAX_PNG_TEXT_BYTES) -> bytes:
         return b""
 
 
-def _text_total(out: dict[str, str]) -> int:
-    return sum(len(value) for value in out.values())
-
-
 def _apply_png_text_chunk(ctype: bytes, chunk: bytes, out: dict[str, str], budget=None) -> None:
     """解压/解码单个文本块；共享 budget=[剩余字节]，重复同名块同样计费。"""
     if budget is None:
@@ -327,16 +323,6 @@ def png_size(data: bytes) -> tuple[int, int] | None:
         return None
     w, h = struct.unpack(">II", data[16:24])
     return int(w), int(h)
-
-
-def _clean_payload(text: str) -> str:
-    """去掉 EXIF/XMP 解码后开头粘连的二进制垃圾，从第一段可读字符开始。"""
-    match = re.search(r"[\x20-\x7e\u4e00-\u9fff]{8,}", text)
-    if not match:
-        return text.strip()
-    start = match.start()
-    # 尽量把紧贴着的 ASCII 关键字一起带上（如 "Negative prompt:" 之前的内容）
-    return text[start:].strip("\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\v\f\r\x0e\x0f\x10 ")
 
 
 def _decode_user_comment(raw: bytes) -> str:
@@ -793,17 +779,6 @@ def _is_structured_prompt_obj(obj: Any) -> bool:
         if isinstance(value, list) and any(_has_geometry(it) for it in value if isinstance(it, dict)):
             return True
     return False
-
-
-def _looks_like_structured_prompt(text: str) -> bool:
-    raw = (text or "").strip()
-    if not raw or raw[0] not in "{[":
-        return False
-    try:
-        obj = json.loads(raw)
-    except (TypeError, ValueError, RecursionError):
-        return False
-    return _is_structured_prompt_obj(obj)
 
 
 def _legacy_json_caption_text(obj: dict) -> str:

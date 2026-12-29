@@ -607,8 +607,6 @@ function appendAnimaChunk() {
   if (S.renderOffset < S.renderList.length && !S.gridObserver) setupGridObserver();
 }
 
-function cardSelectionClass(key) { return S.selected.has(key) ? ' selected' : ''; }
-
 function buildTagCard(tag) {
   var key = tag.name;
   var selected = S.selected.has(key);

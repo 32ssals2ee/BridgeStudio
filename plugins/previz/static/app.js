@@ -309,33 +309,27 @@
     } else if (s.poseStudioOpen) setPoseStudioOpen(false);
     syncCanvasModeUI();
   }
-  function bindPair(sliderId, valId, key) {
-    const sl = $(sliderId), lb = $(valId);
-    if (!sl) return;
-    sl.addEventListener('input', (e) => {
-      const sel = currentHuman(); if (!sel) return;
-      if (!sel.joints) sel.joints = engine.defaultJoints();
-      const v = Number(e.target.value);
-      sel.joints[key] = v;
-      if (engine.state.mirrorPose && MIRROR_MAP[key]) sel.joints[MIRROR_MAP[key]] = v;
-      if (lb) lb.textContent = `${Math.round(v)}°`;
-      syncSceneObjectUI(); render();
-    });
-  }
+  const POSE_CONTROLS = [
+    ['pLLegPitch', 'lLegPitch'], ['pLLegSpread', 'lLegSpread'], ['pLLegTwist', 'lLegTwist'],
+    ['pLKnee', 'lKnee'], ['pLKneeSwing', 'lKneeSwing'], ['pRLegPitch', 'rLegPitch'],
+    ['pRLegSpread', 'rLegSpread'], ['pRLegTwist', 'rLegTwist'], ['pRKnee', 'rKnee'],
+    ['pRKneeSwing', 'rKneeSwing'], ['pLArmPitch', 'lArmPitch'], ['pLArmSpread', 'lArmSpread'],
+    ['pLArmTwist', 'lArmTwist'], ['pLElbow', 'lElbow'], ['pLElbowSwing', 'lElbowSwing'],
+    ['pRArmPitch', 'rArmPitch'], ['pRArmSpread', 'rArmSpread'], ['pRArmTwist', 'rArmTwist'],
+    ['pRElbow', 'rElbow'], ['pRElbowSwing', 'rElbowSwing'], ['pHeadYaw', 'headYaw'],
+    ['pHeadPitch', 'headPitch'], ['pHeadRoll', 'headRoll'], ['pTorsoPitch', 'torsoPitch'],
+    ['pTorsoRoll', 'torsoRoll'], ['pTorsoYaw', 'torsoYaw'],
+  ];
+
   function syncPoseStudioUI() {
     const sel = currentHuman(); if (!sel) return;
     const j = sel.joints || engine.defaultJoints();
-    const set = (id, valId, v) => { const e = $(id); if (e) e.value = Math.round(v || 0); const l = $(valId); if (l) l.textContent = `${Math.round(v || 0)}°`; };
-    set('pLLegPitch', 'valLLegPitch', j.lLegPitch); set('pLLegSpread', 'valLLegSpread', j.lLegSpread); set('pLLegTwist', 'valLLegTwist', j.lLegTwist);
-    set('pLKnee', 'valLKnee', j.lKnee); $('pLKneeSwing').value = Math.round(j.lKneeSwing || 0);
-    set('pRLegPitch', 'valRLegPitch', j.rLegPitch); set('pRLegSpread', 'valRLegSpread', j.rLegSpread); set('pRLegTwist', 'valRLegTwist', j.rLegTwist);
-    set('pRKnee', 'valRKnee', j.rKnee); $('pRKneeSwing').value = Math.round(j.rKneeSwing || 0);
-    set('pLArmPitch', 'valLArmPitch', j.lArmPitch); set('pLArmSpread', 'valLArmSpread', j.lArmSpread); set('pLArmTwist', 'valLArmTwist', j.lArmTwist);
-    set('pLElbow', 'valLElbow', j.lElbow); $('pLElbowSwing').value = Math.round(j.lElbowSwing || 0);
-    set('pRArmPitch', 'valRArmPitch', j.rArmPitch); set('pRArmSpread', 'valRArmSpread', j.rArmSpread); set('pRArmTwist', 'valRArmTwist', j.rArmTwist);
-    set('pRElbow', 'valRElbow', j.rElbow); $('pRElbowSwing').value = Math.round(j.rElbowSwing || 0);
-    set('pHeadYaw', 'valHeadYaw', j.headYaw); set('pHeadPitch', 'valHeadPitch', j.headPitch); set('pHeadRoll', 'valHeadRoll', j.headRoll);
-    set('pTorsoPitch', 'valTorsoPitch', j.torsoPitch); set('pTorsoRoll', 'valTorsoRoll', j.torsoRoll); set('pTorsoYaw', 'valTorsoYaw', j.torsoYaw);
+    for (const [id, key] of POSE_CONTROLS) {
+      const value = Math.round(j[key] || 0);
+      $(id).value = value;
+      const label = $('val' + id.slice(1));
+      if (label) label.textContent = value + '°';
+    }
   }
   function syncLayout2DUI() {
     const el = $('layout2dList'); clear(el);
@@ -1095,7 +1089,7 @@
       document.querySelectorAll('.limb-tab-btn').forEach((x) => x.classList.toggle('active', x === b));
       for (const t of ['legs', 'arms', 'torso']) $('limbTab-' + t).hidden = t !== b.dataset.limbTab;
     }));
-    [['pLLegPitch', 'lLegPitch'], ['pLLegSpread', 'lLegSpread'], ['pLLegTwist', 'lLegTwist'], ['pLKnee', 'lKnee'], ['pLKneeSwing', 'lKneeSwing'], ['pRLegPitch', 'rLegPitch'], ['pRLegSpread', 'rLegSpread'], ['pRLegTwist', 'rLegTwist'], ['pRKnee', 'rKnee'], ['pRKneeSwing', 'rKneeSwing'], ['pLArmPitch', 'lArmPitch'], ['pLArmSpread', 'lArmSpread'], ['pLArmTwist', 'lArmTwist'], ['pLElbow', 'lElbow'], ['pLElbowSwing', 'lElbowSwing'], ['pRArmPitch', 'rArmPitch'], ['pRArmSpread', 'rArmSpread'], ['pRArmTwist', 'rArmTwist'], ['pRElbow', 'rElbow'], ['pRElbowSwing', 'rElbowSwing'], ['pHeadYaw', 'headYaw'], ['pHeadPitch', 'headPitch'], ['pHeadRoll', 'headRoll'], ['pTorsoPitch', 'torsoPitch'], ['pTorsoRoll', 'torsoRoll'], ['pTorsoYaw', 'torsoYaw']].forEach(([id, key]) => $(id).addEventListener('input', (e) => {
+    POSE_CONTROLS.forEach(([id, key]) => $(id).addEventListener('input', (e) => {
       const sel = currentHuman(); if (!sel) return;
       if (!sel.joints) sel.joints = engine.defaultJoints();
       sel.joints[key] = Number(e.target.value);

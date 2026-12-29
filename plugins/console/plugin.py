@@ -87,12 +87,6 @@ def _decode_text(data: bytes) -> str | None:
         return None
 
 
-def _is_text(data: bytes) -> bool:
-    if b"\x00" in data[:8192]:
-        return False
-    return _decode_text(data) is not None
-
-
 def _list_dir(root: Path, rel: str) -> dict:
     target = _safe_path(root, rel)
     if not target.is_dir():

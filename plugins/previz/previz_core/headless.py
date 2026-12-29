@@ -168,14 +168,6 @@ def _decode_png(data_url: str) -> bytes:
         raise PrevizError("render_failed", "PNG 解码失败") from exc
 
 
-def _pass_opts(mode: str, bbox_overlay: bool, grid: bool):
-    return {
-        "renderMode": mode,
-        "bboxOverlay": bool(bbox_overlay) if mode == "standard" else False,
-        "grid": bool(grid) if mode == "standard" else False,
-    }
-
-
 def render_jobs(jobs: list[dict], catalog: dict, *, browser=None, session_factory=None, job_timeout: float = 180.0):
     """执行渲染任务；jobs 元素：
     {name, spec(归一化 scene), raw_spec, width, height, primary_out, out_json, modes, bbox, grid}

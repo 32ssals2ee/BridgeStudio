@@ -2273,29 +2273,6 @@
     lastGizmoGeometry = geom;
   }
 
-  function hitTestGizmo(sx, sy) {
-    if (!lastGizmoGeometry) return null;
-    const o = lastGizmoGeometry.origin;
-    if (Math.hypot(sx - o.x, sy - o.y) <= 11) return 'center';
-    if (lastGizmoGeometry.mode === 'rotate') {
-      for (const p of lastGizmoGeometry.ringPts) {
-        if (Math.hypot(sx - p.x, sy - p.y) <= 12) return 'rotY';
-      }
-      return null;
-    }
-    // Check distance to each axis line segment
-    let best = null, bestD = 12;
-    lastGizmoGeometry.axes.forEach(a => {
-      const dx = a.tipX - o.x, dy = a.tipY - o.y;
-      const len2 = dx * dx + dy * dy || 1;
-      const t = clamp(((sx - o.x) * dx + (sy - o.y) * dy) / len2, 0.12, 1.15);
-      const px = o.x + dx * t, py = o.y + dy * t;
-      const d = Math.hypot(sx - px, sy - py);
-      if (d < bestD) { bestD = d; best = a.axis; }
-    });
-    return best;
-  }
-
   // Blender-Style Top-Right 3D Orientation Axis Compass
   function drawViewAxisCompass(g, width, height, basis) {
     const cx = width - 46, cy = 48, R = 26;
@@ -2361,16 +2338,6 @@
   let hoveredJointRing = null; // 'x' | 'y' | 'z' | 'free' | null
   let activeJointRing = null;
   let jointDeltaLabel = '';
-
-  function hitTestJointGizmo(sx, sy) {
-    if (!lastJointGizmo) return null;
-    for (const pill of lastJointGizmo.pills) {
-      if (sx >= pill.x && sx <= pill.x + pill.w && sy >= pill.y && sy <= pill.y + pill.h) {
-        return pill.axis;
-      }
-    }
-    return null;
-  }
 
   function drawMannequinJointHandles(g, basis, cx0, cy0, scale) {
     lastJointHandles = [];
@@ -3236,30 +3203,11 @@
     needsRender = true;
     return true;
   }
-  function undoStrokes() {
-    if (!state.redoStack.length) return false;
-    const last = state.sphereStrokes.length ? [state.sphereStrokes, state.sphereStrokes.pop()] : null;
-    return false;
-  }
   function makeCanvas() {
     if (engine._makeCanvas) return engine._makeCanvas();
     return document.createElement('canvas');
   }
 
-  function hitTestSceneObject(sx, sy) {
-    if (!state.show.cubes) return null;
-    for (let i = lastRenderedFaces.length - 1; i >= 0; i--) {
-      if (pointInPoly(sx, sy, lastRenderedFaces[i].poly)) return lastRenderedFaces[i].objId;
-    }
-    return null;
-  }
-  function intersectScreenAtY(sx, sy, targetY, basis, cx0, cy0, scale) {
-    const prevPlane = state.activePlane, prevOff = state.planeOffset;
-    state.activePlane = 'xz'; state.planeOffset = targetY;
-    const hit = screenTo3DPlanePoint(sx, sy, basis, cx0, cy0, scale);
-    state.activePlane = prevPlane; state.planeOffset = prevOff;
-    return hit;
-  }
   const ui = {
     get lastRenderedFaces() { return lastRenderedFaces; },
     get lastCompassHits() { return lastCompassHits; },
@@ -3289,7 +3237,7 @@
     getScaleFactor, getActiveFrameRect, getSceneBoxes, buildHumanMannequin, buildHollowFrame, buildOrientedBox,
     getObjectWorldYBounds, snapObjectToGround, snapSelectedOntoBase, createSceneObject, allocObjId, updateNextUid,
     loadScenePreset, pushSceneUndo, hitTestSceneObject, pointInPoly, eraseNear, eraseNearStub: null,
-    normalize3, buildSphereGeodesic, build3DLine, snapPoint, defaultJoints, JOINT_CONFIG, pointInPoly,
+    normalize3, buildSphereGeodesic, build3DLine, snapPoint, defaultJoints, JOINT_CONFIG,
     getSurface: () => ({ state, ui })
   };
   return engine;
