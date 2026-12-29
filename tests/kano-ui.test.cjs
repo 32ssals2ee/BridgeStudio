@@ -267,6 +267,50 @@ test('partial restore identifies safety snapshot and confirms packages-only retr
   assert.deepEqual(calls, [{url: '/api/env_manager/snapshots/restore', body: {confirm: true, id: 'original', scope: 'packages'}}]);
 });
 
+test('environment tasks share one slow poll and keep new jobs during completion', async () => {
+  const requests = [];
+  const inspect = Promise.withResolvers();
+  let submissions = 0;
+  let checks = 0;
+  let tick;
+  const {get, context} = maintenancePage('env_manager', (url, body) => {
+    if (body) return {id: ++submissions};
+    if (!submissions) return {};
+    if (url.startsWith('/api/tasks?')) {
+      const request = Promise.withResolvers();
+      requests.push(request);
+      return request.promise;
+    }
+    if (url.startsWith('/api/env_manager/inspect') && ++checks === 1) return inspect.promise;
+    return {};
+  });
+  await settleUi();
+  context.setInterval = fn => { tick = fn; return 1; };
+  context.clearInterval = () => { tick = null; };
+  get('pkgConfirm').checked = true;
+  const submit = get('installMissingBtn').handlers.click;
+  await submit();
+  tick();
+  await submit();
+  assert.equal(requests.length, 1);
+  requests[0].resolve({tasks: [{id: 1, status: 'done'}, {id: 2, status: 'done'}]});
+  await settleUi();
+  await submit();
+  tick();
+  assert.equal(requests.length, 1);
+  inspect.resolve({});
+  await settleUi();
+  tick();
+  requests[1].reject(new Error('temporary failure'));
+  await settleUi();
+  tick();
+  requests[2].resolve({tasks: [{id: 3, status: 'done'}]});
+  await settleUi();
+  assert.equal(tick, null);
+  assert.equal(checks, 2);
+  assert.equal(requests.length, 3);
+});
+
 test('dependency form keeps comma constraints and extras intact', async () => {
   const requests = [];
   const {get} = maintenancePage('env_manager', (url, body) => {

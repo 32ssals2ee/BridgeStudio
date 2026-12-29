@@ -5,6 +5,7 @@
   const state = {
     selectedPython: '',
     pollTimer: null,
+    polling: false,
     watchers: new Map(),
     toastTimer: null,
   };
@@ -395,7 +396,7 @@
     try {
       const task = await call('/api/env_manager/packages/install', { method: 'POST', body });
       showToast('已提交安装任务：' + (task.title || task.id || ''));
-      trackTask(task, async () => { await loadInspect(); await loadHealth(); await refreshTasks(); });
+      trackTask(task);
     } catch (error) {
       showError(error);
     }
@@ -413,7 +414,7 @@
     try {
       const task = await call('/api/env_manager/packages/install', { method: 'POST', body });
       showToast('已提交安装缺失依赖任务：' + (task.id || ''));
-      trackTask(task, async () => { await loadInspect(); await loadHealth(); await refreshTasks(); });
+      trackTask(task);
     } catch (error) {
       showError(error);
     }
@@ -450,7 +451,7 @@
     try {
       const task = await call('/api/env_manager/packages/uninstall', { method: 'POST', body });
       showToast('已提交卸载任务：' + (task.id || ''));
-      trackTask(task, async () => { await loadInspect(); await loadHealth(); await refreshTasks(); });
+      trackTask(task);
     } catch (error) {
       showError(error);
     }
@@ -509,7 +510,7 @@
         body: { confirm: true, id, scope },
       });
       showToast('已提交恢复任务：' + (task.id || ''));
-      trackTask(task, async () => { await loadSnapshots(); await loadInspect(); await loadHealth(); });
+      trackTask(task, loadSnapshots);
     } catch (error) {
       showError(error);
     }
@@ -653,8 +654,6 @@
         }
         $('recResult').textContent = summary || ('任务状态：' + (row ? row.status : '未知'));
         await loadSnapshots();
-        await loadInspect();
-        await loadHealth();
       });
     } catch (error) {
       showError(error);
@@ -735,44 +734,46 @@
     }
   }
 
-  async function refreshTasks() {
-    try {
-      const data = await call('/api/tasks?plugin=env_manager&include_done=1&limit=30');
-      const rows = (data && data.tasks) || [];
-      renderTasks(rows);
-      return rows;
-    } catch (error) {
-      return [];
-    }
-  }
-
   function trackTask(task, onDone) {
     if (!task || !task.id) return;
-    if (typeof onDone === 'function') state.watchers.set(task.id, onDone);
-    if (!state.pollTimer) {
-      state.pollTimer = setInterval(pollTasks, 1200);
-    }
-    pollTasks();
+    state.watchers.set(task.id, onDone);
+    if (!state.pollTimer) state.pollTimer = setInterval(refreshTasks, 1200);
+    refreshTasks();
   }
 
-  async function pollTasks() {
-    const rows = await refreshTasks();
-    for (const [id, callback] of Array.from(state.watchers)) {
-      const row = rows.find((item) => item.id === id);
-      if (!row) continue;
-      if (['done', 'failed', 'cancelled'].includes(row.status)) {
+  async function refreshTasks() {
+    if (state.polling) return;
+    state.polling = true;
+    try {
+      const data = await call('/api/tasks?plugin=env_manager&include_done=1&limit=30').catch(() => null);
+      if (!data) return; // 暂时无法查询时保留未完成任务，下轮重试。
+      const rows = data.tasks || [];
+      renderTasks(rows);
+      let completed = false;
+      for (const [id, callback] of Array.from(state.watchers)) {
+        const row = rows.find((item) => item.id === id);
+        if (!row || !['done', 'failed', 'cancelled'].includes(row.status)) continue;
         state.watchers.delete(id);
+        completed = true;
         if (row.status === 'failed') showError({ code: 'task_failed', message: row.error || '后台任务失败' });
         else if (row.status === 'cancelled') showToast('任务已取消', true);
         else if (row.result && row.result.partial) showToast('部分恢复，请查看任务详情并按需重试', true);
         else if (row.result && row.result.ok === false) showToast('部分操作失败，请检查结果', true);
         else showToast('后台任务完成');
-        try { await callback(row); } catch (error) { showError(error); }
+        if (callback) {
+          try { await callback(row); } catch (error) { showError(error); }
+        }
       }
-    }
-    if (!state.watchers.size && state.pollTimer) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
+      if (completed) {
+        await loadInspect();
+        await loadHealth();
+      }
+    } finally {
+      state.polling = false;
+      if (!state.watchers.size && state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
     }
   }
 
