@@ -573,6 +573,10 @@
   }
 
   async function createSnapshot() {
+    const button = $('snapCreateBtn'), label = button.textContent;
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = '正在创建快照…';
     showNotice('');
     try {
       const note = $('snapNote').value.trim();
@@ -582,6 +586,9 @@
       await loadSnapshots();
     } catch (error) {
       showError(error);
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
     }
   }
 

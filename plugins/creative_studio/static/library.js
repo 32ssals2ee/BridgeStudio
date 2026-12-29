@@ -313,7 +313,7 @@ function visionView(root){
     }
   });
   start.disabled=model.disabled=device.disabled=!!source.busy;
-  root.append(el('strong','sub','本地打标'),source.models?.length?row(model,device,start):hint('未检测到本地 WD14 模型'));
+  root.append(el('strong','sub','本地打标'),source.models?.length?row(model,device,start):el('span','hint','未检测到 WD14。请将 model.onnx 和配套的 selected_tags.csv 放在 .state/creative_studio/models/模型名/ 下，运行环境需安装 numpy 和 onnxruntime。'));
   if(source.result){
     const result=source.result;
     const fallback=['cuda','dml'].includes(result.device)&&result.provider_used==='CPUExecutionProvider';

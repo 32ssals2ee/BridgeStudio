@@ -8,6 +8,8 @@ function activateStudioTab(tab) {
   if (tab === 'set') { loadConfig(); loadDev(); feLoadWfList(); loadUpdate(); window.agentBridgePluginManage?.load(); window.GalleryShortcuts?.renderSettings?.(); }
 }
 
+$('#copies').before(helpButton('连续提交 1 到 16 个独立任务。每次都会生成工作流设置的每批张数。'));
+$('#seedPlan').after(helpButton('固定会复用种子，随机会为每次任务换种子，逐张递增会从当前种子开始每次加一。'));
 $('#go').onclick=generate;
 $('#stop').onclick=()=>globalAction('interrupt','中断 ComfyUI 正在执行的任务？这可能包括其他客户端提交的任务。');
 $('#more').onclick=()=>loadGallery(false);

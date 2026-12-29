@@ -222,11 +222,18 @@
   }
 
   async function refreshStatus() {
+    var button = byId('refreshBtn'), label = button.textContent;
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = '读取节点中…';
     try {
       var data = await api('status');
       applyStatus(data);
     } catch (err) {
       showNotice(errorText(err), true);
+    } finally {
+      button.textContent = label;
+      button.disabled = false;
     }
   }
 
@@ -570,11 +577,18 @@
   }
 
   async function scanDeps() {
+    var button = byId('depsBtn'), label = button.textContent;
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = '扫描依赖中…';
     try {
       var data = await api('deps/scan', { method: 'POST', body: {} });
       renderDeps(data);
     } catch (err) {
       showNotice(errorText(err), true);
+    } finally {
+      button.textContent = label;
+      button.disabled = false;
     }
   }
 

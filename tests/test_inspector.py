@@ -313,7 +313,17 @@ class InspectorTests(unittest.TestCase):
         prompt, rows = P._split_caption_rows(hostile)
         elapsed = time.perf_counter() - started
         self.assertIsInstance(rows, list)
-        self.assertEqual(prompt, "")
+        # Python versions differ in the nesting limit accepted by json.loads.
+        # An unparseable suffix must be returned intact so a caption is never lost.
+        try:
+            json.loads(hostile)
+        except RecursionError:
+            self.assertEqual((prompt, rows), (hostile, []))
+        else:
+            self.assertEqual(prompt, "")
+            self.assertTrue(rows)
+        with patch.object(P.json, "loads", side_effect=RecursionError):
+            self.assertEqual(P._split_caption_rows("caption [[1]]"), ("caption [[1]]", []))
         self.assertLess(elapsed, 0.8)
         # 所有后缀都非法时同样快速返回
         broken = "prompt " + "[" * 6000 + "x" + "]" * 6000

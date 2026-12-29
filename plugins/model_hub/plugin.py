@@ -206,6 +206,22 @@ def setup(ctx):
                   "failed": len(result.get("failed") or [])})
         return result
 
+    def trash_get(query):
+        authorize()
+        return models_ops.list_trash()
+
+    def restore_post(query, body):
+        authorize()
+        if not isinstance(body, dict) or set(body) != {"id", "confirm"} or body.get("confirm") is not True:
+            raise _bad("恢复模型需要条目 ID 和 confirm: true。")
+        token = body["id"]
+        if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{24}", token):
+            raise _bad("回收站条目 ID 不合法。")
+        result = models_ops.restore_trash(token, confirm=True, facade=ctx.facade)
+        if result.get("restored"):
+            emit({"reason": "restore", "restored": len(result["restored"])})
+        return result
+
     def roots_post(query, body):
         authorize()
         if not isinstance(body, dict):
@@ -409,6 +425,8 @@ def setup(ctx):
         ("POST", "/api/model_hub/hash", hash_post),
         ("POST", "/api/model_hub/duplicates", duplicates_post),
         ("POST", "/api/model_hub/organize", organize_post),
+        ("GET", "/api/model_hub/trash", trash_get),
+        ("POST", "/api/model_hub/trash/restore", restore_post),
         ("POST", "/api/model_hub/trash", trash_post),
         ("GET", "/api/model_hub/roots", roots_get),
         ("POST", "/api/model_hub/roots", roots_post),

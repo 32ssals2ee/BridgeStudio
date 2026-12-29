@@ -297,7 +297,6 @@ def submit(batch: dict, continue_on_error: bool = False) -> dict:
     """逐条提交到 ComfyUI；单条失败记进 job["error"]，默认就地停止。"""
     from . import run_api
     from .. import plugins
-    from .run import _stage_images  # 延迟导入：run 那边也用 batch 之外的同一套落图逻辑
 
     spec = registry.get(batch["workflow"])
     has_variants = bool(registry.variants(spec))
@@ -309,8 +308,8 @@ def submit(batch: dict, continue_on_error: bool = False) -> dict:
     if remote and not plugins.is_loopback(str(remote)):
         run_api.validate_remote_images(spec, base_raw, remote)
     # image 字段的图只传一次，N 条共用同一份引用（defaults 里的路径也要过一遍）
-    base_params = _stage_images(
-        spec, {**(spec.get("defaults") or {}), **base_raw}, remote=remote
+    base_params = run_api._stage_images(
+        spec, {**(spec.get("defaults") or {}), **base_raw}, remote=remote, client=client
     )
 
     for job in batch["jobs"]:

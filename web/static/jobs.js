@@ -15,6 +15,37 @@ function renderOutputs(items){
 
 const sessionJobs = new Map();
 const jobLabels={queued:'等待中',running:'执行中',done:'完成',success:'完成',error:'失败',cancelled:'已取消',unknown:'等待确认'};
+const finishedJob=status=>['done','success','error','cancelled'].includes(status);
+let checkingJobs=false;
+// Piggyback on status refresh, rotating through at most four other session jobs per tick.
+async function refreshSessionJobs(){
+  if(checkingJobs||document.hidden||window.BridgeSDK?.isAuthLost?.())return;
+  const pending=[...sessionJobs.values()].filter(j=>j.id!==state.job&&!finishedJob(j.status)&&(j.missed||0)<10);
+  if(!pending.length)return;
+  checkingJobs=true;
+  let changed=false;
+  try{
+    pending.sort((a,b)=>(a.checked||0)-(b.checked||0));
+    for(const job of pending.slice(0,4)){
+      if(document.hidden||window.BridgeSDK?.isAuthLost?.())break;
+      if(sessionJobs.get(job.id)!==job||job.id===state.job||finishedJob(job.status))continue;
+      job.checked=Date.now();
+      const before=job.status;
+      try{
+        const d=await api('/api/job?id='+encodeURIComponent(job.id));
+        if(sessionJobs.get(job.id)!==job||job.id===state.job||job.status!==before)continue;
+        job.missed=d.status==='unknown'?(job.missed||0)+1:0;
+        if(d.status!==before&&!(before==='running'&&d.status==='queued')){
+          job.status=d.status;changed=true;
+        }
+      }catch(e){
+        if(e?.status===401||e?.unauthorized)break;
+        job.missed=(job.missed||0)+1;
+      }
+    }
+    if(changed)jobButtons();
+  }finally{checkingJobs=false;}
+}
 function mediaURL(file){return '/api/image?path='+encodeURIComponent(file);}
 function jobButtons(){
   const box=$('#recentJobs');box.replaceChildren();
@@ -26,7 +57,9 @@ function jobButtons(){
 }
 async function generate(){
   if(!state.detail||state.sending||state.loading)return;
-  const params=collectParams(), wf=state.wf, slot=state.detail.prompt_slot;
+  let params;
+  try{params=collectParams(true);}catch(e){return toast(e.message);}
+  const wf=state.wf, slot=state.detail.prompt_slot;
   if(slot&&!params[slot]&&!params.__studio_words?.length)return toast('请先填写画面描述');
   const count=Number($('#copies').value), plan=$('#seedPlan').value;
   if(!Number.isInteger(count)||count<1||count>16)return toast('次数范围为 1 至 16');
@@ -85,11 +118,11 @@ function followJob(id){
     try{
       const d=await api('/api/job?id='+encodeURIComponent(id));
       if(version!==watchVersion)return;
-      if(job){job.status=d.status;jobButtons();}
+      if(job&&!finishedJob(job.status)){job.status=d.status;job.missed=0;jobButtons();}
       $('#renderState').textContent=`${id.slice(0,7)} · ${jobLabels[d.status]||d.status}`;
-      const done=['done','error','cancelled'].includes(d.status);
+      const done=finishedJob(d.status);
       if(done){
-        if(d.status==='done'){
+        if(d.status==='done'||d.status==='success'){
           const out=d.outputs?.length?d.outputs:(d.images||[]);
           box.innerHTML=renderOutputs(out);
           box.querySelectorAll('.resimg').forEach(el=>el.onclick=()=>openViewer(el.dataset.url,el.dataset.name));
@@ -329,7 +362,7 @@ function renderTasks(target,rows,live,error=''){
     const existing=previous.get(id);
     const view=existing?.status===row.status?existing:taskView(row,live);
     next.set(id,view);
-    const job=sessionJobs.get(id);if(job)job.status=row.status;
+    const job=sessionJobs.get(id);if(job&&!finishedJob(job.status))job.status=row.status;
   }
   for(const [id,view] of previous)if(next.get(id)!==view)view.request?.abort();
   taskLists.set(target,next);

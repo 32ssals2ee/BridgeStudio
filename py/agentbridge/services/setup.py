@@ -1118,14 +1118,26 @@ def summarize_graph(graph: dict) -> dict:
                 out["loras"].append(
                     {"name": ins.get("lora_name"), "strength": ins.get("strength_model", 1.0)}
                 )
-        elif cls in TEXT_ENCODERS and isinstance(ins.get("text"), str) and ins["text"].strip():
-            out["prompts"].append(ins["text"][:600])
         elif cls in SAMPLERS:
             out["sampler"] = {k: ins.get(k) for k in
                               ("steps", "cfg", "sampler_name", "scheduler", "seed", "noise_seed", "denoise")
                               if k in ins}
         elif cls in LATENTS:
-            out["size"] = {k: ins.get(k) for k in ("width", "height", "batch_size") if k in ins}
+            out["size"] = {k: ins[k] for k in ("width", "height", "batch_size") if k in ins}
+    # A two-item array is a connection, never the scalar value displayed by the monitor.
+    for section in ("size", "sampler"):
+        out[section] = {k: v for k, v in out[section].items() if isinstance(v, (int, float, str))}
+    if isinstance(out["model"], list):
+        out["model"] = None
+    # Keep the monitor scoped to positive encoders, even if the negative node comes first.
+    for node in (graph or {}).values():
+        if node.get("class_type") not in SAMPLERS:
+            continue
+        encoder = _resolve_text_encoder(graph, (node.get("inputs") or {}).get("positive"))
+        if encoder is not None:
+            value = graph[encoder].get("inputs", {}).get("text")
+            if isinstance(value, str) and value.strip() and value[:600] not in out["prompts"]:
+                out["prompts"].append(value[:600])
     return out
 
 

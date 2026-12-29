@@ -328,11 +328,12 @@
       if (!box) return;
       box.hidden = false;
       box.replaceChildren();
-      box.append(node('h2', '', '环境体检' + (data.ok ? ' · 正常' : ' · 需要处理')));
+      var warned = (data.items || []).some(it => ['warn', 'warning'].includes(it.status));
+      box.append(node('h2', '', '环境体检 · ' + (!data.ok ? '需要处理' : warned ? '有提醒' : '正常')));
       var list = node('div', '');
       (data.items || []).forEach(function (it) {
         var row = node('div', 'row');
-        var mark = it.status === 'ok' ? '✅' : (it.status === 'error' ? '⛔' : (it.status === 'warn' ? '⚠️' : 'ℹ️'));
+        var mark = it.status === 'ok' ? '✅' : (it.status === 'error' ? '⛔' : (['warning', 'warn'].includes(it.status) ? '⚠️' : 'ℹ️'));
         row.append(node('span', '', mark + ' ' + (it.label || it.id) + '：' + (it.message || '')));
         if (it.action) row.append(node('span', 'hint', ' → ' + it.action));
         list.append(row);

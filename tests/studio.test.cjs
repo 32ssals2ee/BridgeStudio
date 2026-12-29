@@ -389,3 +389,48 @@ test('draft restores variant visibility and untouched variant defaults',()=>{
   const p=h.run('collectParams()');
   assert.equal(p.run_mode,'moss');assert.equal(p.seed,'20');assert.equal(p.moss_only,'m');assert.equal(p.dual_only,undefined);
 });
+
+test('other batch jobs refresh without taking over the tracked result or reopening terminal jobs',async()=>{
+  const h=harness();h.studio();
+  h.run("state.job='active';for(const id of ['active','second','third'])sessionJobs.set(id,{id,status:'queued'})");
+  const calls=[];
+  h.context.api=async url=>{calls.push(url);return {status:'done'};};
+  await Promise.all([h.context.refreshSessionJobs(),h.context.refreshSessionJobs()]);
+  await h.context.refreshSessionJobs();
+  assert.deepEqual(calls,['/api/job?id=second','/api/job?id=third']);
+  assert.equal(h.context.state.job,'active');
+  assert.equal(h.run("sessionJobs.get('second').status"),'done');
+});
+test('background job status ignores late updates after cancellation and pauses when hidden',async()=>{
+  const h=harness();h.studio();
+  h.run("sessionJobs.set('second',{id:'second',status:'queued'})");
+  let done;
+  h.context.api=()=>new Promise(resolve=>done=resolve);
+  h.context.document.hidden=true;
+  await h.context.refreshSessionJobs();assert.equal(done,undefined);
+  h.context.document.hidden=false;
+  const pending=h.context.refreshSessionJobs();
+  h.run("sessionJobs.get('second').status='cancelled'");
+  done({status:'running'});await pending;
+  assert.equal(h.run("sessionJobs.get('second').status"),'cancelled');
+});
+test('missing model retains the intended filename in drafts and blocks submission until replaced',()=>{
+  const h=harness();h.studio();
+  h.context.Option=class{constructor(text,value){Object.assign(this,{text,value,dataset:{}});}};
+  const field=h.el('unet');h.fields.push(field);
+  Object.assign(field,{dataset:{lookup:'1',k:'unet'},options:[{value:'available',dataset:{}}],
+    add(o){this.options.push(o);},getAttribute(){return '主模型';},
+    onchange(){this.selectedOptions=this.options.filter(o=>o.value===this.value);}});
+  h.context.setField(field,'missing');
+  assert.equal(h.context.collectParams().unet,'missing');
+  assert.throws(()=>h.context.collectParams(true),/主模型.*missing/);
+  h.context.setField(field,'available');
+  assert.equal(h.context.collectParams(true).unet,'available');
+});
+test('workflow list notification only comes from the current local toolflow panel',()=>{
+  const h=editHarness('toolflow');
+  const calls=[];h.context.loadWorkflows=async(...args)=>calls.push(args);
+  const send=()=>h.listeners.message({source:h.frame.contentWindow,origin:h.context.location.origin,data:{type:'bridge.workflows.changed'}});
+  send();h.nav.panel='viewer';send();h.nav.panel='toolflow';h.host.hidden=true;send();
+  assert.deepEqual(calls,[[null,true]]);
+});

@@ -767,6 +767,9 @@
   }
 
   let importVersion = 0;
+  function notifyWorkflows(){
+    if(window.parent!==window)window.parent.postMessage({type:'bridge.workflows.changed'},location.origin);
+  }
   async function runImport(apply) {
     if (state.readOnly) { setStatus(blockedReason() + "，不能导入", true); return; }
     const version = ++importVersion;
@@ -806,6 +809,7 @@
         return;
       }
       if (res.applied) {
+        notifyWorkflows();
         state.wf = res.id || id;
         if (res.id) $("imp-id").value = res.id;
         setStatus("已导入并写入：" + (state.wf || "?"));
@@ -1013,7 +1017,7 @@
     $("wf-detail").onclick = () => loadDetail($("wf-select").value);
     $("wf-default").onclick = async () => {
       if (!workflowReady()) return;
-      try { await api("/default", { id: state.wf }); setStatus("已设为默认"); } catch (e) { setStatus(e.message, true); }
+      try { await api("/default", { id: state.wf }); notifyWorkflows(); setStatus("已设为默认"); } catch (e) { setStatus(e.message, true); }
     };
     $("wf-backups").onclick = loadBackups;
     $("bk-refresh").onclick = loadBackups;

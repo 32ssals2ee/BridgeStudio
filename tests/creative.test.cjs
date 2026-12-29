@@ -397,3 +397,23 @@ test('creative preview uses declared single-draw sources without an installed wa
   buttons['追加到本页'].click();
   assert.deepEqual(added,['a traveler']);
 });
+
+test('effort saves are serialized across models and failed writes retain the last saved value',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  const calls=[],notices=[],S={config:{models:[{id:'a',effort:'default'},{id:'b',effort:'off'}]}};
+  let finish;
+  const ctx={S,notify:t=>notices.push(t),api:async(op,{tune,effort})=>{
+    calls.push([op,tune,effort]);
+    if(calls.length===1)await new Promise(resolve=>finish=resolve);
+    if(effort==='low')throw Error('offline');
+    return {models:S.config.models.map(m=>m.id===tune?{...m,effort}:m)};
+  }};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/assistant.js'),'utf8'),ctx);
+  ctx.saveEffort('a','high');await Promise.resolve();
+  ctx.saveEffort('a','medium');ctx.saveEffort('b','xhigh');
+  const last=ctx.saveEffort('a','default');finish();await last;
+  assert.deepEqual(calls,[['configure','a','high'],['configure','b','xhigh'],['configure','a','default']]);
+  await ctx.saveEffort('b','low');
+  assert.deepEqual(S.config.models.map(m=>m.effort),['default','xhigh']);
+  assert.match(notices[0],/未保存/);
+});

@@ -8,7 +8,7 @@ function chipHtml(w){
        + `${esc(w.name||w.id)}${badge}</button>`;
 }
 let workflowListSeq = 0;
-async function loadWorkflows(preferred){
+async function loadWorkflows(preferred, keepSelection=false){
   const seq = ++workflowListSeq;
   const r = await api('/api/workflows');
   if(seq !== workflowListSeq) return;
@@ -33,6 +33,16 @@ async function loadWorkflows(preferred){
   $('#loraWfChips').querySelectorAll('.chip').forEach(c=>{
     c.onclick = ()=>loadStack(c.dataset.id);
   });
+  // A tool panel may have imported a workflow while the editor holds unsaved changes.
+  if(keepSelection && list.some(w=>w.id===state.wf)){
+    for(const [selector,id] of [['#wfChips',state.wf],['#loraWfChips',state.loraWf]]){
+      $(selector).querySelectorAll('.chip').forEach(c=>{
+        c.classList.toggle('active',c.dataset.id===id);
+        c.setAttribute('aria-pressed',String(c.dataset.id===id));
+      });
+    }
+    return;
+  }
   if(list.length) await selectWf(list.some(w=>w.id===pref) ? pref : list[0].id);
 }
 
@@ -89,6 +99,54 @@ function fieldVisibleInVariant(f, variant){
   if(!f) return false;
   if(!Array.isArray(f.variants) || !f.variants.length) return true;
   return f.variants.map(String).includes(String(variant||''));
+}
+const fieldHelp={
+  steps:'采样迭代次数。步数越多通常越慢，优先使用模型推荐值。',
+  cfg:'控制提示词对画面的影响。太高可能过饱和或失真，Turbo 模型通常用较低值。',
+  sampler_name:'每一步如何去噪。对比不同算法时固定种子，配合模型推荐的调度器。',
+  scheduler:'决定各步的噪声分布。即使步数和种子相同，改变调度器也会影响细节。',
+  seed:'控制初始噪声。固定种子和其他参数便于对比，想探索不同构图可改成随机种子。',
+  denoise:'去噪强度越高，重绘时越容易偏离原图。想保留原构图可先尝试较低值。',
+  batch_size:'每个任务同时生成的张数。调高会增加显存占用，显存紧张时可用多次生成。',
+  filename_prefix:'保存文件时使用的名称前缀。可用子目录名加斜杠分组，例如 sketch/tea。',
+  unet_name:'负责生成画面的扩散模型。请选与工作流、文本编码器和 VAE 匹配的版本。',
+  ckpt_name:'主模型检查点，可能自带文本编码器和 VAE。不同模型架构通常不能混用。',
+  clip_name:'把提示词编码为模型能理解的条件。请选择匹配主模型的编码器。',
+  vae_name:'负责图像和潜空间之间的转换。版本不兼容可能导致偏色或解码失败。'
+};
+function helpButton(text){
+  const button=document.createElement('button');
+  button.type='button';button.className='fieldHelp';button.textContent='?';
+  button.setAttribute('aria-label',text);
+  let tip;
+  function hide(){
+    if(!tip)return;
+    tip.remove();tip=null;
+    document.removeEventListener('scroll',hide,true);
+  }
+  function show(){
+    if(tip)return;
+    tip=document.createElement('div');tip.className='fieldTip';tip.textContent=text;
+    document.body.append(tip);
+    document.addEventListener('scroll',hide,true);
+    const r=button.getBoundingClientRect();
+    tip.style.left=Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,r.left-12))+'px';
+    tip.style.top=(r.top>tip.offsetHeight+14?r.top-tip.offsetHeight-6:r.bottom+6)+'px';
+  }
+  button.onmouseenter=button.onfocus=button.onclick=show;
+  button.onmouseleave=button.onblur=hide;
+  button.onkeydown=e=>{if(e.key==='Escape')hide();};
+  return button;
+}
+// Preserve the graph or draft value even when the browser would select option 0.
+function setLookupValue(control,value){
+  const v=String(value??'');
+  if(v&&![...control.options].some(o=>o.value===v)){
+    const missing=new Option('不可用 · '+v,v);
+    missing.dataset.missing='1';control.add(missing);
+  }
+  control.value=v;
+  control.onchange();
 }
 function makeParamField(f, d){
   const wrap=document.createElement('div');
@@ -158,7 +216,23 @@ function makeParamField(f, d){
   if(f.sampler_index&&f.default_source==='graph'){
     control.dataset.samplerDefault=String(val);
     if(control.options&&control.value!==String(val))control.add(new Option(String(val),String(val),true,true));
+  }else if(f.type==='select' && !choices.length && control.options){
+    control.dataset.lookup='1';
+    const warn=document.createElement('div');warn.className='bad hint';
+    wrap.append(warn);
+    control.onchange=()=>{
+      $('#validation').hidden=true;
+      const missing=control.selectedOptions[0]?.dataset.missing;
+      warn.hidden=!missing;
+      warn.textContent=missing?'当前实例未提供 '+control.value+'，请改选可用项。':'';
+      control.setAttribute('aria-invalid',String(!!missing));
+    };
+    if(val!=='')setLookupValue(control,val);
+    else control.onchange();
   }
+  const key=String(f.input||f.key).replace(/^clip_name\d+$/,'clip_name');
+  const help=fieldHelp[key]||fieldHelp[f.type]||fieldHelp[f.key];
+  if(typeof help==='string')wrap.querySelector('label').after(helpButton(help));
   return wrap;
 }
 
@@ -242,7 +316,10 @@ function applyVariantVisibility(d){
       if(input){
         if(input.dataset.vdefault===undefined) input.dataset.vdefault=String(input.value ?? '');
         if(want!==undefined){
-          if(String(input.value ?? '')===input.dataset.vdefault) input.value=String(want);
+          if(String(input.value ?? '')===input.dataset.vdefault){
+            if(input.dataset.lookup)setLookupValue(input,want);
+            else input.value=String(want);
+          }
           input.dataset.vdefault=String(want);
         }
       }
@@ -272,7 +349,7 @@ function applyVariantVisibility(d){
   if(typeof refreshLoraForVariant==='function') refreshLoraForVariant(d);
 }
 
-function collectParams(){
+function collectParams(validate=false){
   const p={};
   const slot = state.detail && state.detail.prompt_slot;
   if(slot) p[slot] = $('#positive').value.trim();
@@ -285,6 +362,9 @@ function collectParams(){
     if(el.hidden) return;
     if(el.closest && el.closest('[hidden]')) return;
     const k=el.dataset.k;
+    if(validate && el.selectedOptions?.[0]?.dataset.missing){
+      throw Error((el.getAttribute('aria-label')||k)+' 不可用：'+el.value+'。请先选择当前实例支持的选项。');
+    }
     if(el.dataset.samplerDefault!==undefined&&el.value===el.dataset.samplerDefault&&
        !(el.dataset.seed!==undefined&&$('#seedPlan').value!=='fixed'))return;
     let v=el.type==='checkbox' ? el.checked : el.value;

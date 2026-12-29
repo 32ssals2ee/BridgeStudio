@@ -982,6 +982,7 @@ class PluginTests(HubCase):
         expected_routes = {
             ("GET", "/api/model_hub/models"), ("POST", "/api/model_hub/hash"),
             ("POST", "/api/model_hub/duplicates"), ("POST", "/api/model_hub/organize"),
+            ("GET", "/api/model_hub/trash"), ("POST", "/api/model_hub/trash/restore"),
             ("POST", "/api/model_hub/trash"), ("GET", "/api/model_hub/roots"),
             ("POST", "/api/model_hub/roots"), ("GET", "/api/model_hub/market/civitai"),
             ("GET", "/api/model_hub/market/civitai/match"),
@@ -1098,6 +1099,19 @@ class PluginTests(HubCase):
         self.assertEqual(len(trashed["trashed"]), 1)
         self.assertEqual(ctx.events[-1][1]["reason"], "trash")
         self.assertFalse((self.models / "sorted" / "move.safetensors").exists())
+
+        listing = ctx.routes[("GET", "/api/model_hub/trash")]
+        restore = ctx.routes[("POST", "/api/model_hub/trash/restore")]
+        token = listing({})["items"][0]["id"]
+        self.assertEqual(token, trashed["trashed"][0]["id"])
+        for body in ({"id": token}, {"id": token, "confirm": 1}, {"id": "bad", "confirm": True},
+                     {"id": token, "confirm": True, "rel": "elsewhere"}):
+            with self.assertRaises(CliError):
+                restore({}, body)
+        self.assertEqual(len(restore({}, {"id": token, "confirm": True})["restored"]), 1)
+        self.assertEqual(ctx.events[-1][1]["reason"], "restore")
+        self.assertTrue((self.models / "sorted" / "move.safetensors").is_file())
+        self.assertEqual(listing({})["total"], 0)
 
         new_shared = self.base / "shared_two"
         new_shared.mkdir()

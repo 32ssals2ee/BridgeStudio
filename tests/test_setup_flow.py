@@ -41,6 +41,19 @@ class FakeWeb:
 
 
 class SetupFlowTests(unittest.TestCase):
+    def test_monitor_skips_connections_and_follows_positive(self):
+        graph = {
+            '1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'negative'}},
+            '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'sunrise'}},
+            '3': {'class_type': 'EmptyLatentImage', 'inputs': {'width': ['19', 0], 'height': ['19', 1], 'batch_size': 1}},
+            '4': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0], 'negative': ['1', 0],
+                                                        'steps': ['7', 0], 'cfg': 1.5}},
+        }
+        info = setup.summarize_graph(graph)
+        self.assertEqual(info['prompts'], ['sunrise'])
+        self.assertEqual(info['size'], {'batch_size': 1})
+        self.assertEqual(info['sampler'], {'cfg': 1.5})
+
     @classmethod
     def setUpClass(cls):
         cls.setup_web_api = load_plugin_web_api('agentbridge_setup_web_api_test', 'setup')

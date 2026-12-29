@@ -31,6 +31,7 @@ async function refreshStatus(){
       : 'ComfyUI 离线';
     $('#jobCount').textContent = running+pending;
     renderStat(d);
+    if(d.comfy_up && !authStopped && typeof refreshSessionJobs==='function')refreshSessionJobs();
     renderLauncher(d);
     if(!launcher.busy && !launcher.online && launcher.link && (launcher.until || !launcher.initialized)) {
       launcher.initialized = true; checkLaunchProgress();
@@ -174,7 +175,7 @@ async function refreshMonitor(){
       ['模型', c.model || '-'],
       ['LoRA', loras],
       ['采样', `${sp.steps ?? '-'} steps · CFG ${sp.cfg ?? '-'} · ${sp.sampler_name || '-'}/${sp.scheduler || '-'}`],
-      ['尺寸', sz.width ? `${sz.width}×${sz.height} ×${sz.batch_size || 1}` : '-']
+      ['尺寸', sz.width && sz.height ? `${sz.width}×${sz.height}` + (sz.batch_size ? ' ×'+sz.batch_size : '') : '由工作流动态决定，出图后查看']
     ];
     $('#monitor').innerHTML = rows.map(([k,v]) =>
       `<div class="mon-row"><span class="mon-key">${esc(k)}</span><span class="mon-val">${esc(v)}</span></div>`).join('')
