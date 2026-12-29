@@ -298,6 +298,54 @@ class InspectorTests(unittest.TestCase):
             if not expected:
                 write_bytes(self.picture, self.route('share', dict(image=NAME, action='encrypted'))[1]['body'])
 
+    def test_public_text_matches_both_png_exports(self):
+        from io import BytesIO
+        from PIL import Image
+        raw = '{"positive":"cat","negative":"dog","other":"house"}'
+        for kind, inputs, expected in (
+            ('StringConcatenate', {'string_a': ['6', 0], 'string_b': ['6', 0]}, 'catcat'),
+            ('PrimitiveString', {'value': raw}, raw),
+            ('PrimitiveStringMultiline', {'value': raw}, raw),
+            ('StringConcatenate', {'string_a': ['6', 0], 'string_b': ['6', 0], 'delimiter': ' / '}, 'cat / cat'),
+            ('JoinStringMulti', {'string_1': ['6', 0], 'string_2': ['6', 0], 'delimiter': '+'}, 'cat+cat'),
+        ):
+            with self.subTest(kind=kind):
+                saver, root, batch, graph, _ = self._saver()
+                graph['1']['inputs']['text'] = ['5', 0]
+                graph['5'] = {'class_type': kind, 'inputs': inputs}
+                graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': 'cat'}}
+                self._write_graph(graph)
+                saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+                saved = next(root.rglob('*_encrypted.png')).read_bytes()
+                shared = self.route('share', dict(image=NAME, action='encrypted'))[1]['body']
+                for data in (saved, shared):
+                    with Image.open(BytesIO(data)) as image:
+                        self.assertEqual(image.text, {'Prompt' if expected == raw else 'Positive Prompt': expected})
+                    self.assertEqual(self.node.bridge_share.decode(data)['prompt'], graph)
+
+    def test_uncertain_strings_never_reach_public_png(self):
+        for kind, inputs in (
+            ('promptComposerTextMultiple', {'active': False, 'text_1': 'DRAFT', 'text_in_opt': 'LIVE'}),
+            ('promptComposerTextMultiple', {'active': ['6', 0], 'text_1': 'DRAFT'}),
+            ('JoinStringMulti', {'return_list': True, 'string_1': 'LIVE', 'string_2': 'DRAFT'}),
+            ('JoinStringMulti', {'inputcount': 1, 'string_1': 'LIVE', 'string_2': 'DRAFT'}),
+            ('StringConcatenate', {'string_a': ['5', 0], 'string_b': 'DRAFT'}),
+            ('StringConcatenate', {'string_a': ['6', 1], 'string_b': 'DRAFT'}),
+        ):
+            with self.subTest(kind=kind, inputs=inputs):
+                saver, root, batch, graph, _ = self._saver()
+                graph['1']['inputs']['text'] = ['5', 0]
+                graph['5'] = {'class_type': kind, 'inputs': inputs}
+                graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': 'cat'}}
+                self._write_graph(graph)
+                for action in ('preview', 'encrypted'):
+                    status, data = self.route('share', dict(image=NAME, action=action))
+                    self.assertEqual(status, 409)
+                    self.assertNotIn('DRAFT', str(data))
+                with self.assertRaises(ValueError):
+                    saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+                self.assertFalse(list(root.rglob('*.png')))
+
     def test_share_follows_conditioning_output_slots(self):
         _, _, _, graph, _ = self._saver()
         graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'garden'}}
@@ -407,7 +455,7 @@ class InspectorTests(unittest.TestCase):
         self.assertIn("分支", reason)
 
     def test_share_distinguishes_control_switch_from_prompt_switch(self):
-        graph = self._prompt_graph("StringConcatenate", {"string_a": ["a", 0], "string_b": "garden"})
+        graph = self._prompt_graph("StringConcatenate", {"string_a": ["a", 0], "string_b": "garden", "delimiter": " "})
         graph["a"] = {"class_type": "CR Text", "inputs": {"text": "orchid"}}
         graph["s"] = {"class_type": "Switch", "inputs": {"on_true": 2, "on_false": 3}}
         graph["f"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["2", 0], "guidance": ["s", 0]}}

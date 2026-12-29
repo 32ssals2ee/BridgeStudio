@@ -1584,6 +1584,67 @@ _SHARE_PROMPT_NODES = {
 }
 
 
+_LITERAL_STRINGS = {"PrimitiveString": "value", "PrimitiveStringMultiline": "value", "CR Text": "text"}
+_STRING_OPS = _LITERAL_STRINGS.keys() | {"StringConcatenate", "JoinStringMulti"}
+
+
+def _string_output(nodes, link, depth, seen):
+    """按输入边求值，不把共享节点当成循环。无法确认单个字符串时返回 None。"""
+    memo = {}
+    remaining = 2 * 1024 * 1024  # 共享子图只算一次，限制缓存总字符量
+
+    def resolve(value, path, level):
+        nonlocal remaining
+        if isinstance(value, str):
+            return value
+        if (not _is_link(value) or type(value[1]) is not int or value[1] != 0
+                or level > 30 or value[0] in path):
+            return None
+        key = value[0]
+        if key in memo:
+            return memo[key]
+        node = nodes.get(key) or {}
+        kind = node.get("class_type")
+        ins = node.get("inputs")
+        if not isinstance(ins, dict) or node.get("_mode") in (2, 4):
+            return None
+        if kind in _LITERAL_STRINGS:
+            result = resolve(ins.get(_LITERAL_STRINGS[kind]), path | {key}, level + 1)
+        elif kind in ("StringConcatenate", "JoinStringMulti"):
+            if kind == "StringConcatenate":
+                keys = ["string_a", "string_b"]
+            else:
+                keys = _text_part_keys(ins)
+                count = ins.get("inputcount", len(keys))
+                if (ins.get("return_list", False) is not False or type(count) is not int
+                        or count != len(keys) or not keys
+                        or any(k != f"string_{i}" for i, k in enumerate(keys, 1))):
+                    return None
+            delimiter = ins.get("delimiter", "" if kind == "StringConcatenate" else " ")
+            if not isinstance(delimiter, str):
+                return None
+            parts = []
+            size = len(delimiter) * (len(keys) - 1)
+            for name in keys:
+                part = resolve(ins.get(name), path | {key}, level + 1)
+                if part is None:
+                    return None
+                size += len(part)
+                if size > 16384:
+                    return None
+                parts.append(part)
+            result = delimiter.join(parts)
+        else:
+            return None
+        if result is None or len(result) > min(16384, remaining):
+            return None
+        remaining -= len(result)
+        memo[key] = result
+        return result
+
+    return resolve(link, seen, depth)
+
+
 def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = None, depth: int = 0,
                   flags: dict[str, bool] | None = None,
                   role: str = "positive") -> tuple[list[str], bool]:
@@ -1619,6 +1680,20 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
                 flags["unknown_branch"] = True
             return [], False
         return _collect_text(nodes, source, seen, depth + 1, flags, role)
+    if flags is not None and (node.get("_mode") in (2, 4) or type(link[1]) is not int):
+        flags["unknown_branch"] = True
+    if ctype == "promptComposerTextMultiple" and ins.get("active") is not True:
+        if flags is not None:
+            flags["unknown_branch"] = True
+        if "active" in ins:
+            return [], False
+    if ctype in _STRING_OPS and role == "positive":
+        text = _string_output(nodes, link, depth, seen)
+        if text is not None:
+            return [text], False
+        # 旧读图仍可尝试推断；无法验证的结果不得用作公开词。
+        if flags is not None:
+            flags["unknown_branch"] = True
     if nid in seen:
         return segs, zeroed
     seen.add(nid)

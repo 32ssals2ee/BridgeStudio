@@ -891,7 +891,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 </ul>
 <h3 id="qqcollect-5">与其他插件联动</h3>
 <ul>
-<li><strong>画风档案库（<code>intake</code>）</strong>：<code>asset.inspect</code>、<code>asset.libraries</code>、<code>asset.contribute</code>。灯箱「快捷入库」先预览可编辑字段（正/负提示词、模型、LoRA 栈、采样、尺寸、slug、标签），选择目标库后由服务端把原图编码为 <code>image_b64</code> 交给统一资源库；是否保留原图由勾选决定（<code>keep_original</code>）。只对 ≤8 MiB 的 PNG/JPEG/WebP 生成图开放；超限/其他格式可查看与复制配方，但不能快捷入库。</li>
+<li><strong>画风档案库（<code>intake</code>）</strong>：<code>asset.inspect</code>、<code>asset.libraries</code>、<code>asset.list</code>、<code>asset.source</code>、<code>asset.contribute</code>。灯箱「快捷入库」先预览可编辑字段（正/负提示词、模型、LoRA 栈、采样、尺寸、slug、标签），选择目标库后由服务端把原图编码为 <code>image_b64</code> 交给统一资源库；是否保留原图由勾选决定（<code>keep_original</code>）。只对 ≤8 MiB 的 PNG/JPEG/WebP 生成图开放；超限/其他格式可查看与复制配方，但不能快捷入库。</li>
 <li><strong>批量入库</strong>：图库切换到「批量」并勾选图片后，点「批量入库」选择目标库（可共享画风名与标签、是否保留原图），服务端逐张复核元数据并入库，返回每张成功/失败结果与编号（上限 40 张/次，<code>POST /api/qqcollect/ingest/batch</code>）。每张图片的提示词、底模、LoRA 栈、采样与尺寸使用各自的元数据；个别图片失败不影响其余图片。</li>
 <li><strong>群文件</strong>只建立本地索引，按需下载到状态目录 <code>group_files/</code>，不会自动入库。完整扫描后才将缺失文件标为「已失效」。目录截断、格式异常或取消时保留旧记录。</li>
 <li>下载支持链接过期重取和 <code>file_id</code> 刷新。仅当来源、强 ETag、断点摘要和范围都能核对时续传，缺少标识会重取。若目录提供 SHA-256，还会核对成品。上传者、时间或摘要变化会重置下载标记。遇到重名文件一律编号另存，如 <code>名称 (2).ext</code>。单文件上限 2 GiB，每批最多 20 个，合计上限 8 GiB。可随时「取消任务」。</li>
@@ -982,6 +982,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <ul>
 <li><strong>下载普通源文件</strong>：原始字节，包含原有元数据；不做隐私清理。</li>
 <li><strong>下载加密源文件</strong>：点击直接下载新 PNG。对外发送前可单独点「预览配方」，核对断开节点、备注、资源名和自定义输入。不覆盖原图，不自动上传，不执行工作流。导出时也会检查嵌套 JSON 中的常见敏感字段，但不能保证识别所有隐私。普通图转分享时，必须有可识别的保存节点，且所有保存和预览输出都能追溯到同一活动采样器和实际提示词。若只有一个活动采样器，但存在无关预览分支，可在原工作流的目标 VAE 解码后使用 BridgeStudio 保存节点。多个活动采样器暂不支持加密，即使指定保存分支也请使用普通源文件。公开词最多 16,384 字符。仅有草稿、推测词或 UI 工作流不支持加密。</li>
+<li>字符串节点直连 CLIP 时，完整 JSON 与直接填写一样公开。拼接按输入次序保留重复引用。停用或状态不明的多行编辑器、列表输出和无法确认的拼接来源不支持加密。自定义采样器的种子、独立负向条件等可能无法自动填入画风库，需核对原始配方。</li>
 <li>已封装的图自动解析，只读查看配方。BS01/02 不是加密图。原图没有画布工作流时只还原 API 图。不要运行来源不明的工作流。</li>
 <li>手动收图可传 PNG 原图或文件；QQ 自动采集仅筛选图片消息，不采附件，跳过长边不超过 768 像素的图，另有图结构和元数据限制。截图、压缩、转码或清除元数据可能导致无法还原。</li>
 </ul>
