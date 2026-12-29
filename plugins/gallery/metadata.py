@@ -8,6 +8,7 @@ import re
 import struct
 import zlib
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -379,6 +380,54 @@ def _model(nodes, ref):
     return model, loras[::-1]
 
 
+def _topology(nodes):
+    """Match wiring, not filenames or prompt contents. Collapse only Studio-inserted LoRA chains."""
+    if not nodes or len(nodes) > 512:
+        return None
+    inserted = {nid for nid, (kind, _) in nodes.items() if kind in ('loraloader', 'loraloadermodelonly')
+                and re.fullmatch('bs_lora_[0-9]+_[0-9]+_*', nid)}
+    if len(nodes) - len(inserted) > 64:
+        return None
+    result = []
+    for nid, (kind, inputs) in nodes.items():
+        if nid in inserted:
+            continue
+        links = []
+        for port, value in inputs.items():
+            parent = _link(value)
+            if not parent:
+                continue
+            seen = set()
+            while parent in inserted:
+                if parent in seen or value[1] not in (0, 1):
+                    return None
+                seen.add(parent)
+                value = nodes[parent][1].get(('model', 'clip')[value[1]])
+                parent = _link(value)
+            if parent not in nodes or not isinstance(port, str):
+                return None
+            links.append((port, parent, value[1]))
+        result.append((nid, kind, tuple(sorted(links))))
+    return tuple(sorted(result))
+
+
+@lru_cache(maxsize=1)
+def _builtin_templates():
+    # Only shipped templates. No custom libraries, filenames from metadata, or running backends.
+    root = Path(__file__).resolve().parents[2] / 'workflows' / '_builtin'
+    templates = {}
+    for wid in ('moss', 'anima', 'krea2', 'mimi_moss_k2', 'mimi_moss_k2_native'):
+        try:
+            title = _text(json.loads((root / (wid + '.json')).read_text(encoding='utf-8')).get('name'), 160)
+            for file in root.glob(wid + '.*api.json'):
+                shape = _topology(_nodes(json.loads(file.read_text(encoding='utf-8'))))
+                if shape and title:
+                    templates[shape] = title if shape not in templates else ''
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+    return templates
+
+
 def _comfy(obj, *, details=False):
     nodes = _nodes(obj)
     sampler = _sampler(nodes)
@@ -412,6 +461,10 @@ def _comfy(obj, *, details=False):
     model, loras = _model(nodes, sampler.get('model', guider.get('model')))
     if pos or neg or settings or loras:
         result = _result('comfyui', pos, neg, settings, model, loras)
+        if not details:
+            match = _builtin_templates().get(_topology(nodes))
+            if match:
+                result['workflow_match'] = match
         if details and neg == '':
             result['empty_negative'] = True
         return result
@@ -441,13 +494,27 @@ def _swarmui_loras(raw):
     return out
 
 
+def _workflow_name(workflow):
+    # ComfyUI 常把执行图放在 prompt，界面图和标题另存为 workflow。
+    # 不把图内节点标题、自由文本或本机路径当成工作流名。
+    if not isinstance(workflow.get('nodes'), list):
+        return ''
+    extra = workflow.get('extra')
+    for container in (workflow, extra if isinstance(extra, dict) else {}):
+        for key in ('workflow_name', 'workflowName', 'name', 'title'):
+            name = _basename(container.get(key))
+            if name and name.isprintable() and len(name) <= 160:
+                return name
+    return ''
+
+
 def _parse(fields, png, *, details=False):
     if png and any(_text(fields.get(k), 128).casefold() == 'novelai' for k in ('software', 'source')):
         return _novelai(fields)
     # VideoHelperSuite 的 comment 常为 {prompt, workflow}；原生视频也可各自单独存标签。
-    candidates = [fields.get(k) for k in ('prompt', 'workflow', 'comment', 'description', 'parameters')]
-    for value in candidates:
-        obj = _object(value)
+    workflow = _object(fields.get('workflow'))
+    for field in ('prompt', 'workflow', 'comment', 'description', 'parameters'):
+        obj = workflow if field == 'workflow' else _object(fields.get(field))
         if not obj:
             continue
         p = obj.get("sui_image_params")
@@ -455,10 +522,15 @@ def _parse(fields, png, *, details=False):
             settings = _settings({**p, "cfg": p.get("cfgscale", p.get("cfg")), "sampler_name": p.get("sampler")})
             return _result("swarmui", p.get("prompt"), p.get("negativeprompt") or p.get("negative_prompt"),
                            settings, _basename(p.get("model")), _swarmui_loras(p.get("loras"))[:32])
-        for graph in (obj, _object(obj.get('prompt')), _object(obj.get('workflow'))):
+        nested = _object(obj.get('workflow'))
+        for graph in (obj, _object(obj.get('prompt')), nested):
             if graph:
                 result = _comfy(graph, details=details)
                 if result:
+                    title = _workflow_name(workflow) or _workflow_name(nested) or _workflow_name(graph)
+                    if title:
+                        result.pop('workflow_match', None)
+                        result['workflow_name'] = title
                     return result
     for key in ('parameters', 'comment', 'description'):
         result = _a1111(fields.get(key), details=details)

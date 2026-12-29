@@ -91,6 +91,69 @@ class GalleryShelfTests(unittest.TestCase):
                     plugins.call_route(self.routes[method, name], {}, {})
                 self.assertEqual(found.exception.code, 'forbidden')
 
+    def test_mimi_dual_sampler_matches_template_without_relying_on_filename(self):
+        root = ROOT / 'workflows' / '_builtin'
+        graph = json.loads((root / 'mimi_moss_k2.api.json').read_text(encoding='utf-8'))
+        sample = next(n for n in graph.values() if n['class_type'] == 'KSamplerAdvanced')
+        inputs = sample['inputs']
+        graph['bs_lora_0_0'] = dict(class_type='LoraLoaderModelOnly', inputs=dict(model=inputs['model']))
+        inputs.update(model=['bs_lora_0_0', 0], noise_seed=42)
+        def write():
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text('prompt', json.dumps(graph))
+            Image.new('RGB', (32, 32)).save(self.src, pnginfo=meta)
+        write()
+        item = self.first()
+        self.assertIn('MIMI', item['workflow_match'])
+        self.assertEqual(item['family'], 'K2')
+        inputs['model'] = ['missing', 0]
+        write()
+        self.assertFalse(self.first()['workflow_match'])
+
+    def test_workflow_name_is_independent_of_model_and_prompt(self):
+        tags = PngImagePlugin.PngInfo()
+        tags.add_text('prompt', json.dumps({'1': {'class_type': 'KSampler', 'inputs': {'seed': 123}}}))
+        tags.add_text('workflow', json.dumps({'nodes': [], 'extra': {'workflow_name': 'private/双采样'}}))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=tags)
+        item = self.first()
+        self.assertEqual((item['source'], item['family'], item['workflow_name']), ('comfyui', '', '双采样'))
+        auto = self.get('detail', **ref(item))['auto']
+        self.assertEqual(auto['settings']['seed'], '123')
+        self.assertEqual(auto['workflow_name'], '双采样')
+
+    def test_move_tree_from_snapshot_across_sources_preserves_structure_and_conflicts(self):
+        for i in range(102):
+            picture(self.output / 'night' / 'nested' / f'{i}.png', 'moon')
+        note = self.src.with_suffix('.json')
+        note.write_text('{}')
+        scope = self.first()['scope']
+        other = self.post('source', action='add', path=str(self.other))['scope']
+        self.assertEqual(self.post('destinations', scope=other, folder='')['folders'], ['night'])
+        page = self.get('list', scope=scope, folder='night', q='orchard', limit=1)
+        self.assertEqual(page['folder_media_count'], 103)
+        move = dict(action='move', scope=scope, folder='night', target_scope=other, target_rel='',
+                    snapshot=page['snapshot'], count=103, confirm=True)
+        for overrides in (dict(confirm=False), dict(count=1), dict(target_scope=scope, target_rel='night/sub'),
+                          dict(target_rel='../bad'), dict(target_rel='.bridge-studio-trash')):
+            with self.assertRaises(CliError):
+                self.post('files', **{**move, **overrides})
+        unchanged = (self.other / 'night' / 'a.png').read_bytes()
+        picture(self.output / 'night' / 'nested' / '1.png', 'changed generation')
+        result = self.post('files', **move)
+        self.assertEqual((result['success'], result['failed']), (101, 2))
+        self.assertTrue((self.other / 'night' / 'nested' / '101.png').is_file())
+        self.assertEqual((self.other / 'night' / 'a.png').read_bytes(), unchanged)
+        self.assertTrue(self.src.exists() and note.exists())
+        self.assertTrue((self.output / 'night' / 'nested' / '1.png').exists())
+        with self.assertRaises(CliError):
+            self.post('files', **move)
+        selected = self.get('list', scope=scope, folder='night', kind='image', q='orchard')['items'][0]
+        result = self.post('files', action='move', items=[ref(selected)], target_scope=other,
+                           target_rel='album', confirm=True)
+        self.assertEqual(result['success'], 1)
+        self.assertTrue((self.other / 'album' / 'a.png').exists())
+        self.assertFalse(self.src.exists())
+
     def test_clean_copy_does_not_touch_source(self):
         src = self.src.read_bytes()
         item = self.first()

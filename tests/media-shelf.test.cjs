@@ -25,6 +25,7 @@ class Element {
       toggle:(k,v) => v ? classes.add(k) : classes.delete(k)};
     this.playCount = this.pauseCount = this.released = 0;
   }
+  addEventListener(name,fn) { this['on'+name]=fn; }
   set className(v) { for (const c of v.split(' ')) this.classList.add(c); }
   setAttribute(k,v) {this.attributes[k] = String(v);}
   getAttribute(k) {return this.attributes[k] ?? null;}
@@ -68,8 +69,9 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   const log = {reads:[],writes:[],refs:[],drafts:[],copies:[],drag:[],notes:[],details:[],released:[]};
   const h = {items, $, main, log, confirm:true, sources:[{scope:'A',name:'Output',default:true,available:true},
     {scope:'B',name:'Files',default:false,available:true}]};
-  const doc = {getElementById:$, createElement:tag => new Element(tag), addEventListener:(type,fn) => {events[type] = fn;}};
+  const doc = {body:new Element('body'),getElementById:$, createElement:tag => new Element(tag), addEventListener:(type,fn) => {events[type] = fn;}};
   const context = {
+    requestAnimationFrame:fn => {h.paint=fn;return 1;}, cancelAnimationFrame:()=>{h.paint=null;},
     document:doc, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, localStorage,
     location:new URL('https://studio.invalid/?tab=gal'), state:{galOffset:0}, $:s => $(s.slice(1)),
     CustomEvent:class {constructor(type, init){this.type = type; this.detail = init.detail;}},
@@ -196,9 +198,16 @@ test('hover, drag selection, full resolution, zoom, navigation and lifecycle dis
   frame.onpointerenter({pointerType:'touch'}); assert.equal(video.playCount,0);
   frame.onpointerenter({pointerType:'mouse'}); assert.equal(video.playCount,1);
   frame.onpointerleave(); assert.equal(video.pauseCount,1);
-  h.card(0).children[1].toggle(true); frame.click({ctrlKey:true});
+  assert.ok(h.card(0).children[1].hidden);
+  $('shelfSelectMode').click();
+  assert.ok(!h.card(0).children[1].hidden);
+  h.frame(0).click(); frame.click();
+  assert.ok(!$('shelfLightbox').open);
   assert.equal(log.drag[0].getItems().length,2); assert.equal(log.drag[1].element,video);
   assert.equal(log.drag[0].parent, h.frame(0)); assert.equal(log.drag[1].parent, frame);
+  $('shelfSelectMode').click();
+  assert.equal(log.drag[0].getItems().length,0);
+  assert.ok(h.card(0).children[1].hidden);
   assert.equal(h.frame(0).firstElementChild.src,'/preview'); await h.frame(0).click();
   const stage = $('shelfLightboxStage'), image = stage.firstElementChild;
   assert.equal(image.src,h.items[0].url); assert.equal(log.drag.at(-1).element,image);
@@ -207,7 +216,7 @@ test('hover, drag selection, full resolution, zoom, navigation and lifecycle dis
   h.key('Numpad2'); assert.equal(image.style.width,'75%');
   $('shelfZoomReset').click(); assert.equal(image.style.width,'100%');
   await $('shelfNext').click(); const playing = stage.firstElementChild;
-  assert.equal(playing.playCount,1); assert.ok(playing.controls); assert.equal(log.drag.at(-1).getItems().length,2);
+  assert.equal(playing.playCount,1); assert.ok(playing.controls); assert.equal(log.drag.at(-1).getItems().length,0);
   h.doc.hidden = true; h.events.visibilitychange(); assert.equal(playing.released,1); assert.equal(stage.firstElementChild,null);
   h.doc.hidden = false; await frame.click(); const last = stage.firstElementChild;
   h.main.hidden = true; h.observe(); assert.equal(last.released,1); assert.equal(video.released,1); assert.equal($('gal').children.length,0);
@@ -406,13 +415,28 @@ test('comparison follows pointer until locked and resets independent panes',()=>
   h.shelf.compareImages([row('a.png'),row('b.png')]);
   const stage=$('shelfLightboxStage'),[left,right,,tools]=stage.children;
   stage.getBoundingClientRect=()=>({left:0,width:400});
-  const [layout,swap,a,b,follow,slider]=tools.children;
-  follow.click();
+  const [wipe,blend,layout,,a,b,swap,follow,slider]=tools.children;
+  assert.equal(wipe.ariaPressed,'true');
+  assert.equal(follow.ariaPressed,'true');
+  assert.equal($('shelfLightbox').classList.contains('ms-full'),false);
+  stage.onpointermove({clientX:300,pointerType:'mouse',target:left});
   stage.onpointermove({clientX:100,pointerType:'mouse',target:left});
+  assert.equal(+slider.value,50);
+  h.paint();
   assert.equal(+slider.value,25);
   follow.click();
   stage.onpointermove({clientX:300,pointerType:'mouse',target:left});
   assert.equal(+slider.value,25);
+  blend.click();
+  assert.equal(right.style.clipPath,'');
+  assert.equal(right.style.opacity,'0.5');
+  assert.equal(follow.hidden,true);
+  slider.value=84;slider.oninput();
+  assert.equal(right.style.opacity,'0.84');
+  wipe.click();
+  assert.equal(+slider.value,25);
+  assert.equal(right.style.opacity,'');
+  assert.equal(right.style.clipPath,'inset(0 0 0 25%)');
   layout.click();
   stage.onwheel({target:right.firstElementChild,deltaY:-100,preventDefault(){}});
   assert.notEqual(right.firstElementChild.style.width,'100%');
@@ -424,5 +448,82 @@ test('comparison follows pointer until locked and resets independent panes',()=>
   swap.click();assert.equal(left.firstElementChild.style.width,'100%');
   h.shelf.close();
   h.shelf.compareImages([row('a.png'),row('b.png')]);
-  assert.equal(+stage.children[3].children[5].value,50);
+  assert.equal(+stage.children[3].children[8].value,50);
+});
+
+test('selection keeps comparison and the current page in sync, workflow titles are independent of model family', async()=>{
+  const h = harness({items:[row('a.png',{workflow_name:'双采样'}),row('b.png')]});
+  const {$} = h;
+  await h.load(true);
+  assert.equal(h.frame(0).children[1].textContent,'工作流 · 双采样');
+  assert.equal(h.frame(1).children[1].textContent,'ComfyUI 工作流');
+  $('shelfCompare').click();
+  h.frame(0).click();h.frame(1).click();
+  assert.equal($('shelfCompare').textContent,'双图对比 · 2');
+  $('shelfCompare').click();
+  assert.ok($('shelfLightbox').open);
+  $('shelfFullscreen').click();
+  assert.ok($('shelfLightbox').classList.contains('ms-full'));
+  $('shelfLightbox').oncancel({preventDefault(){}});
+  assert.ok(!$('shelfLightbox').classList.contains('ms-full'));
+  h.shelf.close();
+  $('shelfSelectAll').click();
+  assert.equal($('shelfCompare').textContent,'双图对比');
+  $('shelfSelectAll').click();
+  await h.load(true);
+  assert.equal($('shelfCompare').textContent,'双图对比');
+});
+
+test('marquee covers intersecting thumbnails, cancel rolls back, normal mode leaves file drag alone', async()=>{
+  const h=harness({items:[row('a.png'),row('b.png'),row('c.png')]});
+  const {$}=h, grid=$('gal'), results=$('shelfResults');
+  await h.load(true);
+  results.scrollTop=80;
+  results.getBoundingClientRect=()=>({left:0,right:400,top:0,bottom:400});
+  grid.setPointerCapture=()=>{};
+  for(let i=0;i<3;i++) h.card(i).getBoundingClientRect=()=>({left:100*i,right:100*i+95,top:10,bottom:140});
+  let intercepted=0;
+  const e={pointerId:1,button:0,buttons:1,pointerType:'mouse',target:{closest:()=>null},
+    preventDefault(){},stopPropagation(){intercepted++},clientX:10,clientY:40};
+  grid.onpointerdown(e);
+  assert.equal(intercepted,0);
+  $('shelfSelectMode').click();
+  grid.onpointerdown(e);
+  assert.equal(intercepted,1);
+  const end={...e,clientX:135,clientY:80};
+  grid.onpointermove(end);grid.onpointerup(end);
+  assert.equal($('shelfCompare').textContent,'双图对比 · 2');
+  assert.equal(h.card(2).children[1].checked,false);
+  grid.onpointerdown(e);grid.onpointermove({...end,clientX:260});h.paint();
+  assert.equal(h.card(2).children[1].checked,true);
+  grid.onpointercancel(e);
+  assert.equal(h.card(2).children[1].checked,false);
+  assert.equal(h.doc.body.children.length,0);
+  assert.equal($('shelfLightbox').open,false);
+});
+
+test('move dialog distinguishes selected refs from confirmed unfiltered folder snapshots', async()=>{
+  const h=harness({items:[row('a.png')]});
+  const {$}=h, payloads=[];
+  const api=h.context.api;
+  h.context.api=(url,opts)=>{
+    if (!url.endsWith('/files')) return api(url,opts);
+    payloads.push(JSON.parse(opts.body));
+    return {success:1,failed:0,results:[]};
+  };
+  h.post=()=>({folders:['收纳']});
+  h.get=name=>name==='list'?{items:h.items,count:1,snapshot:'page',folder_media_count:135}:undefined;
+  await h.load(true);
+  $('shelfSelectMode').click();h.frame(0).click();
+  await $('shelfBatchMove').click();
+  $('shelfMoveSource').value='B';await $('shelfMoveSource').onchange();
+  await $('shelfMoveFolders').firstElementChild.click();
+  assert.equal(payloads.length,0);
+  await $('shelfMoveForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(payloads[0],{action:'move',confirm:true,target_scope:'B',target_rel:'收纳',
+    items:[{scope:'A',relative:'a.png',version:'v-1'}]});
+  await $('shelfMoveFolder').click();
+  await $('shelfMoveForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(payloads[1],{action:'move',confirm:true,target_scope:'B',target_rel:'',
+    scope:'A',folder:'',snapshot:'page',count:135});
 });

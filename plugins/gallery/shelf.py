@@ -17,7 +17,7 @@ from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 def _json_object(raw, fallback):
     if not raw:
@@ -157,7 +157,7 @@ def _family(auto):
         hits.add('NAI')
     if re.search(r'(?:^|[^a-z])moss(?![a-z])', model):
         hits.add('MOSS')
-    if re.search(r'(?:^|[^a-z])(?:krea[ _.-]*2|k2)(?![a-z0-9])', model):
+    if re.search(r'(?:^|[^a-z])(?:krea[ _.-]*2redmix(?=[0-9.]|$)|(?:krea[ _.-]*2|k2)(?![a-z0-9]))', model):
         hits.add('K2')
     return next(iter(hits)) if len(hits) == 1 else ''
 
@@ -228,6 +228,10 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
                 positive=manual.get('positive', auto.get('positive', '')),
                 negative=manual.get('negative', auto.get('negative', '')))
     data['family'] = _family(auto)
+    if auto.get('source') == 'comfyui':
+        data['workflow_name'] = auto.get('workflow_name', '')
+        data['workflow_match'] = auto.get('workflow_match', '')
+        data['model'] = auto.get('model', '')
     if row['kind'] == 'json':
         data['url'] = ''
     if row['kind'] == 'image':
@@ -313,7 +317,7 @@ def listing(q):
     # Only callers explicitly continuing a view may reuse its snapshot.
     snapshot_id = supplied_snapshot or folders.latest_snapshot(scope) or folders.snapshot(scope)
     marks, enabled = annotations() if term or tag else ({}, False)
-    args = dict(snapshot=snapshot_id, kind=kind, file=exact, parser=PARSER_VERSION,
+    args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
                 offset=offset, limit=limit, term=term, default_scope=output_scope(root))
     with folders.snapshot_index(snapshot_id, scope) as index, database() as db:
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
@@ -323,9 +327,14 @@ def listing(q):
         candidates = '''FROM catalog.media_index i LEFT JOIN media m USING(scope,relative,version)
                         WHERE i.snapshot_id=:snapshot'''
         children = []
+        folder_media_count = 0
         if 'folder' in q and not exact and scope:
             args['prefix'] = folder + '/' if folder else ''
             candidates += ' AND substr(i.relative,1,length(:prefix))=:prefix'
+            folder_media_count = db.execute(
+                "SELECT COUNT(*) FROM catalog.media_index WHERE snapshot_id=:snapshot "
+                "AND scope=:scope AND kind IN ('image','video') AND substr(relative,1,length(:prefix))=:prefix",
+                args).fetchone()[0]
             tail = 'substr(i.relative,length(:prefix)+1)'
             sub = f"substr({tail},1,instr({tail},'/')-1)"
             children = [dict(name=r[0], count=r[1]) for r in db.execute(
@@ -383,7 +392,8 @@ def listing(q):
     items = [_decorate(row, sources[row['scope']]['default'], fav, marks, auto, manual)
              for row, fav, auto, manual in page]
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
-                pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children)
+                pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
+                folder_media_count=folder_media_count)
 
 
 def detail(q):

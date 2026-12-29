@@ -1,13 +1,13 @@
 """图库交互增强（K-16）：参数差异表与批量移动/复制/重命名。
 
-只读差异只比较已解析字段；写操作要求确认、目标不覆盖同名文件、限制在同一
-图库来源根内，且不吃掉共享/回收站目录。所有路由沿用本机管理员校验。
+移动限已登记的图库来源，按文件代次执行，不覆盖同名文件。所有路由沿用本机管理员校验。
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from agentbridge import pathsafe
@@ -59,6 +59,7 @@ def _flatten(detail: dict) -> dict[str, tuple[str, str]]:
         put("source", "来源", detail.get("source") or auto.get("source"))
     put("positive", "正向提示词", detail.get("positive") or manual.get("positive") or auto.get("positive"))
     put("negative", "反向提示词", detail.get("negative") or manual.get("negative") or auto.get("negative"))
+    put("workflow_name", "工作流", auto.get("workflow_name"))
     put("model", "模型", auto.get("model"))
     loras = auto.get("loras")
     if isinstance(loras, list) and loras:
@@ -130,13 +131,126 @@ def _target_rel(raw) -> str:
     return "/".join(parts)
 
 
+def destinations(body):
+    _require(isinstance(body, dict) and set(body) == {"scope", "folder"})
+    with folders._store() as (db, home):
+        catalog = folders._catalog(db)
+        source = folders._validate(folders._lookup(catalog, body["scope"]), catalog, home)
+        directory = source.root / _target_rel(body["folder"])
+        folders._directory(directory)
+        with os.scandir(directory) as entries:
+            names = [e.name for e in entries if folders._component(e.name) and not folders._reserved(e.name)
+                     and e.is_dir(follow_symlinks=False) and not folders._linked(os.lstat(e.path))]
+    return {"folders": sorted(names, key=str.casefold)}
+
+
+def _move_media(path, version, dest):
+    if folders._walk(dest, missing=True) is not None:
+        raise CliError("file_exists", "目标目录已有同名文件")
+    st = folders._file(path, version)
+    if st.st_dev == folders._walk(dest.parent).st_dev:
+        folders._move_no_replace(path, dest, version)
+        return
+    _move_across_volumes(path, version, dest, st)
+
+
+def _move_across_volumes(path, version, dest, st):
+    # Stage on the destination volume. Never expose a partial image under its final name.
+    temp = None
+    try:
+        with path.open("rb") as source:
+            _require(folders.version_for(os.fstat(source.fileno())) == version, "源文件已改变")
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+                temp = Path(output.name)
+                shutil.copyfileobj(source, output, 1024 * 1024)
+                output.flush()
+                os.fsync(output.fileno())
+        os.utime(temp, ns=(st.st_atime_ns, st.st_mtime_ns))
+        copied = folders.version_for(os.lstat(temp))
+        if folders._digest(path, version) != folders._digest(temp, copied):
+            raise CliError("io_error", "副本校验失败，已保留原文件")
+        folders._move_no_replace(temp, dest, copied)
+        temp = None
+        folders._file(path, version)
+        path.unlink()
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def _move_files(body):
+    target = _target_rel(body.get("target_rel"))
+    target_scope = body.get("target_scope")
+    common = {"action", "target_rel", "target_scope", "confirm"}
+    if "target_scope" in body:
+        _require(isinstance(target_scope, str) and target_scope)
+    whole = "folder" in body
+    if whole:
+        _require(set(body) == common | {"scope", "folder", "snapshot", "count"})
+        scope = body["scope"]
+        folder = _target_rel(body["folder"])
+        _require(isinstance(scope, str) and scope and isinstance(body["folder"], str))
+        prefix = folder + "/" if folder else ""
+        # A folder move uses the confirmed snapshot, independent of filters and loaded pages.
+        with folders._store() as (db, home):
+            folders._check_snapshot(db, home, body["snapshot"], scope)
+            refs = db.execute(
+                "SELECT scope,relative,version FROM media_index WHERE snapshot_id=? AND scope=? "
+                "AND kind IN ('image','video') AND substr(relative,1,?)=? ORDER BY relative",
+                (body["snapshot"], scope, len(prefix), prefix)).fetchall()
+        _require(refs and type(body["count"]) is int and len(refs) == body["count"], "目录内容已变化，请刷新后重试")
+        if folder:
+            target = "/".join(filter(None, (target, folder.rsplit("/", 1)[-1])))
+        if scope == target_scope:
+            _require(target and (not folder or Path(target) != Path(folder) and Path(folder) not in Path(target).parents),
+                     "请选择其他目录，不能移入自身或子目录")
+    else:
+        _require(not set(body) - common - {"items"})
+        items = body.get("items")
+        _require(isinstance(items, list) and 1 <= len(items) <= _MAX_ITEMS, "一次请选择 1 到 100 个作品")
+        refs = [_ref(item) for item in items]
+
+    results, success = [], 0
+    with folders._store() as (db, home):
+        for ref in refs:
+            relative, version = ref["relative"], ref["version"]
+            receipt = {"scope": ref["scope"], "relative": relative}
+            try:
+                with folders._MOVE_LOCKS[hash(version) % len(folders._MOVE_LOCKS)]:
+                    src, path, _ = folders._target(db, home, ref["scope"], relative, version)
+                    dst = src
+                    if target_scope and target_scope != src.scope:
+                        catalog = folders._catalog(db)
+                        dst = folders._validate(folders._lookup(catalog, target_scope), catalog, home)
+                    tail = relative[len(prefix):] if whole else path.name
+                    to = folders._relative("/".join(filter(None, (target, tail))))
+                    if whole and src.scope == dst.scope and not folder and Path(target) in Path(relative).parents:
+                        raise CliError("already_there", "文件已在目标目录内")
+                    folders._parents(dst.root, to)
+                    _move_media(path, version, dst.root / to)
+                receipt.update(ok=True, to=to, target_scope=dst.scope)
+                success += 1
+            except CliError as exc:
+                receipt.update(ok=False, code=exc.code, error=exc.message)
+            except OSError as exc:
+                receipt.update(ok=False, code="io_error", error=f"移动失败，请核对两处文件：{type(exc).__name__}")
+            if not whole or not receipt["ok"] and len(results) < _MAX_ITEMS:
+                results.append(receipt)
+        if success:
+            with db:
+                folders._bump_revision(db)
+    return {"results": results, "success": success, "failed": len(refs) - success}
+
+
 def batch_files(body) -> dict:
     if not isinstance(body, dict):
         raise CliError("bad_param", "请求体必须是对象")
     if body.get("confirm") is not True:
         raise CliError("bad_param", "批量文件操作需要 confirm: true")
     action = body.get("action")
-    if action not in ("move", "copy", "rename"):
+    if action == "move":
+        return _move_files(body)
+    if action not in ("copy", "rename"):
         raise CliError("bad_param", "只支持 move / copy / rename")
     allowed = {"action", "items", "target_rel", "new_name", "confirm"}
     if set(body) - allowed:
@@ -197,10 +311,7 @@ def batch_files(body) -> dict:
                                     "code": "file_exists", "error": "目标目录已有同名文件"})
                     continue
                 try:
-                    if action == "move":
-                        shutil.move(str(path), str(dest))
-                    else:
-                        shutil.copy2(str(path), str(dest))
+                    shutil.copy2(str(path), str(dest))
                     results.append({"ok": True, "scope": ref["scope"], "relative": ref["relative"],
                                     "to": dest.relative_to(root).as_posix()})
                 except OSError as exc:
@@ -237,4 +348,5 @@ def register(ctx):
         return diff_items(body["a"], body["b"])
 
     mount("POST", "diff", _diff)
+    mount("POST", "destinations", destinations)
     mount("POST", "files", batch_files)
