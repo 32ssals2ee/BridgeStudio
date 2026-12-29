@@ -569,6 +569,43 @@ class ReviewTests(Base):
 
 
 class ImportTests(Base):
+    def test_replace_uses_the_backed_up_instance_after_switch(self):
+        from agentbridge import config, instances
+
+        def names(path):
+            with contextlib.closing(sqlite3.connect(path)) as conn:
+                return [row[0] for row in conn.execute("SELECT name FROM tags")]
+
+        base = Path(self.tmp.name)
+        with (patch.dict(os.environ, TAG_LIBRARY_HOME=""),
+              patch.multiple(config, _active_path=base / "config.json", _cache=None),
+              patch.object(config, "data_root", return_value=base)):
+            first = self.svc.db_path
+            self.apply_snapshot([{"id": 1, "name": "old", "post_count": 1, "category": 0}])
+            instances.add_instance({"id": "second"})
+            instances.switch_instance("second")
+            second = self.svc.db_path
+            self.apply_snapshot([{"id": 1, "name": "keep", "post_count": 1, "category": 0}])
+            instances.switch_instance("default")
+            backup = self.svc._backup_db
+
+            def switch_after_backup():
+                saved = backup()
+                instances.switch_instance("second")
+                return saved
+
+            body = {"text": "replacement", "format": "txt", "mode": "replace",
+                    "dry_run": False, "confirm_replace": True}
+            with patch.object(self.svc, "_backup_db", switch_after_backup):
+                status, _, response, _ = parse_response(call_route("POST", "import", body=body))
+                self.assertEqual(status, 200, response)
+                job = wait_job(self.svc, response["data"]["job_id"])
+                self.assertEqual(job["status"], "done", job)
+            self.assertEqual(self.svc.db_path, second)
+            self.assertEqual(names(second), ["keep"])
+            self.assertEqual(names(first), ["replacement"])
+            self.assertEqual(names(next((first.parent / "backups").glob("tags-*.sqlite"))), ["old"])
+
     def test_merge_preserves_existing_columns_and_placeholder_rules(self):
         self.apply_snapshot([{"id": 1, "name": "t1", "post_count": 10, "category": 0}], translations={
             "t1": {"translated": "旧译", "category": "hair", "card_group": "旧卡", "source": "ai",

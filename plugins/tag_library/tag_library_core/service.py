@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -59,6 +60,7 @@ class TagLibraryService:
 
     def __init__(self, ctx):
         self.ctx = ctx
+        self._bound_home = ContextVar("tag_library_home", default=None)
         self._write_lock = threading.Lock()
         self._job_lock = threading.Lock()
         self.active_job_id: str | None = None
@@ -67,10 +69,22 @@ class TagLibraryService:
 
     # ---------------- paths ----------------
     def home(self) -> Path:
+        bound = self._bound_home.get()
+        if bound is not None:
+            return bound
         raw = os.environ.get("TAG_LIBRARY_HOME")
         if raw and raw.strip():
             return Path(raw).expanduser()
         return Path(self.ctx.state_dir("tag_library"))
+
+    @contextlib.contextmanager
+    def bind_home(self, home: Path | None = None):
+        """让导入校验、写锁、备份和写入使用发起请求时的同一目录。"""
+        token = self._bound_home.set(home if home is not None else self.home())
+        try:
+            yield
+        finally:
+            self._bound_home.reset(token)
 
     @property
     def db_path(self) -> Path:
@@ -166,6 +180,7 @@ class TagLibraryService:
             job["total"] = int(total)
 
     def start_job(self, kind: str, runner, total: int = 0) -> dict:
+        home = self.home()
         with self._job_lock:
             if self.active_job_id is not None or self.sync_writer:
                 raise TagLibraryError("busy", "已有写入任务正在进行，请稍后再试", 409)
@@ -182,7 +197,7 @@ class TagLibraryService:
         def target():
             outcome = {}
             try:
-                with self.write_guard(self.JOB_LOCK_WAIT):
+                with self.bind_home(home), self.write_guard(self.JOB_LOCK_WAIT):
                     with self._job_lock:
                         job.update(status="running", phase="starting")
                     if job["cancel"].is_set():

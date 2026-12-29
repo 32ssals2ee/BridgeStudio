@@ -43,7 +43,8 @@ def setup(ctx):
                 if local and not ctx.is_loopback():
                     raise TagLibraryError("forbidden", "该操作只允许本机管理员", 403)
                 payload = body if isinstance(body, dict) else {}
-                data = handler(query or {}, payload)
+                with svc.bind_home():
+                    data = handler(query or {}, payload)
                 return respond_data(data)
             except TagLibraryError as exc:
                 return respond_error(exc.code, exc.message, exc.hint, exc.status)
@@ -168,7 +169,8 @@ def setup(ctx):
     # ---------------- CLI ----------------
     def _cli(call):
         try:
-            return call()
+            with svc.bind_home():
+                return call()
         except TagLibraryError as exc:
             raise CliError(exc.code, exc.message, exc.hint) from exc
 
