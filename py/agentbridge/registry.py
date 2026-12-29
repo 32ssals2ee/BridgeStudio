@@ -516,6 +516,17 @@ def dump_lora_specs(entries: list[dict]) -> list[dict]:
     return out
 
 
+def valid_input_ref(value: Any) -> bool:
+    """自动图片槽位只接受 ComfyUI input 引用，不解析本机文件。"""
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        return False
+    if (re.search(r"[:\x00-\x1f\x7f]", value) or value.lower() in ("none", "null", "-")
+            or value.lower().endswith(("[output]", "[temp]"))):
+        return False
+    return all(part not in ("", ".", "..") and not part.startswith("~")
+               for part in value.replace("\\", "/").split("/"))
+
+
 def apply_values(graph: dict, spec: dict, values: dict) -> dict:
     """把参数写进 graph 的副本。
 
@@ -529,6 +540,15 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
     variant = variant_id(spec, values)
 
     merged = {**defaults, **values}
+    for key, field in fmap.items():
+        if not field.get("image_role") or not field_active(field, variant):
+            continue
+        nid, name = field_target(field, variant)
+        current = ((g.get(nid) or {}).get("inputs") or {}).get(name)
+        if not isinstance(current, str):
+            raise CliError(E_WF_INVALID, f"#{nid}.{name} 已连线或不存在，请检查图片映射")
+        if not valid_input_ref(merged.get(key, current)):
+            raise CliError(E_BAD_PARAM, f"#{nid}.{name}（{key}）请选图或填写 input 内的相对文件名")
     chain_entries = None
     # 显式映射到 text 的字段优先，不允许 LoRA 控件在同步标签时覆盖正向词。
     mapped_text = {
@@ -673,7 +693,7 @@ def describe(spec: dict, full: bool = True) -> dict:
                 if k in ("key", "label", "type", "node", "input", "min", "max", "step",
                          "options", "choices", "lookup", "hint", "default", "variants",
                          "targets", "virtual", "section", "hidden", "advanced",
-                         "variant_defaults", "sampler_index")
+                         "variant_defaults", "sampler_index", "image_role")
             }
             fg, fvid, node_id, inp_name = _graph_for(f)
             resolved = dict(f)
@@ -694,6 +714,9 @@ def describe(spec: dict, full: bool = True) -> dict:
                 item["default"] = spec["defaults"][f["key"]]
                 item["default_source"] = "defaults"
                 item.pop("stale", None)      # 描述文件里的默认值是推荐值，不是历史残留
+
+            if f.get("image_role") and not valid_input_ref(item.get("default")):
+                item["default"] = ""
 
             if f.get("type") == "loras":
                 error = _lora_draft_error(fg, spec, resolved)

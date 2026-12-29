@@ -144,6 +144,77 @@ test('batch preserves decimal seed precision and stops on a partial failure',asy
   assert.match(message,/1\/3/);assert.equal(h.context.state.sending,false);
 });
 
+test('step changes only unlocked seeds in the selected variant',async()=>{
+  const h=harness();h.studio();
+  h.el('positive').value='sky';h.el('copies').value='2';h.el('seedPlan').value='step';
+  for(const [k,value,fixed,hidden] of [['seed','0','0',false],['noise_seed','18446744073709551615','1',false],
+    ['noise_seed_2','31','0',true]]){
+    const el=h.el(k);
+    el.dataset={k,seed:'',fixed};el.value=value;el.closest=()=>hidden?{}:null;
+    h.fields.push(el);
+  }
+  let sent;
+  h.context.enqueue=async(wf,batch)=>{sent=structuredClone(batch);};
+  await h.context.generate();
+  assert.deepEqual(sent.map(row=>[row.seed,row.noise_seed,row.noise_seed_2]),[
+    ['0','18446744073709551615',undefined],['1','18446744073709551615',undefined]]);
+});
+
+function imageHarness(){
+  const h=harness();h.studio();h.context.Event=Event;
+  h.context.document.querySelectorAll=s=>s.startsWith('#params')&&s.endsWith('[data-k]')?h.fields:[];
+  h.context.state.detail={fields:[]};
+  for(const [key,role,value,hidden] of [['a','image','a.png'],['b','image','b.png'],
+    ['m','mask','mask.png'],['z','image','hidden.png',true]]){
+    const f={key,type:'image',image_role:role,hidden:!!hidden};
+    h.context.state.detail.fields.push(f);
+    const el=h.el(key),img=h.el(key+'-img'),swap=h.el(key+'-swap');
+    img.removeAttribute=()=>{img.src='';};img.getAttribute=()=>img.src;
+    const row={querySelector:selector=>selector==='img'?img:swap};
+    el.value=value;el.dataset={k:key,imageRole:role};el.isConnected=true;
+    el.getAttribute=()=>key;
+    el.closest=selector=>selector==='.imgpick'?row:hidden?{}:null;
+    el.dispatchEvent=()=>h.context.refreshImageSlots();
+    h.fields.push(el);
+  }
+  h.context.refreshImageSlots();
+  return h;
+}
+
+test('image swap and undo restore references and thumbnails, leave masks and hidden slots alone',async()=>{
+  const h=imageHarness(),a=h.el('a');
+  assert.equal(h.el('m-swap').hidden,true);
+  assert.equal(h.el('a-swap').hidden,false);
+  h.context.fillImageSlot(a,'picked.png','data:image/png;base64,example');
+  const values=()=>h.fields.map(e=>e.value);
+  await h.context.swapImageSlot(a,'image');
+  assert.deepEqual(values(),['b.png','picked.png','mask.png','hidden.png']);
+  assert.equal(h.el('a-img').hidden,true);assert.equal(h.el('b-img').hidden,false);
+  h.el('undoDraft').onclick();
+  assert.deepEqual(values(),['picked.png','b.png','mask.png','hidden.png']);
+  assert.equal(h.el('a-img').hidden,false);
+  a.value='';
+  assert.throws(()=>h.context.collectParams(),/请先选图/);
+});
+
+test('gallery uses the chosen visible slot and ignores stale responses',async()=>{
+  const h=imageHarness();let done;
+  h.context.chooseImageSlot=async slots=>{
+    assert.deepEqual(Array.from(slots,s=>s.f.key),['a','b','m']);return slots[1];
+  };
+  h.context.switchPage=()=>{};
+  h.context.studio=async()=>({ref:'gallery.png'});
+  await h.context.useReference('output.png');
+  assert.equal(h.el('a').value,'a.png');assert.equal(h.el('b').value,'gallery.png');
+  assert.equal(h.el('b-img').src,'/api/image?path=output.png');
+  h.context.studio=()=>new Promise(resolve=>{done=resolve;});
+  const pending=h.context.useReference('another.png');
+  await new Promise(setImmediate);
+  h.run('selection++');
+  done({ref:'stale.png'});await pending;
+  assert.equal(h.el('b').value,'gallery.png');
+});
+
 test('invalid count does not submit',async()=>{
   const h=harness();h.studio();h.el('positive').value='example';h.el('copies').value='17';let calls=0;h.context.post=()=>calls++;
   await h.context.generate();assert.equal(calls,0);

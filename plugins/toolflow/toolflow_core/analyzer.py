@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from agentbridge import node_catalog
-from agentbridge.services.workflow_fields import prompt_priority, prompt_sources
+from agentbridge.services.workflow_fields import prompt_priority, prompt_sources, workflow_inputs
 
 SAMPLERS = {"KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"}
 TEXT_ENCODERS = {"CLIPTextEncode", "CLIPTextEncodeSDXL", "BNK_CLIPTextEncodeAdvanced"}
@@ -669,6 +669,7 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
 
     # 采样器字段：每个采样器的字面量参数（多阶段按标题加 moss_/k2_ 前缀）
     sampler_specs = {
+        "SamplerCustom": (("noise_seed", "seed", "随机种子", {"typed": "seed"}),),
         "KSampler": (
             ("seed", "seed", "随机种子", {"typed": "seed"}),
             ("steps", "steps", "步数", {"min": 1, "max": 200}),
@@ -720,6 +721,10 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
                     extra[k] = opt[k]
             label_full = f"{label} · {title}" if multi_sampler and title else label
             push_field(prefix + base, label_full, sid, inp, typ, extra, default=ins[inp])
+
+    for field in workflow_inputs(api, warnings):
+        extra = {k: field[k] for k in ("section", "hint", "image_role") if k in field}
+        push_field(field["key"], field["label"], field["node"], field["input"], field["type"], extra)
 
     # 尺寸：固定宽高直接暴露；接 ResolutionSelector 时暴露选择器的可调项
     for nid, node in api.items():

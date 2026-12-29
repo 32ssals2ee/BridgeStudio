@@ -322,6 +322,77 @@ class SetupFlowTests(unittest.TestCase):
         self.assertEqual(graph['first'],changed['first'])
         self.assertEqual(changed['second']['inputs']['steps'],['steps',0])
 
+    def test_skip_inactive_inputs_and_unresolved_seeds(self):
+        def n(kind, **inputs):
+            return dict(class_type=kind, inputs=inputs)
+        graph = {
+            'out': n('SaveImage', images=['switch', 0]),
+            'switch': n('ComfySwitchNode', switch=True, on_true=['pair', 0], on_false=['off', 0]),
+            'off': n('LoadImage', image='unused.png'),
+            'pair': n('ImageBatch', image1=['linked', 0], image2=['decode', 0]),
+            'linked': n('LoadImage', image=['name', 0]),
+            'name': n('PrimitiveString', value='original.png'),
+            'decode': n('VAEDecode', samples=['a', 0]),
+            'a': n('SamplerCustomAdvanced', noise=['noise', 0], latent_image=['b', 0]),
+            'noise': n('RandomNoise', noise_seed=['num', 0]),
+            'b': n('KSampler', seed=['num', 0], latent_image=['c', 0]),
+            'c': n('SamplerCustomAdvanced', noise=['other', 0]),
+            'num': n('PrimitiveInt', value=123),
+            'other': n('SomeNoiseNode', noise_seed=11),
+        }
+        spec = setup.auto_fields(graph)
+        self.assertFalse(any(f['type'] in ('image', 'seed') for f in spec['fields']))
+        for name in ('#linked', '#noise', '#b', '#c'):
+            self.assertIn(name, ' '.join(spec['notes']))
+        self.assertEqual(registry.apply_values(graph, spec, {}), graph)
+
+    def test_independent_seed_defaults_roundtrip_through_web(self):
+        graph = {
+            'base': dict(class_type='KSampler', inputs={'seed': 17}),
+            'a': dict(class_type='RandomNoise', inputs={'noise_seed': 2**64 - 1}),
+            'b': dict(class_type='RandomNoise', inputs={'noise_seed': 0}),
+            'x': dict(class_type='SamplerCustomAdvanced', inputs={'noise': ['a', 0], 'latent_image': ['base', 0]}),
+            'y': dict(class_type='SamplerCustomAdvanced', inputs={'noise': ['b', 0], 'latent_image': ['x', 0]}),
+        }
+        spec = dict(setup.auto_fields(graph), id='seed_inputs', _file=str(self.app / 'workflows/demo.json'),
+                    api_file='demo.api.json')
+        web = FakeWeb()
+        web.first = lambda q, key: spec['id']
+        with patch.object(registry, 'get', return_value=spec), patch.object(registry, 'load_graph', return_value=graph):
+            _, data = self.workflow_web_api.api_workflows(web, {})
+        values = {f['key']: f['default'] for f in data['data']['fields'] if f['type'] == 'seed'}
+        self.assertEqual(values, {'seed': '17', 'noise_seed': str(2**64 - 1), 'noise_seed_2': '0'})
+        self.assertEqual(registry.apply_values(graph, spec, values), graph)
+
+    def test_auto_image_is_reference_only_and_batch_keeps_it(self):
+        from agentbridge.services import batch, run_api
+        graph = {'i': dict(class_type='LoadImage', inputs={'image': 'refs/one.png'})}
+        spec = dict(setup.auto_fields(graph), id='ref')
+        params = {'image': 'refs/two.png'}
+        with patch.object(run_api, 'stage_image') as stage, patch.object(registry, 'get', return_value=spec), \
+                patch.object(registry, 'load_graph', return_value=graph), patch.object(batch, 'save_batch'), \
+                patch.object(batch, 'ComfyClient') as client, patch.object(plugins, 'run_hooks', return_value=None):
+            for value in ('', '  ', '/outside.png', '../image.png', 'refs/../two.png', 'file.png [output]'):
+                with self.subTest(value=value), self.assertRaises(CliError):
+                    run_api.prepare_submission('ref', {'image': value})
+            self.assertEqual(run_api.prepare_submission('ref', {})['graph'], graph)
+            with patch.object(config, 'input_dir', return_value=self.base):
+                with self.assertRaises(CliError):
+                    run_api.validate_remote_images(spec, {}, 'example.invalid')
+                (self.base / 'refs').mkdir()
+                (self.base / 'refs/one.png').touch()
+                run_api.validate_remote_images(spec, {}, 'example.invalid')
+            spec['fields'].append(dict(key='positive', type='textarea', node='p', input='text'))
+            graph['p'] = dict(class_type='CLIPTextEncode', inputs={'text': ''})
+            batch.submit(dict(workflow='ref', params=params, prompt_slot='positive',
+                              jobs=[dict(status='pending', caption=x) for x in ('sun', 'moon')]))
+            sent = client.return_value.submit.call_args_list
+            self.assertEqual([c.args[0]['i']['inputs']['image'] for c in sent], ['refs/two.png'] * 2)
+            stage.assert_not_called()
+            manual = dict(fields=[dict(key='image', type='image')])
+            run_api._stage_images(manual, dict(params), client=client)
+            stage.assert_called_once_with('refs/two.png', client)
+
     def test_custom_sampler_and_two_latents(self):
         graph={'1':dict(class_type='SamplerCustom',inputs=dict(noise_seed=4,steps=5,cfg=0)),
                '2':dict(class_type='SamplerCustomAdvanced',inputs=dict(noise=['3',0],denoise=.2)),

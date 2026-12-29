@@ -93,7 +93,15 @@ def validate_remote_images(spec: dict, params: dict, remote: str | None) -> None
         )
         if not is_image:
             continue
-        val = merged.get(key)
+        if f.get("image_role"):
+            if not registry.field_active(f, variant):
+                continue
+            # 没有显式覆盖时，也要核对图里的原始引用。
+            val = merged.get(key, (node.get("inputs") or {}).get(_inp))
+            if not registry.valid_input_ref(val):
+                raise CliError("forbidden", f"请先上传图片：{key}")
+        else:
+            val = merged.get(key)
         if not isinstance(val, str):
             continue
         raw = val.strip()
@@ -143,6 +151,10 @@ def _stage_images(spec: dict, params: dict, dry: bool = False,
     for key, val in list(params.items()):
         f = fmap.get(key)
         if not f or f.get("type") != "image" or not isinstance(val, str) or not val.strip():
+            continue
+        if f.get("image_role"):
+            # 已上传的引用或导入图自带的文件名，不尝试从当前目录读取同名文件。
+            # registry.apply_values 统一检查当前变体的最终引用。
             continue
         text = val.strip()
         if text.lower() in ("none", "null", "-"):

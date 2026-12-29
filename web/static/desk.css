@@ -30,6 +30,17 @@
 .seedRow, .imgpick { display:flex; gap:6px; }
 .seedRow button, .imgpick button { flex:none; }
 .seedRow button { font-size:20px; padding:5px 15px; }
+.seedRow .seedLock { font-size:13px; padding:5px 9px; }
+.imgpick { align-items:center; }
+.imgpick input, .seedRow input { flex:1; min-width:0; }
+.imgpick img { width:42px; height:42px; object-fit:contain; border-radius:var(--r-sm); background:var(--field); }
+.imgpick [hidden] { display:none; }
+dialog.imageTargets { width:min(440px,92vw); max-height:80dvh; padding:18px; border:1px solid var(--line);
+  border-radius:var(--r); color:var(--fg); background:var(--panel); box-shadow:var(--shadow); }
+dialog.imageTargets[open] { display:grid; gap:10px; }
+dialog.imageTargets::backdrop { background:#020910a8; }
+.imageTargets button { justify-content:flex-start; white-space:normal; overflow-wrap:anywhere; text-align:start; }
+.imageTargets button:last-child { justify-content:center; }
 .imgpick .pick { border-color:var(--line); }
 #params input, .runOptions input { font-variant-numeric:tabular-nums; }
 #resultCard { display:flex; flex-direction:column; gap:12px; }
