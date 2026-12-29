@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -121,6 +122,10 @@ def _release_details(payload: dict) -> dict:
                 download_url = aurl
             if len(assets) >= MAX_ASSETS:
                 break
+    # GitHub may list the source archive first. Prefer the portable build on Windows.
+    if sys.platform == "win32":
+        download_url = next((a["download_url"] for a in assets
+                             if a["name"].lower().endswith(("-win64.zip", "-win64.7z"))), download_url)
     return {
         "release_name": name or "",
         "release_notes": notes,

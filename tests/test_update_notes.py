@@ -77,6 +77,22 @@ class UpdateNotesTests(unittest.TestCase):
         self.assertGreaterEqual(len(data["manual_steps"]), 3)
         self.assertTrue(data["mirror_hint"])
 
+    def test_windows_download_prefers_portable_regardless_of_asset_order(self):
+        base = update.PROJECT_URL + "/releases/download/v0.30.0/BridgeStudio-v0.30.0-"
+        source = dict(name="BridgeStudio-v0.30.0-source.zip", browser_download_url=base + "source.zip")
+        windows = dict(name="BridgeStudio-v0.30.0-win64.zip", browser_download_url=base + "win64.zip")
+        other = dict(windows, browser_download_url="https://example.invalid/files/win64.zip")
+        with patch.object(sys, "platform", "win32"):
+            for assets in ([source, windows], [windows, source]):
+                data = update._release_details({"assets": assets})
+                self.assertEqual(data["download_url"], windows["browser_download_url"])
+                self.assertEqual([a["name"] for a in data["assets"]], [a["name"] for a in assets])
+            data = update._release_details({"assets": [source, other]})
+            self.assertEqual(data["download_url"], source["browser_download_url"])
+        with patch.object(sys, "platform", "linux"):
+            data = update._release_details({"assets": [source, windows]})
+            self.assertEqual(data["download_url"], source["browser_download_url"])
+
     def test_unreachable_keeps_plain_error_and_empty_notes(self):
         with patch.object(update.urllib.request, "urlopen", side_effect=OSError("offline")):
             data = update.check_now(timeout=2.0)

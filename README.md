@@ -8,7 +8,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Version 0.30.0](https://img.shields.io/badge/version-0.30.0-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-orange?style=flat-square&logo=creativecommons&logoColor=white)](LICENSE)
-[![tests: 1024 Python · 263 JS](https://img.shields.io/badge/tests-1024%20Python%20%C2%B7%20263%20JS-6f42c1?style=flat-square)](tests/run_release.py)
+[![tests: 1025 Python · 263 JS](https://img.shields.io/badge/tests-1025%20Python%20%C2%B7%20263%20JS-6f42c1?style=flat-square)](tests/run_release.py)
 [![35 plugins](https://img.shields.io/badge/plugins-35-8b5cf6?style=flat-square)](docs/features.md)
 [![Windows portable | Web UI](https://img.shields.io/badge/Windows-portable%20%7C%20Web%20UI-0078D6?style=flat-square&logo=windows&logoColor=white)](docs/quickstart.md)
 [![Download v0.30.0](https://img.shields.io/badge/download-v0.30.0-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.30.0)
@@ -385,7 +385,7 @@ python -I -B -X utf8 tools/build_manual.py
 python -I -B -X utf8 tools/build_manual.py --out "$env:TEMP\bridge-manual-review"
 ```
 
-- 标准回归覆盖 **1,024 项 Python 测试、263 项 JavaScript 测试和 74 个脚本的语法检查**。`tests/run_release.py` 在独立临时副本中执行各套件，另对插件测试进行同进程正序和逆序检查，重复验证的用例只计一次。
+- 标准回归覆盖 **1,025 项 Python 测试、263 项 JavaScript 测试和 74 个脚本的语法检查**。`tests/run_release.py` 在独立临时副本中执行各套件，另对插件测试进行同进程正序和逆序检查，重复验证的用例只计一次。
 - 完整回归需要 Node.js 和已安装 `requirements.txt` 的 Python。默认运行 `standard`。Windows 桌面 `windows-full` 另需匹配的 SDK、运行时和隔离测试目录。便携运行时固定为 CPython 3.14.7 x64，准备步骤见[发行指南](docs/release.md)。
 - 单插件开发与约束见 [docs/plugin-dev.md](docs/plugin-dev.md)；新插件必须登记到 `tools/source_release.py` 的公开白名单，并补充正常、拒绝、恢复与回滚测试。
 - 修改行为或文档后，按需同步 `docs/` Markdown、根目录离线手册（`tools/build_manual.py`）与 `tools/source_release.py` 白名单；不要在真实使用中的实例目录里运行构建或测试。
