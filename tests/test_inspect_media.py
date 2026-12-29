@@ -183,6 +183,41 @@ class ImageTests(unittest.TestCase):
         graph['2']['inputs']['text'] = '节点正向'
         self.assertEqual(inspect_media(image_payload(self.shared(graph)))['positive'], '节点正向')
 
+    def test_nested_string_concatenation_matches_share(self):
+        import runpy
+        inspector = runpy.run_path(str(ROOT / 'companions' / 'ComfyUI-Image-Meta-Inspector' / 'parsers.py'))
+        graph = {
+            '6': {'class_type': 'VAEDecode', 'inputs': {'samples': ['1', 0]}},
+            '7': {'class_type': 'SaveImage', 'inputs': {'images': ['6', 0]}},
+            '1': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0]}},
+            '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': ['3', 0]}},
+            '3': {'class_type': 'JoinStringMulti', 'inputs': {
+                'string_1': ['4', 0], 'string_2': ['5', 0], 'delimiter': ', ', 'inputcount': 2}},
+            '4': {'class_type': 'PrimitiveString', 'inputs': {'value': 'portrait'}},
+            '5': {'class_type': 'StringConcatenate', 'inputs': {
+                'string_a': 'blue', 'string_b': 'eyes', 'delimiter': ' '}},
+        }
+        def check(expected):
+            text, reason = inspector['share_positive'](json.dumps(graph), require_output=True)
+            self.assertEqual((text, reason), (expected, ''))
+            self.assertEqual(inspector['save_positive'](graph, '7'), expected)
+            for payload in (drawing(graph), image_payload(self.shared(graph, text))):
+                self.assertEqual(inspect_media(payload)['positive'], expected)
+
+        for inputs, expected in (
+            (graph['5']['inputs'], 'portrait, blue eyes'),
+            ({'string_a': ['4', 0], 'string_b': ['4', 0], 'delimiter': ' / '}, 'portrait, portrait / portrait'),
+            ({'string_a': 'a', 'string_b': 'b'}, 'portrait, ab'),
+            ({'string_a': 'blue ', 'string_b': 'eyes'}, 'portrait, blue eyes'),
+        ):
+            graph['5']['inputs'] = inputs
+            check(expected)
+
+        graph['3']['inputs']['delimiter'] = ''
+        graph['4']['inputs']['value'] = '{"subject":"'
+        graph['5']['inputs'] = {'string_a': 'cat', 'string_b': '"}'}
+        check('{"subject":"cat"}')
+
     def test_bridge_share_conditioning_matches_source_png(self):
         for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
             for slot in (0, 1):

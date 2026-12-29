@@ -782,27 +782,33 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
             return _done(_collect_text(nodes, linked, res, guarded, depth + 1, _state))
         return _done("")
 
-    if lowered.startswith("joinstringmulti") or lowered.startswith("joinstring"):
-        delimiter = inputs.get("delimiter")
+    if lowered == "stringconcatenate" or lowered.startswith("joinstring"):
+        native = lowered == "stringconcatenate"
+        delimiter = inputs.get("delimiter", "" if native else " ")
         if not isinstance(delimiter, str):
-            delimiter = " "
-        delimiter = delimiter[:32]
-        keys = [k for k in inputs if _STRING_KEY_RE.fullmatch(k)]
-        keys.sort(key=lambda k: int(_STRING_KEY_RE.fullmatch(k).group(1)))
+            return _done("")
+        if native:
+            keys = ["string_a", "string_b"]
+        else:
+            keys = [k for k in inputs if _STRING_KEY_RE.fullmatch(k)]
+            keys.sort(key=lambda k: int(_STRING_KEY_RE.fullmatch(k).group(1)))
         parts = []
         total = 0
         for key in keys:
             value = inputs.get(key)
             if isinstance(value, str):
-                piece = value.strip()
+                piece = value
             else:
                 linked = _link(value, nodes)
-                piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state).strip() if linked else ""
-            if piece:
-                parts.append(piece)
-                total += len(piece) + len(delimiter)
-                if total > MAX_TEXT_OUTPUT:
-                    break
+                if not linked:
+                    return _done("")
+                piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state)
+            # 按边拼接，不能单独 strip 各段，否则会改写跨段 JSON 字符串。
+            total += len(piece) + (len(delimiter) if parts else 0)
+            if total > MAX_TEXT_OUTPUT:
+                _warn(res, "text_budget_exceeded")
+                return _done("")
+            parts.append(piece)
         return _done(delimiter.join(parts))
 
     if lowered.startswith("primitivestring") or lowered in ("string", "stringliteral"):
