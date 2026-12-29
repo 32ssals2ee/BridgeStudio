@@ -125,6 +125,22 @@ def matroska(key, content):
 
 
 class GalleryMetadataTests(unittest.TestCase):
+    def test_ui_conditioning_uses_source_output_slot(self):
+        import runpy
+        inspector = runpy.run_path(str(ROOT / 'companions/ComfyUI-Image-Meta-Inspector/parsers.py'))
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            for slot, expected in enumerate((('星光', 'grain'), ('grain', '星光'))):
+                data = workflow()
+                sampler = data['nodes'][2]
+                data['nodes'].append({'id': 5, 'type': kind, 'inputs': sampler['inputs']})
+                sampler['inputs'] = [{'name': 'model', 'link': None}, {'name': 'positive', 'link': 13},
+                                     {'name': 'negative', 'link': 14}]
+                data['links'] = [[11, 1, 0, 5, 0, 'CONDITIONING'], [12, 2, 0, 5, 1, 'CONDITIONING'],
+                                 [13, 5, slot, 3, 1, 'CONDITIONING'], [14, 5, 1 - slot, 3, 2, 'CONDITIONING']]
+                with self.subTest(kind=kind, slot=slot):
+                    for result in (intake_parse(png(tag('workflow', data))), inspector['parse_comfy_workflow'](data)):
+                        self.assertEqual((result['positive'], result['negative']), expected)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir=ROOT / 'tests', prefix='gallery-meta-')
         self.addCleanup(directory.cleanup)

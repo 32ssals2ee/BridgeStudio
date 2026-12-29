@@ -240,7 +240,7 @@ function createRuntime() {
 
   function updateShareInfo(node, format) {
     const st = stateOf(node);
-    st.shareNote = ['BS03', 'BS04'].includes(format) ? '已解密 · 完整配方已读取'
+    st.shareNote = ['BS03', 'BS04'].includes(format) ? '已解密 · 可查看配方'
       : ['BS01', 'BS02'].includes(format) ? `旧版 · ${format}` : '';
     st.sharedImage = st.shareNote ? currentImage(node) : '';
     renderDownloads(node);
@@ -306,10 +306,10 @@ function createRuntime() {
       if (!current() || st.sharedImage === image) return;
       if (blob.type !== 'image/png' || !blob.size) throw Error('未收到 PNG');
       const link = document.createElement('a');
-      link.download = original ? image.split(/[\\/]/).pop().replace(/ \[input\]$/, '') : `BridgeShare-${Date.now()}.png`;
+      link.download = original ? image.split(/[\\/]/).pop().replace(/ \[input\]$/, '') : `BridgeShare-${Date.now()}_encrypted.png`;
       link.href = URL.createObjectURL(blob);
       try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 30000); }
-      setStatus(node, original ? '已请求下载普通源文件' : '已请求下载加密源文件，原图未改动', 'ok');
+      setStatus(node, original ? '已请求下载普通源文件' : '已请求下载。分享请选 _encrypted.png，原图未改动。', 'ok');
     } catch (error) {
       if (current()) setStatus(node, '导出失败 · ' + error.message, 'err');
     } finally {
@@ -1200,6 +1200,7 @@ function createRuntime() {
       ]),
       el('div', {class: 'imi-downloads'}, [original, encrypted]),
       el('div', {class: 'imi-share-info'}, [label, recipe]),
+      el('div', {class: 'imi-line dim', text: '加密不保密：任何人都能用 BridgeStudio 读取配方。加密版不保留额外 PNG 备注，请另存普通原件。'}),
     ]);
     const connection = el('span', {class: 'imi-status', text: '未检测', role: 'status'});
     const studio = el('div', {class: 'imi-section', role: 'group', 'aria-label': 'BridgeStudio'}, [

@@ -358,7 +358,8 @@ test('mounted download row respects report format, keeps recipes read-only and r
   await read();
   const {original, encrypted, label, recipe} = node.__imiDownloads;
   const [, , tools, share, studio] = node.__imiWrap.children;
-  const [heading, row, info] = share.children;
+  const [heading, row, info, warning] = share.children;
+  assert.match(warning.textContent, /任何人.*不保留.*普通原件/);
   assert.equal(heading.children[0].textContent, '源文件下载');
   const guide = heading.children[1];
   assert.equal(guide.textContent, '如何分享？');
@@ -387,7 +388,7 @@ test('mounted download row respects report format, keeps recipes read-only and r
     runtime.onWidgetChanged(node, 'image');
     assert.equal(label.textContent, '提示词可见 · BridgeStudio 解密');
     await read();
-    assert.equal(label.textContent, ['BS04', 'BS03'].includes(format) ? '已解密 · 完整配方已读取' : `旧版 · ${format}`);
+    assert.equal(label.textContent, ['BS04', 'BS03'].includes(format) ? '已解密 · 可查看配方' : `旧版 · ${format}`);
     assert.equal(original.disabled, true);
     assert.equal(encrypted.disabled, true);
     assert.equal(recipe.hidden, false);
@@ -438,7 +439,7 @@ test('one click encrypts locally; preview is optional and changing selection can
     } else assert.equal(dialog, undefined);
     await task;
     if (action === 'accept') {
-      assert.match(downloads[0], /^BridgeShare-\d+\.png$/);
+      assert.match(downloads[0], /^BridgeShare-\d+_encrypted\.png$/);
     } else {
       assert.equal(calls.length, 1);
       assert.equal(downloads.length, 0);

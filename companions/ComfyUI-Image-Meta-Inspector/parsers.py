@@ -1588,7 +1588,10 @@ _LITERAL_STRINGS = {"PrimitiveString": "value", "PrimitiveStringMultiline": "val
 _STRING_OPS = _LITERAL_STRINGS.keys() | {"StringConcatenate", "JoinStringMulti"}
 
 
-def _string_output(nodes, link, depth, seen):
+_SHARE_TEXT_LIMIT = 16_384
+
+
+def _string_output(nodes, link, depth, seen, flags):
     """按输入边求值，不把共享节点当成循环。无法确认单个字符串时返回 None。"""
     memo = {}
     remaining = 2 * 1024 * 1024  # 共享子图只算一次，限制缓存总字符量
@@ -1630,19 +1633,34 @@ def _string_output(nodes, link, depth, seen):
                 if part is None:
                     return None
                 size += len(part)
-                if size > 16384:
+                if size > _SHARE_TEXT_LIMIT:
+                    if flags is not None:
+                        flags["join_too_long"] = True
                     return None
                 parts.append(part)
             result = delimiter.join(parts)
         else:
             return None
-        if result is None or len(result) > min(16384, remaining):
+        if result is None or len(result) > remaining:
             return None
         remaining -= len(result)
         memo[key] = result
         return result
 
     return resolve(link, seen, depth)
+
+
+# These encoder inputs are literal model text, not plugin JSON envelopes.
+_ENCODER_TEXT_FIELDS = {
+    "CLIPTextEncode": ("text",),
+    "CLIPTextEncodeSDXLRefiner": ("text",),
+    "CLIPTextEncodeSDXL": ("text_g", "text_l"),
+    "CLIPTextEncodeFlux": ("clip_l", "t5xxl"),
+    "CLIPTextEncodeSD3": ("clip_l", "clip_g", "t5xxl"),
+    "CLIPTextEncodeHunyuanDiT": ("bert", "mt5xl"),
+    "TextEncodeQwenImageEdit": ("prompt",),
+    "TextEncodeQwenImageEditPlus": ("prompt",),
+}
 
 
 def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = None, depth: int = 0,
@@ -1687,8 +1705,8 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
             flags["unknown_branch"] = True
         if "active" in ins:
             return [], False
-    if ctype in _STRING_OPS and role == "positive":
-        text = _string_output(nodes, link, depth, seen)
+    if ctype in _STRING_OPS:
+        text = _string_output(nodes, link, depth, seen, flags)
         if text is not None:
             return [text], False
         # 旧读图仍可尝试推断；无法验证的结果不得用作公开词。
@@ -1742,16 +1760,16 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
             segs.append(str(delim).join(parts))
             return segs, zeroed
 
+    literal_fields = _ENCODER_TEXT_FIELDS.get(ctype, ())
     json_meta = False
     for key, val in ins.items():
         if not isinstance(val, str) or not val.strip():
             continue
-        kind = _prompt_input_kind(key, role)
+        kind = "text" if key in literal_fields else _prompt_input_kind(key, role)
         if not kind:
             continue
         chunk = val.strip()
-        # A literal CLIP prompt is already the model input, not a plugin text wrapper.
-        if chunk.startswith(("{", "[")) and not (ctype == "CLIPTextEncode" and key == "text" and role == "positive"):
+        if chunk.startswith(("{", "[")) and key not in literal_fields:
             parsed = _json_prompt_text(chunk, role)
             if parsed:
                 chunk = parsed
@@ -1798,6 +1816,16 @@ def _collect_text(nodes: dict[str, dict], link: Any, seen: set[str] | None = Non
                 flags.update(child_flags)
             segs += sub
             zeroed = zeroed or z
+    # Keep the legacy display join, but never publish distinct JSON channels as prose.
+    if flags is not None and role == "positive" and (
+            literal_fields or ctype in ("ConditioningCombine", "ConditioningConcat")):
+        channels = collected + segs[1:] if collected else segs
+        if len(set(channels)) > 1:
+            try:
+                if any(isinstance(_json_arg(s), (dict, list)) for s in channels):
+                    flags["unknown_branch"] = True
+            except RecursionError:
+                flags["unknown_branch"] = True
     return segs, zeroed
 
 
@@ -2243,7 +2271,10 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
             sub, _ = _collect_text(nodes, link, flags=pos_flags)
             pos_segs += sub
         if fb.get("has_negative"):
-            neg_segs, zeroed = _collect_text(nodes, fb.get("negative"), role="negative")
+            neg_flags: dict[str, bool] = {}
+            neg_segs, zeroed = _collect_text(nodes, fb.get("negative"), flags=neg_flags, role="negative")
+            if not zeroed and neg_flags.get("join_too_long"):
+                pos_flags["join_too_long"] = True
             negative_note = "zero_out" if zeroed else "text"
         else:
             neg_segs, zeroed = [], True  # BasicGuider 这类没有 negative 输入
@@ -2334,6 +2365,8 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
         share_block_reason = "暂不支持分享多采样器工作流，无法唯一确定应公开的正向词。"
     elif pos_flags.get("positive_zeroed"):
         share_block_reason = "正向条件经过置零，不会公开上游提示词。"
+    elif pos_flags.get("join_too_long"):
+        share_block_reason = f"拼接文字超过 {_SHARE_TEXT_LIMIT:,} 字符，请保留普通源文件。"
     elif pos_flags.get("unknown_branch"):
         share_block_reason = "无法确认正向分支的实际输出，不会公开推测文本或草稿。"
     elif not positive or graph_fallback or pos_flags.get("temp_str_fallback"):
@@ -2420,6 +2453,11 @@ def share_positive(prompt: str, *, require_output: bool = False) -> tuple[str, s
         parsed = parse_comfy_prompt(graph)
     except (LookupError, OverflowError) as exc:
         raise ValueError("Invalid ComfyUI prompt") from exc
+    # 先检查实际正文，再剥离 NL 标签。不要让分享版可写、采集端却无法读取。
+    for field, label in (("positive", "提示词"), ("negative", "独立负向条件")):
+        length = len(parsed[field])
+        if length > _SHARE_TEXT_LIMIT:
+            return "", f"{label}有 {length:,} 字符，上限 {_SHARE_TEXT_LIMIT:,}。请保留普通源文件，未截断正文。"
     if parsed["share_block_reason"]:
         return "", parsed["share_block_reason"]
     if require_output:
@@ -2442,7 +2480,7 @@ def share_positive(prompt: str, *, require_output: bool = False) -> tuple[str, s
 
 def parse_comfy_workflow(workflow: dict, filename_hint: str | None = None) -> dict[str, Any]:
     raw_nodes = [n for n in (workflow.get("nodes") or []) if isinstance(n, dict)]
-    links = {int(l[0]): {"from": str(l[1]), "to": str(l[3])} for l in (workflow.get("links") or []) if isinstance(l, (list, tuple)) and len(l) >= 5}
+    links = {int(l[0]): [str(l[1]), l[2]] for l in (workflow.get("links") or []) if isinstance(l, (list, tuple)) and len(l) >= 5}
 
     nodes: dict[str, dict] = {}
     for node in raw_nodes:
@@ -2466,7 +2504,7 @@ def parse_comfy_workflow(workflow: dict, filename_hint: str | None = None) -> di
             link_id = entry.get("link") if isinstance(entry, dict) else None
             name = (entry.get("name") if isinstance(entry, dict) else None) or f"input_{idx}"
             if link_id in links:
-                ins[name] = [links[link_id]["from"], idx]
+                ins[name] = links[link_id]
         if "Lora Loader (LoraManager)" in ctype and isinstance(values, list):
             # widgets_values = [meta, text]
             text = next((v for v in values if isinstance(v, str) and "<lora:" in v), "")

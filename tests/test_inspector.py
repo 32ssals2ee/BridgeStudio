@@ -264,6 +264,43 @@ class InspectorTests(unittest.TestCase):
         with Image.open(next(root.glob('*.png'))) as img:
             self.assertFalse(img.text)
 
+    def test_share_length_guard_at_both_exits(self):
+        saver, root, batch, graph, _ = self._saver()
+        limit = self.node.bridge_share.MAX_EXPORT_CHARS
+        self.assertEqual(limit, self.node.P._SHARE_TEXT_LIMIT)
+        graph['2']['inputs']['negative'] = ['5', 0]
+        graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': '雾' * limit}}
+        graph['1']['inputs']['text'] = ['6', 0]
+        graph['6'] = {'class_type': 'PrimitiveStringMultiline', 'inputs': {'value': '星' * limit}}
+        self.assertEqual(self.node.P.save_positive(graph, '4'), '星' * limit)
+        for key, field in [('6', 'value'), ('5', 'text')]:
+            with self.subTest(key=key):
+                graph[key]['inputs'][field] += '尾'
+                original = self._write_graph(graph)
+                status, data = self.route('share', dict(image=NAME, action='encrypted'))
+                self.assertEqual(status, 409)
+                self.assertRegex(data['error'], '16,385.*16,384')
+                self.assertEqual(self.picture.read_bytes(), original)
+                with self.assertRaisesRegex(ValueError, '未保存任何图片.*16,385'):
+                    saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
+                self.assertFalse(list(root.rglob('*.png')))
+                graph[key]['inputs'][field] = graph[key]['inputs'][field][:-1]
+        graph['5']['inputs']['text'] += '尾'
+        with self.assertRaisesRegex(ValueError, '1 张普通图、0 张加密图'):
+            saver.save_images(batch, mode='普通 + 加密', prompt=graph, unique_id='4')
+        plain, = root.rglob('*.png')
+        self.assertEqual(json.loads(self.node.P.read_png_text(plain.read_bytes())['prompt']), graph)
+
+    def test_negative_json_length_checked_before_wrapper_extraction(self):
+        _, _, _, graph, _ = self._saver()
+        graph['2']['inputs']['negative'] = ['5', 0]
+        raw = json.dumps({'negative': 'fog', 'extra': 'x' * 16384})
+        graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': raw}}
+        for value in (raw, ['6', 0]):
+            graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': value}}
+            with self.assertRaisesRegex(ValueError, '独立负向条件.*16,384'):
+                self.node.P.save_positive(graph, '4')
+
     def test_failed_batch_keeps_ordinary_files(self):
         saver, root, batch, graph, _ = self._saver()
         with patch.object(self.node.bridge_share, 'encode', side_effect=[b'sealed', ValueError('limit')]):
@@ -297,6 +334,41 @@ class InspectorTests(unittest.TestCase):
             self.assertEqual(json.loads(preview['preview'])['prompt_text'], text)
             if not expected:
                 write_bytes(self.picture, self.route('share', dict(image=NAME, action='encrypted'))[1]['body'])
+
+    def test_literal_encoder_json_is_not_a_plugin_wrapper(self):
+        raw = '{"positive":"cat","negative":"dog","extra":"a  b"}'
+        for kind, fields in (
+            ('CLIPTextEncodeSDXLRefiner', ('text',)),
+            ('CLIPTextEncodeSDXL', ('text_g', 'text_l')),
+            ('CLIPTextEncodeFlux', ('clip_l', 't5xxl')),
+            ('CLIPTextEncodeSD3', ('clip_l', 'clip_g', 't5xxl')),
+            ('CLIPTextEncodeHunyuanDiT', ('bert', 'mt5xl')),
+            ('TextEncodeQwenImageEdit', ('prompt',)),
+            ('TextEncodeQwenImageEditPlus', ('prompt',)),
+        ):
+            with self.subTest(kind=kind):
+                graph = {'1': {'class_type': kind, 'inputs': dict.fromkeys(fields, raw)},
+                         '2': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0]}}}
+                self.assertEqual(self.node.P.share_positive(json.dumps(graph)), (raw, ''))
+
+    def test_encoder_bracketed_prose_is_not_json(self):
+        graph = self._prompt_graph('CLIPTextEncodeSDXL', {'text_g': '[cat]', 'text_l': 'garden'})
+        graph['3']['inputs']['positive'] = ['1', 0]
+        self.assertEqual(self.node.P.share_positive(json.dumps(graph)), ('[cat] garden', ''))
+
+    def test_ambiguous_encoder_json_is_display_only(self):
+        raw = '{"positive":"cat","negative":"dog"}'
+        for other in ('{"positive":"cat","negative":"fog"}', 'cat', ['6', 0]):
+            with self.subTest(other=other):
+                _, _, _, graph, _ = self._saver()
+                graph['1'] = {'class_type': 'CLIPTextEncodeFlux', 'inputs': {'clip_l': raw, 't5xxl': other}}
+                graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': 'cat'}}
+                self.assertIn(raw, self.node.P.parse_comfy_prompt(graph)['positive'])
+                self._write_graph(graph)
+                for action in ('preview', 'encrypted'):
+                    self.assertEqual(self.route('share', dict(image=NAME, action=action))[0], 409)
+                with self.assertRaises(ValueError):
+                    self.node.P.save_positive(graph, '4')
 
     def test_public_text_matches_both_png_exports(self):
         from io import BytesIO

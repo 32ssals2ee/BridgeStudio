@@ -585,9 +585,10 @@ class NovelAITests(unittest.TestCase):
         ]}])
         huge = self.meta(prompt='x' * 20000,
                          v4_prompt={"caption": {"base_caption": 'x' * 20000, "char_captions": []}})
-        result = inspect_media(image_payload(png(chunk(b'tEXt', b'Comment\0' + json.dumps(huge).encode()),
-                                                 size=(832, 1216))))
-        self.assertEqual(len(result['positive']), 16384)
+        raw = png(chunk(b'tEXt', b'Comment\0' + json.dumps(huge).encode()), size=(832, 1216))
+        self.assertEqual(media.metadata.parse_bytes(raw)['positive'], 'x' * 20000)
+        with self.assertRaisesRegex(CliError, '16384'):
+            inspect_media(image_payload(raw))
 
     def test_nai_empty_v4_negative_falls_back_to_uc(self):
         meta = self.meta(v4_negative_prompt={"caption": {"base_caption": "   ", "char_captions": []}},

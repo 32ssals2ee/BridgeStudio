@@ -1019,7 +1019,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
     link_source = {}
     for link in workflow.get("links") or []:
         if isinstance(link, (list, tuple)) and len(link) >= 5:
-            link_source[str(link[0])] = str(link[1])
+            link_source[str(link[0])] = [str(link[1]), link[2]]
 
     nodes = {}
     for raw in workflow.get("nodes") or []:
@@ -1034,7 +1034,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
             name = entry.get("name")
             link_id = entry.get("link")
             if name and link_id is not None and str(link_id) in link_source:
-                inputs[name] = [link_source[str(link_id)], 0]
+                inputs[name] = link_source[str(link_id)]
 
         widgets = raw.get("widgets_values")
         if isinstance(widgets, dict):
@@ -1300,7 +1300,6 @@ def parse_a1111(text: str):
     return result
 
 
-MAX_NAI_TEXT = 16384
 MAX_NAI_METADATA = 2 * 1024 * 1024
 MAX_STEALTH_PIXELS = 16_000_000
 
@@ -1308,7 +1307,7 @@ MAX_STEALTH_PIXELS = 16_000_000
 def _nai_text(value) -> str:
     if not isinstance(value, str):
         return ""
-    return value.strip()[:MAX_NAI_TEXT]
+    return value.strip()
 
 
 def parse_nai_json(payload):
@@ -1356,9 +1355,8 @@ def parse_nai_json(payload):
                 chars.append(text)
     if chars:
         extra = "\n".join(chars)
-        room = MAX_NAI_TEXT - len(positive) - (1 if positive else 0)
-        if room > 0:
-            positive = (positive + "\n" if positive else "") + extra[:room]
+        # 保留原文；受限的采集入口由 inspect_media._string 明确拒绝超长正文。
+        positive = (positive + "\n" if positive else "") + extra
     loras = []
     lw = obj.get("lora_unet_weights")
     cw = obj.get("lora_clip_weights")

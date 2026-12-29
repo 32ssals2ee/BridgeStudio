@@ -866,6 +866,21 @@ def _recipe_preview(text, recipe):
     return json.dumps({key: text, **recipe}, ensure_ascii=False, indent=2)
 
 
+class _MissingCrypto(ValueError):
+    pass
+
+
+def _encode_share(raw, positive):
+    try:
+        return bridge_share.encode(raw, positive)
+    except (ValueError, ImportError, RuntimeError) as exc:
+        if isinstance(exc, ImportError) or isinstance(exc.__cause__, ImportError):
+            raise _MissingCrypto("请在 ComfyUI 的 Python 环境安装 cryptography 后重启。") from exc
+        if len(raw) > bridge_share.MAX_FILE:
+            raise ValueError("原图超过 8 MiB，无法加密。") from exc
+        raise ValueError("无法封装，请检查 PNG 格式、配方大小及敏感字段。") from exc
+
+
 def share_png(payload: dict) -> dict | bytes:
     image, action = payload.get("image"), payload.get("action")
     if not isinstance(image, str) or not image or action not in ("preview", "export", "original", "encrypted"):
@@ -898,7 +913,10 @@ def share_png(payload: dict) -> dict | bytes:
     positive, reason = P.share_positive(tags["prompt"], require_output=True)
     if reason:
         raise FrameworkError("ambiguous_positive", reason)
-    shared = bridge_share.encode(raw, positive)
+    try:
+        shared = _encode_share(raw, positive)
+    except _MissingCrypto as exc:
+        raise FrameworkError("missing_dependency", str(exc)) from exc
     if action in ("export", "encrypted"):
         return shared
     recipe = bridge_share.decode(shared)
@@ -1017,7 +1035,7 @@ def register_routes() -> None:
             return web.json_response({"ok": False, "error": "仅支持 input 内 8 MiB 以内的原始 ComfyUI PNG，请检查配方格式及敏感信息。"}, status=400)
         headers = {"Cache-Control": "no-store"}
         if isinstance(result, bytes):
-            filename = "Original.png" if payload["action"] == "original" else "BridgeShare.png"
+            filename = "Original.png" if payload["action"] == "original" else "BridgeShare_encrypted.png"
             headers["Content-Disposition"] = f'attachment; filename="{filename}"'
             return web.Response(body=result, content_type="image/png", headers=headers)
         return web.json_response(result, headers=headers)
@@ -1274,7 +1292,8 @@ class BridgeStudioSaveImage:
     DESCRIPTION = (
         "接到 VAE 解码后，默认只保存普通源文件。选「普通 + 加密」可同时留档，预览分享版。"
         "分享 BridgeStudio 子目录的 _encrypted.png，用 Image Meta Inspector 或画风档案库读取。"
-        "提示词可见 · BridgeStudio 解密。共享密钥公开，不用于保密。"
+        "提示词可见，任何人都能用公开密钥解密。加密版不保留额外 PNG 备注。"
+        "仅加密失败时该张不留普通副本；重要作品请选择「普通 + 加密」并启用元数据。"
     )
 
     @classmethod
@@ -1325,7 +1344,7 @@ class BridgeStudioSaveImage:
                 positive = P.save_positive(prompt, unique_id)
             except ValueError as exc:
                 if not ordinary:
-                    raise
+                    raise ValueError(f"未保存任何图片：{exc} 仅加密模式不留普通副本。") from exc
                 failure = exc
         metadata = PngInfo()
         if not args.disable_metadata:
@@ -1361,7 +1380,7 @@ class BridgeStudioSaveImage:
             sealed = None
             if encrypted and not failure:
                 try:
-                    sealed = bridge_share.encode(raw, positive)
+                    sealed = _encode_share(raw, positive)
                 except (ValueError, ImportError, RuntimeError) as exc:
                     if not ordinary:
                         raise ValueError(f"第 {index + 1} 张加密失败，已保存 {sealed_count} 张加密图：{exc}") from exc
@@ -1385,8 +1404,9 @@ class BridgeStudioSaveImage:
             results.append({"filename": os.path.basename(files[0][0]), "type": "output",
                             "subfolder": os.path.join(sub, "BridgeStudio") if sealed is not None else sub})
         if failure:
-            raise ValueError(f"第 {sealed_count + 1} 张起停止加密：{failure}。已保存 {len(results)} 张普通图、"
-                             f"{sealed_count} 张加密图。请勿把普通图当作加密图分享。") from failure
+            note = "普通图没有生成配方。" if args.disable_metadata or not prompt else ""
+            raise ValueError(f"第 {sealed_count + 1} 张起停止加密：{failure} 已保存 {len(results)} 张普通图、"
+                             f"{sealed_count} 张加密图。{note}请勿把普通图当作加密图分享。") from failure
         return {"ui": {"images": results}, "result": (images,)}
 
 
