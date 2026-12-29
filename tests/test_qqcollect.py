@@ -193,6 +193,11 @@ class MockCaps:
                 {"id": "promptlib", "name": "提示词库", "type": "prompt-json", "enabled": True, "default": True},
                 {"id": "stylelib", "name": "画风库", "type": "style-md", "enabled": True},
             ]}}
+        if name == "asset.list":
+            return {"result": {"scope": "current", "items": [{"id": 123, "has_style": True,
+                                                            "preview_sha256": "different"}]}}
+        if name == "asset.source":
+            return {"result": {"collections": ["stylelib"], "style": self.stored_style}}
         if name == "asset.contribute":
             value = self.next_id
             self.next_id += 1
@@ -892,6 +897,27 @@ class ActionTests(Isolated):
         # 恢复后重采同 md5：软删记录存在时跳过，不覆盖待删
         self.invoke("restore", {"md5": md5})
         self.assertEqual(self.invoke("status")["counts"]["images"], 1)
+
+    def test_style_check_is_scoped_read_only_and_ignores_preview(self):
+        md5, _ = self.seed_collected()
+        preview = self.invoke("ingest/preview", {"md5": md5})
+        request = {"md5": md5, "targets": ["stylelib"]}
+        self.assertIsNone(self.invoke("ingest/preview", request)["style_match"])
+        self.caps.enabled.update(("asset.list", "asset.source"))
+        from copy import deepcopy
+        self.caps.stored_style = dict(deepcopy(preview), slug="other", sampler={"seed": 999})
+        self.assertEqual(self.invoke("ingest/preview", request), {"style_match": True})
+        lookups = [c["payload"] for c in self.caps.calls if c["name"] == "asset.list"]
+        self.assertEqual(lookups[-1], {"collection": "stylelib", "q": preview["positive"], "limit": 24})
+        self.assertEqual(self.caps.calls[-1]["payload"], {"scope": "current", "id": 123})
+        for change in ({"positive": "another style"}, {"negative": "different"}, {"model": "other"},
+                       {"targets": ["promptlib"]}):
+            self.assertFalse(self.invoke("ingest/preview", dict(request, **change))["style_match"])
+        self.caps.stored_style["groups"][0]["loras"][0]["clip_weight"] = 0.12345
+        self.assertFalse(self.invoke("ingest/preview", request)["style_match"])
+        self.assertFalse(any(c["name"] == "asset.contribute" for c in self.caps.calls))
+        self.caps.stored_style = preview
+        self.assertEqual(self.invoke("ingest", request)["id"], 7)
 
     def test_ingest_image_prompt_and_extractor(self):
         md5, _ = self.seed_collected()

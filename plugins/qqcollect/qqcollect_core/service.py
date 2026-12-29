@@ -1035,7 +1035,7 @@ class CollectorService(FileJobsMixin):
         return {"positive": positive, "negative": negative, "model": model, "slug": slug, "tags": tags,
                 "groups": groups, "sampler": sampler, "size": size, "targets": targets}
 
-    def ingest_preview(self, md5: str) -> dict:
+    def ingest_preview(self, md5: str, style_fields: dict | None = None) -> dict:
         if not _is_md5(md5):
             raise CliError("bad_param", "图片标识无效。")
         item = self.store.image(md5)
@@ -1046,6 +1046,9 @@ class CollectorService(FileJobsMixin):
         if result.get("has_metadata") is not True or not result.get("matched"):
             raise CliError("bad_param", "这张图片没有可复核的生成数据，不能快捷入库。")
         meta = self._meta_from_inspect(result)
+        if style_fields is not None:
+            fields = self._clean_contribute_fields(style_fields, meta)
+            return {"style_match": integration.has_style(fields)}
         return {"md5": md5, "positive": meta["positive"], "negative": meta["negative"], "model": meta["model"],
                 "groups": meta["groups"], "sampler": meta["sampler"], "size": meta["size"],
                 "source": meta["source"], "reason": meta["category"], "tags": [], "slug": ""}

@@ -72,6 +72,44 @@ def libraries() -> dict:
     return result if isinstance(result, dict) else {"libraries": []}
 
 
+def _style_key(data: dict) -> tuple:
+    stack = []
+    for group in data.get('groups') or []:
+        for row in group.get('loras') or []:
+            if row.get('active', True):
+                weight = row.get('model_weight', 1)
+                stack.append((row['name'].strip(), weight, row.get('clip_weight', weight)))
+    return (*(str(data.get(k) or '').strip() for k in ('positive', 'negative', 'model')), tuple(stack))
+
+
+def has_style(fields: dict) -> bool | None:
+    """仅提示所选画风库内的匹配；不返回其他资源内容，不参与写入去重。"""
+    try:
+        key = _style_key(fields)
+        query = key[0] or key[1] or key[2] or (key[3][0][0] if key[3] else '')
+        if not query:
+            return False
+        enabled = {lib['id'] for lib in libraries()['libraries']
+                   if lib.get('enabled') and lib.get('type') == 'style-md'}
+        remaining = 24
+        for target in fields['targets']:
+            if target not in enabled:
+                continue
+            page = _call('asset.list', {'collection': target, 'q': query, 'limit': remaining}, INTAKE, '画风档案库')
+            for row in page['items'][:remaining]:
+                remaining -= 1
+                if row.get('has_style'):
+                    item = _call('asset.source', {'scope': page['scope'], 'id': row['id']}, INTAKE, '画风档案库')
+                    if target in item['collections'] and item.get('style') and _style_key(item['style']) == key:
+                        return True
+                if not remaining:
+                    return None
+        return False
+    except Exception:
+        # 可选的提示能力缺失、索引切换或旧条目不兼容，均不能阻止手动收藏。
+        return None
+
+
 def contribute(payload: dict) -> dict:
     _require("asset.contribute", INTAKE, "画风档案库")
     # 只投影直接需要的字段，避免把大字段传给调用方。

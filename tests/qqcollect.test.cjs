@@ -112,3 +112,15 @@ test('joinRecipes keeps full prompt, negative, sampler and lora weights', () => 
   assert.ok(text.includes('\n\n---\n\n'));
   assert.equal(L.joinRecipes('bad'), '');
 });
+
+test('structured prompts keep JSON and independent negative labels; malformed inputs remain NL', () => {
+  for (const json of ['{"layout":[]}', '  [1,2]']) {
+    assert.deepEqual(L.promptLabels(json), ['提示词', '独立负向条件']);
+    assert.deepEqual(L.recipeLines({ positive: json, negative: 'noise' }),
+      ['提示词: ' + json.trim(), '独立负向条件: noise']);
+  }
+  for (const text of ['a cat', '{bad', '1', '"cat"', '[soft light]']) {
+    assert.deepEqual(L.promptLabels(text), ['正向提示词', '负向提示词']);
+    assert.deepEqual(L.promptLabels(text, true), ['正向', '负向']);
+  }
+});

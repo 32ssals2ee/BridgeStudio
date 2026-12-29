@@ -616,8 +616,9 @@
     var meta = item.meta || {};
     var group = el('div', 'meta-group');
     group.appendChild(el('h4', '', '提示词'));
-    group.appendChild(metaLine('正向', item.positive || '（空）'));
-    group.appendChild(metaLine('负向', item.negative || '（空）'));
+    var labels = L.promptLabels(item.positive, true);
+    group.appendChild(metaLine(labels[0], item.positive || '（空）'));
+    group.appendChild(metaLine(labels[1], item.negative || '（空）'));
     box.appendChild(group);
     var params = el('div', 'meta-group');
     params.appendChild(el('h4', '', '参数'));
@@ -657,8 +658,9 @@
     host.appendChild(button(item.bookmarked ? '🔖 已加书签' : '◻ 加书签', item.bookmarked ? 'on' : '', '', function () { toggleBookmark(item); }));
     host.appendChild(button('快捷入库', '', '', function () { openIngest(item); }));
     host.appendChild(button('一键跑图', '', '', function () { openRun(item); }));
-    host.appendChild(button('复制正向', '', '', function () { copyText(item.positive || '', '已复制正向提示词'); }));
-    host.appendChild(button('复制负向', '', '', function () { copyText(item.negative || '', '已复制负向提示词'); }));
+    var labels = L.promptLabels(item.positive, true);
+    host.appendChild(button('复制' + labels[0], '', '', function () { copyText(item.positive || '', '已复制' + L.promptLabels(item.positive)[0]); }));
+    host.appendChild(button('复制' + labels[1], '', '', function () { copyText(item.negative || '', '已复制' + L.promptLabels(item.positive)[1]); }));
     host.appendChild(button('复制配方', '', '', function () { copyText(L.recipeText(item), '已复制整段配方'); }));
     host.appendChild(button('复制 LoRA 标签', '', '', function () { copyText(L.loraTagsText(item), '已复制 LoRA 标签'); }));
     var a = el('a', '', '原图 ↗');
@@ -726,6 +728,32 @@
     var data = await api('libraries');
     return (data && data.libraries) || [];
   }
+  function updateLabels(prefix) {
+    var labels = L.promptLabels($(prefix + 'Positive').value);
+    $(prefix + 'PositiveLabel').textContent = labels[0];
+    $(prefix + 'NegativeLabel').textContent = labels[1];
+  }
+  function ingestTargets() {
+    return Array.from(document.querySelectorAll('#ingestTargets input[data-lib]:checked'), function (x) { return x.value; });
+  }
+  var styleTimer, styleRevision = 0;
+  function checkStyle(delay) {
+    var revision = ++styleRevision, dialog = state.ingest, warning = $('styleWarning');
+    clearTimeout(styleTimer);
+    warning.hidden = true;
+    if (!dialog || !dialog.styleOnly) return;
+    var targets = ingestTargets();
+    if (!targets.length) return;
+    styleTimer = setTimeout(async function () {
+      try {
+        var result = await api('ingest/preview', { md5: dialog.md5, targets: targets,
+          positive: $('ingestPositive').value, negative: $('ingestNegative').value, model: $('ingestModel').value });
+        if (revision !== styleRevision || state.ingest !== dialog || !result.style_match) return;
+        warning.textContent = '所选画风库已有相同配方，仍可确认入库。';
+        warning.hidden = false;
+      } catch (e) { /* 查重提示不可用时仍可手动确认 */ }
+    }, delay);
+  }
   async function openIngest(item, candidate, styleOnly) {
     try {
       var libraries = await getLibraries();
@@ -748,7 +776,7 @@
         preview = await api('ingest/preview', { md5: item.md5 });
       }
       state.ingest = { mode: candidate ? 'prompt' : 'image', md5: item ? item.md5 : '', candidateId: candidate ? candidate.id : 0,
-        meta: preview, open: true };
+        meta: preview, styleOnly: !!styleOnly, open: true };
       $('ingestTitle').textContent = candidate ? ('提示词快捷入库 · #' + candidate.id) : ('快捷入库 · ' + item.md5.slice(0, 8));
       if (styleOnly) $('ingestTitle').textContent = '收藏画风 · ' + item.md5.slice(0, 8);
       $('ingestPositive').value = preview.positive || '';
@@ -772,12 +800,14 @@
         label.appendChild(el('span', '', (lib.name || lib.id) + '（' + (lib.type || '') + '）'));
         targets.appendChild(label);
       });
+      updateLabels('ingest');
+      checkStyle(0);
       if (!$('ingestDialog').open) $('ingestDialog').showModal();
     } catch (err) { fail(err); }
   }
   async function confirmIngest() {
     if (!state.ingest) return;
-    var targets = Array.prototype.slice.call(document.querySelectorAll('#ingestTargets input[data-lib]:checked')).map(function (x) { return x.value; });
+    var targets = ingestTargets();
     if (!targets.length) { $('ingestStatus').textContent = '请至少选择一个目标库。'; return; }
     var meta = state.ingest.meta || {};
     var tags = $('ingestTags').value.split(/[,，、;；\n]/).map(function (s) { return s.trim(); }).filter(Boolean);
@@ -910,6 +940,7 @@
       select.value = preferred;
       $('runPositive').value = item.positive || '';
       $('runNegative').value = item.negative || '';
+      updateLabels('run');
       $('runSeed').value = 'keep';
       $('runStatus').textContent = data.run_available ? '' : '出图插件（run）未启用或不可用。';
       $('runConfirm').disabled = !data.run_available || !preferred;
@@ -925,8 +956,8 @@
     var t = currentRunTarget();
     if (!t) { $('runNote').textContent = ''; return; }
     var notes = [];
-    if (!t.positive_field) notes.push('该工作流没有可写的正向提示词字段，不能一键跑图。');
-    if (!t.negative_field) notes.push('该工作流没有负向提示词字段，负向词不会提交。');
+    if (!t.positive_field) notes.push('该工作流没有可写的' + L.promptLabels($('runPositive').value)[0] + '字段，不能一键跑图。');
+    if (!t.negative_field) notes.push(L.promptLabels($('runPositive').value)[1] === '独立负向条件' ? '该工作流没有独立负向条件字段。' : '该工作流没有负向提示词字段，负向词不会提交。');
     if (!t.seed_fields || !t.seed_fields.length) notes.push('该工作流没有种子字段，种子选项不会生效。');
     notes.push('可写字段：' + [t.positive_field, t.negative_field].concat(t.seed_fields || []).filter(Boolean).join(' / '));
     $('runNote').textContent = notes.join(' ');
@@ -1051,7 +1082,7 @@
     head.appendChild(el('strong', '', r.model));
     head.appendChild(el('span', 'chip', r.works + ' 张作品'));
     if (r.loras.length) head.appendChild(el('span', 'chip', r.variants + ' 种权重'));
-    if (r.count > r.works) head.appendChild(el('span', 'chip fav', '同图副本 ' + (r.count - r.works)));
+    if (r.count > r.works) head.appendChild(el('span', 'chip fav', '另有 ' + (r.count - r.works) + ' 条同像素记录'));
     row.appendChild(head);
     var strip = el('div', 'recipe-strip');
     var selected = r.covers[0];
@@ -1572,6 +1603,13 @@
     });
     $('lightbox').addEventListener('close', function () { state.lightbox.seq++; });
 
+    $('ingestPositive').addEventListener('input', function () { updateLabels('ingest'); });
+    $('runPositive').addEventListener('input', function () { updateLabels('run'); updateRunNote(); });
+    ['ingestPositive', 'ingestNegative', 'ingestModel'].forEach(function (id) {
+      $(id).addEventListener('input', function () { checkStyle(450); });
+    });
+    $('ingestTargets').addEventListener('change', function () { checkStyle(0); });
+    $('ingestDialog').addEventListener('close', function () { clearTimeout(styleTimer); ++styleRevision; });
     $('ingestConfirm').addEventListener('click', confirmIngest);
     $('ingestClose').addEventListener('click', function () { $('ingestDialog').close(); });
     $('batchIngest').addEventListener('click', openBatchIngest);

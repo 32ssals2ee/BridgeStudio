@@ -51,7 +51,7 @@
 
   <section id="viewGallery" class="view">
     <div id="recipeScope" class="toolbar" hidden><button id="backRecipes" type="button">← 返回配方</button>
-      <strong id="recipeName"></strong><span class="muted">本组全部记录，含同图副本</span></div>
+      <strong id="recipeName"></strong><span class="muted">本组全部记录，像素相同的图片也可能有不同配方</span></div>
     <div class="toolbar">
       <select id="groupFilter" aria-label="按群筛选"><option value="">全部群</option></select>
       <input id="searchInput" type="search" placeholder="搜索提示词 / 发送者 / LoRA / 文件名" aria-label="搜索">
@@ -194,8 +194,8 @@
 <dialog id="ingestDialog" class="dlg">
   <h2 id="ingestTitle">快捷入库</h2>
   <div class="form-grid">
-    <label class="wide">正向提示词 <textarea id="ingestPositive" rows="4"></textarea></label>
-    <label class="wide">负向提示词 <textarea id="ingestNegative" rows="2"></textarea></label>
+    <label class="wide"><span id="ingestPositiveLabel">正向提示词</span> <textarea id="ingestPositive" rows="4"></textarea></label>
+    <label class="wide"><span id="ingestNegativeLabel">负向提示词</span> <textarea id="ingestNegative" rows="2"></textarea></label>
     <label>模型 <input id="ingestModel" type="text"></label>
     <label>画风名（slug） <input id="ingestSlug" type="text"></label>
     <label class="wide">标签（逗号分隔） <input id="ingestTags" type="text"></label>
@@ -203,6 +203,7 @@
     <div class="wide" id="ingestTargets"></div>
     <label class="check"><input id="ingestKeep" type="checkbox" checked> 同时保存原图（intake 复核有生成数据时）</label>
   </div>
+  <p id="styleWarning" role="status" hidden></p>
   <p id="ingestStatus" class="muted" role="status"></p>
   <div class="dlg-actions"><button id="ingestConfirm" type="button" class="accent">确认入库</button><button id="ingestClose" type="button">取消</button></div>
 </dialog>
@@ -225,8 +226,8 @@
   <div class="form-grid">
     <label class="wide">目标工作流 <select id="runWorkflow"></select></label>
     <p class="wide muted" id="runNote"></p>
-    <label class="wide">正向提示词 <textarea id="runPositive" rows="3"></textarea></label>
-    <label class="wide">负向提示词 <textarea id="runNegative" rows="2"></textarea></label>
+    <label class="wide"><span id="runPositiveLabel">正向提示词</span> <textarea id="runPositive" rows="3"></textarea></label>
+    <label class="wide"><span id="runNegativeLabel">负向提示词</span> <textarea id="runNegative" rows="2"></textarea></label>
     <label>种子 <select id="runSeed"><option value="keep">沿用原图种子</option><option value="random">随机种子</option><option value="none">不覆盖（用工作流默认）</option></select></label>
   </div>
   <p class="muted">只向目标工作流可映射的字段填值；不还原原图底模、LoRA 栈和采样参数。需要 ComfyUI 正在运行。</p>
