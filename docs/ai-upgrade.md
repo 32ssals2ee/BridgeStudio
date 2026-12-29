@@ -1,6 +1,6 @@
 # 给 AI 的版本升级操作指南
 
-本文给接手 Bridge Studio 的 AI 助手使用。目标是把版本号从 `A.B.C` 升到新版本，同时不破坏版本一致性、公开白名单、离线手册、测试基线与两个发行包。**没有新版本号、没有用户明确要求发布时，不要自行改版本号、提交、打标签或推送。**
+本文给接手 Bridge Studio 的 AI 助手使用。目标是把版本号从 `A.B.C` 升到新版本，同时不破坏版本一致性、公开白名单、离线手册、测试基线与发行包。**没有新版本号、没有用户明确要求发布时，不要自行改版本号、提交、打标签或推送。**
 
 ## 先确定升级范围
 
@@ -25,7 +25,7 @@
 | `FOR_AI.md` | 标题 `# 给本地 AI 的使用与维护指南 · Bridge Studio A.B.C` |
 | `docs/quickstart.md` | 示例 ZIP 名与 `agent-bridge A.B.C` 输出 |
 | `docs/maintenance.md` | 正常版本行 `agent-bridge A.B.C` |
-| `docs/release.md` | 构建示例里的两个新 ZIP 文件名 |
+| `docs/release.md` | 构建示例里的两个 ZIP 文件名和安装器文件名 |
 | `00-使用与维护手册.html`、`01-给AI的操作与维护指南.txt` | 由 `tools/build_manual.py` 重新生成，禁止只改一处 |
 
 插件版本、最低宿主版本与配套节点版本是独立对象：只有当插件依赖新宿主能力时才改，且要同步测试。`plugins/gallery`、`plugins/intake` 的 `min_framework_version` 当前为 `0.18.0`，不要无理由跟随宿主号变化。
@@ -55,7 +55,7 @@ $py = Join-Path $pythonHome 'python.exe'
 - `tests/run_release.py` 会清空 `AGENT_BRIDGE_*` 等环境变量并在临时隔离副本运行；不要在正式实例上跑构建测试。
 - 若改了桌面或卸载器相关文件，按[发行文档](release.md)设置 `BRIDGE_DESKTOP_SDK`、`BRIDGE_DESKTOP_RUNTIME`、`BRIDGE_DESKTOP_TEST_ROOT` 跑 `windows-full`；未具备条件时明确写未执行，不能把 `standard` 冒充完整验收。
 
-## 构建两个发行包
+## 构建源码包、便携包和安装器
 
 输出目标必须是**尚不存在**的 ZIP 路径，放到新的 `github-publish\release-vA.B.C\` 目录，绝不覆盖旧发布目录。便携构建需要锁定的 Python 运行时与已核验 WebView2 SDK（路径见 `github-publish\HANDOFF.md` 与 `tools/runtime-win64.json`，不要从日用实例复制依赖）。
 
@@ -64,18 +64,19 @@ $publishRoot = Read-Host '发布目录（位于源码仓库外的新目录）'
 $out = Join-Path $publishRoot 'release-vA.B.C'
 $sourceZip = Join-Path $out 'BridgeStudio-vA.B.C-source.zip'
 $portableZip = Join-Path $out 'BridgeStudio-vA.B.C-win64.zip'
+$setup = Join-Path $out 'BridgeStudio-vA.B.C-win64-setup.exe'
 & $py -I -B -X utf8 tools/source_release.py --out $sourceZip
-& $py -I -B -X utf8 tools/portable.py --python-home $runtime --packages $packages --webview-sdk $sdk --out $portableZip
+& $py -I -B -X utf8 tools/portable.py --python-home $runtime --packages $packages --webview-sdk $sdk --out $portableZip --setup $setup
 & $py -I -B -X utf8 tools/verify_release.py $sourceZip $portableZip
-Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip
+Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip,$setup
 ```
 
-随后在两个新的空目录解包验收：
+按[发行指南](release.md)核对旧版 Windows 清单摘要，验证安装包内嵌 ZIP，并使用旧版副本测试升级与卸载。随后在两个新的空目录解包验收。
 
 - 源码包根为 `agent-bridge/`，便携包根为 `BridgeStudio/`；各自 `MANIFEST.json` 的 `profile` 分别为 `source` 与 `portable-win`。
 - 按 `docs/release.md` 在两个解包目录运行对应解释器的 `py/main.py --version` 与 `tests/run_release.py`；便携版将 `python` 换成 `runtime\python.exe`。
 - `SHA256SUMS` 使用 `hash *filename` 格式；把真实输出记录到 `HANDOFF.md` 与新的 `release-notes-vA.B.C.md`。未执行的验收项要明确列出。
-- 更新检查功能读取 `https://api.github.com/repos/LeafOwO/BridgeStudio/releases/latest`；发布新版本时记得推送对应 `vA.B.C` 标签并创建 GitHub Release（含双包与 `SHA256SUMS`），否则设置页的「最新版本」不会更新。
+- 更新检查功能读取 `https://api.github.com/repos/LeafOwO/BridgeStudio/releases/latest`；发布新版本时记得推送对应 `vA.B.C` 标签并创建 GitHub Release（含安装器、两个 ZIP 与 `SHA256SUMS`），否则设置页的「最新版本」不会更新。
 
 ## 发布与收尾
 
