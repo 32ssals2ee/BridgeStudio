@@ -190,23 +190,24 @@
     box.replaceChildren(choices,send,info);
   }
   async function useAsInput(item, element, revision) {
-    const model = state.detail, workflow = state.wf;
-    const fields = (model?.fields || []).filter(field=>field.type==='image');
-    if (!fields.length || state.loading) throw new Error('请先在创作台选择带有图像输入的工作流。');
-    const field = fields.length===1 ? fields[0].key : prompt('选择图像字段：'+fields.map(x=>x.key).join('、'), fields[0].key);
-    if(!fields.some(x=>x.key===field)) return;
-    const current=()=>model===state.detail && workflow===state.wf && !state.loading && active(revision,element) && fieldFor(field);
+    const slots = activeImageSlots();
+    if (!slots.length || state.loading) throw new Error('请先在创作台选择带有图像输入的工作流。');
+    const slot = await chooseImageSlot(slots,'把图库作品填入哪个输入？');
+    if (!slot) return;
+    const live = imageSlotSnapshot(slot.input);
+    const current = () => live() && active(revision,element);
+    if (!current()) return;
     if (item.size>maxBytes) throw new Error('参考图超过上传大小限制。');
     const file=local(item)?item.file:await fetch(item.url,{cache:'no-store'}).then(r=>{
       if(!r.ok) throw new Error('素材已移动或变更。');
       return r.blob();
     });
-    const data=await file64(file);
+    const [data,preview]=await Promise.all([file64(file),imageThumbnail(file).catch(()=>'')]);
     if (!current()) return;
     const ref=await post('/api/upload',{filename:item.name,data});
-    if (!current()) return toast('工作流或详情已切换，未填入参考图。');
-    saveUndo();setField(fieldFor(field),ref.ref);
-    element.closest('dialog')?.close();switchPage('gen');toast('已填入参考图，可撤回');
+    if (!current()) return toast('输入或详情已变化，未填入参考图。');
+    fillImageSlot(slot.input,ref.ref,preview);
+    element.closest('dialog')?.close();switchPage('gen');toast('已填入 '+(slot.f.label||slot.f.key)+' · 可撤回');
   }
   window.addEventListener('shelf:detail',({detail:item})=>{
     const revision=++detailRevision;
