@@ -24,10 +24,17 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 <a href="#ai"><strong>交给 AI</strong><span>只读查询、授权范围和结果核对</span></a>
 <a href="#build"><strong>开发与发行</strong><span>插件维护、双包构建和隔离验收</span></a>
 </div><p><a href="#contents" style="color:white">全部章节</a>　<a href="#restore" style="color:white">卸载与恢复</a>　<a href="#features" style="color:white">插件速查</a></p></header>
-<section id="start"><a class="back" href="#home">回到首页 ↑</a><h2>安装与快速开始</h2><div class="toc"><a href="#start-1">本机打开与登录</a><a href="#start-2">Windows 便携版</a><a href="#start-3">导入 ComfyUI 工作流</a><a href="#start-4">保留数据卸载</a><a href="#start-5">源码方式</a></div><p>从可信发行渠道取得所需 ZIP 和独立的 <code>SHA256SUMS</code>，在下载目录执行下方命令并按文件名逐一核对摘要。匹配后解压到新的本地 NTFS 目录。不要覆盖正在使用的实例，也不要在网络共享、压缩包内部或链接目录中运行维护工具。</p>
+<section id="start"><a class="back" href="#home">回到首页 ↑</a><h2>安装与快速开始</h2><div class="toc"><a href="#start-1">Windows x64 安装包</a><a href="#start-2">ZIP 下载</a><a href="#start-3">本机打开与登录</a><a href="#start-4">Windows 便携版</a><a href="#start-5">导入 ComfyUI 工作流</a><a href="#start-6">保留数据卸载</a><a href="#start-7">源码方式</a></div><h3 id="start-1">Windows x64 安装包</h3>
+<ol>
+<li>在 <a href="https://github.com/LeafOwO/BridgeStudio/releases">GitHub Releases</a> 下载以 <code>-win64-setup.exe</code> 结尾的附件。用 PowerShell 执行 <code>Get-FileHash .\BridgeStudio-*-win64-setup.exe</code>，按文件名核对该版 <code>SHA256SUMS</code>。如该版本只有 ZIP，可按下节使用便携版。</li>
+<li>首次安装双击后点「立即安装」，完成后从开始菜单打开 Bridge Studio。程序默认放在 <code>%LOCALAPPDATA%\Programs\Bridge Studio</code>。无需管理员权限或单独安装 Python。安装程序需要 .NET Framework 4.8，桌面窗口还需要 WebView2。</li>
+<li>已有旧版请先<a href="#care">备份并退出后台</a>。首次升级便携版点「选择目录」，选含原版 <code>Bridge Studio.exe</code> 的目录。以后运行新版安装包会自动定位该目录，点「升级或修复」即可。升级规则及停机要求见<a href="#restore">升级与卸载</a>。</li>
+</ol>
+<h3 id="start-2">ZIP 下载</h3>
+<p>从可信发行渠道取得所需 ZIP 和独立的 <code>SHA256SUMS</code>，在下载目录执行下方命令并按文件名逐一核对摘要。匹配后解压到新的本地 NTFS 目录。不要覆盖正在使用的实例，也不要在网络共享、压缩包内部或链接目录中运行维护工具。</p>
 <div class="lang">powershell</div><pre><code>Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.30.0-*.zip</code></pre>
 <p>便携用户只需选择 Windows ZIP；开发者按需另取源码 ZIP。浏览器可直接打开包根的 <code>00-使用与维护手册.html</code>。第一次使用先看<a href="#use">从一张图开始</a>；需要本地助手时看<a href="#ai">AI 指南</a>。</p>
-<h3 id="start-1">本机打开与登录</h3>
+<h3 id="start-3">本机打开与登录</h3>
 <p>默认只监听回环地址，Web 端口为 <code>8196</code>。在运行 Studio 的电脑上直接打开 <code>http://127.0.0.1:8196/</code>。桌面窗口本身不显示端口；需要核对实际端口时，查看实例 <code>config.json</code> 的 <code>web_port</code>，或运行 <code>Bridge Studio.exe --status</code>（独立后台会在输出中给出 <code>port=</code>），<code>启动面板.cmd</code> / Python 前台启动还会在终端打印本机与局域网地址。服务端看到回环来源，且 <code>Host</code> 为 <code>127.0.0.1</code>、<code>localhost</code> 或 <code>[::1]</code> 并匹配实际监听端口时，普通直连页面默认建立管理员会话，不用输入令牌。更改端口后，地址栏也要使用新端口。</p>
 <p>管理员 token 仍可用于显式认证。首次启动若没有可用身份，Studio 会生成 token 并写入本实例的 <code>config.json</code>，不在终端显示。未带有效会话或凭据直接调用受保护 API 不会自动登录。局域网（LAN）和反向代理访问需要认证。</p>
 <p><strong>Windows 后台运行与托盘入口</strong>　后台模式仅保留图标，不发送气泡或悬浮提示。纯后台启动（<code>Bridge Studio.exe --start</code>）会自动在通知区域添加 Bridge Studio 托盘图标；<code>启动面板.cmd</code> / <code>bin\comfyctl-web.cmd</code> 默认带 <code>--tray</code>，手动运行 <code>py/main.py web --tray</code> 也可启用（不传则不加）。单击或双击托盘图标会用默认浏览器打开当前实例的面板地址；右键菜单可「打开程序所在目录」或「退出后台服务」。通知区域图标被折叠时，可在 Windows 任务栏设置中把它设为显示；托盘仅在 Windows 生效，启动失败不影响 Web 服务本身。</p>
@@ -38,18 +45,20 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 <p>如果同机代理去掉转发标记，又把 <code>Host</code> 改写为回环主机和实际监听端口，服务端无法区分它和本机直连。已有配置中的显式 <code>false</code> 会继续生效。更多说明见<a href="#security">隐私与安全</a>。</p>
 <p>### 需要局域网访问时</p>
 <p>便携版桌面窗口（<code>Bridge Studio.exe</code>）固定使用回环监听，适合个人本机；<code>启动面板.cmd</code> 与 <code>py/main.py web</code> 会遵循 <code>config.json</code> 的 <code>web_host</code>（默认 <code>127.0.0.1</code>）。确认需要手机/局域网访问后，在本实例 <code>config.json</code> 设置 <code>&quot;web_host&quot;: &quot;0.0.0.0&quot;</code>、保留或收紧 <code>web_allowed_cidrs</code>，用 <code>启动面板.cmd</code> 启动；需要 Windows 防火墙放行时以管理员运行 <code>tools\harden_firewall.ps1 -Apply</code>（只创建受限规则并提示人工核对旧规则）。局域网与反向代理访问仍必须携带认证，HTTP 本身不加密，不要暴露到公网。</p>
-<h3 id="start-2">Windows 便携版</h3>
+<h3 id="start-4">Windows 便携版</h3>
 <p>完整解压后打开 <code>Bridge Studio.exe</code>。需要 .NET Framework 4.8；桌面窗口需要 Microsoft Edge WebView2 Evergreen Runtime。也可以运行 <code>启动面板.cmd</code> 使用系统浏览器。不要拆分 EXE、<code>runtime</code> 或 <code>desktop</code> 目录。</p>
 <p>版本检查：</p>
 <div class="lang">powershell</div><pre><code>.\runtime\python.exe -I -B -X utf8 py/main.py --version</code></pre>
 <p>应显示 <code>agent-bridge 0.30.0</code>。</p>
-<h3 id="start-3">导入 ComfyUI 工作流</h3>
+<h3 id="start-5">导入 ComfyUI 工作流</h3>
 <p>首次设置向导与工作流工具台都可以扫描或手动指定 ComfyUI 目录；扫描会自动查找常见位置以及 <code>Downloads</code>、<code>Desktop</code>、<code>Documents</code> 等用户目录下嵌套的 ComfyUI（有深度与时间上限），也可以在向导里输入目录后点「扫描此目录」。</p>
 <p>工作流来源支持列表勾选、本机 <code>.json</code> 路径、粘贴文本，以及直接选择或拖入一个或多个 <code>.json</code> 文件。工作流 id 可以留空，由文件名自动生成合法 id。工具台把「预览（不写入）」与「导入并写入」分开，重复的工作流会显示 <code>duplicate</code> 提示。</p>
 <p>公开包内置五张工作流，均位于 <code>workflows/_builtin/</code>：<code>moss</code>（MOSS-Image）、<code>anima</code>（Anima）与 <code>krea2</code>（Krea-2 Turbo）三张仅用 ComfyUI 核心节点的最小文生图工作流；<code>mimi_moss_k2</code>（MIMI · MOSS+K2 日用整理版，支持双采/MOSS 单采/K2 单采，不含个人 LoRA 配置；依赖 ComfyUI-KJNodes https://github.com/kijai/ComfyUI-KJNodes 与 ComfyUI-Easy-Use https://github.com/yolain/ComfyUI-Easy-Use ，缺包时预检会列出缺失节点）；以及 <code>mimi_moss_k2_native</code>（同一工作流的全 ComfyUI 原生节点版，零自定义节点依赖，用核心 <code>StringConcatenate</code> 拼接质量前缀）。模型文件按对应官方模板命名时可直接预检/生成；本机文件名不同时，在创作台对应模型下拉中选择实际文件即可。<code>workflows/custom/</code> 下的同名工作流会覆盖内置版本。</p>
 <p>工作流扫描的默认地址包括框架基础工作流目录、ComfyUI 的默认用户工作流目录（<code>user/default/workflows</code>、其它 profile 与旧版 <code>workflows/</code>）以及未配置 <code>comfy_dir</code> 时常见/检测到的 ComfyUI 位置，并递归扫描嵌套子文件夹；扫描受文件数、字节、目录数、深度和时间预算限制，超过时界面会提示列表可能不完整。需要把含第三方节点的工作流改成核心节点适配版时，参考<a href="#workflow-adapt">给 AI 的工作流适配与优化指南</a>。</p>
 <p>UI 格式工作流需要 ComfyUI 在线以读取 <code>object_info</code> 做转换；缺少自定义节点、子图等复杂结构会以 <code>missing_classes</code> / <code>unsupported</code> 报告，不会静默猜测。导入后在创作台核对提示词槽位、字段映射和默认值，再运行预检。</p>
-<h3 id="start-4">保留数据卸载</h3>
+<h3 id="start-6">保留数据卸载</h3>
+<p><strong>安装版</strong>在 Windows「设置 → 应用 → 已安装的应用」找到 Bridge Studio，选择「卸载」，核对目录和预览后确认。安装器只移除能校验的程序文件、安装登记和它创建且未改动的快捷方式。保留配置、资料、修改项、清单和卸载器。重新使用时运行安装包并选择原目录。</p>
+<p>### 便携版卸载与恢复</p>
 <p>程序根目录的 <strong>卸载 Bridge Studio.exe</strong> 是独立 x64 .NET Framework 4.8 工具，不依赖 Python、WebView、网络或提权。双击后先显示实际包根、待处理文件数量、大小、清单摘要和保留项，确认后才移动程序文件；用户配置、<code>.state</code>、库、素材、工作流、外置目录、非随包插件和被修改文件保留。</p>
 <p>要卸载前，先阅读<a href="#care">备份与停机</a>，必要时在包外另存本页。以下 PowerShell 命令在便携包根执行，预览和确认分开。只在方向、目标和文件列表都正确时继续；<code>COUNT=0</code> 时没有票据，停止操作。票据五分钟内有效，不要分享。</p>
 <p>只读预览：</p>
@@ -64,7 +73,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 &amp; &#x27;.\卸载 Bridge Studio.exe&#x27; --restore --apply $restoreTicket | Out-Host</code></pre>
 <p>票据绑定当前用户、包根、版本、清单和计划摘要，过期、重复、变更或跨副本使用都会拒绝。操作前关闭本副本桌面、后台和命令行；占用、链接、哈希异常或无法核实进程时不写入。中断后不要手工猜测，重新运行预览；同一根目录下的 <code>.bridge-undo-短包标识</code> 备份长期保留并占用空间，不要删除或运行其中代码。</p>
 <p>程序文件移动完成后，卸载器自身和 <code>MANIFEST.json</code> 保留。卸载不删除整个目录，也不清理用户数据。重装时把同版可信便携包解压到新的目录；原目录可按备份和恢复流程处理。</p>
-<h3 id="start-5">源码方式</h3>
+<h3 id="start-7">源码方式</h3>
 <div class="lang">powershell</div><pre><code>python -m venv .venv
 $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 &amp; $py -m pip install -r requirements.txt
@@ -333,7 +342,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>在「参考姿势」模态输入<strong>绝对路径</strong>登记（仅本机管理员；CLI 用 <code>comfyctl previz refs register &lt;路径&gt;</code>）；登记只记录路径，不复制文件；移除登记不删源。</li>
 <li>原图/缩略图/原始数据的版权归原作者 ギア（@giaaibusi，<code>https://ai-pose-gallery.pages.dev/</code>），中文版由 Anhao 维护；<strong>非商业使用，再分发/转载/再售以原作者条款为准</strong>。本插件与上游无隶属或背书关系。</li>
 <li>当前版本参考库仅做浏览、复制参考信息与设为 3D 参考底图（仅当前会话），不写入工程 JSON，也不把 2D 参考图自动转成 3D 关节角度。</li>
-</ul></section><section id="care"><a class="back" href="#home">回到首页 ↑</a><h2>日常维护、备份与迁移</h2><div class="toc"><a href="#care-1">维护前：认准这一份 Studio</a><a href="#care-2">怎样安全停机</a><a href="#care-3">备份清单：哪些文件值得单独保存？</a><a href="#care-4">配置和状态到底在哪里？</a><a href="#care-5">做一份可验证的备份</a><a href="#care-6">升级与回退的判断顺序</a><a href="#care-7">工作流缺节点或依赖安装后仍报错</a><a href="#care-8">快照只恢复了一部分怎么办？</a><a href="#care-9">维护频率和交接</a></div><p>先分清三件事：<strong>升级程序用新目录，找回用户资料靠独立备份，撤销程序卸载用原目录的卸载器。</strong> 三者互相不能替代。安装包和 <code>.bridge-undo-</code> 程序备份都不包含一份完整的个人资料快照。</p>
+</ul></section><section id="care"><a class="back" href="#home">回到首页 ↑</a><h2>日常维护、备份与迁移</h2><div class="toc"><a href="#care-1">维护前：认准这一份 Studio</a><a href="#care-2">怎样安全停机</a><a href="#care-3">备份清单：哪些文件值得单独保存？</a><a href="#care-4">配置和状态到底在哪里？</a><a href="#care-5">做一份可验证的备份</a><a href="#care-6">升级与回退的判断顺序</a><a href="#care-7">工作流缺节点或依赖安装后仍报错</a><a href="#care-8">快照只恢复了一部分怎么办？</a><a href="#care-9">维护频率和交接</a></div><p>先分清三件事：<strong>安装版用安装包升级，手动解压 ZIP 用新目录，找回个人资料靠独立备份。</strong> 三者互相不能替代。安装包和 <code>.bridge-undo-</code> 程序备份都不包含一份完整的个人资料快照。</p>
 <h3 id="care-1">维护前：认准这一份 Studio</h3>
 <p>在文件管理器中找到平时使用的程序根目录，核对启动方式、<code>config.json</code>/状态命令给出的端口和当前工作流。打开该目录的 PowerShell，不要在下载目录或另一个副本中操作。便携版可用以下命令查询版本和桌面服务状态；它们不是启动指令。</p>
 <div class="lang">powershell</div><pre><code>.\runtime\python.exe -I -B -X utf8 py/main.py --version
@@ -375,10 +384,10 @@ $a.Hash -eq $b.Hash</code></pre>
 </ol>
 <h3 id="care-6">升级与回退的判断顺序</h3>
 <ul>
-<li><strong>升级</strong>：核对独立发布的摘要，使用空白新目录。先用空库和自备测试副本验收启动、登录、查看器和工作流预检。再停服分批迁移备份副本，检查实际路径和版本兼容性。不要让两个版本共写同一数据库。</li>
+<li><strong>升级</strong>：核对独立发布的摘要。使用 <a href="#restore">Windows 安装包</a> 可在原目录升级。自行解压 ZIP 时使用空白新目录。先用空库和自备测试副本验收启动、登录、查看器和工作流预检。再停服分批迁移备份副本，检查实际路径和版本兼容性。不要让两个版本共写同一数据库。</li>
 <li><strong>回退</strong>：停下新版，另外保存升级后新增的内容。恢复旧程序和与之匹配的旧数据快照。不要直接拿旧程序打开升级后已转格式的数据。先只读核对，再决定如何合并新增资料。</li>
 <li><strong>只想换一个插件</strong>：优先用匹配宿主和来源已核实的插件包，先验证再预演。单插件回退不能回退宿主或数据库；改过的随包插件在整包卸载时可能被保留。见<a href="#build">维护者指南</a>。</li>
-<li><strong>只想卸载程序</strong>：先单独保留这份手册或原 ZIP，随包文档也属于会被移动的程序文件。卸载不等于释放同等磁盘空间。具体操作见<a href="#restore">卸载与恢复</a>。</li>
+<li><strong>只想卸载程序</strong>：先单独保留这份手册或原 ZIP，随包文档也属于会被移动的程序文件。便携版卸载保留可恢复的程序备份，安装版卸载释放已核验的程序文件。具体操作见<a href="#restore">卸载与恢复</a>。</li>
 </ul>
 <h3 id="care-7">工作流缺节点或依赖安装后仍报错</h3>
 <ol>
@@ -440,8 +449,22 @@ $a.Hash -eq $b.Hash</code></pre>
 错误码与出错阶段：
 最后一次成功与此后变更：
 在新目录、空库或测试副本上的结果：
-仍需确认的事项：</code></pre></section><section id="restore"><a class="back" href="#home">回到首页 ↑</a><h2>升级、恢复与保留数据卸载</h2><div class="toc"><a href="#restore-1">卸载程序文件</a><a href="#restore-2">看懂结果</a></div><p>升级使用新的空目录，先核对两个 ZIP 的 SHA-256。不要覆盖旧实例，不让不同版本共写同一数据目录。备份配置、<code>.state</code>、工作流、资源库、原图、预览和凭据；外部 ComfyUI、节点、模型和非随包插件不属于发行包。</p>
+仍需确认的事项：</code></pre></section><section id="restore"><a class="back" href="#home">回到首页 ↑</a><h2>升级、恢复与保留数据卸载</h2><div class="toc"><a href="#restore-1">使用 Windows 安装包</a><a href="#restore-2">使用 ZIP 或迁移到另一目录</a><a href="#restore-3">便携版卸载与恢复</a><a href="#restore-4">看懂结果</a></div><p>先按<a href="#care">维护指南</a>停止所有写入并退出托盘后台，核对发行附件的 SHA-256。不要直接解压覆盖旧实例，不让不同版本共写同一数据目录。备份配置、<code>.state</code>、工作流、资源库、原图、预览和凭据；外部 ComfyUI、节点、模型和非随包插件不属于发行包。</p>
 <p><strong>升级前检查登录策略。</strong> 本版未指定 <code>local_auto_login</code> 时，默认允许本机回环页面直连建立管理员会话，<code>Host</code> 和监听端口必须匹配。显式 <code>false</code> 不会被默认值覆盖。共享电脑或反向代理部署请在新实例首次启动前设为 <code>false</code>；修改运行中实例的配置后，需要重启 Studio。LAN 和反代访问仍需认证，管理员 token 仍可显式使用。代理消除转发标记并重写为匹配的回环 <code>Host</code> 后，服务端无法区分直连。请按<a href="#security">安全设置</a>核对。</p>
+<h3 id="restore-1">使用 Windows 安装包</h3>
+<ul>
+<li><strong>安装</strong>。双击 <code>BridgeStudio-v版本号-win64-setup.exe</code>，点「立即安装」。默认安装到当前用户的本地应用目录。可选空的本机 NTFS 目录。程序不会自动启动或初始化数据库。</li>
+<li><strong>从便携版升级</strong>。首次点「选择目录」，选择原来的 <code>Bridge Studio.exe</code> 和 <code>MANIFEST.json</code> 所在目录。也可将安装包放到该目录再运行。支持<a href="companions/desktop/portable-manifests.json">清单列表</a>中的官方 Windows 包，包括 v0.21.7、v0.21.8 发行候选版和 v0.30.0。源码目录、第三方重打包、清单损坏或缺失时请使用新空目录和下方迁移流程。</li>
+<li><strong>后续升级或修复</strong>。每个 Windows 账户登记一份安装版。运行新版安装包，检查目录后点「升级或修复」。外置库沿用原配置，安装包不会读取配置来寻找文件，不复制或迁移用户数据库。升级后首次启动前保留独立备份，启动后核对版本、工作流与素材。旧版本程序不应打开已升级的数据库。</li>
+<li><strong>无法升级</strong>。程序文件被修改、出现同名文件、硬链接、目录联接、文件占用或检测到降级时会停止。不要删除同名文件来强行通过。先另存并检查改动，或在隔离目录验证干净便携包。中断后先不要启动 Studio，使用同一安装包和目录重试。保留 <code>.bridge-setup.pending</code> 与 <code>.bridge-setup-*</code> 暂存目录直至核实结果。不能将程序暂存文件当作个人资料备份。</li>
+<li><strong>卸载</strong>。从 Windows「设置 → 应用 → 已安装的应用」卸载 Bridge Studio，或双击对应的「卸载 Bridge Studio.exe」，核对预览后确认。移除哈希匹配的程序文件、登记和未改动的开始菜单快捷方式。保留配置、状态、个人工作流、外置库、自定义插件、修改项、清单、卸载器及旧备份。不要删除整个目录。安装版卸载后如需恢复，重新运行安装包并选择原目录。</li>
+</ul>
+<p>### 安装版快速维护</p>
+<p>先从托盘退出后台服务。按 Win + R，输入 <code>ms-settings:appsfeatures</code>，在已安装的应用中搜索 Bridge Studio 即可卸载。也可以直接双击原目录的 <code>卸载 Bridge Studio.exe</code>。只想修复缺失的随包文件时，重新运行安装包，点「升级或修复」，无需先卸载。</p>
+<p>要先核对移除范围，在安装目录打开 PowerShell 运行下面的命令。安装版预览只检查文件与快捷方式，不签发票据。旧便携版的 <code>--apply</code>、<code>--restore</code> 不适用于安装版。若提示占用或只读，先检查对应文件再重试。</p>
+<div class="lang">powershell</div><pre><code>&amp; &#x27;.\卸载 Bridge Studio.exe&#x27; --dry-run | Out-Host</code></pre>
+<h3 id="restore-2">使用 ZIP 或迁移到另一目录</h3>
+<p>将完整 ZIP 解压到新的本机 NTFS 空目录。</p>
 <ol>
 <li>在新目录启动并完成空库离线检查。</li>
 <li>重新设置服务地址、工作流和数据目录。</li>
@@ -449,7 +472,7 @@ $a.Hash -eq $b.Hash</code></pre>
 <li>确认结果后再迁移用户数据副本，不要让不同版本共写同一数据库。</li>
 </ol>
 <p>需要回退时先停止新版，保留新产生的数据，再恢复与旧数据快照匹配的程序。不要用旧程序直接写新版数据。</p>
-<h3 id="restore-1">卸载程序文件</h3>
+<h3 id="restore-3">便携版卸载与恢复</h3>
 <p>先按<a href="#care">维护指南</a>完成停机和独立备份。双击后选“是”预览卸载、“否”预览恢复、“取消”退出；选择方向不是正式确认。文档也是随包文件，卸载前可把离线 HTML 单独保存在包外。</p>
 <p>包根的 <strong>卸载 Bridge Studio.exe</strong> 只对同一便携包清单内、哈希未变的程序文件生效。它不会递归删除目录，不读取配置决定范围，不碰用户数据、外置库、工作流、非包内插件或修改过的文件。目标必须是本机 NTFS 子目录；根目录、跨卷、重解析点、硬链接、特殊文件、占用文件和无法核实的本实例进程均拒绝。</p>
 <p>双击先预览，显示实际根、文件数量、大小、包身份、保留项和局限；明确确认后才执行。CLI <code>--dry-run</code> 无写入，<code>--apply</code> 必须带同一次性短效票据。预演后任何变更都必须重新预览。程序文件进入同一根目录 <code>.bridge-undo-短包标识</code> 的固定备份槽，备份不覆盖、不执行、不自动删除，长期占用空间。卸载器和 <code>MANIFEST.json</code> 始终保留。</p>
@@ -459,7 +482,7 @@ $a.Hash -eq $b.Hash</code></pre>
 <div class="lang">powershell</div><pre><code>$restoreTicket = Read-Host &#x27;输入本次恢复预览 TICKET= 后的值&#x27;
 &amp; &#x27;.\卸载 Bridge Studio.exe&#x27; --restore --apply $restoreTicket | Out-Host</code></pre>
 <p>恢复只补缺文件，目标冲突拒绝。成功卸载后重装时使用同版可信包的新目录；不得把备份目录当作应用根，也不要删除备份直到确认不再需要恢复。无代码签名证书，使用者应自行从可信渠道核对 <code>SHA256SUMS</code>；本工具不声称抵御本机恶意管理员。</p>
-<h3 id="restore-2">看懂结果</h3>
+<h3 id="restore-4">看懂结果</h3>
 <ul>
 <li><code>COUNT=0</code> 没有可执行项，不会签发票据。非空计划的 <code>TICKET=</code> 值仅在同一用户、同一实例、相同操作和相同计划下有效，五分钟过期。票据不写进日志或问题报告。</li>
 <li>退出码 <code>0</code> 要结合输出判断是预览、完成还是界面取消；<code>1</code> 表示异常停止，<code>2</code> 表示参数有误，<code>5</code> 表示有修改或缺失项，查看保留列表，不要强行补写。原位已改动的文件会保留；备份哈希异常、同名冲突或清单不符则停止。</li>
@@ -1243,7 +1266,7 @@ Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip</code></pre>
 <li>只有用户明确要求提交或发布时才执行 <code>git add/commit/push</code>、打标签和 <code>gh release create</code>；提交前检查 <code>git status</code> 不包含用户配置、<code>.state</code>、图片、日志或临时目录。</li>
 <li>保留旧 <code>release-v*</code> 目录作为回退点；不要删除或覆盖。更新 <code>HANDOFF.md</code> 中的当前提交、标签、文件名与 SHA-256。</li>
 <li>最后复核：<code>git status</code>、<code>source_release.py --check</code>、<code>build_manual.py</code> 无参数检查、完整回归、两包独立解包验收结果，以及设置页版本检查在联网/断网两种情况下的表现（断网时最新版本位置显示「无法链接至 GitHub」，且不弹窗）。</li>
-</ol></section><section id="build"><a class="back" href="#home">回到首页 ↑</a><h2>维护者指南：从干净源码到可核验的两个包</h2><div class="toc"><a href="#build-1">先理解哪些东西绑定在一起</a><a href="#build-2">修改前后检查</a><a href="#build-3">同步内置手册</a><a href="#build-4">构建前提</a><a href="#build-5">在两个新解包目录验收</a><a href="#build-6">单插件维护与回退</a><a href="#build-7">能交付的判据</a></div><p>这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读<a href="#care">日常维护</a>。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。</p>
+</ol></section><section id="build"><a class="back" href="#home">回到首页 ↑</a><h2>维护者指南：从干净源码构建源码包、便携包与安装器</h2><div class="toc"><a href="#build-1">先理解哪些东西绑定在一起</a><a href="#build-2">修改前后检查</a><a href="#build-3">同步内置手册</a><a href="#build-4">构建前提</a><a href="#build-5">Windows 安装器</a><a href="#build-6">在两个新解包目录验收</a><a href="#build-7">单插件维护与回退</a><a href="#build-8">能交付的判据</a></div><p>这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读<a href="#care">日常维护</a>。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。</p>
 <h3 id="build-1">先理解哪些东西绑定在一起</h3>
 <p><code>tools/source_release.py</code> 用 <code>GROUPS</code> 和 <code>PLUGINS</code> 明确列出公开文件。新文档、静态资源或测试放进目录并不会自动进包；先在对应组登记，再验证两个 ZIP。源码档顶层为 <code>agent-bridge</code>，Windows 档为 <code>BridgeStudio</code>。后者在同一套公开文件上增加锁定的 Python、依赖、桌面组件和维护程序。以各自 <code>MANIFEST.json</code> 的 <code>files</code> 为准，清单不把自己计入文件数。</p>
 <p><code>tools/runtime-win64.json</code> 固定 Windows 运行时与包文件摘要；<code>companions/desktop/build.py</code> 固定 SDK 材料。<code>tools/portable.py</code> 先构建桌面，再由 <code>companions/desktop/build_removal.py</code> 将清单模板嵌入卸载器，最后写含实际卸载器摘要的清单。直接修改发布 ZIP 或把一份 EXE 换到另一份包中都会破坏对应关系。独立核验整个 ZIP 的 SHA-256，清单本身不证明发行来源。</p>
@@ -1266,6 +1289,7 @@ $sdk = Read-Host &#x27;已核验的平铺 WebView2 SDK 目录&#x27;
 $out = Read-Host &#x27;源码外独立空目录&#x27;
 $sourceZip = Join-Path $out &#x27;BridgeStudio-v0.30.0-source.zip&#x27;
 $portableZip = Join-Path $out &#x27;BridgeStudio-v0.30.0-win64.zip&#x27;
+$setup = Join-Path $out &#x27;BridgeStudio-v0.30.0-win64-setup.exe&#x27;
 &amp; $py -I -B -X utf8 tools/build_manual.py
 if ($LASTEXITCODE) { throw &#x27;请同步离线手册&#x27; }
 &amp; $py -I -B -X utf8 tools/source_release.py --check
@@ -1274,13 +1298,24 @@ if ($LASTEXITCODE) { throw &#x27;源码白名单检查失败&#x27; }
 if ($LASTEXITCODE) { throw &#x27;standard 测试失败&#x27; }
 &amp; $py -I -B -X utf8 tools/source_release.py --out $sourceZip
 if ($LASTEXITCODE) { throw &#x27;源码归档失败&#x27; }
-&amp; $py -I -B -X utf8 tools/portable.py --python-home $pythonHome --packages $packages --webview-sdk $sdk --out $portableZip
+&amp; $py -I -B -X utf8 tools/portable.py --python-home $pythonHome --packages $packages --webview-sdk $sdk --out $portableZip --setup $setup
 if ($LASTEXITCODE) { throw &#x27;便携构建失败&#x27; }
 &amp; $py -I -B -X utf8 tools/verify_release.py $sourceZip $portableZip
 if ($LASTEXITCODE) { throw &#x27;归档核验失败&#x27; }
-Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip</code></pre>
+$check = Start-Process -FilePath $setup -ArgumentList &#x27;--verify&#x27; -Wait -PassThru -WindowStyle Hidden
+if ($check.ExitCode) { throw &#x27;安装包核验失败&#x27; }
+Get-FileHash -Algorithm SHA256 -Path $sourceZip,$portableZip,$setup</code></pre>
 <p>单独交付源码时，可从可信的同版本源码树执行 <code>python -I -B -X utf8 tools/verify_release.py &lt;源码包路径&gt;</code> 核对源码与清单。只传一个参数不验证 Windows 便携包。对外发布两个包时仍须按上面的双参数命令验收。</p>
-<h3 id="build-5">在两个新解包目录验收</h3>
+<h3 id="build-5">Windows 安装器</h3>
+<p><code>--setup</code> 可选。编译器只内嵌刚从公开白名单和运行时锁生成的完整 ZIP。<code>--verify</code> 离线核对内嵌 ZIP 与逐文件摘要，退出码应为 0。它无法证明安装器来源，上传前还需独立核对发行文件。使用 <code>BridgeStudio-v版本号-win64-setup.exe</code> 命名，并与 ZIP 一起列入 <code>SHA256SUMS</code>。设置页只优先选择匹配发布标签、名称和下载地址的安装器。</p>
+<p>发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 <code>BridgeStudio/MANIFEST.json</code> 的原始字节 SHA-256，按 ZIP 文件名加入 <code>companions/desktop/portable-manifests.json</code>。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。</p>
+<p>使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和单独的临时 HKCU 项中调用确认按钮使用的计划，检查同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。</p>
+<div class="lang">powershell</div><pre><code>$previous = Read-Host &#x27;已核实的旧版便携 ZIP 路径&#x27;
+$setupTests = Join-Path $out &#x27;setup-tests&#x27;
+New-Item -ItemType Directory -Path $setupTests -ErrorAction Stop | Out-Null
+&amp; $py -I -B -X utf8 tests/installer_smoke.py $setup $portableZip $setupTests $previous
+if ($LASTEXITCODE) { throw &#x27;安装器验收失败&#x27; }</code></pre>
+<h3 id="build-6">在两个新解包目录验收</h3>
 <p>先独立核对交付归档和可信来源。把两个已验证的 ZIP 解压到不同空目录。以下命令使用上节的变量，临时目录与便携根分离。三个 <code>BRIDGE_DESKTOP_</code> 变量必须一起提供；不用它们时应是 standard，提供完整条件时应显示 windows-full。只在当前测试窗口设置这些变量，完成后关闭这个窗口。</p>
 <div class="lang">powershell</div><pre><code>$unpack = Join-Path $out &#x27;check&#x27;
 if (Test-Path -LiteralPath $unpack) { throw &#x27;请换新的验收目录&#x27; }
@@ -1302,7 +1337,7 @@ if ($LASTEXITCODE) { throw &#x27;windows-full 测试失败&#x27; }
 &amp; $py -I -B -X utf8 (Join-Path $portable &#x27;tests\maintenance_smoke.py&#x27;) $portable $scratch
 if ($LASTEXITCODE) { throw &#x27;维护夹具失败&#x27; }</code></pre>
 <p><code>maintenance_smoke.py</code> 要求 Windows、完整可信的便携根和另一个已经存在的空测试目录。它在临时副本测试保留与恢复、票据重放、清单和占用、硬链接、联接点、互斥、备份冲突与中断。不要用真实安装目录做卸载实验。</p>
-<h3 id="build-6">单插件维护与回退</h3>
+<h3 id="build-7">单插件维护与回退</h3>
 <p>先确认插件 ID、宿主 API、插件版本和来源。停止目标副本写入，保存插件源码及其配置、KV、数据库和外部数据。下例只验证和预演，目标使用测试副本。普通整包 ZIP 不是单插件包。</p>
 <div class="lang">powershell</div><pre><code>$package = Read-Host &#x27;可信的单插件包文件&#x27;
 $target = Read-Host &#x27;隔离目标 Studio 根目录&#x27;
@@ -1310,7 +1345,7 @@ $target = Read-Host &#x27;隔离目标 Studio 根目录&#x27;
 if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 &amp; $py -I -B -X utf8 tools/plugin_package.py upgrade --package $package --target $target --dry-run</code></pre>
 <p>若已存在可用回退点，可在相同环境通过 <code>tools/plugin_package.py rollback</code> 的 <code>--plugin</code>、<code>--target</code>、<code>--dry-run</code> 参数核对回退计划。预演不是实施，版本不兼容或数据格式不可回退时改用匹配快照。<code>tools/upgrade.py --from-zip</code> 只适用于相同白名单的源码包，不是便携版迁移器；升级前应核对独立 <code>SHA256SUMS</code> 并用 <code>--expect-sha256</code> 传入摘要。本地 <code>--source</code> 目录必须带 <code>MANIFEST.json</code>，否则需显式 <code>--allow-unverified</code>（不推荐）。白名单发生变化时使用新目录。</p>
-<h3 id="build-7">能交付的判据</h3>
+<h3 id="build-8">能交付的判据</h3>
 <ul>
 <li>两个 profile 的最终行与预期相符且没有跳过；分别验证本机直连、LAN 和反代边界、图库与 Civitai 联合加载、前端和维护夹具。缺条件就明确列为未执行。</li>
 <li>两个包无重复成员、路径逃逸、链接条目、用户数据或内部记录。校验 CRC、清单、逐件摘要和两包共有源码。断网打开根目录中文手册，检查目录跳转、AI 示例和许可证入口。</li>

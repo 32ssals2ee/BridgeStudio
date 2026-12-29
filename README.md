@@ -162,7 +162,13 @@ flowchart LR
 
 > 开始前可先打开根目录的 [00-使用与维护手册.html](00-使用与维护手册.html)（可离线阅读、不启动服务）。升级/换包前请先按 [维护指南](docs/maintenance.md) 与 [升级说明](docs/upgrade.md) 备份并停止旧实例。
 
-### 方式一：Windows 便携版（推荐）
+### Windows 一键安装与升级
+
+在 [Releases](https://github.com/LeafOwO/BridgeStudio/releases) 选择带有 `-win64-setup.exe` 的版本，按同页的 `SHA256SUMS` 核对后双击。点击「立即安装」，从开始菜单打开 Bridge Studio。安装只对当前用户生效，无需管理员权限。v0.30.0 原发布页只提供 ZIP。
+
+已有安装版时，退出托盘后台后运行新版安装包，点击「升级或修复」。首次从便携版升级请点「选择目录」，选原来 `Bridge Studio.exe` 所在的目录。请先备份，改过的程序文件或无法核实的旧版清单会阻止升级。Windows「设置 → 应用 → 已安装的应用」可以卸载程序，个人数据留在原目录。详见[安装和升级](docs/upgrade.md)。
+
+### Windows 便携版
 
 1. 从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.30.0) 下载 `BridgeStudio-v0.30.0-win64.zip` 与附件 `SHA256SUMS`，核对 SHA-256：
    ```powershell
@@ -176,7 +182,7 @@ flowchart LR
    ```
    正常输出为 `agent-bridge 0.30.0`。
 
-### 方式二：从当前源码运行
+### 从当前源码运行
 
 要求 Python `3.10+`（建议 `3.12`），完整回归另需 Node.js。在源码根目录打开 PowerShell：
 

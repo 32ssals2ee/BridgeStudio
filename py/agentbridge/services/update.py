@@ -46,8 +46,8 @@ MAX_ASSETS = 8
 MANUAL_UPDATE_STEPS = (
     "先备份 config.json 与 .state 目录（保留配置、图库索引和插件数据）。",
     "退出正在运行的 Bridge Studio（桌面端可从托盘菜单退出）。",
-    "解压新版本便携 zip 覆盖程序目录；不要删除 config.json、.state、workflows 等用户数据。",
-    "重新启动后到设置页确认版本号，必要时回滚到备份目录。",
+    "有 Windows 安装包时，双击并核对安装位置。首次升级便携版请选择原版 Bridge Studio.exe 所在目录。",
+    "仅有 ZIP 时请解压到新目录，按升级手册迁移。启动后到设置页确认版本号。",
 )
 MIRROR_HINT = "GitHub 下载缓慢时可在设置中配置 Git 镜像前缀或本机代理；本页只做版本提示，不会自动替换程序文件。"
 
@@ -122,10 +122,16 @@ def _release_details(payload: dict) -> dict:
                 download_url = aurl
             if len(assets) >= MAX_ASSETS:
                 break
-    # GitHub may list the source archive first. Prefer the portable build on Windows.
+    # Match both the exact release asset and its URL. Older releases only ship ZIPs.
     if sys.platform == "win32":
         download_url = next((a["download_url"] for a in assets
                              if a["name"].lower().endswith(("-win64.zip", "-win64.7z"))), download_url)
+        tag = payload.get("tag_name")
+        if parse_version(tag):
+            setup = f"BridgeStudio-v{tag.lstrip('vV')}-win64-setup.exe"
+            expected = f"{PROJECT_URL}/releases/download/{tag}/{setup}"
+            if any(a["name"] == setup and a["download_url"] == expected for a in assets):
+                download_url = expected
     return {
         "release_name": name or "",
         "release_notes": notes,
