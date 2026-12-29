@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
-from ..comfy import ComfyClient, list_options
+from urllib.parse import quote
+
+from ..comfy import ComfyClient, list_options as _options
 from ..output import CliError, E_COMFY_HTTP, E_NOT_FOUND, emit_ok
 
 SOURCES = {
@@ -50,10 +52,6 @@ def register(sub, root):
     p.set_defaults(handler=run_models)
 
 
-def _options(info: dict, node: str, field: str) -> list:
-    return list_options(info, node, field)
-
-
 def _filter(items: list[str], grep: str | None) -> list[str]:
     if not grep:
         return items
@@ -61,18 +59,21 @@ def _filter(items: list[str], grep: str | None) -> list[str]:
     return [x for x in items if g in str(x).lower()]
 
 
+def node_options(fetch_info, only: str | None = None, grep: str | None = None) -> dict:
+    """CLI 和 Web 共用节点选择，采样器和调度器只需读取一次 KSampler。"""
+    selected = {name: pair for name, pair in SOURCES.items() if not only or name == only}
+    nodes = list(dict.fromkeys(node for node, _ in selected.values()))
+    info = fetch_info(nodes) if nodes else {}
+    return {name: _filter(_options(info, node, field), grep)
+            for name, (node, field) in selected.items()}
+
+
 def run_models(args) -> int:
     c = ComfyClient()
     if args.all or args.folder:
         return _run_folders(c, args)
 
-    info = c.object_info_for([node for node, _field in SOURCES.values()])
-    out: dict = {}
-    for name, (node, field) in SOURCES.items():
-        if args.only and name != args.only:
-            continue
-        out[name] = _filter(_options(info, node, field), args.grep)
-
+    out = node_options(c.object_info_for, args.only, args.grep)
     human_lines = []
     for k, v in out.items():
         human_lines.append(f"{k}（{len(v)}）:")
@@ -91,12 +92,18 @@ def _folder_names(c: ComfyClient) -> list[str]:
 
 def _folder_files(c: ComfyClient, folder: str) -> list[str]:
     try:
-        from urllib.parse import quote
-
-        data = c.get(f"/models/{quote(str(folder), safe='')}") or []
+        data = c.get(f"/models/{quote(folder, safe='')}") or []
     except CliError:
         return []
     return [str(x) for x in data] if isinstance(data, list) else []
+
+
+def _online_folders(c: ComfyClient, names: list[str], grep: str | None = None) -> list[dict]:
+    folders = []
+    for name in names:
+        files = _filter(_folder_files(c, name), grep)
+        folders.append({"name": name, "count": len(files), "files": files})
+    return folders
 
 
 def _run_folders(c: ComfyClient, args) -> int:
@@ -129,11 +136,7 @@ def _run_folders(c: ComfyClient, args) -> int:
             args.folder = hit
         names = [args.folder]
 
-    folders: list[dict] = []
-    for name in names:
-        files = _filter(_folder_files(c, name), args.grep)
-        folders.append({"name": name, "count": len(files), "files": files})
-
+    folders = _online_folders(c, names, args.grep)
     folders.sort(key=lambda x: (x["name"] not in HOT_FOLDERS, -x["count"], x["name"]))
     total = sum(f["count"] for f in folders)
     out = {"count": total, "folders": folders}
@@ -157,30 +160,23 @@ def inventory(folder: str | None = None) -> dict:
 
     from .. import config
 
-    folders: list[dict] = []
-    source = "fs"
     try:
         c = ComfyClient(timeout=3)
-        if c.alive():
-            names = c.get("/models") or []
-            if isinstance(names, list):
-                source = "comfy"
-                for name in names:
-                    files = _folder_files(c, str(name))
-                    if folder and str(name) != folder:
-                        continue
-                    folders.append({"name": str(name), "count": len(files), "files": files})
-    except Exception:
+        names = _folder_names(c) if c.alive() else []
+        if folder:
+            names = [name for name in names if name == folder]
+        folders = _online_folders(c, names)
+    except (CliError, OSError, ValueError):
         folders = []
+    source = "comfy" if folders else "fs"
     if not folders:
         base = config.path("comfy_dir")
-        if base:
-            root = Path(base) / "models"
-            if root.is_dir():
-                for d in sorted(root.iterdir()):
-                    if not d.is_dir() or (folder and d.name != folder):
-                        continue
-                    files = [p.name for p in d.rglob("*") if p.is_file()]
-                    folders.append({"name": d.name, "count": len(files), "files": files})
+        root = Path(base) / "models" if base else None
+        if root and root.is_dir():
+            for d in sorted(root.iterdir()):
+                if (folder and d.name != folder) or not d.is_dir():
+                    continue
+                files = [p.name for p in d.rglob("*") if p.is_file()]
+                folders.append({"name": d.name, "count": len(files), "files": files})
     return {"source": source, "folders": folders,
             "count": sum(f["count"] for f in folders)}

@@ -747,9 +747,17 @@ def scan_loras(comfy_dir: str | None = None) -> dict:
     root = base / "models" / "loras"
     if not root.exists():
         return {"exists": False, "path": str(root), "count": 0, "dirs": []}
-    files = [p for p in root.rglob("*") if p.suffix.lower() in (".safetensors", ".ckpt", ".pt")]
-    dirs = sorted({str(p.parent.relative_to(root)).replace("\\", "/") for p in files if p.parent != root})
-    return {"exists": True, "path": str(root), "count": len(files), "dirs": dirs[:30]}
+    count = 0
+    dirs = []
+    for parent, _, files in os.walk(root):
+        matches = sum(os.path.splitext(name)[1].lower() in (".safetensors", ".ckpt", ".pt")
+                      for name in files)
+        if matches:
+            count += matches
+            relative = Path(parent).relative_to(root)
+            if relative.parts:
+                dirs.append(relative.as_posix())
+    return {"exists": True, "path": str(root), "count": count, "dirs": sorted(dirs)[:30]}
 
 
 def detect_lora_loaders() -> list[dict]:

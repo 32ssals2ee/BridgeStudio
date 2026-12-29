@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'py')]
 from agentbridge import config, plugins, registry
 from agentbridge.output import CliError
-from agentbridge.services import setup
+from agentbridge.services import models, setup
 
 
 def load_plugin_web_api(name: str, plugin: str):
@@ -329,6 +329,57 @@ class SetupFlowTests(unittest.TestCase):
         self.assertEqual(list_options(info, 'Node', 'b'), ['old1', 'old2'])
         self.assertEqual(list_options(info, 'Node', 'c'), ['z'])
         self.assertEqual(list_options(info, 'Node', 'missing'), [])
+
+    def test_model_selection_precedes_node_requests(self):
+        args = SimpleNamespace(all=False, folder=None, only='schedulers', grep='KAR', human=False)
+        info = {'KSampler': {'input': {'required': {'scheduler': [['normal', 'karras']]}}}}
+        with patch.object(models, 'ComfyClient') as client, patch.object(models, 'emit_ok') as emit:
+            fetch = client.return_value.object_info_for
+            fetch.return_value = info
+            models.run_models(args)
+            fetch.assert_called_once_with(['KSampler'])
+            self.assertEqual(emit.call_args.args[0], {'schedulers': ['karras']})
+        api = load_plugin_web_api('agentbridge_models_web_api_test', 'models')
+        web = FakeWeb()
+        web.first = dict.get
+        web.upstream = lambda fn: fn()
+        with patch.object(api, 'ComfyClient') as client:
+            fetch = client.return_value.object_info_for
+            fetch.return_value = info
+            self.assertEqual(api.api_models(web, {'only': 'unknown'})[1]['data'], {})
+            fetch.assert_not_called()
+            self.assertEqual(api.api_models(web, {})[1]['data']['schedulers'], ['normal', 'karras'])
+            self.assertEqual(fetch.call_args.args[0].count('KSampler'), 1)
+
+    def test_inventory_reads_selected_folder_and_reports_local_fallback(self):
+        local = self.app / 'models' / 'vae'
+        local.mkdir(parents=True)
+        (local / 'file.pt').touch()
+        with patch.object(models, 'ComfyClient') as client, patch.object(config, 'path', return_value=self.app):
+            get = client.return_value.get
+            get.side_effect = [['loras', 'other', 'text encoders'], ['a.pt']]
+            result = models.inventory('text encoders')
+            self.assertEqual([item.args[0] for item in get.call_args_list], ['/models', '/models/text%20encoders'])
+            self.assertEqual((result['source'], result['count']), ('comfy', 1))
+            get.side_effect = [['other']]
+            result = models.inventory('vae')
+            self.assertEqual(result, {'source': 'fs', 'count': 1,
+                                      'folders': [{'name': 'vae', 'files': ['file.pt'], 'count': 1}]})
+            client.return_value.alive.return_value = False
+            self.assertEqual(models.inventory(), result)
+
+    def test_lora_scan_counts_files_and_limits_sorted_directories(self):
+        root = self.app / 'models' / 'loras'
+        for n in reversed(range(32)):
+            directory = root / 'artist' / f'{n:02d}'
+            directory.mkdir(parents=True)
+            for name in ('a.SAFETENSORS', 'b.ckpt', 'a.json'):
+                (directory / name).touch()
+        (root / 'c.pt').touch()
+        (root / 'folder.pt').mkdir()
+        result = setup.scan_loras(str(self.app))
+        self.assertEqual(result['count'], 65)
+        self.assertEqual(result['dirs'], [f'artist/{n:02d}' for n in range(30)])
 
     def test_sampler_order_active_branch_and_literal_targets(self):
         def node(kind, **inputs):
