@@ -24,6 +24,7 @@ class Element {
   querySelector(k) { return this.controls[k] ||= new Element(k); }
   showModal() { this.open = true; }
   close() { this.open = false; }
+  closest() { return null; }
   add(option) { this.options.push(option); this.value = option.value; }
   find(name) {
     if (this.textContent === name) return this;
@@ -64,7 +65,7 @@ function harness() {
   vm.runInNewContext(source,context);
   const dialog=body.children[0];
   function drop(files){tab.events.drop({dataTransfer:{files},preventDefault(){}});}
-  return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window};
+  return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window,context};
 }
 
 test('temporary drop scans only and sends bytes for import only after choosing a library and confirming',async()=>{
@@ -124,4 +125,30 @@ test('a confirmation from an earlier detail cannot import after changing media',
   h.window.MediaShelf.open({...h.opened[0],name:'next.jpg'});
   await old.onclick();
   assert.deepEqual(h.posts.map(r=>r[0]),['/api/intake/scan']);
+});
+
+test('temporary reference uses the chosen visible slot and ignores a late upload after edits',async()=>{
+  const h=harness(), slots=['image','image_2'].map(key=>({f:{key},input:{value:key}}));
+  const filled=[], pages=[];
+  let finish;
+  Object.assign(h.context,{
+    state:{},activeImageSlots:()=>slots,chooseImageSlot:async list=>list[1],
+    imageSlotSnapshot:el=>{const value=el.value;return ()=>value===el.value;},
+    imageThumbnail:async file=>'preview-'+file.name,
+    fillImageSlot:(...args)=>filled.push(args),switchPage:page=>pages.push(page)
+  });
+  h.drop([{name:'ref.jpg',size:50}]);await tick();
+  h.context.post=async path=>{
+    assert.equal(path,'/api/upload');
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  const button=h.actions.find('用作参考图');
+  let pending=button.onclick();await tick();
+  slots[1].input.value='edited.png';
+  finish({ref:'late.jpg'});await pending;
+  assert.deepEqual(filled,[]);assert.deepEqual(pages,[]);
+  pending=button.onclick();await tick();
+  finish({ref:'fresh.jpg'});await pending;
+  assert.deepEqual(filled,[[slots[1].input,'fresh.jpg','preview-ref.jpg']]);
+  assert.deepEqual(pages,['gen']);
 });

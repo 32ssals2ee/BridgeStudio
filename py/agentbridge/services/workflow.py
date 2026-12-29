@@ -81,6 +81,8 @@ def validate_fields(raw) -> list[dict]:
         if not virtual and (typ != "loras" or node or inp) and (not node or not inp):
             raise CliError(E_BAD_PARAM, f"{key} 必须填 node 和 input")
         entry: dict = {"key": key, "type": typ}
+        if typ == "image" and item.get("image_role") in ("image", "mask"):
+            entry["image_role"] = item["image_role"]
         for k in ("label", "hint", "section"):
             v = str(item.get(k) or "").strip()
             if v:

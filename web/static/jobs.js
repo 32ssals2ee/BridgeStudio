@@ -26,16 +26,21 @@ function jobButtons(){
 }
 async function generate(){
   if(!state.detail||state.sending||state.loading)return;
-  const params=collectParams(), wf=state.wf, slot=state.detail.prompt_slot;
+  let params;
+  try{params=collectParams();}catch(e){return toast(e.message);}
+  const wf=state.wf, slot=state.detail.prompt_slot;
   if(slot&&!params[slot]&&!params.__studio_words?.length)return toast('请先填写画面描述');
   const count=Number($('#copies').value), plan=$('#seedPlan').value;
   if(!Number.isInteger(count)||count<1||count>16)return toast('次数范围为 1 至 16');
-  const seeds=[...document.querySelectorAll('[data-seed]')].map(el=>el.dataset.k);
+  const inputs=activeSeedInputs();
+  const seeds=inputs.map(el=>el.dataset.k);
   if(seeds.some(key=>params[key]!=null&&!/^-?\d+$/.test(params[key])))return toast('种子必须是整数');
   const batch=[];
   for(let i=0;i<count;i++){
     const copy={...params};
-    for(const k of seeds){
+    for(const el of inputs){
+      if(el.dataset.fixed==='1')continue;
+      const k=el.dataset.k;
       if(plan==='random')copy[k]=randomSeed();
       if(plan==='step')copy[k]=String(BigInt(params[k]||0)+BigInt(i));
     }

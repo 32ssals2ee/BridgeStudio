@@ -854,6 +854,53 @@ class ToolflowImportTests(unittest.TestCase):
         self.assertIn("2", {s["node"] for s in an["prompts"]["positive"]["sources"]})
         self.assertEqual(an["prompts"]["composed_text"], "best quality photo")
 
+    def test_import_inputs_match_setup_and_keep_shared_links(self):
+        from agentbridge.services.workflow_fields import auto_fields
+        from agentbridge.services.workflow import validate_fields
+
+        def node(kind, **inputs):
+            return dict(class_type=kind, inputs=inputs)
+
+        graph = {
+            "a": node("LoadImage", image="refs/a.png"),
+            "b": node("LoadImage", image="b.png"),
+            "m": node("LoadImageMask", image="alpha.png", channel="alpha"),
+            "pair": node("ImageBatch", image1=["a", 0], image2=["b", 0]),
+            "encode": node("VAEEncodeForInpaint", pixels=["pair", 0], mask=["m", 0]),
+            "n": node("RandomNoise", noise_seed=0),
+            "first": node("SamplerCustomAdvanced", noise=["n", 0], latent_image=["encode", 0]),
+            "second": node("SamplerCustomAdvanced", noise=["n", 0], latent_image=["first", 0]),
+            "decode": node("VAEDecode", samples=["second", 0]),
+            "out": node("SaveImage", images=["decode", 0], filename_prefix="sample"),
+            "unused": node("LoadImage", image="not-used.png"),
+        }
+        original = copy.deepcopy(graph)
+        with patch.object(importer, "ComfyClient", FakeComfy):
+            result = importer.import_workflow(text=json.dumps(graph), wf_id="input_test", apply=True)
+        self.assertTrue(result["applied"])
+        registered = registry.get("input_test")
+        for spec in (registered, auto_fields(graph)):
+            fields = [f for f in spec["fields"] if f["type"] in ("image", "seed")]
+            self.assertEqual([(f["key"], f["node"], f.get("image_role")) for f in fields], [
+                ("image", "a", "image"), ("image_2", "b", "image"), ("mask", "m", "mask"),
+                ("noise_seed", "n", None)])
+            self.assertIn("#first", fields[-1]["hint"])
+            self.assertIn("#second", fields[-1]["hint"])
+            self.assertEqual(validate_fields(fields), fields)
+            self.assertEqual(registry.apply_values(graph, spec, {}), original)
+            edited = registry.apply_values(graph, spec, dict(image="b.png", image_2="refs/a.png",
+                                                            noise_seed="18446744073709551615"))
+            expected = copy.deepcopy(original)
+            expected["a"]["inputs"]["image"] = "b.png"
+            expected["b"]["inputs"]["image"] = "refs/a.png"
+            expected["n"]["inputs"]["noise_seed"] = 2**64 - 1
+            self.assertEqual(edited, expected)
+            self.assertEqual(graph, original)
+        detail = {f["key"]: f for f in registry.describe(registered)["fields"]}
+        self.assertEqual(detail["noise_seed"]["default"], 0)
+        self.assertEqual(detail["image"]["default"], "refs/a.png")
+        self.assertEqual(detail["mask"]["image_role"], "mask")
+
     def test_toolflow_and_drop_share_prompt_targets_and_preserve_graph(self):
         from agentbridge.services.workflow_fields import auto_fields
         from toolflow_core import analyzer

@@ -204,6 +204,66 @@ def _ordered_nodes(graph):
     return order
 
 
+def workflow_inputs(graph: dict, notes: list[str], *, ordered=None) -> list[dict]:
+    """两个导入入口共用。只映射可达的图片字面量和直接连接的噪声源。"""
+    if ordered is None:
+        ordered = _ordered_nodes(graph)
+    consumers: dict[str, list[str]] = {}
+    noise: dict[str, list[str]] = {}
+    for nid, node in ordered:
+        for ref in _branches(node):
+            if isinstance(ref, list) and len(ref) == 2 and type(ref[1]) is int:
+                consumers.setdefault(str(ref[0]), []).append(nid)
+        cls = node.get("class_type")
+        ins = node.get("inputs") or {}
+        if cls in SAMPLERS and any(isinstance(ins.get(k), list) for k in ("seed", "noise_seed")):
+            notes.append(f"#{nid} 的种子由上游提供，请手动核对来源，保留原连线")
+        if cls != "SamplerCustomAdvanced" or "noise" not in ins:
+            continue
+        ref = ins["noise"]
+        if (isinstance(ref, list) and len(ref) == 2 and type(ref[1]) is int and ref[1] == 0
+                and (graph.get(str(ref[0])) or {}).get("class_type") == "RandomNoise"):
+            noise.setdefault(str(ref[0]), []).append(nid)
+        else:
+            notes.append(f"#{nid} 的噪声来源无法自动映射，请手动核对")
+
+    def targets(ids):
+        names = list(dict.fromkeys(ids))
+        suffix = f" 等 {len(names)} 个节点" if len(names) > 5 else ""
+        return "、".join(f"#{n}" for n in names[:5]) + suffix
+
+    fields = []
+    counts = {"image": 0, "mask": 0}
+    for nid, node in ordered:
+        cls = node.get("class_type")
+        if cls not in ("LoadImage", "LoadImageMask"):
+            continue
+        value = (node.get("inputs") or {}).get("image")
+        if not isinstance(value, str):
+            notes.append(f"#{nid}.image 不是文件名，保留原输入，请手动核对")
+            continue
+        role, label = ("mask", "蒙版") if cls == "LoadImageMask" else ("image", "图片")
+        counts[role] += 1
+        index = counts[role]
+        title = str((node.get("_meta") or {}).get("title") or "").strip()[:60] if isinstance(node.get("_meta"), dict) else ""
+        hint = cls + (f" · {title}" if title and title != cls else "")
+        if nid in consumers:
+            hint += " → " + targets(consumers[nid])
+        fields.append(dict(key=role if index == 1 else f"{role}_{index}",
+                           label=f"{label} {index} · #{nid}", node=nid, input="image", type="image",
+                           image_role=role, section="图片输入", hint=hint))
+
+    for index, (nid, users) in enumerate(noise.items(), 1):
+        value = (graph[nid].get("inputs") or {}).get("noise_seed")
+        if not (type(value) is int or isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value)):
+            notes.append(f"#{nid}.noise_seed 不是整数字面量，保留原输入，请手动核对")
+            continue
+        fields.append(dict(key="noise_seed" if index == 1 else f"noise_seed_{index}",
+                           label=f"噪声种子 · #{nid}", node=nid, input="noise_seed", type="seed",
+                           section="外接噪声", hint="RandomNoise → " + targets(users)))
+    return fields
+
+
 def auto_fields(graph: dict, lora_loader: str | None = None) -> dict:
     """从 graph 推断可调参数（采样器 / 提示词 / 尺寸 / LoRA / 模型）。"""
     fields: list[dict] = []
@@ -239,6 +299,8 @@ def auto_fields(graph: dict, lora_loader: str | None = None) -> dict:
                 inp = 'noise_seed'
             if isinstance(ins.get(inp), (str, int, float)) and type(ins[inp]) is not bool:
                 add(key+suffix, label, nid, inp, typ, **extra, **group)
+
+    fields.extend(workflow_inputs(graph, notes, ordered=ordered))
 
     # Keep original ordering for prompt slots, but avoid selecting a disconnected sampler's text.
     live = {nid for nid, _ in ordered}

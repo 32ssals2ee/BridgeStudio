@@ -112,14 +112,16 @@ $('#preflight').onclick=async()=>{
   finally{updateSubmit(); if(wf===state.wf)box.scrollIntoView({block:'nearest'});}
 };
 async function useReference(file){
-  const refs=(state.detail?.fields||[]).filter(f=>f.type==='image');
+  const refs=activeImageSlots();
   if(!refs.length)return toast('先选择带有图像输入的工作流');
-  const wf=state.wf;
-  const key=refs.length===1?refs[0].key:prompt('选择图像字段：'+refs.map(f=>f.key).join('、'),refs[0].key);
-  if(!refs.some(f=>f.key===key))return;
+  const slot=await chooseImageSlot(refs,'把图库作品填入哪个输入？');
+  if(!slot||!slot.input.isConnected)return;
+  const live=imageSlotSnapshot(slot.input);
+  if(!live())return;
   const data=await studio('reference',{file});
-  if(wf!==state.wf)return toast('工作流已切换，未填入参考图');
-  saveUndo();setField(fieldFor(key),data.ref);switchPage('gen');toast('已填入参考图 · '+key);
+  if(!live())return toast('输入已变化，未填入参考图');
+  fillImageSlot(slot.input,data.ref,mediaURL(file));
+  switchPage('gen');toast('已填入 '+(slot.f.label||slot.f.key)+' · 可撤回');
 }
 // A cached iframe keeps the same WindowProxy across closes and navigations.
 // Issue one ticket at the initiating click, not when the message is delivered.

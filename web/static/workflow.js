@@ -52,6 +52,7 @@ async function selectWf(id){
     globalThis.StudioEdits?.leave();
     state.wf = id;
     state.detail = d;
+    imagePreviews.clear();
     const title=$('#flowTitle');
     if(title) title.textContent=d.name || id;
     const browser=$('#modelBrowser');
@@ -90,6 +91,90 @@ function fieldVisibleInVariant(f, variant){
   if(!Array.isArray(f.variants) || !f.variants.length) return true;
   return f.variants.map(String).includes(String(variant||''));
 }
+
+// 缩略图仅来自本次明确选取的文件或图库项，工作流里的文件名不能直接用作 URL。
+const imagePreviews = new Map();
+function activeImageSlots(){
+  const d=state.detail, variant=currentVariant(d);
+  const controls=new Map([...document.querySelectorAll('#params .imgpick [data-k]')].map(el=>[el.dataset.k,el]));
+  return (d?.fields||[]).filter(f=>f.type==='image'&&!f.hidden&&fieldVisibleInVariant(f,variant))
+    .map(f=>({f,input:controls.get(f.key)})).filter(s=>s.input&&!s.input.closest('[hidden]'));
+}
+function refreshImageSlots(){
+  const slots=activeImageSlots();
+  for(const {f,input} of slots){
+    const row=input.closest('.imgpick');
+    const preview=row.querySelector('img');
+    const src=imagePreviews.get(input.value);
+    preview.hidden=!src;
+    if(!src)preview.removeAttribute('src');
+    else if(preview.getAttribute('src')!==src)preview.src=src;
+    row.querySelector('.swap').hidden=!f.image_role||
+      !slots.some(s=>s.f!==f&&s.f.image_role===f.image_role);
+  }
+}
+function imageSlotSnapshot(input){
+  const d=state.detail, rev=selection, variant=currentVariant(d), value=input.value;
+  const instance=$('#instanceSel')?.value;
+  return ()=>rev===selection&&state.detail===d&&!state.loading&&input.isConnected&&
+    instance===$('#instanceSel')?.value&&currentVariant(d)===variant&&
+    !input.closest('[hidden]')&&input.value===value;
+}
+function chooseImageSlot(slots,title){
+  if(slots.length<2)return Promise.resolve(slots[0]);
+  return new Promise(resolve=>{
+    const dialog=document.createElement('dialog');
+    dialog.className='imageTargets';
+    dialog.setAttribute('aria-label',title);
+    const heading=document.createElement('strong');
+    heading.textContent=title;
+    dialog.append(heading);
+    let selected;
+    for(const slot of slots){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=(slot.f.label||slot.f.key)+' · '+(slot.input.value||'尚未选图');
+      button.onclick=()=>{selected=slot;dialog.close();};
+      dialog.append(button);
+    }
+    const cancel=document.createElement('button');
+    cancel.type='button';cancel.textContent='取消';cancel.onclick=()=>dialog.close();
+    dialog.append(cancel);
+    dialog.onclose=()=>{dialog.remove();resolve(selected);};
+    document.body.append(dialog);dialog.showModal();
+  });
+}
+async function swapImageSlot(input,role){
+  const live=imageSlotSnapshot(input);
+  const others=activeImageSlots().filter(s=>s.input!==input&&s.f.image_role===role);
+  const target=await chooseImageSlot(others,'与哪个输入交换？');
+  if(!target||!live()||!target.input.isConnected||target.input.closest('[hidden]'))return;
+  if(!input.value.trim()||!target.input.value.trim())return toast('请先为两个输入选图');
+  saveUndo();
+  [input.value,target.input.value]=[target.input.value,input.value];
+  for(const el of [input,target.input])el.dispatchEvent(new Event('input',{bubbles:true}));
+  toast('已交换图片 · 可撤回');
+}
+function fillImageSlot(input,ref,src){
+  saveUndo();
+  if(src){
+    imagePreviews.set(ref,src);
+    if(imagePreviews.size>32)imagePreviews.delete(imagePreviews.keys().next().value);
+  }else imagePreviews.delete(ref);
+  input.value=ref;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+async function imageThumbnail(file){
+  const bitmap=await createImageBitmap(file);
+  try{
+    const canvas=document.createElement('canvas');
+    const scale=Math.min(1,128/Math.max(bitmap.width,bitmap.height));
+    canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+    canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+    return canvas.toDataURL('image/png');
+  }finally{bitmap.close();}
+}
 function makeParamField(f, d){
   const wrap=document.createElement('div');
   wrap.dataset.fkey=f.key;
@@ -117,7 +202,23 @@ function makeParamField(f, d){
   }else if(f.type==='seed'){
     wrap.className='wide';
     wrap.innerHTML=label+`<div class="seedRow"><input type="text" inputmode="numeric" data-seed data-k="${esc(f.key)}" value="${esc(val)}"><button title="换一个种子" aria-label="换一个种子">⤨</button></div>`;
-    wrap.querySelector('button').onclick=()=>{wrap.querySelector('input').value=randomSeed();};
+    const seed=wrap.querySelector('input');
+    wrap.querySelector('button').onclick=()=>{
+      seed.value=randomSeed();seed.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    if(d.fields.filter(x=>x.type==='seed'&&!x.hidden).length>1){
+      const lock=document.createElement('button');
+      lock.type='button';lock.className='seedLock';lock.textContent='随策略';
+      lock.title='固定此种子，批量时忽略随机和递增策略。重新加载工作流后重置';
+      lock.setAttribute('aria-pressed','false');
+      lock.onclick=()=>{
+        const fixed=seed.dataset.fixed!=='1';
+        seed.dataset.fixed=fixed?'1':'0';
+        lock.textContent=fixed?'已固定':'随策略';
+        lock.setAttribute('aria-pressed',String(fixed));
+      };
+      seed.parentElement.append(lock);
+    }
   }else if(f.type==='select' && Array.isArray(f.options) && f.options.length){
     wrap.innerHTML = label + `<select data-k="${esc(f.key)}">` +
       f.options.map(o=>`<option ${String(o)===String(val)?'selected':''}>${esc(o)}</option>`).join('') + '</select>';
@@ -130,20 +231,28 @@ function makeParamField(f, d){
       ${minValue!==null?`min="${minValue}"`:''} ${maxValue!==null?`max="${maxValue}"`:''}>`;
   }else if(f.type==='image'){
     wrap.className='wide';
-    wrap.innerHTML = label + `<div class="imgpick"><input data-k="${esc(f.key)}" value="${esc(val)}" placeholder="本地路径，或已上传的文件名">
-      <button type="button" class="pick">选图</button></div>`;
+    wrap.innerHTML = label + `<div class="imgpick"><img hidden alt="已选图片预览">
+      <input data-k="${esc(f.key)}" value="${esc(val)}" placeholder="${f.image_role?'请选择图片或填写 input 文件名':'本地路径，或已上传的文件名'}">
+      <button type="button" class="pick">选图</button><button type="button" class="swap" hidden>交换</button></div>`;
     const input = wrap.querySelector('input[data-k]');
+    if(f.image_role)input.dataset.imageRole=f.image_role;
+    input.addEventListener('input',refreshImageSlots);
+    wrap.querySelector('img').onerror=e=>{e.target.hidden=true;};
+    wrap.querySelector('.swap').onclick=()=>swapImageSlot(input,f.image_role);
     const btn = wrap.querySelector('.pick');
     btn.onclick = async ()=>{
+      const live=imageSlotSnapshot(input);
       const file = await pickFile();
-      if(!file) return;
+      if(!file||!live()) return;
       if(file.size > 10*1024*1024){ toast('图片太大（上限 10MB）'); return; }
       btn.disabled = true; const old = btn.textContent; btn.textContent = '上传中';
       try{
         const b64 = await fileToBase64(file);
+        if(!live())return;
         const r = await api('/api/upload', {method:'POST', body:JSON.stringify({filename:file.name, data:b64})});
-        input.value = r.ref;
-        input.dispatchEvent(new Event('input',{bubbles:true}));
+        const src = await imageThumbnail(file).catch(()=>'');
+        if(!live())return toast('输入已变化，未填入上传结果');
+        fillImageSlot(input,r.ref,src);
         btn.textContent = '已上传';
       }catch(e){ btn.textContent = '失败'; toast('上传失败：'+e.message); }
       finally{ btn.disabled = false; setTimeout(()=>{ btn.textContent = old; }, 1500); }
@@ -268,8 +377,13 @@ function applyVariantVisibility(d){
     dims.hidden=!(w && h && !w.hidden && !h.hidden &&
       fieldVisibleInVariant(w, variant) && fieldVisibleInVariant(h, variant));
   }
-  $('#seedPlan').disabled=!document.querySelector('[data-seed]');
+  $('#seedPlan').disabled=!activeSeedInputs().length;
+  refreshImageSlots();
   if(typeof refreshLoraForVariant==='function') refreshLoraForVariant(d);
+}
+
+function activeSeedInputs(){
+  return [...document.querySelectorAll('[data-seed]')].filter(el=>!el.hidden&&!el.closest?.('[hidden]'));
 }
 
 function collectParams(){
@@ -288,6 +402,8 @@ function collectParams(){
     if(el.dataset.samplerDefault!==undefined&&el.value===el.dataset.samplerDefault&&
        !(el.dataset.seed!==undefined&&$('#seedPlan').value!=='fixed'))return;
     let v=el.type==='checkbox' ? el.checked : el.value;
+    if(el.dataset.imageRole&&!v.trim())throw Error('请先选图 · '+(el.getAttribute('aria-label')||k));
+    if(el.dataset.fixed==='1'&&!v.trim())throw Error('请填写要固定的种子');
     if(el.dataset.bool==='1' && v!=='') v = String(v)==='true';
     else if((el.type==='number' || el.dataset.numeric==='1') && v!=='') v = Number(v);
     if(v!=='' && !Number.isNaN(v)) p[k]=v;
