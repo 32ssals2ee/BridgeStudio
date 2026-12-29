@@ -119,8 +119,28 @@ function openViewer(url,name){
     const label = String(name || '图片 '+(index+1)).slice(0,150);
     return {external:true,previewOnly:true,kind:'image',source:'preview',name:label,relative:label,url};
   }
+  function openLegacy(url,name){
+    const src = safeMediaURL(url);
+    if (!src) return;
+    const stage = document.getElementById('shelfLightboxStage');
+    const image = document.createElement('img');
+    image.className = 'ms-original';
+    image.alt = name || '图片';
+    image.src = src;
+    stage.replaceChildren(image);
+    document.getElementById('shelfDetailName').textContent = image.alt;
+    document.getElementById('shelfClose').onclick = () => box.close();
+    box.classList.add('ms-legacy');
+    box.onclose = () => {
+      if (box.open) return;
+      stage.replaceChildren();
+      box.classList.remove('ms-legacy');
+    };
+    box.showModal();
+  }
   function open(url,name,all){
-    if (!window.MediaShelf || !box || box.open || !url) return;
+    if (!box || box.open || !url) return;
+    if (!window.MediaShelf) return openLegacy(url,name);
     const rows = all?.length ? all : [item(url,name)];
     const current = rows.find(row=>row.url===url) || item(url,name);
     return window.MediaShelf.open(current,rows);
@@ -151,6 +171,7 @@ function openViewer(url,name){
       first=null;hide();window.MediaShelf.compareImages(rows);
     });
     function update(){
+      pair.hidden = !window.MediaShelf?.compareImages;
       pair.textContent=!first?'对比':first===target?'取消':'对比 B';
       pair.title=first?'已选 A 图，选择另一张进行对比':'选为对比 A 图';
       pair.setAttribute('aria-pressed',String(first===target));

@@ -326,6 +326,24 @@ class GalleryMetadataTests(unittest.TestCase):
         self.assertEqual(result['settings'], dict(seed='0', steps=9, cfg=3.25, sampler_name='heun',
                                                   scheduler='beta', width=32, height=16))
 
+    def test_output_switch_follows_selected_sampler_and_ignores_blocked_branches(self):
+        data = graph()
+        data.update({'8': node('UNETLoader', unet_name='anima.safetensors'),
+                     '9': node('KSampler', seed=42, model=['8', 0], positive='云海'),
+                     '10': node('ImpactInt', value=1),
+                     '11': node('easy anythingIndexSwitch', index=['10', 0], value0=['5', 0], value1=['9', 0]),
+                     '12': node('VAEDecode', samples=['11', 0]),
+                     '13': node('BridgeStudioSaveImage', images=['12', 0])})
+        result = self.inspect(png(tag('prompt', data)))
+        self.assertEqual((result['model'], result['settings']['seed'], result['positive']),
+                         ('anima.safetensors', '42', '云海'))
+        data['10']['inputs']['value'] = 0
+        self.assertEqual(self.inspect(png(tag('prompt', data)))['settings']['seed'], str(SEED))
+        data['10']['inputs']['value'] = 2
+        self.assertEqual(self.inspect(png(tag('prompt', data))), EMPTY)
+        data['11'] = node('easy blocker', **{'continue': False, 'in': ['5', 0]})
+        self.assertEqual(self.inspect(png(tag('prompt', data))), EMPTY)
+
     def test_cycles_repeated_joins_and_unconnected_notes(self):
         data = graph()
         data['3'] = node('JoinStringMulti', string_2='云', string_1='山', delimiter='、')

@@ -267,7 +267,7 @@ function sendToPanel(id,readyId,message){
 let galleryJump=0;
 async function openImagePanel(file){
   const legacy=()=>openViewer('/api/image?path='+encodeURIComponent(file),file);
-  if(!window.MediaShelf)return toast('图库尚未载入');
+  if(!window.MediaShelf)return legacy();
   const jump=++galleryJump;
   switchPage('gal');
   const stamp=window.agentBridgePanels?.generation();

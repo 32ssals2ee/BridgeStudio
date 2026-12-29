@@ -222,8 +222,10 @@
 #shelfLightboxStage img {cursor:grab}
 #shelfLightboxStage img:active {cursor:grabbing}
 #shelfLightbox.ms-full {width:100%;height:100%;border:0;border-radius:0}
-#shelfLightbox:is(.ms-full,.ms-compare) .ms-view {grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr); grid-template-areas:'bar' 'stage'}
-#shelfLightbox:is(.ms-full,.ms-compare) #shelfDetailScroll, .ms-compare .ms-pager {display:none!important}
+#shelfLightbox:is(.ms-full,.ms-compare,.ms-preview-only,.ms-legacy) .ms-view {grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr); grid-template-areas:'bar' 'stage'}
+#shelfLightbox:is(.ms-full,.ms-compare,.ms-preview-only,.ms-legacy) #shelfDetailScroll,
+.ms-compare .ms-pager, .ms-legacy :is(.ms-pager,#shelfZoom,#shelfFullscreen) {display:none!important}
+#shelfLightbox.ms-legacy #shelfLightboxStage img {transform:translate(-50%,-50%);cursor:default}
 #shelfLightbox.ms-full .ms-view {grid-template-rows:0 minmax(0,1fr)}
 #shelfLightbox.ms-full .ms-viewbar {position:absolute; inset:0 0 auto; z-index:5; background:color-mix(in srgb,var(--panel) 90%,transparent)}
 .ms-full .ms-viewbar:not(:hover):not(:focus-within), .ms-full #shelfZoom:not(:hover):not(:focus-within) {opacity:.12}
@@ -345,8 +347,6 @@ body:has(#shelfLightbox[open]) {overflow:hidden}
  #tab-gal.ms-active .ms-heading>button{padding:4px 7px}
 }
 @media(max-width:560px){#tab-gal.ms-active .ms-heading h2,#galMeta{display:none}#tab-gal .ms-heading #shelfSource{max-width:38%;flex-basis:32%}}
-#shelfLightbox.ms-preview-only .ms-view{grid-template-columns:1fr;grid-template-areas:'bar' 'stage'}
-#shelfLightbox.ms-preview-only #shelfDetailScroll{display:none}
 #shelfLightbox .ms-pair-tools,#shelfZoom{background:var(--frost);border:1px solid var(--rim);backdrop-filter:blur(20px);border-radius:15px;box-shadow:var(--elevation)}
 #shelfLightboxStage img.ms-original {position:absolute;left:50%;top:50%;will-change:transform}
 #shelfLightbox .ms-export, #tab-gal .ms-export {flex:none;width:auto;max-width:100%;font-size:13px;padding:5px 8px;min-height:32px}

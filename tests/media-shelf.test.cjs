@@ -297,10 +297,16 @@ test('annotation identity, translation text and native favorite use scoped batch
 test('legacy renderer survives either missing script or unavailable API', async () => {
   for (const withoutShelf of [true,false]) {
     const h = harness({withoutShelf,noNotes:true});
+    h.context.safeMediaURL = url => url;
     h.get = name => {if (name === 'sources') throw Error('旧版只读');};
     await h.load(true); assert.equal(h.log.reads.at(-1).name,'images');
     assert.equal(h.$('tab-gal').classList.contains('ms-active'),false);
     assert.deepEqual(h.card(0).querySelectorAll('button').map(b=>b.textContent),['☆','详情','参考图']);
+    await h.frame(0).click();
+    assert.ok(h.$('shelfLightbox').open);
+    assert.equal(h.$('shelfLightboxStage').firstElementChild.src, h.frame(0).src);
+    h.$('shelfClose').click();
+    assert.equal(h.$('shelfLightboxStage').firstElementChild, null);
   }
 });
 

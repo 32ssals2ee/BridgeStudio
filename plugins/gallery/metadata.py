@@ -253,6 +253,7 @@ def _sampler(nodes):
             candidates.append(nid)
         if kind.startswith('save') or 'videocombine' in kind or kind == 'bridgestudiosaveimage':
             pending.append(nid)
+    fallback = nodes[candidates[0]][1] if candidates else {}
     known, seen = set(candidates), set()
     while pending:
         nid = pending.popleft()
@@ -261,10 +262,18 @@ def _sampler(nodes):
         if nid not in seen and nid in nodes:
             seen.add(nid)
             kind, inputs = nodes[nid]
+            if kind in ('easy anythingindexswitch', 'any switch (rgthree)'):
+                # An unresolved route must not fall back to an arbitrary sampler on another branch.
+                fallback = {}
+                selected = _link(_selected(nodes, [nid, 0]))
+                if selected:
+                    pending.append(selected)
+                continue
             if kind == 'easy blocker' and _selected(nodes, inputs.get('continue')) is False:
+                fallback = {}
                 continue
             pending.extend(_link(v) for v in inputs.values() if _link(v))
-    return nodes[candidates[0]][1] if candidates else {}
+    return fallback
 
 
 def _explicit_blank(value):
