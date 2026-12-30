@@ -285,6 +285,8 @@ def _sampler(nodes):
     for nid, (kind, _) in nodes.items():
         if ('ksampler' in kind and 'select' not in kind) or 'samplercustom' in kind:
             candidates.append(nid)
+        if kind == 'savelatent':  # 保存的是中间 latent，不是图库媒体的输出端。
+            continue
         if kind.startswith('save') or 'videocombine' in kind or kind == 'bridgestudiosaveimage':
             pending.append(nid)
     fallback = nodes[candidates[0]][1] if candidates else {}
@@ -324,6 +326,15 @@ def _conditioning(nodes, ref, role):
         if depth > 32:
             return None
         nid = _link(value)
+        source = nodes.get(nid)
+        if source and source[0] in ('easy anythingindexswitch', 'any switch (rgthree)'):
+            return visit(_selected(nodes, value), depth + 1)
+        # 先按来源输出槽选路，再按节点去重；同一节点的两个输出可以交叉接线。
+        if source and source[0] in ('controlnetapplyadvanced', 'inpaintmodelconditioning'):
+            if value[1] not in (0, 1):
+                return None
+            port = ('positive', 'negative')[value[1]]
+            return visit(source[1].get(port), depth + 1)
         if not nid:
             return value if _explicit_blank(value) or _text(value) else None
         if nid not in nodes:

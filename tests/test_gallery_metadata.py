@@ -347,6 +347,35 @@ class GalleryMetadataTests(unittest.TestCase):
         self.assertEqual(result['settings'], dict(seed='0', steps=9, cfg=3.25, sampler_name='heun',
                                                   scheduler='beta', width=32, height=16))
 
+    def test_save_latent_does_not_outrank_the_saved_image(self):
+        data = graph()
+        data.update({'8': node('SaveLatent', samples=['5', 0]),
+                     '9': node('KSampler', seed=42, positive='云海'),
+                     '10': node('VAEDecode', samples=['9', 0]),
+                     '11': node('SaveImage', images=['10', 0])})
+        result = self.inspect(png(tag('prompt', data)))
+        self.assertEqual((result['positive'], result['settings']['seed']), ('云海', '42'))
+
+    def test_conditioning_and_text_switches_follow_only_selected_inputs(self):
+        data = graph()
+        data['8'] = node('PrimitiveInt', value=1)
+        data['9'] = node('easy anythingIndexSwitch', index=['8', 0], value0=['3', 0], value1=['4', 0])
+        data['5']['inputs']['positive'] = ['9', 0]
+        self.assertEqual(self.inspect(png(tag('prompt', data)))['positive'], 'dust')
+        data['4']['inputs']['text'] = ['10', 0]
+        data['10'] = node('easy anythingIndexSwitch', index=0, value0='rain', value1='dust')
+        self.assertEqual(self.inspect(png(tag('prompt', data)))['negative'], 'rain')
+        data['8']['inputs']['value'] = 2
+        self.assertEqual(self.inspect(png(tag('prompt', data)))['positive'], '')
+
+    def test_gallery_conditioning_follows_source_output_slot(self):
+        for kind in ('ControlNetApplyAdvanced', 'InpaintModelConditioning'):
+            data = graph()
+            data['8'] = node(kind, positive=['3', 0], negative=['4', 0])
+            data['5']['inputs'].update(positive=['8', 1], negative=['8', 0])
+            result = self.inspect(png(tag('prompt', data)))
+            self.assertEqual((result['positive'], result['negative']), ('dust', '江面'))
+
     def test_output_switch_follows_selected_sampler_and_ignores_blocked_branches(self):
         data = graph()
         data.update({'8': node('UNETLoader', unet_name='anima.safetensors'),

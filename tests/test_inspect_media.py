@@ -136,6 +136,23 @@ class TextTests(unittest.TestCase):
 
 
 class ImageTests(unittest.TestCase):
+    def test_base_sampler_precedes_lower_numbered_refiner_after_upscale(self):
+        graph = {
+            '1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'boat'}},
+            '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'detail'}},
+            '30': {'class_type': 'KSampler', 'inputs': {'positive': ['1', 0], 'seed': 23}},
+            '20': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0], 'seed': 42}},
+            '4': {'class_type': 'LatentUpscaleBy', 'inputs': {'samples': ['30', 0]}},
+            '5': {'class_type': 'VAEDecode', 'inputs': {'samples': ['30', 0]}},
+            '6': {'class_type': 'ImageScaleBy', 'inputs': {'image': ['5', 0]}},
+            '7': {'class_type': 'VAEEncode', 'inputs': {'pixels': ['6', 0]}},
+        }
+        for source in ('30', '4', '7'):
+            with self.subTest(source=source):
+                graph['20']['inputs']['latent_image'] = [source, 0]
+                result = inspect_media(drawing(graph))
+                self.assertEqual((result['positive'], result['sampler']['seed']), ('boat', 23))
+
     @classmethod
     def setUpClass(cls):
         from PIL import Image
