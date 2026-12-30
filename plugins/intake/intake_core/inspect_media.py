@@ -16,7 +16,6 @@ from .metadata import MAX_PROMPT_CHARS, MAX_PNG_TEXT_BYTES
 
 _MAX_BYTES = 8 * 1024 * 1024
 _MAX_PIXELS = 16_000_000
-_MAX_LORAS = 128
 _IMAGE_LOCK = threading.Lock()
 _FORMATS = {'png': 'PNG', 'jpg': 'JPEG', 'webp': 'WEBP'}
 
@@ -59,7 +58,7 @@ def _groups(raw_groups):
         rows = []
         for item in group['loras']:
             count += 1
-            _check(count <= _MAX_LORAS, 'LoRA 数量过多。')
+            _check(count <= metadata.MAX_LORAS, 'LoRA 数量过多。')
             name = _string(item['name'], 256)
             model, clip = item['model_weight'], item['clip_weight']
             _check(name and math.isfinite(model) and math.isfinite(clip), 'LoRA 名称或权重无效。')
@@ -143,6 +142,9 @@ def _checked_png(raw):
     raise CliError('bad_param', 'PNG 块数量过多。')
 
 
+_TEXT_INPUTS = {'text', 'positive', 'negative', 'value', 'string', 'prompt'}.union(*metadata._CHANNELS.values())
+
+
 def _check_graph(fields):
     """复用解析器的图形映射，提前限制 JoinString 重复引用带来的展开量。"""
     prompt = metadata._load_json(fields['prompt'])
@@ -159,6 +161,7 @@ def _check_graph(fields):
         inputs = node.get('inputs') or {}
         _check(isinstance(inputs, dict) and len(inputs) <= 512, message)
         if metadata._is_sampler(node):
+            inputs = metadata._sampler_inputs(nodes, node)
             pending.extend((inputs.get('positive'), inputs.get('negative')))
     _check(len(pending) <= 64, message)
     # 与 _collect_text 一样只跟随文字输入；逐次计费而非按节点去重。
@@ -170,11 +173,13 @@ def _check_graph(fields):
             continue
         inputs = nodes[child].get('inputs') or {}
         work += 1 + len(inputs)
+        delimiter = metadata._constant(nodes, inputs.get('delimiter'))
+        if isinstance(delimiter, str):
+            work += len(delimiter) * len(inputs) // 16
         _check(work <= 8192, message)
         for key, value in inputs.items():
-            if key in ('text', 'positive', 'negative', 'value', 'string', 'prompt') or key.startswith('string_'):
-                if isinstance(value, list):
-                    pending.append(value)
+            if isinstance(value, list) and (key in _TEXT_INPUTS or key.startswith('string_')):
+                pending.append(value)
 
 
 def _preview(raw, kind, size):
@@ -270,7 +275,9 @@ def _image(encoded):
     parsed = parse_checked(raw)
     if parsed['ok'] and parsed['source'] in ('a1111', 'comfyui', 'novelai', 'swarmui'):
         positive, negative = parsed['positive'], parsed['negative']
-        groups = _groups(parsed['groups']) or _tag_groups(positive)
+        groups = _groups(parsed['groups'])
+        if 'lora_weight_unresolved' not in parsed['warnings']:
+            groups = groups or _tag_groups(positive)
         if parsed['source'] == 'novelai':
             if positive or negative or groups:
                 model = str((parsed.get('model') or {}).get('unet') or '')
@@ -281,14 +288,13 @@ def _image(encoded):
         elif groups or ((positive or negative) and
                         (parsed['source'] in ('comfyui', 'swarmui') or _has_sampling_fields(parsed['sampler']))):
             label = {'a1111': 'A1111', 'swarmui': 'SwarmUI/MooshieUI'}.get(parsed['source'], 'ComfyUI')
+            if 'lora_weight_unresolved' in parsed['warnings']:
+                label += '（已跳过权重不确定的 LoRA）'
             return _result(parsed['source'], label + ' 绘图元数据', positive=positive, negative=negative,
                            groups=groups, parsed=parsed, preview=preview)
     return _result('none', '未发现绘图提示词或 LoRA', preview=preview, size=size)
 
 
-_WEIGHT = r'[+-]?(?:[0-9]{1,16}(?:\.[0-9]{0,16})?|\.[0-9]{1,16})'
-_TAG = re.compile(rf'<lora:([^:<>\r\n]{{1,256}}):[ \t]*({_WEIGHT})[ \t]*'
-                  rf'(?::[ \t]*({_WEIGHT})[ \t]*)?>', re.I)
 _LABEL = re.compile(
     r'(?<!\w)(?:(?P<negative>negative(?:[ \t]+prompt)?|(?:负向?|负面|反向|反面)(?:提示词?|词)?)'
     r'|(?P<style>画风|风格|style)(?:提示词|词)?'
@@ -307,13 +313,7 @@ _CHAT = re.compile(
 
 
 def _tag_groups(text):
-    # 单次扫描，权重的两部分有独立的边界；不把 0.0 当成未填。
-    rows = []
-    for match in islice(_TAG.finditer(text), _MAX_LORAS + 1):
-        name, model, clip = match.groups()
-        rows.append(dict(name=name, model_weight=float(model),
-                         clip_weight=float(clip if clip is not None else model), active=True))
-    return _groups([{'loras': rows}])
+    return _groups([{'loras': metadata._loras_from_tags(text)}])
 
 
 def _tags(text):
@@ -350,7 +350,7 @@ def _text(text, manual):
         return _result('manual', '手动输入', positive=text, groups=_tag_groups(text))
     text = text.replace('\r\n', '\n').replace('\r', '\n')
     # 名为 style、negative、steps 的 LoRA 不是字段。等长遮盖后仍按原文切片。
-    searchable = _TAG.sub(lambda m: ' ' * len(m[0]), text)
+    searchable = metadata._LORA_TAG_RE.sub(lambda m: ' ' * len(m[0]), text)
     steps = _STEPS.search(searchable)
     parsed = None
     if steps:

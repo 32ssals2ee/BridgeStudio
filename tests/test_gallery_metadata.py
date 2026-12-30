@@ -316,11 +316,23 @@ class GalleryMetadataTests(unittest.TestCase):
             self.assertEqual((result['positive'], result['negative']), ('星光', 'grain'))
             self.assertEqual(result['settings'], dict(seed=str(SEED), cfg=4, steps=32, sampler_name='dpmpp_2m',
                                                       scheduler='karras', denoise=.9, width=32, height=16))
-        data['nodes'][2].update(type='KSamplerAdvanced', widgets_values=['enable', 0, 'fixed', 19, 4.5,
-                                                                        'euler', 'simple', 0, 19, 'disable'])
+        data['nodes'][2]['type'] = 'KSamplerAdvanced'
         data['links'][0] = {'id': 11, 'origin_id': 1, 'origin_slot': 0}
-        settings = self.inspect(png(tag('workflow', data)))['settings']
-        self.assertEqual((settings['steps'], settings['seed'], settings['cfg']), (19, '0', 4.5))
+        for control in ('fixed', 'randomize', 'increment', 'decrement', None):
+            values = ['enable', 0] + ([control] if control else []) + [19, 4.5, 'euler', 'simple', 2, 17, 'disable']
+            data['nodes'][2]['widgets_values'] = values
+            raw = png(tag('workflow', data))
+            settings = self.inspect(raw)['settings']
+            self.assertEqual((settings['steps'], settings['seed'], settings['cfg']), (19, '0', 4.5))
+            with self.subTest(control=control, reader='intake'):
+                result = intake_parse(raw)
+                self.assertEqual((result['positive'], result['negative']), ('星光', 'grain'))
+                self.assertEqual(result['sampler'], dict(seed=0, steps=19, cfg=4.5, sampler='euler', scheduler='simple'))
+            with self.subTest(control=control, reader='gallery'):
+                path = self.directory / f'{self.count}.png'
+                extra = media.inspect_evidence(path, verify=None)['parsed']['settings']
+                self.assertEqual((extra['start_at_step'], extra['end_at_step'], extra['return_with_leftover_noise']),
+                                 (2, 17, False))
 
     def test_comfy_priority_custom_sampler_and_output_path(self):
         obj = graph()
@@ -392,6 +404,7 @@ class GalleryMetadataTests(unittest.TestCase):
             result = self.inspect(raw, ext)
             self.assertEqual((result['source'], result['positive'], result['negative'], result['model']),
                              ('a1111', '云海 <lora:ink:0.7>\n远山', 'fog\nblur', 'paper'))
+            self.assertEqual(intake_parse(raw)['positive'], result['positive'])
             self.assertEqual(result['settings'], dict(seed=str(SEED), steps=24, cfg=5.5, sampler_name='Euler a',
                                                       scheduler='normal', denoise=.75, width=640, height=384))
         for value in ('Daily walk\nSteps: 8000', 'Daily walk\nSteps: 8, Model: watch, Size: 30x20',

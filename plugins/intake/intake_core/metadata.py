@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover - 独立模式
 
 MAX_DEPTH = 64
 MAX_WARNINGS = 50
+MAX_LORAS = 128
 
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
@@ -34,8 +35,13 @@ _MODEL_LOADERS = (
     ("checkpointloader", "ckpt_name"),
 )
 
-_WEIGHT = r"[-+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
-_LORA_TAG_RE = re.compile(rf"<lora:([^:<>]+):({_WEIGHT})(?::({_WEIGHT}))?>", re.I)
+_WEIGHT = r'[+-]?(?:[0-9]{1,16}(?:\.[0-9]{0,16})?|\.[0-9]{1,16})'
+_LORA_TAG_RE = re.compile(rf'<lora:([^:<>\r\n]{{1,256}}):[ \t]*({_WEIGHT})[ \t]*'
+                          rf'(?::[ \t]*({_WEIGHT})[ \t]*)?>', re.I)
+_CHANNELS = {
+    'cliptextencodesdxl': ('text_g', 'text_l'), 'cliptextencodeflux': ('clip_l', 't5xxl'),
+    'cliptextencodesd3': ('clip_l', 'clip_g', 't5xxl'), 'cliptextencodehunyuandit': ('bert', 'mt5xl'),
+}
 _STRING_KEY_RE = re.compile(r"string_(\d+)")
 # rgthree Power Lora Loader：inputs 里每个槽是 `lora_<N>` dict，其余键（表头 widget、
 # 加号按钮、model/clip 连线）不是 dict 或名字不匹配，遍历时跳过。
@@ -111,6 +117,18 @@ def _link(value, nodes: dict):
         key = str(value[0])
         if key in nodes:
             return key
+    return None
+
+
+def _constant(nodes, value):
+    """只展开已知常量节点的第 0 路输出。计算节点即使有 value 输入也不能代用。"""
+    if not isinstance(value, list):
+        return value
+    node = nodes.get(_link(value, nodes))
+    if (node and type(value[1]) is int and value[1] == 0 and node.get('_mode') not in (2, 4)
+            and node.get('class_type') in ('PrimitiveFloat', 'PrimitiveInt', 'PrimitiveString',
+                                           'PrimitiveStringMultiline', 'PrimitiveNode')):
+        return (node.get('inputs') or {}).get('value')
     return None
 
 
@@ -400,11 +418,14 @@ def _tiff_user_comment(tiff: bytes) -> str:
                 if tag == 0x9286 and payload[:8] in (b"UNICODE\x00", b"ASCII\x00\x00\x00"):
                     prefix, payload = payload[:8], payload[8:]
                     if prefix.startswith(b"UNICODE"):
-                        try:
-                            return payload.decode("utf-16-le", "replace").strip("\x00").strip()
-                        except (UnicodeDecodeError, ValueError):
-                            return ""
-                    return payload.decode("latin-1", "replace").strip("\x00").strip()
+                        if payload.startswith((b'\xfe\xff', b'\xff\xfe')):
+                            return payload.decode('utf-16', 'replace').rstrip('\0').strip()
+                        for codec in ('utf-16-le', 'utf-16-be'):
+                            text = payload.decode(codec, 'replace').rstrip('\0').strip()
+                            if 'Steps:' in text or text.startswith('{'):
+                                return text
+                        return payload.decode('utf-16-le', 'replace').rstrip('\0').strip()
+                    return _text_value(payload).strip('\0').strip()
                 if tag == 0x010E:
                     text = payload.decode("latin-1", "replace").strip("\x00").strip()
                     if "Steps:" in text:
@@ -511,7 +532,7 @@ def _stack_entries(inputs):
             yield name.strip(), mw if mw is not None else 1.0, cw, "lora_manager" if key == "loras" else key
 
 
-def _node_loras(node: dict) -> list:
+def _node_loras(node: dict, nodes: dict, res: dict) -> list:
     """单个节点贡献的 LoRA 列表（已做 clip 回填、active 归一）。"""
     class_type = str(node.get("class_type") or "")
     inputs = node.get("inputs") or {}
@@ -570,24 +591,15 @@ def _node_loras(node: dict) -> list:
             loras = _loras_from_tags(inputs.get("text"))
         return loras
 
-    if lowered == "loraloadermodelonly":
+    if lowered in ('loraloader', 'loraloadermodelonly'):
         name = inputs.get("lora_name")
         if not isinstance(name, str) or not name.strip():
             return []
-        model_weight = _as_float(inputs.get("strength_model"), 1.0)
-        return [{
-            "name": name.strip(),
-            "model_weight": model_weight,
-            "clip_weight": model_weight,
-            "active": True,
-        }]
-
-    if lowered == "loraloader":
-        name = inputs.get("lora_name")
-        if not isinstance(name, str) or not name.strip():
+        model_weight = _as_float(_constant(nodes, inputs.get('strength_model')))
+        clip_weight = 0.0 if lowered == 'loraloadermodelonly' else _as_float(_constant(nodes, inputs.get('strength_clip')))
+        if not all(w is not None and math.isfinite(w) for w in (model_weight, clip_weight)):
+            _warn(res, 'lora_weight_unresolved')
             return []
-        model_weight = _as_float(inputs.get("strength_model"), 1.0)
-        clip_weight = _as_float(inputs.get("strength_clip"), model_weight)
         return [{
             "name": name.strip(),
             "model_weight": model_weight,
@@ -636,6 +648,8 @@ def _loras_from_tags(raw) -> list:
         return []
     out = []
     for match in _LORA_TAG_RE.finditer(raw):
+        if len(out) > MAX_LORAS:  # 保留首个超限项，交给入库校验拒绝。
+            break
         name = match.group(1).strip()
         if not name:
             continue
@@ -676,7 +690,7 @@ def _walk_model_chain(nodes: dict, start, acc: dict, res: dict, visited: set, de
     inputs = node.get("inputs") or {}
     acc["ids"].append(start)
 
-    chunk = _node_loras(node)
+    chunk = _node_loras(node, nodes, res)
     if chunk:
         acc["chunks"].append(chunk)
 
@@ -757,27 +771,27 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
     lowered = class_type.lower()
     guarded = visited | {start}
 
-    # CLIP 与 EasyUse 的正负向字段都可能继续引用字符串节点。
-    text_key = ""
-    if "cliptextencode" in lowered:
-        text_key = "text"
-    elif lowered.startswith(("easy positive", "easypositive")):
-        text_key = "positive"
-    elif lowered.startswith(("easy negative", "easynegative")):
-        text_key = "negative"
-    if text_key:
-        raw = inputs.get(text_key)
-        if isinstance(raw, str) and raw.strip():
-            return _done(raw.strip())
-        linked = _link(raw, nodes)
-        if linked:
-            return _done(_collect_text(nodes, linked, res, guarded, depth + 1, _state))
-        return _done("")
+    def read(raw):
+        if isinstance(raw, str):
+            return raw
+        return _collect_text(nodes, _link(raw, nodes), res, guarded, depth + 1, _state)
+
+    if 'cliptextencode' in lowered:
+        keys = _CHANNELS.get(lowered)
+        if not keys or not any(key in inputs for key in keys):
+            keys = ('text',)
+        parts = (read(inputs.get(key)).strip() for key in keys)
+        return _done(' '.join(dict.fromkeys(filter(None, parts))))
+    if lowered.startswith(('easy positive', 'easypositive')):
+        return _done(read(inputs.get('positive')).strip())
+    if lowered.startswith(('easy negative', 'easynegative')):
+        return _done(read(inputs.get('negative')).strip())
 
     if lowered == "stringconcatenate" or lowered.startswith("joinstring"):
         native = lowered == "stringconcatenate"
-        delimiter = inputs.get("delimiter", "" if native else " ")
+        delimiter = _constant(nodes, inputs.get("delimiter", "" if native else " "))
         if not isinstance(delimiter, str):
+            _warn(res, 'delimiter_unresolved')
             return _done("")
         if native:
             keys = ["string_a", "string_b"]
@@ -788,13 +802,9 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
         total = 0
         for key in keys:
             value = inputs.get(key)
-            if isinstance(value, str):
-                piece = value
-            else:
-                linked = _link(value, nodes)
-                if not linked:
-                    return _done("")
-                piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state)
+            if not isinstance(value, str) and not _link(value, nodes):
+                return _done("")
+            piece = read(value)
             # 按边拼接，不能单独 strip 各段，否则会改写跨段 JSON 字符串。
             total += len(piece) + (len(delimiter) if parts else 0)
             if total > MAX_PROMPT_CHARS:
@@ -804,13 +814,7 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
         return _done(delimiter.join(parts))
 
     if lowered.startswith("primitivestring") or lowered in ("string", "stringliteral", "cr text"):
-        value = inputs.get("text" if lowered == "cr text" else "value")
-        if isinstance(value, str):
-            return _done(value)
-        linked = _link(value, nodes)
-        if linked:
-            return _done(_collect_text(nodes, linked, res, guarded, depth + 1, _state))
-        return _done("")
+        return _done(read(inputs.get('text' if lowered == 'cr text' else 'value')))
 
     # 多行文本节点（promptComposerTextMultiple 的 text_1..N）：保留 layout JSON 原文
     text_keys = []
@@ -825,12 +829,7 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
             parts = []
             total = 0
             for _, key in sorted(text_keys):
-                value = inputs.get(key)
-                if isinstance(value, str):
-                    piece = value.strip()
-                else:
-                    linked = _link(value, nodes)
-                    piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state).strip() if linked else ""
+                piece = read(inputs.get(key)).strip()
                 if piece:
                     total += len(piece) + bool(parts)
                     if total > MAX_PROMPT_CHARS:
@@ -855,8 +854,10 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
 
 
 def _is_sampler(node: dict) -> bool:
-    class_type = str(node.get("class_type") or "")
-    if "ksampler" in class_type.lower():
+    kind = str(node.get('class_type') or '').lower()
+    if 'ksampler' in kind:
+        return 'select' not in kind
+    if kind in ('samplercustom', 'samplercustomadvanced'):
         return True
     inputs = node.get("inputs") or {}
     return all(key in inputs for key in ("model", "positive", "negative", "steps"))
@@ -916,15 +917,39 @@ def _loader_in_chain(nodes: dict, start, key: str, prefixes: tuple, name_key: st
     return ""
 
 
-def _sampler_fields(inputs: dict) -> dict:
-    sampler_name = inputs.get("sampler_name")
-    scheduler = inputs.get("scheduler")
-    seed = _as_int(inputs.get("seed"))
+def _sampler_inputs(nodes, node):
+    inputs = node.get('inputs') or {}
+    if node.get('class_type') not in ('SamplerCustom', 'SamplerCustomAdvanced'):
+        return inputs
+    merged = dict(inputs)
+    for port, kinds, fields in (
+        ('guider', ('CFGGuider', 'BasicGuider'), ('positive', 'negative', 'conditioning', 'model', 'cfg')),
+        ('noise', ('RandomNoise',), ('noise_seed',)),
+        ('sampler', ('KSamplerSelect',), ('sampler_name',)),
+        ('sigmas', ('BasicScheduler',), ('steps', 'scheduler')),
+    ):
+        ref = inputs.get(port)
+        parent = nodes.get(_link(ref, nodes))
+        if parent and type(ref[1]) is int and ref[1] == 0 and parent.get('class_type') in kinds:
+            values = parent.get('inputs') or {}
+            for key in fields:
+                if key in values:
+                    merged.setdefault('positive' if key == 'conditioning' else key, values[key])
+    return merged
+
+
+def _sampler_fields(nodes, inputs):
+    def field(key):
+        return _constant(nodes, inputs.get(key))
+
+    sampler_name = field('sampler_name')
+    scheduler = field('scheduler')
+    seed = _as_int(field('seed'))
     if seed is None:
-        seed = _as_int(inputs.get("noise_seed"))
+        seed = _as_int(field('noise_seed'))
     return {
-        "steps": _as_int(inputs.get("steps")),
-        "cfg": _as_float(inputs.get("cfg")),
+        "steps": _as_int(field('steps')),
+        "cfg": _as_float(field('cfg')),
         "sampler": sampler_name.strip() if isinstance(sampler_name, str) else "",
         "scheduler": scheduler.strip() if isinstance(scheduler, str) else "",
         "seed": seed,
@@ -956,7 +981,7 @@ def _fallback_group(nodes: dict, res: dict):
                 name = (node.get("inputs") or {}).get(name_key)
                 if isinstance(name, str) and name.strip():
                     unet = name.strip()
-        chunk = _node_loras(node)
+        chunk = _node_loras(node, nodes, res)
         if chunk:
             chunks.append(chunk)
     loras = [lora for chunk in chunks for lora in chunk]
@@ -972,39 +997,27 @@ def _fallback_group(nodes: dict, res: dict):
 # --------------------------------------------------------------------------- #
 
 def _widget_map(class_type: str, values: list) -> dict:
-    lowered = class_type.lower()
-    out = {}
-    if lowered in ("unetloader", "unetloadergguf", "unetloaderggufadvanced") and values:
-        out["unet_name"] = values[0]
-    elif lowered.startswith("checkpointloader") and values:
-        out["ckpt_name"] = values[0]
-    elif "cliptextencode" in lowered and values:
-        out["text"] = values[0]
-    elif lowered == "loraloadermodelonly" and values:
-        out["lora_name"] = values[0]
-        if len(values) > 1:
-            out["strength_model"] = values[1]
-    elif lowered == "loraloader" and values:
-        out["lora_name"] = values[0]
-        if len(values) > 1:
-            out["strength_model"] = values[1]
-        if len(values) > 2:
-            out["strength_clip"] = values[2]
-    elif lowered == "ksampleradvanced" and values:
-        out["noise_seed"] = values[1]
-        out["steps"] = values[2]
-        out["cfg"] = values[3]
-        out["sampler_name"] = values[4]
-        out["scheduler"] = values[5]
-    elif lowered == "ksampler" and values:
-        # UI 里 seed 后跟 "control_after_generate" 控件项，长度 7 才有它
-        if len(values) >= 7:
-            out.update({"seed": values[0], "steps": values[2], "cfg": values[3],
-                        "sampler_name": values[4], "scheduler": values[5]})
-        elif len(values) >= 6:
-            out.update({"seed": values[0], "steps": values[1], "cfg": values[2],
-                        "sampler_name": values[3], "scheduler": values[4]})
-    return out
+    kind = class_type.lower()
+    if kind in ('ksampler', 'ksampleradvanced'):
+        names = (['seed'] if kind == 'ksampler' else ['add_noise', 'noise_seed'])
+        if len(values) > len(names) and values[len(names)] in ('fixed', 'randomize', 'increment', 'decrement'):
+            names.append('control_after_generate')
+        return dict(zip(names + ['steps', 'cfg', 'sampler_name', 'scheduler'], values))
+    if 'cliptextencode' in kind:
+        if kind == 'cliptextencodesdxl' and len(values) > 2:
+            values = values[6:]
+        return dict(zip(_CHANNELS.get(kind, ('text',)), values))
+    if kind.startswith('checkpointloader'):
+        return dict(zip(('ckpt_name',), values))
+    names = {
+        'unetloader': 'unet_name', 'unetloadergguf': 'unet_name', 'unetloaderggufadvanced': 'unet_name',
+        'loraloader': 'lora_name strength_model strength_clip', 'loraloadermodelonly': 'lora_name strength_model',
+        'primitiveint': 'value', 'primitivefloat': 'value', 'primitivenode': 'value',
+        'primitivestring': 'value', 'primitivestringmultiline': 'value', 'joinstringmulti': 'inputcount delimiter',
+        'stringconcatenate': 'string_a string_b delimiter', 'cfgguider': 'cfg', 'randomnoise': 'noise_seed',
+        'basicscheduler': 'scheduler steps', 'ksamplerselect': 'sampler_name',
+    }
+    return dict(zip(names.get(kind, '').split(), values))
 
 
 def _workflow_to_nodes(workflow: dict) -> dict:
@@ -1013,6 +1026,8 @@ def _workflow_to_nodes(workflow: dict) -> dict:
     for link in workflow.get("links") or []:
         if isinstance(link, (list, tuple)) and len(link) >= 5:
             link_source[str(link[0])] = [str(link[1]), link[2]]
+        elif isinstance(link, dict) and 'id' in link and 'origin_id' in link:
+            link_source[str(link['id'])] = [str(link['origin_id']), link.get('origin_slot', 0)]
 
     nodes = {}
     for raw in workflow.get("nodes") or []:
@@ -1026,14 +1041,13 @@ def _workflow_to_nodes(workflow: dict) -> dict:
                 continue
             name = entry.get("name")
             link_id = entry.get("link")
-            if name and link_id is not None and str(link_id) in link_source:
-                inputs[name] = link_source[str(link_id)]
+            if isinstance(name, str) and name and link_id is not None:
+                inputs[name] = link_source.get(str(link_id))
 
         widgets = raw.get("widgets_values")
         if isinstance(widgets, dict):
             for key, value in widgets.items():
-                if key in ("loras", "text", "value") or key.endswith("_name") or key in ("seed", "noise_seed"):
-                    inputs.setdefault(key, value)
+                inputs.setdefault(key, value)
         elif isinstance(widgets, list):
             for key, value in _widget_map(class_type, widgets).items():
                 inputs.setdefault(key, value)
@@ -1045,7 +1059,7 @@ def _workflow_to_nodes(workflow: dict) -> dict:
                     inputs.setdefault("text", value)
                     break
 
-        nodes[node_id] = {"class_type": class_type, "inputs": inputs}
+        nodes[node_id] = {"class_type": class_type, "inputs": inputs, '_mode': raw.get('mode')}
     return nodes
 
 
@@ -1082,8 +1096,7 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict, public_positiv
     groups = []
     seen_signatures = set()
     for sampler_id in order:
-        node = nodes.get(sampler_id) or {}
-        inputs = node.get("inputs") or {}
+        inputs = _sampler_inputs(nodes, nodes[sampler_id])
         acc = {"unet": "", "chunks": [], "ids": []}
         _walk_model_chain(nodes, _model_link(inputs, nodes), acc, res, set(), 0)
         loras = [lora for chunk in reversed(acc["chunks"]) for lora in chunk]
@@ -1103,12 +1116,12 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict, public_positiv
 
     first_sampler = order[0] if order else None
     if first_sampler:
-        inputs = (nodes.get(first_sampler) or {}).get("inputs") or {}
+        inputs = _sampler_inputs(nodes, nodes[first_sampler])
         positive_id = _conditioning_source(nodes, inputs.get("positive"), res)
         negative_id = _conditioning_source(nodes, inputs.get("negative"), res)
         res["positive"] = _collect_text(nodes, positive_id, res)
         res["negative"] = _collect_text(nodes, negative_id, res)
-        res["sampler"] = _sampler_fields(inputs)
+        res["sampler"] = _sampler_fields(nodes, inputs)
 
         clip_start = _link(((nodes.get(positive_id) or {}).get("inputs") or {}).get("clip"), nodes)
         res["model"]["clip"] = _loader_in_chain(nodes, clip_start, "clip", ("cliploader",), "clip_name")
@@ -1315,41 +1328,25 @@ def parse_nai_json(payload):
         return None
     if not isinstance(obj, dict):
         return None
-    v4p = obj.get("v4_prompt") if isinstance(obj.get("v4_prompt"), dict) else None
-    v4n = obj.get("v4_negative_prompt") if isinstance(obj.get("v4_negative_prompt"), dict) else None
-    cap = v4p.get("caption") if isinstance(v4p, dict) else None
-    ncap = v4n.get("caption") if isinstance(v4n, dict) else None
-    prompt = obj.get("prompt")
-    if not isinstance(prompt, str):
-        prompt = cap.get("base_caption") if isinstance(cap, dict) else ""
-    if not isinstance(prompt, str):
-        prompt = ""
-    if isinstance(cap, dict) and isinstance(cap.get("base_caption"), str) and cap["base_caption"].strip():
-        prompt = cap["base_caption"]
-    negative = obj.get("uc")
-    if (isinstance(ncap, dict) and isinstance(ncap.get("base_caption"), str)
-            and ncap["base_caption"].strip()):
-        negative = ncap["base_caption"]
-    if not isinstance(negative, str):
-        negative = ""
-    if not (isinstance(v4p, dict) or ("steps" in obj and ("uc" in obj or "scale" in obj
-                                                          or "seed" in obj or "sampler" in obj))):
+    def caption(key, fallback):
+        value = obj.get(key)
+        cap = value.get('caption') if isinstance(value, dict) else None
+        if not isinstance(cap, dict):
+            return _nai_text(obj.get(fallback))
+        base = _nai_text(cap.get('base_caption')) or _nai_text(obj.get(fallback))
+        parts = [base]
+        for item in cap.get('char_captions') or []:
+            if isinstance(item, dict):
+                parts.append(_nai_text(item.get('char_caption')))
+        return '\n'.join(filter(None, parts))
+
+    v4 = isinstance(obj.get('v4_prompt'), dict)
+    if not v4 and not ('steps' in obj and obj.keys() & {'uc', 'scale', 'seed', 'sampler'}):
         return None
-    if not (prompt.strip() or negative.strip() or isinstance(v4p, dict)):
+    positive = caption('v4_prompt', 'prompt')
+    negative = caption('v4_negative_prompt', 'uc')
+    if not (positive or negative or v4):
         return None
-    positive = _nai_text(prompt)
-    chars = []
-    if isinstance(cap, dict):
-        for item in cap.get("char_captions") or []:
-            if not isinstance(item, dict):
-                continue
-            text = _nai_text(item.get("char_caption"))
-            if text:
-                chars.append(text)
-    if chars:
-        extra = "\n".join(chars)
-        # 保留原文；受限的采集入口由 inspect_media._string 明确拒绝超长正文。
-        positive = (positive + "\n" if positive else "") + extra
     loras = []
     lw = obj.get("lora_unet_weights")
     cw = obj.get("lora_clip_weights")
@@ -1400,7 +1397,7 @@ def parse_nai_json(payload):
         "ok": True,
         "source": "novelai",
         "positive": positive,
-        "negative": _nai_text(negative),
+        "negative": negative,
         "model": {"unet": model_name.strip()[:256], "clip": "", "vae": ""},
         "groups": groups,
         "sampler": {

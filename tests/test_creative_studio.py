@@ -73,6 +73,12 @@ class Creative(unittest.TestCase):
         self.store.save(self.state)
         self.assertEqual([r['parent'] for r in self.store.history({})['items']], [1,1,0])
 
+    def test_locked_fragments_survive_reload(self):
+        for section, part in zip(self.pg['sections'], ['{"caption":"red ', 'boat', '"}']):
+            section.update(fragment=self.sec['id'], text=part, locked=part == 'boat')
+        self.store.save(self.state)
+        self.assertEqual(ws.Store(self.store.base).page(self.suggestion)['positive'], '{"caption":"red boat"}')
+
     def test_lock(self):
         self.sec['locked'] = True
         self.state.update(self.store.save(self.state))

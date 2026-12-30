@@ -6,6 +6,7 @@ import sqlite3
 import time
 import zlib
 from contextlib import contextmanager
+from itertools import groupby
 
 from agentbridge import MAX_PROMPT_CHARS
 from agentbridge.output import CliError
@@ -105,6 +106,8 @@ def validate(doc, old=None):
                 require(type(value) is int and 64 <= value <= 8192)
             for section in group(page, 'sections', 250, 1):
                 text(section.get('text'), MAX_PROMPT_CHARS)
+                if 'fragment' in section:
+                    ident(section['fragment'])
                 require(type(section.get('locked')) is bool)
                 text(section.get('translation', ''), MAX_PROMPT_CHARS)
             for name in ('boxes', 'panels'):
@@ -136,8 +139,10 @@ def validate(doc, old=None):
 
 
 def positive(series, page):
-    return '\n'.join(x for x in [series.get('style', '').strip()] +
-                     [s['text'].strip() for s in page['sections']] if x)
+    parts = [series.get('style', '').strip()]
+    for _, sections in groupby(page['sections'], lambda s: s.get('fragment') or s['id']):
+        parts.append(''.join(s['text'] for s in sections).strip())
+    return '\n'.join(filter(None, parts))
 
 
 class Store:

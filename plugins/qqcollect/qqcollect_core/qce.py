@@ -61,6 +61,10 @@ class Cancelled(CollectError):
     pass
 
 
+class RejectedInput(CollectError):
+    """地址或体积不符合限制，重复请求无法恢复。"""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise urllib.error.HTTPError(req.full_url, code, "redirect blocked", headers, fp)
@@ -85,7 +89,7 @@ def _read_limited(response, limit: int, what: str) -> bytes:
         chunks.append(chunk)
         total += len(chunk)
         if total > limit:
-            raise CollectError(f"{what}超过大小上限。")
+            raise RejectedInput(f"{what}超过大小上限。")
     return b"".join(chunks)
 
 
@@ -534,14 +538,14 @@ def _open_local_image(cfg: dict, raw, max_bytes: int):
 
 def validate_origin(raw) -> str:
     if not isinstance(raw, str) or not raw or len(raw) > 4096:
-        raise CollectError("图片 originImageUrl 无效。")
+        raise RejectedInput("图片 originImageUrl 无效。")
     if not raw.startswith("/") or raw.startswith("//"):
-        raise CollectError("图片 originImageUrl 必须是相对路径。")
+        raise RejectedInput("图片 originImageUrl 必须是相对路径。")
     if "\\" in raw or "#" in raw or any(ord(ch) < 33 or ord(ch) == 127 for ch in raw):
-        raise CollectError("图片 originImageUrl 含非法字符。")
+        raise RejectedInput("图片 originImageUrl 含非法字符。")
     path_part = raw.split("?", 1)[0]
     if ".." in path_part.split("/"):
-        raise CollectError("图片 originImageUrl 含路径穿越。")
+        raise RejectedInput("图片 originImageUrl 含路径穿越。")
     return raw
 
 
@@ -870,7 +874,7 @@ def download_image(cfg: dict, rec: dict, rkey_box: dict, *, log=None, timeout: f
         except Cancelled:
             raise
         except (CollectError, urllib.error.URLError, OSError, TimeoutError) as exc:
-            if isinstance(exc, CollectError) and "上限" in str(exc):
+            if isinstance(exc, RejectedInput):
                 raise
             if callable(log):
                 log(f"下载重试 {attempt + 1}：{type(exc).__name__}")

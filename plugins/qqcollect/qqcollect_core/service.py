@@ -12,6 +12,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from http.client import HTTPException
 from pathlib import Path
 
 from agentbridge import config as host_config
@@ -395,8 +396,8 @@ class CollectorService(FileJobsMixin):
             if cancel.is_set():
                 raise qce.Cancelled("已取消")
             code = group["code"]
-            cursors = self.store.cursors()
-            last = (cursors.get(code) or {}).get("last_ms")
+            cursor = self.store.cursors().get(code, {})
+            last = cursor.get('last_ms')
             if mode == "days":
                 start = end - int(float(days) * 86400_000)
             elif mode == "month":
@@ -413,19 +414,26 @@ class CollectorService(FileJobsMixin):
             self._update_job(messages=int(job.get("messages") or 0) + len(msgs))
             images = qce.extract_images(msgs)
             self._update_job(image_candidates=int(job.get("image_candidates") or 0) + len(images))
-            self._collect_images(job, cfg, group, images, rkey_box, cancel)
+            retry = self._collect_images(job, cfg, group, images, rkey_box, cancel)
             if cancel.is_set():
                 raise qce.Cancelled("已取消")
             if cfg.get("collect_workflows") or cfg.get("collect_prompts"):
                 self._collect_texts(job, cfg, group, msgs, cancel)
             if cancel.is_set():
                 raise qce.Cancelled("已取消")
-            error = "" if failed_windows == 0 else f"{failed_windows} 个时间窗口拉取失败"
-            if failed_windows == 0:
-                self.store.set_cursor(code, end, error="", run_at=int(time.time()))
-            else:
-                self.store.set_cursor(code, None, error=error, run_at=int(time.time()))
-                self._log(f"群 {group['name']}：{error}，保留旧游标下轮重拉")
+            # 回扫可早于旧游标；下一轮至少覆盖最早失败的图片。较短的手动窗口也不能抹掉缺口。
+            checkpoint, error = end, ''
+            if cursor.get('last_error') and last and start > last:
+                checkpoint, error = last, cursor['last_error']
+            if failed_windows:
+                checkpoint = min(last or start, start) if retry else last
+                error = f'{failed_windows} 个时间窗口拉取失败'
+            elif retry:
+                checkpoint = min(checkpoint, max(start, min(retry)))
+                error = f'{len(retry)} 张图片下载失败'
+            if error:
+                self._log(f"群 {group['name']}：{error}，下轮增量重拉")
+            self.store.set_cursor(code, checkpoint, error=error, run_at=int(time.time()))
             self._update_job(groups_done=idx)
 
     def _meta_from_inspect(self, result: dict) -> dict:
@@ -441,8 +449,9 @@ class CollectorService(FileJobsMixin):
         }
 
     def _collect_images(self, job: dict, cfg: dict, group: dict, records: dict, rkey_box: dict,
-                        cancel: threading.Event) -> None:
+                        cancel: threading.Event) -> list[int]:
         code = group["code"]
+        retry = []
         todo = []
         for md5, rec in records.items():
             if self.store.image_exists(md5, include_deleted=True):
@@ -462,61 +471,52 @@ class CollectorService(FileJobsMixin):
                 continue
             todo.append((md5, rec))
         if not todo:
-            return
+            return retry
         self._update_job(phase=f"前缀筛查 · {group['name']}")
         passed = []
 
+        def failed(rec, exc):
+            if not isinstance(exc, qce.RejectedInput):
+                retry.append(rec['time'])
+            self._log(f"{job['phase']} 失败：{type(exc).__name__}")
+            self._bump(job, 'failed')
+
         def prefix_one(item):
             md5, rec = item
-            try:
-                def probe(start=0):
-                    return qce.fetch_prefix(cfg, rec, rkey_box, start=start, log=self._log, cancel_event=cancel)
+            def probe(start=0):
+                return qce.fetch_prefix(cfg, rec, rkey_box, start=start, log=self._log, cancel_event=cancel)
 
-                return md5, rec, qce.prefix_has_meta(probe(), probe=probe)
-            except qce.Cancelled:
-                raise
-            except Exception:  # noqa: BLE001
-                return md5, rec, None
+            return md5, rec, qce.prefix_has_meta(probe(), probe=probe)
 
         def prefix_done(result):
-            md5, rec, has_meta = result
-            if has_meta is None:
-                self._bump(job, "failed")
-            elif not has_meta:
+            md5, rec, keep = result
+            if not keep:
                 self._bump(job, "prefix_skipped")
             else:
                 passed.append((md5, rec))
                 self._bump(job, "prefix_passed")
 
-        self._bounded_map(todo, prefix_one, min(12, len(todo)), cancel, prefix_done)
-        if cancel.is_set():
-            return
-        if not passed:
-            return
+        self._bounded_map(todo, prefix_one, min(12, len(todo)), cancel, prefix_done, failed)
+        if cancel.is_set() or not passed:
+            return retry
         self._update_job(phase=f"下载图片 · {group['name']}")
 
         def download_one(item):
             md5, rec = item
-            try:
-                return md5, rec, qce.download_image(cfg, rec, rkey_box, log=self._log, cancel_event=cancel), None
-            except qce.Cancelled:
-                raise
-            except qce.CollectError as exc:
-                return md5, rec, None, (exc.args[0] if exc.args else "下载失败")
-            except Exception as exc:  # noqa: BLE001
-                return md5, rec, None, type(exc).__name__
+            data = qce.download_image(cfg, rec, rkey_box, log=self._log, cancel_event=cancel)
+            if not data:
+                raise qce.CollectError('图片下载结果为空。')
+            return md5, rec, data
 
         def download_done(result):
-            md5, rec, data, err = result
-            if err is not None or data is None:
-                self._bump(job, "failed")
-                return
+            md5, rec, data = result
             self._bump(job, "downloaded")
             self._ingest_downloaded(job, code, group, md5, rec, data, cancel)
 
-        self._bounded_map(passed, download_one, min(8, len(passed)), cancel, download_done)
+        self._bounded_map(passed, download_one, min(8, len(passed)), cancel, download_done, failed)
+        return retry
 
-    def _bounded_map(self, items, worker, max_workers: int, cancel: threading.Event, handle) -> None:
+    def _bounded_map(self, items, worker, max_workers: int, cancel: threading.Event, handle, failed) -> None:
         """有界提交 + 取消感知：取消时取消排队 future，不等待在途网络任务全部结束。"""
         if not items or max_workers <= 0:
             return
@@ -537,13 +537,17 @@ class CollectorService(FileJobsMixin):
             while pending and not cancel.is_set():
                 done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
                 for fut in done:
-                    pending.pop(fut, None)
+                    _, rec = pending.pop(fut)
                     if cancel.is_set():
                         break
                     try:
-                        handle(fut.result())
+                        result = fut.result()
                     except qce.Cancelled:
-                        return
+                        raise
+                    except (qce.CollectError, OSError, HTTPException, ValueError) as exc:
+                        failed(rec, exc)
+                    else:
+                        handle(result)
                 if not cancel.is_set():
                     fill()
             # 取消时不再调用 handle，也不阻塞等待在途网络任务。
@@ -670,14 +674,15 @@ class CollectorService(FileJobsMixin):
             if cancel.is_set():
                 return
             mid = item["msg_id"]
+            text = item['text'].strip()
+            keyword_body = textscan.keyword_prompt(text, cfg.get('prompt_keywords')) if cfg.get('collect_prompts') else None
+            if keyword_body is not None:
+                # 同一消息被新关键词命中时，原来的未命中记录不能挡住这份正文。
+                mid = 'keyword:' + _sha256(mid + '\0' + keyword_body)
             if mid in seen:
                 continue
             if self._is_blacklisted(str(item.get("sender_qq") or "")):
                 self._bump(job, "blacklisted")
-                processed.append(mid)
-                continue
-            text = item["text"].strip()
-            if not text:
                 processed.append(mid)
                 continue
             wf = textscan.classify_workflow_text(text)
@@ -698,7 +703,6 @@ class CollectorService(FileJobsMixin):
                 continue
             if not cfg.get("collect_prompts"):
                 continue
-            keyword_body = textscan.keyword_prompt(text, cfg.get("prompt_keywords") or [])
             body = keyword_body or text
             if len(body) > textscan.MAX_PROMPT_CHARS:
                 self._bump(job, "text_too_long")

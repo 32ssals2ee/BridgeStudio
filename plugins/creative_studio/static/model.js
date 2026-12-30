@@ -4,7 +4,15 @@ const CreativeModel=(()=>{
   const section=(title='新段落',text='')=>({id:id(),title,text,locked:false});
   const page=(title='第 1 页')=>({id:id(),title,negative:'',sections:['主体','环境','镜头与光影'].map(t=>section(t)),boxes:[],panels:[]});
   const series=title=>({id:id(),title,pages:[page()],chats:[],notes:'',style:''});
-  const positive=(s,p)=>[s.style,...p.sections.map(x=>x.text)].map(x=>x?.trim()).filter(Boolean).join('\n');
+  function paragraphs(sections){
+    const rows=[];
+    sections.forEach((x,i)=>{
+      if(x.fragment&&x.fragment===sections[i-1]?.fragment)rows[rows.length-1]+=x.text;
+      else rows.push(x.text);
+    });
+    return rows;
+  }
+  const positive=(s,p)=>[s.style,...paragraphs(p.sections)].map(x=>x?.trim()).filter(Boolean).join('\n');
   function validPrompt(text){
     if(typeof text!=='string'||text.includes('\0'))return false;
     if(text.length<=1000000)return true;
@@ -105,7 +113,7 @@ const CreativeModel=(()=>{
     const boxes=items.filter(visibleRegion);
     const auto=p.autoSpatial===true?spatialNotes(items):null;
     const summary=[positive(s,p),auto?.summary.join('. ')].filter(Boolean).join('\n');
-    return {summary:{canvas:'single',caption:summary},items:boxes.map((b,i)=>{
+    return {width:W,height:H,summary:{canvas:'single',caption:summary},items:boxes.map((b,i)=>{
       const bbox=[Math.round(b.y*H)-Y,Math.round(b.x*W)-X,Math.round((b.y+b.h)*H)-Y,Math.round((b.x+b.w)*W)-X];
       const caption=[b.shape==='ellipse'?'ellipse':b.points?'polygon':'',b.character,b.shot,b.text].filter(Boolean).join(', ');
       const r=auto?.regions[i];
@@ -178,6 +186,6 @@ const CreativeModel=(()=>{
     }
     return out;
   }
-  return {id,section,page,series,positive,validPrompt,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
+  return {id,section,page,series,paragraphs,positive,validPrompt,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
 })();
 if(typeof module!=='undefined') module.exports=CreativeModel;

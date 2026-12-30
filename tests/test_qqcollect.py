@@ -716,6 +716,43 @@ class CollectTests(Isolated):
         self.assertEqual(job["prompts_added"], 0)
         self.assertEqual(self.caps.text_calls, [])
 
+    def test_incremental_retries_download_outside_overlap(self):
+        now = int(time.time() * 1000)
+        data = png_bytes(api_graph())
+        md5 = self.seed_image(data)
+        self.http.messages[GROUP] = [message('old', now - 600_000, [pic_element(md5, len(data))])]
+        with patch.object(self.qce, 'download_image', side_effect=TimeoutError()):
+            self.assertEqual(self.run_simple_collect()['failed'], 1)
+        self.invoke('start', {'mode': 'incremental'})
+        self.assertEqual(self.wait_job()['kept'], 1)
+        second = png_bytes(api_graph('other'))
+        other = self.seed_image(second, origin='/img/other.png')
+        self.http.messages[GROUP].append(message('missed', now - 600_000, [
+            pic_element(other, len(second), origin='/img/other.png')]))
+        with patch.object(self.qce, 'download_image', side_effect=TimeoutError()):
+            self.assertEqual(self.run_simple_collect()['failed'], 1)
+        self.invoke('start', {'mode': 'incremental'})
+        self.assertEqual(self.wait_job()['kept'], 1)
+        self.assertEqual(self.invoke('status')['counts']['images'], 2)
+        self.assertFalse(self.invoke('status')['groups'][0]['last_error'])
+
+    def test_rejected_origin_does_not_pin_cursor(self):
+        now = int(time.time() * 1000)
+        self.http.messages[GROUP] = [message('bad', now - 600_000, [pic_element('a' * 32, origin='//invalid')])]
+        self.assertEqual(self.run_simple_collect()['failed'], 1)
+        self.assertGreaterEqual(self.invoke('status')['groups'][0]['last_ms'], now)
+        self.invoke('start', {'mode': 'incremental'})
+        self.assertEqual(self.wait_job()['failed'], 0)
+
+    def test_keyword_change_rechecks_seen_message_once(self):
+        self.http.messages[GROUP] = [message('old', int(time.time()*1000)-600_000, [
+            {'elementType': 1, 'textElement': {'content': '画词：paper boat'}}])]
+        self.assertEqual(self.run_simple_collect(collect_prompts=True)['prompts_added'], 0)
+        for count in (1, 0):
+            job = self.run_simple_collect(collect_prompts=True, prompt_keywords=['画词'])
+            self.assertEqual(job['prompts_added'], count)
+        self.assertEqual(self.caps.text_calls.count('paper boat'), 1)
+
     def test_fetch_failure_keeps_cursor_and_window_split(self):
         png = png_bytes(api_graph(), ui_workflow())
         md5 = self.seed_image(png, origin="/img/cat.png")
