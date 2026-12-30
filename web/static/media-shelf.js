@@ -1016,16 +1016,20 @@
     if (pointer?.id === e.pointerId) pointer = null;
   };
 
-  async function copyPhoto(photo) {
+  async function copyCanvas(canvas) {
     if (!navigator.clipboard?.write || !win.ClipboardItem) throw Error('需要本机安全页面和剪贴板权限');
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw Error('转为 PNG 失败');
+    await navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})]);
+  }
+
+  async function copyPhoto(photo) {
     await photo.decode();
     if (photo.naturalWidth * photo.naturalHeight > 32000000) throw Error('原图超过 3200 万像素');
     const canvas = doc.createElement('canvas');
     canvas.width = photo.naturalWidth; canvas.height = photo.naturalHeight;
     canvas.getContext('2d').drawImage(photo, 0, 0);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-    if (!blob) throw Error('转为 PNG 失败');
-    await navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})]);
+    return copyCanvas(canvas);
   }
 
   el('shelfCopyImage').onclick = async () => {
@@ -1682,6 +1686,6 @@
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, exportMode:() => exportMode, shareFor, beginExport,
+  win.MediaShelf = {load, open, close, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
 })(window, document);

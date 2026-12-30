@@ -694,6 +694,11 @@ def register(ctx):
         rows = folders.trash(q.get('scope', ''))
         return {'items': rows, 'count': len(rows)}
 
+    def semantic(body):
+        from .semantic import execute
+        return execute(body)
+
+    mount('POST', 'semantic', semantic)
     mount('GET', 'copies', sharing.listing)
     mount('POST', 'copies', sharing.write)
     mount('GET', 'sources', lambda q: {'items': folders.sources()})

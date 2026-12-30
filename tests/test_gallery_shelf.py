@@ -1,5 +1,8 @@
 """Gallery integration through the real plugin host and an isolated state directory."""
+import base64
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +10,8 @@ from contextlib import closing
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -83,7 +88,7 @@ class GalleryShelfTests(unittest.TestCase):
     def test_local_browser_guards(self):
         self.assertGreaterEqual(len(self.routes), 8)
         for method, name in self.routes:
-            if name not in {'list', 'detail', 'sources', 'thumb', 'source', 'edit', 'batch', 'trash', 'copies'}:
+            if name not in {'list', 'detail', 'sources', 'thumb', 'source', 'edit', 'batch', 'trash', 'copies', 'semantic'}:
                 continue
             self.assertTrue(self.routes[method, name].local_browser_only)
             for role, ip in [('viewer', '127.0.0.1'), ('admin', '192.0.2.5'), (None, None)]:
@@ -656,6 +661,72 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(self.first()['positive'], 'edited')
         self.assertEqual(self.post('batch', action='restore', items=[ref(row)])['failed'], 1)
         self.assertEqual(self.get('trash')['count'], 0)
+
+    def test_semantic_vectors_incremental_generation_and_prompt_filters(self):
+        requests = []
+
+        class Embeddings(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests.append((self.path, data))
+                if 'input' in data:
+                    vector = [0, 3] if data['input'] == '海洋' else [0, 0]
+                else:
+                    url = data['messages'][0]['content'][0]['image_url']['url']
+                    blob = base64.b64decode(url.removeprefix('data:image/webp;base64,'), validate=True)
+                    with Image.open(io.BytesIO(blob), formats=['WEBP']) as image:
+                        red, _, blue = image.getpixel((0, 0))[:3]
+                    vector = [4, 0] if red > blue else [0, 2]
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(data=[dict(embedding=vector)])).encode())
+
+        server = HTTPServer(('127.0.0.1', 0), Embeddings)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def invoke(action, **data):
+            return self.post('semantic', action=action, port=server.server_port, model='mock-clip', **data)
+
+        for i in range(5):
+            Image.new('RGB', (12, 12), 'red').save(self.output / f'{i}.png')
+        one = invoke('index')
+        self.assertEqual((one['more'], one['ready'], one['total']), (True, 4, 6))
+        with closing(sqlite3.connect(config.state_dir('gallery') / 'folders.sqlite3')) as db, db:
+            db.execute('UPDATE gallery_snapshots SET expires_ns=?', (time.time_ns() + 10_000_000_000,))
+        two = invoke('index', after=one['after'], snapshot=one['snapshot'])
+        self.assertEqual(two['ready'], 6)
+        self.assertNotEqual(two['snapshot'], one['snapshot'])
+        self.assertEqual(invoke('index')['more'], False)
+        self.assertEqual(len(requests), 6)
+        self.assertTrue(all(path == '/v1/embeddings' and data['model'] == 'mock-clip' for path, data in requests))
+        found = invoke('search', query='海洋')['items'][0]
+        self.assertEqual((found['relative'], found['score']), ('night/a.png', 1.0))
+        red = base64.b64encode((self.output / '0.png').read_bytes()).decode()
+        self.assertEqual(invoke('search', image=red)['items'][-1]['name'], 'a.png')
+        self.assertEqual(len(invoke('search', query='海洋', filter='ORCHARD')['items']), 1)
+        self.post('edit', **ref(found), positive='果园', negative='')
+        self.post('batch', action='tags', items=[ref(found)], tags=['Blue'], mode='set')
+        for keyword in ('果园', 'blue'):
+            self.assertEqual(len(invoke('search', query='海洋', filter=keyword)['items']), 1)
+        self.assertFalse(invoke('search', query='海洋', filter='dust')['items'])
+        with self.assertRaisesRegex(CliError, '向量服务返回无效'):
+            invoke('search', query='zero vector')
+        with self.assertRaises(CliError):
+            invoke('search', image='http://example.invalid/')
+        picture(self.src, 'updated generation')
+        self.assertEqual(invoke('search', query='海洋')['ready'], 5)
+        calls = len(requests)
+        self.assertEqual(invoke('index')['ready'], 6)
+        self.assertEqual(len(requests), calls + 1)
+        with self.assertRaises(CliError):
+            invoke('clear')
+        self.assertTrue(invoke('clear', confirm=True)['cleared'])
+        self.assertEqual(invoke('search', query='海洋')['ready'], 0)
 
     def test_thumbnail_and_tag_search(self):
         row = ref(self.first())

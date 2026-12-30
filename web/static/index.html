@@ -29,6 +29,7 @@ try{
 <link rel="stylesheet" href="/static/media-shelf.css">
 <link rel="stylesheet" href="/static/shelf-library.css">
 <link rel="stylesheet" href="/static/shelf-reroll.css">
+<link rel="stylesheet" href="/static/shelf-tools.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
 <link rel="stylesheet" href="/static/composer.css">
 <link rel="stylesheet" href="/static/shell.css">
@@ -290,6 +291,7 @@ try{
             <button id="shelfToolsToggle" type="button" aria-expanded="false" aria-controls="shelfTools"><svg class="ico" aria-hidden="true"><use href="#st-sliders-horizontal"/></svg>筛选</button>
             <button id="shelfSelectMode" type="button" aria-pressed="false">选择</button>
             <button id="shelfCompare" type="button">双图对比</button>
+            <button id="semanticOpen" type="button" aria-haspopup="dialog">语义检索</button>
             <select id="shelfExport" class="ms-export" aria-label="图库拖出方式" title="按住 Alt 拖动，或长按图片再拖出">
               <option value="original">拖出 · 原图</option>
               <option value="share">拖出 · 无数据</option>
@@ -647,6 +649,7 @@ try{
   </div>
 
   <div id="genbar">
+    <button type="button" id="chainOpen" aria-haspopup="dialog">工作流串联</button>
     <div class="runOptions"><label for="copies">次数</label><input id="copies" type="number" value="1" min="1" max="16" aria-label="生成次数"><select id="seedPlan" aria-label="种子策略"><option value="fixed">固定种子</option><option value="random">随机种子</option><option value="step">逐张递增</option></select></div>
     <button id="preflight"><svg class="ico" aria-hidden="true"><use href="#bi-check"/></svg>预检</button><button class="primary" id="go" disabled title="Ctrl / ⌘ + Enter" aria-keyshortcuts="Control+Enter Meta+Enter">✦ 生成</button>
     <button id="stop" title="中断上游当前正在执行的任务"><svg class="ico" aria-hidden="true"><use href="#bi-stop"/></svg>全局中断</button>
@@ -795,6 +798,8 @@ try{
       <div id="shelfDetailPanel" hidden>
         <button id="shelfRerollOpen" type="button" class="primary" aria-controls="shelfReroll" aria-expanded="false" hidden>重抽</button>
         <button id="shelfCopyImage" type="button">复制图片</button>
+        <button id="stickerOpen" type="button" aria-haspopup="dialog" hidden>贴图</button>
+        <button id="semanticSimilar" type="button" aria-haspopup="dialog" hidden>找相似</button>
         <div id="shelfDetailNotes" class="ms-line"></div>
         <div class="ms-line ms-label"><strong>正向提示词</strong><button id="shelf-copy-positive" aria-label="复制正向提示词">复制</button></div>
         <pre id="shelf-positive" tabindex="0"></pre>
@@ -882,6 +887,56 @@ try{
 </div>
 <div class="toast" id="toast" role="status"></div>
 
+<dialog class="art-tool" id="chainDialog" aria-labelledby="chainTitle">
+  <div class="row"><h2 id="chainTitle">工作流串联</h2><button id="chainClose">关闭</button></div>
+  <div id="chainOverview"></div>
+  <div id="chainSetup">
+    <p>先记录一采，再切换工作流编辑二采。每段提交一次，自动传入一采首张正式输出图。</p>
+    <button id="chainCapture" class="primary">将当前草稿记为一采</button>
+  </div>
+  <fieldset id="chainOptions" hidden>
+    <label>二采参考槽<select id="chainSlot"></select></label>
+    <label class="row"><input type="checkbox" id="chainFollow">跟随一采正向提示词</label>
+    <pre id="chainPrompt" class="outtext"></pre>
+    <div class="row"><button id="chainReset">重新选择一采</button><button id="chainPreview" class="primary">预览串联</button></div>
+  </fieldset>
+  <pre id="chainReview" class="outtext" hidden></pre>
+  <div id="chainStatus" role="status"></div>
+  <div class="row">
+    <button id="chainSubmit" class="primary" hidden>确认预检并串联</button>
+    <button id="chainCancel" class="danger" hidden>停止后续步骤</button>
+    <button id="chainRefresh" hidden>核对回执</button>
+    <button id="chainNew" hidden>新建串联</button>
+  </div>
+</dialog>
+<dialog class="art-tool" id="semanticDialog" aria-labelledby="semanticTitle">
+  <div class="row"><h2 id="semanticTitle">语义检索</h2><button id="semanticClose">关闭</button></div>
+  <fieldset id="semanticOptions">
+    <div class="row"><label>本机服务端口<input id="semanticPort" type="number" value="8000" min="1" max="65535"></label>
+      <label>多模态模型名<input id="semanticModel" value="openai/clip-vit-base-patch32" maxlength="180"></label></div>
+    <div class="hint" id="semanticScope"></div>
+    <div class="row"><input id="semanticQuery" type="search" maxlength="512" placeholder="描述画面" aria-label="描述画面">
+      <button id="semanticPick">选择参考图</button><input id="semanticFile" hidden type="file" accept="image/png,image/jpeg,image/webp">
+      <button id="semanticClear" hidden>移除参考图</button></div>
+    <div class="row"><input id="semanticFilter" maxlength="256" placeholder="筛选标签或正反向提示词（可选）" aria-label="筛选标签或提示词">
+      <button id="semanticSearch" class="primary">查找相似作品</button></div>
+    <div class="row"><button id="semanticIndex">构建 / 继续索引</button><button id="semanticDelete" class="danger">清除向量</button></div>
+  </fieldset>
+  <button id="semanticPause" hidden>暂停索引</button>
+  <div id="semanticStatus" role="status"></div><div id="semanticResults"></div>
+</dialog>
+<dialog class="art-tool" id="stickerDialog" aria-labelledby="stickerTitle">
+  <div class="row"><h2 id="stickerTitle">贴图</h2><button id="stickerPick">添加贴图</button><input id="stickerFile" hidden type="file" accept="image/png,image/webp">
+    <button id="stickerClose">关闭</button></div>
+  <canvas id="stickerCanvas" width="1" height="1" aria-label="拖入贴图，拖动调整位置"></canvas>
+  <div id="stickerStatus" role="status"></div>
+  <fieldset id="stickerControls" disabled>
+    <div class="row"><label>缩放 <output id="stickerSize"></output><input id="stickerScale" type="range" min="1" max="250" value="25"></label>
+      <label>旋转 <output id="stickerAngle"></output><input id="stickerRotate" type="range" min="-180" max="180" value="0"></label></div>
+    <div class="row"><select id="stickerLayer" aria-label="当前贴图"></select><button id="stickerClone">复制贴图</button>
+      <button id="stickerRemove">移除</button><button id="stickerCopy">复制合成图</button><button class="primary" id="stickerExport">导出 PNG 副本</button></div>
+  </fieldset>
+</dialog>
 <dialog id="pluginDetailDialog" class="plugin-detail-dialog" aria-labelledby="pluginDetailTitle">
   <div class="plugin-detail-head">
     <h2 id="pluginDetailTitle">插件详情</h2>
@@ -936,6 +991,8 @@ try{
   <div class="row"><button id="cancelComponents">取消</button><button id="applyComponents" class="primary">应用</button></div>
 </dialog>
 <script src="/static/desk.js" defer></script>
+<script src="/static/studio-chain.js" defer></script>
+<script src="/static/shelf-tools.js" defer></script>
 <script src="/static/studio-edits.js" defer></script>
 <script src="/static/lora-sweep.js" defer></script>
 <script src="/static/app.js" defer></script>

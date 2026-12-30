@@ -27,6 +27,12 @@ def setup(ctx):
     ctx.register_route('POST', '/api/studio/components', private(studio_edits.components))
     ctx.register_route('POST', '/api/studio/triggers', private(studio_edits.lookup_triggers))
     ctx.register_route('POST', '/api/studio/sweep', private(studio_sweep.execute))
+
+    def chain(body):
+        from agentbridge.services import studio_chain
+        return studio_chain.execute(ctx, body)
+
+    ctx.register_route('POST', '/api/studio/chain', private(chain))
     for name, (handler, title) in studio.OPERATIONS.items():
         ctx.register_route('POST', '/api/studio/' + name, _route(handler))
         if name not in ('queue', 'cancel'):

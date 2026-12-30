@@ -186,6 +186,8 @@ test('image swap and undo restore references and thumbnails, leave masks and hid
   assert.equal(h.el('a-img').hidden,false);
   a.value='';
   assert.throws(()=>h.context.collectParams(),/请先选图/);
+  assert.deepEqual({...h.context.collectParams(true, 'a')}, {b:'b.png', m:'mask.png'});
+  assert.throws(()=>h.context.collectParams(true, 'b'), /请先选图/);
 });
 
 test('gallery uses the chosen visible slot and ignores stale responses',async()=>{

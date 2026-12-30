@@ -174,11 +174,11 @@ function fillImageSlot(input,ref,src){
   input.value=ref;
   input.dispatchEvent(new Event('input',{bubbles:true}));
 }
-async function imageThumbnail(file){
+async function imageThumbnail(file, limit=128){
   const bitmap=await createImageBitmap(file);
   try{
     const canvas=document.createElement('canvas');
-    const scale=Math.min(1,128/Math.max(bitmap.width,bitmap.height));
+    const scale=Math.min(1,limit/Math.max(bitmap.width,bitmap.height));
     canvas.width=Math.max(1,Math.round(bitmap.width*scale));
     canvas.height=Math.max(1,Math.round(bitmap.height*scale));
     canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
@@ -464,7 +464,7 @@ function activeSeedInputs(){
   return [...document.querySelectorAll('[data-seed]')].filter(el=>!el.hidden&&!el.closest?.('[hidden]'));
 }
 
-function collectParams(validate=false){
+function collectParams(validate=false, incomingImage=null){
   const p={};
   const slot = state.detail && state.detail.prompt_slot;
   if(slot) p[slot] = $('#positive').value.trim();
@@ -477,6 +477,7 @@ function collectParams(validate=false){
     if(el.hidden) return;
     if(el.closest && el.closest('[hidden]')) return;
     const k=el.dataset.k;
+    if(k===incomingImage && el.closest('.imgpick')) return;
     if(validate && el.selectedOptions?.[0]?.dataset.missing){
       throw Error((el.getAttribute('aria-label')||k)+' 不可用：'+el.value+'。请先选择当前实例支持的选项。');
     }
