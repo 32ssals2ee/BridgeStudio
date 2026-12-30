@@ -158,6 +158,29 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([row['id'] for row in store.list_entries_multi(ids, favorite=True)['items']], [chosen])
         self.assertEqual(store.list_entries_multi(ids, cursor=5)['items'], [])
 
+    def test_extractor_rejects_corrupt_slots_before_appending(self):
+        from agentbridge_plugin_extractor.terminal_core import TerminalCoreError, TerminalStore
+
+        root = self.home / 'books'
+        store = TerminalStore(root)
+        slots = {'color': ['blue']}
+        library = store.import_entries(['first'], slots=slots)['library_id']
+        path = root / 'libraries' / 'imported' / library / 'slots.json'
+        payload = dict(payload=['second'], library_id=library, slots=slots)
+        for original in (b'{"profiles":{"default":{"color":"red"}}}', b'null'):
+            path.write_bytes(original)
+            for dry_run in (True, False):
+                with self.subTest(original=original, dry_run=dry_run):
+                    with self.assertRaises(TerminalCoreError) as error:
+                        store.import_payload(**payload, dry_run=dry_run)
+                    self.assertEqual(error.exception.code, 'DATA_CORRUPT')
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(TerminalStore(root).list_entries(library)['total'], 1)
+
+        path.write_bytes(b'{"color":["red"]}')
+        self.assertEqual(store.import_payload(**payload)['added'], 1)
+        self.assertEqual(store.get_slots(library)['profiles']['default'], slots)
+
     def test_offline_status_on_http_error(self):
         import agentbridge_plugin_extractor as extractor
         with patch.object(extractor, '_comfy_cache', {}), patch.object(extractor.ComfyClient, 'probe', return_value=None):

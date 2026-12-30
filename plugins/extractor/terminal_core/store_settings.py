@@ -113,24 +113,18 @@ class StoreSettingsMixin:
     def _slots_path(self, lib: dict) -> Path:
         return self._library_dir(lib) / "slots.json"
 
-    def _checked_slots(self, fp: Path) -> dict | None:
-        """checked 读取既有 slots.json：损坏 / 非法 / 版本过新都直接拒绝，绝不覆盖。"""
-        data = self._load_json_checked(fp, None, "slots.json")
-        if data is not None and not isinstance(data, dict):
-            raise self._corrupt(fp, "slots.json")
-        return data
-
-    def get_slots(self, library_id: str | None = None) -> dict:
-        cache = self._ensure_index()
-        lib = self._resolve_library(cache, library_id)
-        fp = self._slots_path(lib)
-        data = self._checked_slots(fp)
-        if data is None:
-            return {"schema_version": SCHEMA_VERSION, "profiles": {}}
+    def _checked_slots(self, fp: Path) -> dict:
+        """读取与写前检查共用同一套槽位校验，避免追加正文后才发现配置损坏。"""
+        data = self._load_json_checked(fp, {"profiles": {}}, "slots.json")
         try:
             return normalize_slots(data)
         except TerminalCoreError:
             raise self._corrupt(fp, "slots.json")
+
+    def get_slots(self, library_id: str | None = None) -> dict:
+        cache = self._ensure_index()
+        lib = self._resolve_library(cache, library_id)
+        return self._checked_slots(self._slots_path(lib))
 
     def save_slots(self, library_id: str, slots: Any, *, dry_run: bool = False) -> dict:
         clean = normalize_slots(slots)
