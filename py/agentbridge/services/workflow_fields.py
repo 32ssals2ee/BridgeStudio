@@ -204,7 +204,68 @@ def _ordered_nodes(graph):
     return order
 
 
-def workflow_inputs(graph: dict, notes: list[str], *, ordered=None) -> list[dict]:
+def _image_uses(ordered):
+    """Trace known ports upstream. A VAE encode may feed either a sampler or a reference."""
+    if not any(node.get('class_type') == 'LoadImage' for _, node in ordered):
+        return {}
+    nodes = dict(ordered)
+    uses = {}
+    pending = deque()
+    seen = set()
+
+    def follow(ref, role):
+        if isinstance(ref, list) and len(ref) == 2 and type(ref[1]) is int:
+            pending.append((str(ref[0]), ref[1], role))
+
+    for _, node in ordered:
+        cls = node.get('class_type')
+        ins = node.get('inputs') or {}
+        if cls in SAMPLERS:
+            follow(ins.get('latent_image'), '底图')
+        elif cls == 'ReferenceLatent':
+            follow(ins.get('latent'), '参考图')
+        elif cls in ('ControlNetApply', 'ControlNetApplyAdvanced'):
+            follow(ins.get('image'), '控制图')
+        elif cls in ('CLIPVisionEncode', 'IPAdapter', 'IPAdapterAdvanced',
+                     'TextEncodeQwenImageEdit', 'TextEncodeQwenImageEditPlus'):
+            for port in ('image', 'image1', 'image2', 'image3', 'image_negative'):
+                follow(ins.get(port), '参考图')
+        if cls in ('VAEEncodeForInpaint', 'InpaintModelConditioning', 'SetLatentNoiseMask', 'ImageCompositeMasked'):
+            follow(ins.get('mask'), '蒙版')
+
+    while pending:
+        nid, slot, role = pending.popleft()
+        if (nid, slot, role) in seen or nid not in nodes:
+            continue
+        seen.add((nid, slot, role))
+        node = nodes[nid]
+        cls = node.get('class_type')
+        ins = node.get('inputs') or {}
+        if cls == 'LoadImage' and slot in (0, 1):
+            uses.setdefault(nid, set()).add('蒙版' if slot == 1 else role)
+        elif cls == 'InpaintModelConditioning' and slot == 2:
+            follow(ins.get('pixels'), role)
+        elif slot == 0:
+            if cls in ('VAEEncode', 'VAEEncodeTiled', 'VAEEncodeForInpaint'):
+                follow(ins.get('pixels'), role)
+            elif cls in ('ImageScale', 'ImageScaleBy', 'ImageCrop', 'ImagePadForOutpaint', 'ImageToMask',
+                         'ImageScaleToTotalPixels', 'FluxKontextImageScale', 'ImageFlip', 'ImageRotate'):
+                follow(ins.get('image'), role)
+            elif cls == 'ImageBatch':
+                follow(ins.get('image1'), role)
+                follow(ins.get('image2'), role)
+            elif cls in ('SetLatentNoiseMask', 'RepeatLatentBatch', 'LatentUpscale', 'LatentUpscaleBy'):
+                follow(ins.get('samples'), role)
+            elif cls in ('InvertMask', 'GrowMask', 'FeatherMask'):
+                follow(ins.get('mask'), role)
+            elif cls in ('ComfySwitchNode', 'easy anythingIndexSwitch', 'Any Switch (rgthree)'):
+                branches = list(_branches(node))
+                if len(branches) == 1:
+                    follow(branches[0], role)
+    return uses
+
+
+def workflow_inputs(graph: dict, notes: list[str], *, ordered=None, uses=None) -> list[dict]:
     """两个导入入口共用。只映射可达的图片字面量和直接连接的噪声源。"""
     if ordered is None:
         ordered = _ordered_nodes(graph)
@@ -233,7 +294,10 @@ def workflow_inputs(graph: dict, notes: list[str], *, ordered=None) -> list[dict
         return "、".join(f"#{n}" for n in names[:5]) + suffix
 
     fields = []
+    if uses is None:
+        uses = _image_uses(ordered)
     counts = {"image": 0, "mask": 0}
+    labels = {}
     for nid, node in ordered:
         cls = node.get("class_type")
         if cls not in ("LoadImage", "LoadImageMask"):
@@ -243,14 +307,19 @@ def workflow_inputs(graph: dict, notes: list[str], *, ordered=None) -> list[dict
             notes.append(f"#{nid}.image 不是文件名，保留原输入，请手动核对")
             continue
         role, label = ("mask", "蒙版") if cls == "LoadImageMask" else ("image", "图片")
+        # Keys track the loader class even if a downstream mask port changes the display role.
         counts[role] += 1
-        index = counts[role]
+        key = role if counts[role] == 1 else f"{role}_{counts[role]}"
+        if nid in uses:
+            label = ' / '.join(name for name in ('底图', '参考图', '控制图', '蒙版') if name in uses[nid])
+            if label == '蒙版':
+                role = 'mask'
+        labels[label] = labels.get(label, 0) + 1
         title = str((node.get("_meta") or {}).get("title") or "").strip()[:60] if isinstance(node.get("_meta"), dict) else ""
         hint = cls + (f" · {title}" if title and title != cls else "")
         if nid in consumers:
             hint += " → " + targets(consumers[nid])
-        fields.append(dict(key=role if index == 1 else f"{role}_{index}",
-                           label=f"{label} {index} · #{nid}", node=nid, input="image", type="image",
+        fields.append(dict(key=key, label=f"{label} {labels[label]} · #{nid}", node=nid, input="image", type="image",
                            image_role=role, section="图片输入", hint=hint))
 
     for index, (nid, users) in enumerate(noise.items(), 1):
@@ -275,6 +344,8 @@ def auto_fields(graph: dict, lora_loader: str | None = None) -> dict:
         fields.append(f)
 
     ordered = _ordered_nodes(graph)
+    uses = _image_uses(ordered)
+    has_initial = any('底图' in roles for roles in uses.values())
     samplers = [(nid,n) for nid,n in ordered if n.get('class_type') in SAMPLERS]
     for index, (nid, node) in enumerate(samplers, 1):
         ins = node.get("inputs") or {}
@@ -293,14 +364,14 @@ def auto_fields(graph: dict, lora_loader: str | None = None) -> dict:
             ("end_at_step", "结束步", "int", {"min": 0}),
         ):
             inp = 'sampler_name' if key == 'sampler' else key
-            if key == 'denoise' and len(samplers)==1 and node['class_type']=='KSampler':
+            if key == 'denoise' and not has_initial and len(samplers) == 1 and node['class_type'] == 'KSampler':
                 continue  # Preserve the single-sampler field contract for existing remaps.
             if key == 'seed' and 'noise_seed' in ins:
                 inp = 'noise_seed'
             if isinstance(ins.get(inp), (str, int, float)) and type(ins[inp]) is not bool:
                 add(key+suffix, label, nid, inp, typ, **extra, **group)
 
-    fields.extend(workflow_inputs(graph, notes, ordered=ordered))
+    fields.extend(workflow_inputs(graph, notes, ordered=ordered, uses=uses))
 
     # Keep original ordering for prompt slots, but avoid selecting a disconnected sampler's text.
     live = {nid for nid, _ in ordered}

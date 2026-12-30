@@ -5,15 +5,22 @@ function library(){
     btn('导出',()=>download('Bridge-创作工程.json',JSON.stringify(S.doc,null,2)))),
     el('div','subtabs',...['系列','角色','技能','素材'].map(t=>btn(t,()=>{S.tool=t;library();},t===S.tool?'active':''))));
   if(S.tool==='素材'){
-    box.append(btn('随机搭配',promptPreview,'line'),btn('批次草稿',promptDrafts,'line'),btn('画师与图鉴',tagsView,'line'),btn('图库选图',galleryView,'line'),
+    const panels=window.parent.agentBridgePanels;
+    for(const {id,title} of panels?.list()||[]){
+      if(id==='extractor'||id==='tag_library')box.append(btn(title,async()=>{
+        await flush();panels.open(id);
+      },'line'));
+    }
+    box.append(btn('随机搭配',promptPreview,'line'),btn('批次草稿',promptDrafts,'line'),btn('选择素材标签',tagsView,'line'),btn('图库选图',galleryView,'line'),
       unifiedAssets(),
       btn('导入创作台正文',async()=>{
         const info=await bridge.request('creative.inspect',{});addText(info.params[info.slot]||'','创作台');
       },'line'));
     return;
   }
+  if(S.tool==='技能')return skillLibrary(box);
   const list=el('div','list');
-  const key=S.tool==='系列'?'series':S.tool==='角色'?'characters':'skills',arr=S.doc[key];
+  const key=S.tool==='系列'?'series':'characters',arr=S.doc[key];
   function draw(q=''){
     list.replaceChildren();
     const sorted=key==='series'?[...arr].sort((a,b)=>Number(!!a.archived)-Number(!!b.archived)):arr;
@@ -22,12 +29,12 @@ function library(){
         const entry=btn((x.archived?'存档 · ':'')+x.title,()=>go(x),'line '+(x===s?'active':''));
         entry.prepend(glyph('folder-open'));entry.append(el('span','counter',x.pages.length));
         list.append(entry);
-      }else list.append(row(btn(x.title,()=>key==='characters'?useCharacter(x):editResource(key,x),'grow line'),
-        btn('⋯',()=>editResource(key,x),'','编辑'+x.title)));
+      }else list.append(row(btn(x.title,()=>useCharacter(x),'grow line'),
+        btn('⋯',()=>editCharacter(x),'','编辑'+x.title)));
     }
   }
   draw();
-  box.append(row(field('','搜索'+S.tool,draw),btn('＋',key==='series'?newSeries:()=>editResource(key),'','新建'+S.tool)),list);
+  box.append(row(field('','搜索'+S.tool,draw),btn('＋',key==='series'?newSeries:()=>editCharacter(),'','新建'+S.tool)),list);
   if(key==='series'){
     box.append(row(btn('重命名',()=>{const t=prompt('系列名称',s.title);if(t){s.title=t;change('系列名称',true);}}),
       btn(s.archived?'取消归档':'归档',()=>{s.archived=!s.archived;change('系列归档',true);})),
@@ -35,10 +42,7 @@ function library(){
       el('strong','sub','设定与笔记'),area(s.notes,'世界观、人物或剧情',v=>{s.notes=v;change('笔记');}),
       btn('全选页面',()=>{S.selection=new Set(s.pages.map(p=>p.id));drawPages();preview();}),
       btn('清除选择',()=>{S.selection.clear();drawPages();preview();}));
-  }else if(key==='skills') box.append(btn('导入 Markdown',()=>pick('.md,.txt',async f=>{
-    if(f.size>32000)throw Error('技能文件过大');
-    editResource('skills',null,{title:f.name,text:await f.text()});
-  })));
+  }
 }
 async function importFile(f){
   if(f.size>8388608)throw Error('文件超过 8 MiB');
@@ -57,20 +61,19 @@ async function importFile(f){
   const {rev}=await api('save',{rev:S.rev,doc,label:'导入 Penna'});install({doc,rev});
   if(projects.length)go(projects[0]);else {S.tool='角色';library();}
 }
-function editResource(key,x,seed={}){
-  const o=structuredClone(x||{id:M.id(),...seed}),char=key==='characters',fields=char?
-    [['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','外貌与特征'],['outfits','服装，每行一套'],['lora','LoRA 名称与权重']]:
-    [['title','技能名称'],['text','写作说明']];
+function editCharacter(x){
+  const o=structuredClone(x||{id:M.id()});
+  const fields=[['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','外貌与特征'],['outfits','服装，每行一套'],['lora','LoRA 名称与权重']];
   o.outfits=(o.clothes||[]).join('\n');
-  dialog(char?'角色资料':'写作技能',...fields.map(([k,t],i)=>div(hint(t),field(o[k],t,v=>o[k]=v,i===0?'text':'area'))),
-    char?btn('添加参考图',()=>pick('image/*',async f=>{o.image=await previewImage(f,320);notify('已附图');})):div(),
+  dialog('角色资料',...fields.map(([k,t],i)=>div(hint(t),field(o[k],t,v=>o[k]=v,i===0?'text':'area'))),
+    btn('添加参考图',()=>pick('image/*',async f=>{o.image=await previewImage(f,320);notify('已附图');})),
     row(btn('保存',()=>{
-      if(!o.title?.trim()||(!char&&!o.text))throw Error('请补全名称和内容');
-      if(char)o.clothes=o.outfits.split('\n').filter(Boolean);
+      if(!o.title?.trim())throw Error('请补全角色名称');
+      o.clothes=o.outfits.split('\n').filter(Boolean);
       delete o.outfits;
-      if(x)Object.assign(x,o);else S.doc[key].push(o);
+      if(x)Object.assign(x,o);else S.doc.characters.push(o);
       modal.close();change('更新资料',true);
-    },'primary'),x?btn('删除',()=>{if(confirm('移除此条？')){S.doc[key].splice(S.doc[key].indexOf(x),1);modal.close();change('删除资料',true);}},'danger'):null));
+    },'primary'),x?btn('删除',()=>{if(confirm('移除此条？')){S.doc.characters.splice(S.doc.characters.indexOf(x),1);modal.close();change('删除资料',true);}},'danger'):null));
 }
 function useCharacter(x){
   const dress=select(['',...(x.clothes||[])],'',()=>{},'本页服装'),pic=el('img','photo');
@@ -78,7 +81,7 @@ function useCharacter(x){
   dialog(x.title,pic.src?pic:div(),hint([x.ip,x.info].filter(Boolean).join(' · ')),el('p','',x.traits),dress,
     hint(x.lora||''),row(btn('插入本页',()=>{modal.close();addText([x.title,x.traits,dress.value].filter(Boolean).join(', '),'角色');},'primary'),
       btn('加入系列设定',()=>{S.s.notes+='\n'+[x.title,x.traits,dress.value].join(' ');modal.close();change('角色设定',true);}),
-      btn('编辑',()=>editResource('characters',x))));
+      btn('编辑',()=>editCharacter(x))));
 }
 async function promptDrafts(){
   const pg=S.p, series=S.s;
@@ -91,13 +94,14 @@ async function promptDrafts(){
     const {items}=await request({action:'list'});
     if(!live())return;
     if(!items.length){
-      root.replaceChildren(hint('暂无草稿。先在提示词工作台 → 智能搭配中预览并保存批次。'));
+      root.replaceChildren(hint('暂无草稿。先在测试中心 → 随机搭配中预览并保存批次。'));
       return;
     }
     const list=div(),actions=row();
     const picker=select(items.map(x=>[x.id,[new Date(x.created*1000).toLocaleString(),x.workflow,x.source,
       x.count+' 条'].join(' · ')]),items[0].id,load,'选择批次草稿');
-    root.replaceChildren(picker,hint('只加入所选正向正文，保留原稿和系列画风。不会提交出图。'),actions,list);
+    root.replaceChildren(row(picker,window.BridgeHelp.button(
+      '勾选要导入的正向正文。可以把每条作为一个段落追加到本页，或逐条新建页面。原稿和系列画风会保留，导入只编辑文稿。','批次草稿')),actions,list);
     async function load(id){
       const version=++revision;
       actions.replaceChildren();list.replaceChildren(hint('正在载入…'));
@@ -126,28 +130,41 @@ async function promptDrafts(){
       draw();
     }
     await load(picker.value);
-  }catch(e){if(live())root.replaceChildren(hint('请检查提示词工作台是否已启用及本机权限。'+e.message));}
+  }catch(e){if(live())root.replaceChildren(hint('请检查测试中心是否已启用及本机权限。'+e.message));}
 }
 async function promptPreview(){
   const page=S.p;
   const request=(op,data)=>BridgeSDK.api('/api/prompt/v1/'+op,{method:'POST',body:JSON.stringify(data)});
+  const hasLibrary = window.parent?.agentBridgePanels?.list().some(p => p.id === 'intake');
   let catalog;
-  try{catalog=await request('sources',{});}catch(e){throw Error('提示词插件不可用，请检查启用状态：'+e.message);}
+  try { catalog = await request('sources',{}); }
+  catch (error) {
+    if (!hasLibrary) throw Error('提示词插件不可用，请检查启用状态：' + error.message);
+    catalog = {pools:[],sources:[],warning:error.message};
+  }
   const {pools,sources=[{id:'wardrobe',label:'Anima 衣橱 V6',capabilities:{single:true}}]}=catalog;
   if(S.p!==page||modal.open)return;
   const quick=sources.filter(x=>x.id!=='pool'&&x.capabilities.single);
   const options=[...pools.map((p,i)=>[String(i),'本地池 · '+p.label]),...quick.map(x=>[x.id,x.label])];
-  if(!options.length)throw Error('暂无可用的单抽来源');
+  if (hasLibrary) options.push(['library','提示词库'],['favorites','提示词库 · 仅收藏']);
+  if (!options.length) throw Error('暂无可用的单抽来源');
   const source=select(options,options[0][0],reset,'提示词来源');
   const seed=field('','抽词种子，留空随机',reset);
   seed.inputMode='numeric';
-  const info=hint(''),status=hint(''),text=area('','预览结果');
+  const info=window.BridgeHelp.button('','随机搭配'),status=hint(''),text=area('','预览结果');
   text.readOnly=true;text.rows=7;
   status.setAttribute('aria-live','polite');
   let result=null;
   function reset(){
     result=null;insert.disabled=true;text.value='';status.textContent='';
-    info.textContent=quick.find(x=>x.id===source.value)?.hint||'从本地提示词池抽取，保留原有占位符。';
+    seed.hidden=['library','favorites'].includes(source.value);
+    if (seed.hidden) {
+      info.dataset.help = '从现有提示词库随机抽取一条正向提示词。';
+      if (catalog.warning) status.textContent = '其他来源加载失败 · ' + catalog.warning;
+      return;
+    }
+    const note=quick.find(x=>x.id===source.value)?.hint||'从本地提示词池抽取，保留原有占位符。';
+    info.dataset.help=note+'\n\n种子留空会随机抽取，也可以填入整数复用一次搭配。先抽取预览，再点「追加到本页」插入新段落。';
   }
   const insert=btn('追加到本页',()=>{
     if(!result||!modal.open||!insert.isConnected)return;
@@ -155,12 +172,13 @@ async function promptPreview(){
     if(page.sections.length>=250)throw Error('本页段落已满');
     const item=result;
     result=null;modal.close();
-    addText(item.text,quick.find(x=>x.id===item.source)?.label||'随机池');
+    addText(item.text,item.source==='library'?'提示词库':quick.find(x=>x.id===item.source)?.label||'随机池');
   },'primary');
   const draw=btn('抽取预览',async()=>{
     reset();
-    const data=quick.some(x=>x.id===source.value)?{source:source.value}:{source:'pool',pool:pools[Number(source.value)].id};
-    if(seed.value.trim()){
+    const library = ['library','favorites'].includes(source.value);
+    const data=library ? {random:true, favorite:source.value==='favorites'} : quick.some(x=>x.id===source.value)?{source:source.value}:{source:'pool',pool:pools[Number(source.value)].id};
+    if(!library && seed.value.trim()){
       if(!/^\d+$/.test(seed.value.trim())||!Number.isSafeInteger(Number(seed.value))){
         status.textContent='请填写非负安全整数，或留空随机抽取';return;
       }
@@ -169,8 +187,14 @@ async function promptPreview(){
     draw.disabled=seed.disabled=source.disabled=true;
     status.textContent='正在抽取…';
     try{
-      const item=await request('preview',data);
+      const item = library ? (await BridgeSDK.api('/api/intake/prompts/cards', {
+        method:'POST',body:JSON.stringify(data)
+      })).items[0] : await request('preview',data);
       if(!modal.open||!draw.isConnected||S.p!==page)return;
+      if(library){
+        result={text:item.p,source:'library'};text.value=item.p;
+        status.textContent=item.label;insert.disabled=false;return;
+      }
       result=item;text.value=item.text;
       status.textContent=[item.version&&('V'+item.version),'抽词种子 '+item.seed,item.summary].filter(Boolean).join(' · ');
       insert.disabled=false;
@@ -181,7 +205,7 @@ async function promptPreview(){
     }
   });
   reset();
-  dialog('随机搭配',source,info,seed,row(draw,insert),status,text);
+  dialog('随机搭配',row(source,info),seed,row(draw,insert),status,text);
 }
 
 function tagsView(){
@@ -193,7 +217,7 @@ function tagsView(){
     addText(e.data.tags.join(', '),'图鉴');modal.close();
   }
   window.addEventListener('message',receive);modal.addEventListener('close',()=>window.removeEventListener('message',receive),{once:true});
-  dialog('画师与图鉴',frame);
+  dialog('素材中心 · 选择标签',frame);
 }
 async function assetSource(name){
   const get=path=>BridgeSDK.api('/api/'+path);
@@ -212,8 +236,10 @@ async function assets(name,it){
     if(name==='抽取器')d=await get('extractor/v1/entry?library='+encodeURIComponent(it.library_id)+'&id='+encodeURIComponent(it.id));
     if(name.endsWith('预设'))d=(await get('presets?type='+type+'&name='+encodeURIComponent(it.name))).preset;
     const value=d.positive||d.prompt||d.text||d.content||d.entry?.text||d.prompt_text||d.trigger||'';
-    if(type==='lora'&&Array.isArray(d.items))return workflowPicker(d.items);
+    if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items);
     dialog(name,el('pre','',JSON.stringify(d,null,2)),row(
+      workflowEnabled()?btn('发到工作流',()=>workflowDestination(workflowAsset(name,it,d,value))):null,
+      type==='lora'?btn('在创作台编辑',()=>workflowPicker(d.items)):null,
       value?btn('追加到正文',()=>{modal.close();addText(value,name);}):null,
       value?btn('设为系列画风',()=>{S.s.style=value;modal.close();change('系列画风',true);}):null,
       btn('存入本系列笔记',()=>{S.s.notes+='\n'+JSON.stringify(d);modal.close();change('记录素材',true);})));
@@ -291,8 +317,13 @@ function visionView(root){
   root.append(drop);if(!source)return;
   const img=el('img','photo');img.src=source.image;
   const attachment={name:source.name,image:source.image};
-  root.append(img,row(btn('视觉模型反推',()=>{S.attachment=attachment;return ask('vision','反推画面');}),
+  root.append(img,row(btn('视觉模型反推',()=>{
+    if(S.side)return notify('请先回主对话再反推');
+    S.attachment=attachment;return ask('vision','反推画面');
+  }),
     btn('添加到对话',()=>{S.attachment=attachment;assistant();})));
+  if(workflowEnabled())root.append(row(btn('工作流反查',()=>workflowImage(source.file)),
+    btn('用作参考图',()=>workflowImage(source.file,true))));
   if(source.small)root.append(hint('未提取原图元数据，打标时会单独转换为 PNG'));
   for(const [k,v] of Object.entries(source.metadata||{})){
     const box=area(v,'原图参数');root.append(el('strong','sub',k),box,btn('加入文稿',()=>addText(box.value,'原图参数')));
@@ -313,7 +344,9 @@ function visionView(root){
     }
   });
   start.disabled=model.disabled=device.disabled=!!source.busy;
-  root.append(el('strong','sub','本地打标'),source.models?.length?row(model,device,start):el('span','hint','未检测到 WD14。请将 model.onnx 和配套的 selected_tags.csv 放在 .state/creative_studio/models/模型名/ 下，运行环境需安装 numpy 和 onnxruntime。'));
+  const guide=window.BridgeHelp.button(
+    '把 WD14 的 model.onnx 和配套的 selected_tags.csv 放在 .state/creative_studio/models/模型名/ 下，运行环境需安装 numpy 和 onnxruntime。打标后可分别调整普通标签和角色标签的置信阈值，数值越大，保留的标签越少。','本地打标');
+  root.append(row(el('strong','sub','本地打标'),guide),source.models?.length?row(model,device,start):hint('未检测到 WD14。'));
   if(source.result){
     const result=source.result;
     const fallback=['cuda','dml'].includes(result.device)&&result.provider_used==='CPUExecutionProvider';

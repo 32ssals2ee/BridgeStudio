@@ -32,6 +32,7 @@ class Element {
   removeAttribute(k) {delete this.attributes[k]; if (k === 'src') this.src = '';}
   get ariaPressed() {return this.getAttribute('aria-pressed');}
   set ariaPressed(v) {this.setAttribute('aria-pressed',v);}
+  set selectedIndex(index) {this.value = this.children[index]?.value ?? '';}
   get firstElementChild() {return this.children[0] || null;}
   append(...items) {for (const item of items) {item.parentNode = item.parentElement = this; this.children.push(item);}}
   contains(target) {for (let node = target; node; node = node.parentElement) if (node === this) return true; return false;}
@@ -46,6 +47,10 @@ class Element {
   pause() {this.pauseCount++;}
   load() {this.released++;}
   querySelectorAll(tag) {return this.children.flatMap(c => [...(c.tagName === tag.toUpperCase() ? [c] : []), ...c.querySelectorAll(tag)]);}
+  querySelector(selector) {
+    assert.equal(selector, 'button[tabindex="0"]');
+    return this.querySelectorAll('button').find(item => item.tabIndex === 0);
+  }
 }
 function row(relative = '子目录/a + #.png', patch = {}) {
   const kind = relative.endsWith('mp4') ? 'video' : 'image';
@@ -65,11 +70,12 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
     if (attrs.includes('aria-pressed="false"')) n.ariaPressed = 'false';
   }
   const $ = id => {assert.ok(ids[id], 'Missing DOM ID '+id); return ids[id];};
+  $('tab-activity').closest = () => main;
   $('tab-gal').classList.add('active'); $('tab-gal').closest = () => main;
   const log = {reads:[],writes:[],refs:[],drafts:[],copies:[],drag:[],notes:[],details:[],released:[]};
   const h = {items, $, main, log, confirm:true, sources:[{scope:'A',name:'Output',default:true,available:true},
     {scope:'B',name:'Files',default:false,available:true}]};
-  const doc = {body:new Element('body'),getElementById:$, createElement:tag => new Element(tag), addEventListener:(type,fn) => {events[type] = fn;}};
+  const doc = {body:new Element('body'),getElementById:$, createElementNS:(_,tag) => new Element(tag), createElement:tag => new Element(tag), addEventListener:(type,fn) => {events[type] = fn;}};
   const context = {
     requestAnimationFrame:fn => {h.paint=fn;return 1;}, cancelAnimationFrame:()=>{h.paint=null;},
     document:doc, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, localStorage,
@@ -108,7 +114,8 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   };
   context.window = context;
   vm.createContext(context);
-  const files = withoutShelf ? ['gallery.js'] : (shortcuts ? ['shelf-keys.js','gallery.js','media-shelf.js'] : ['gallery.js','media-shelf.js']);
+  const files = withoutShelf ? ['gallery.js'] : [...(shortcuts ? ['shelf-keys.js'] : []),
+    'creation-stats.js','gallery.js','media-shelf.js'];
   for (const f of files) vm.runInContext(src(f),context,{filename:f});
   return Object.assign(h,{doc,events,winEvents,context,storage:store,shortcuts:context.GalleryShortcuts,
     load:context.loadGallery,shelf:context.MediaShelf,
@@ -123,6 +130,132 @@ test('markup exposes both stable extension slots; classic scripts ordered; shelf
   for (const id of ['shelfLibraryTools','shelfExtraActions','shelfLightbox']) assert.ok(names.includes(id));
   assert.match(html,/href="\/static\/media-shelf.css"/);
   assert.doesNotMatch(src('media-shelf.js'),/\bfetch\s*\(|\/api\/(?:run|intake)|postMessage\(|innerHTML|shelfLibraryTools/);
+});
+
+function calendarHarness() {
+  const h = harness();
+  const daily = {'2023-12-31':21, '2024-01-01':2, '2024-02-29':3, '2024-12-30':4,
+    '2024-12-31':5, '2025-01-01':1, '2025-01-06':99};
+  const hours = {};
+  for (const [date, count] of Object.entries(daily)) {
+    hours[date] = Array(24).fill(0);
+    hours[date][19] = count;
+  }
+  h.$('activityKind').value = 'image';
+  h.$('shelfDateOpen').getBoundingClientRect = () => ({left:15,bottom:30});
+  h.get = (name,q) => {
+    if (name === 'list') return {items:h.items, snapshot:'p1', more:q.offset === '0', count:4};
+    if (name === 'calendar') return {hours, today:'2025-01-05', snapshot:'p1'};
+  };
+  h.context.agentBridgePanels = {openTab(tab) {
+    assert.equal(tab, 'gal');
+    h.loading = h.load(true);
+    return true;
+  }};
+  h.day = (key,grid='shelfHeatmap') => h.$(grid).children.find(cell=>cell.dataset.date === key);
+  h.stats = h.context.CreationStats.load;
+  return h;
+}
+
+test('creation statistics live under Run, load independently, and drill down by day across pages', async () => {
+  const {directory} = require('../web/static/workspaces.js');
+  const group = directory([{key:'activity'}], '日历');
+  assert.equal(group[0].title, '运行');
+  assert.ok(html.split('id="tab-activity"')[1].split('</section>')[0].includes('shelfHeatmap'));
+  assert.ok(!html.split('id="tab-gal"')[1].split('</section>')[0].includes('shelfCalendar'));
+  const h = calendarHarness(), {$,log} = h;
+  $('galQuery').value = 'lake'; $('shelfTag').value = 'sky'; $('shelfFamily').value = 'MOSS';
+  $('shelfColor').value = 'red'; $('shelfMatch').value = 'any'; $('shelfSort').value = 'name';
+  for (const id of ['onlyFavorites', 'shelfMeta', 'shelfMarked', 'shelfTagged', 'shelfNoted']) $(id).ariaPressed = 'true';
+  await h.load(true);
+  assert.deepEqual(log.reads.map(entry=>entry.name), ['sources','list']);
+  await h.stats();
+  assert.deepEqual(log.reads.at(-1).q, {scope:'',kind:'image'});
+  const year = $('shelfCalendarYear'), grid = $('shelfHeatmap');
+  assert.deepEqual(year.children.map(o=>o.value), ['', '2025','2024','2023']);
+  assert.equal(grid.querySelectorAll('button').length,371);
+  assert.equal(h.day('2025-01-06'), undefined);
+  assert.equal(h.day('2025-01-05').getAttribute('aria-current'), 'date');
+  year.value='2024'; year.onchange();
+  assert.equal(grid.querySelectorAll('button').length,366);
+  assert.equal(h.day('2023-12-31'),undefined);
+  assert.deepEqual(['Total','Active','Peak','Run','BestDay'].map(id=>$('activity'+id).textContent),
+    ['14','4','5','3 天','2024-12-31']);
+  assert.equal($('activityDial').firstElementChild.firstElementChild.textContent,'19:00');
+  assert.equal(h.day('2024-12-31').dataset.level, '4');
+  h.day('2024-02-29').click(); await h.loading; await h.load(false);
+  const page = log.reads.at(-1).q;
+  assert.deepEqual([page.date_from,page.date_to,page.q,page.fav,page.kind,page.scope,page.snapshot,page.offset],
+    ['2024-02-29','2024-02-29','','0','image','','p1','2']);
+  for (const key of ['tag','family','color','sort','match','marked','tagged','noted','meta']) assert.ok(!page[key], key);
+  assert.equal($('shelfDateChip').hidden,false);
+  await $('shelfTrash').click();
+  assert.equal($('shelfDateChip').hidden,true);
+  assert.deepEqual(log.reads.at(-1).q,{scope:''});
+  await $('shelfTrash').click();
+  assert.equal($('shelfDateChip').hidden,false);
+  await $('shelfDateReset').click();
+  assert.equal($('shelfDateChip').hidden,true);
+  assert.ok(!('date_from' in log.reads.at(-1).q));
+});
+
+test('trend points cover exact calendar periods and open the chosen source and media type', async () => {
+  const h = calendarHarness(), {$,log} = h;
+  $('activitySource').value='A'; $('activityKind').value='video';
+  await h.stats();
+  const points = () => $('activityChart').querySelectorAll('button');
+  assert.equal(points().length,13);
+  $('activityDay').click(); assert.equal(points().length,371);
+  $('activityWeek').click(); assert.equal(points().length,53);
+  points().at(-1).click(); await h.loading;
+  const q = log.reads.at(-1).q;
+  assert.deepEqual([q.scope,q.kind,q.date_from,q.date_to],['A','video','2024-12-30','2025-01-05']);
+  assert.equal($('activitySlots').children[3].children[2].textContent,'100%');
+});
+
+test('month picker drafts survive month changes, support reverse ranges, reset after a third tap and cancel cleanly', async () => {
+  const h = calendarHarness(), {$,log} = h;
+  await h.stats();
+  const picker = $('shelfDatePicker'), day = key=>h.day(key,'shelfDateDays');
+  const open = () => picker.onbeforetoggle({newState:'open'});
+  picker.hidePopover = () => {};
+  open();
+  assert.equal($('shelfDateDays').children.length,42);
+  assert.ok(day('2025-01-06').disabled && day('2024-12-31').disabled && $('shelfDateClear').disabled);
+  day('2025-01-04').click(); day('2025-01-04').click();
+  assert.equal($('shelfDateDraft').textContent,'2025-01-04');
+  $('shelfDatePrev').click(); day('2024-12-30').click();
+  assert.equal($('shelfDateDraft').textContent,'2024-12-30 至 2025-01-04');
+  day('2024-12-31').click(); assert.ok($('shelfDateApply').disabled);
+  day('2024-12-31').click(); $('shelfDateNext').click(); day('2025-01-04').click();
+  $('shelfDateApply').click();
+  assert.equal($('activityTotal').textContent,'6');
+  assert.equal($('activityDays').textContent,'共 5 天');
+  assert.equal($('activityChart').querySelectorAll('button').length,5);
+  assert.equal($('shelfCalendarYear').value,'custom');
+  assert.equal(h.day('2025-01-01').ariaPressed,'true');
+  $('activityView').click(); await h.loading;
+  const q = log.reads.at(-1).q;
+  assert.deepEqual([q.date_from,q.date_to],['2024-12-31','2025-01-04']);
+  open(); day('2024-12-29').click(); $('shelfDateCancel').click(); open();
+  assert.equal($('shelfDateDraft').textContent,'2024-12-31 至 2025-01-04');
+  $('shelfDateClear').click();
+  assert.equal($('activityRange').textContent,'日期范围');
+});
+
+test('late responses cannot replace a new source, and retrieval failures hide old statistics', async () => {
+  const h = calendarHarness(), {$,log} = h, respond = h.get, slow = deferred();
+  h.get = (name,q) => name === 'calendar' && !q.scope ? slow.promise : respond(name,q);
+  const previous = h.stats(); await turn();
+  const signal = log.reads.at(-1).signal;
+  $('activitySource').value = 'B'; await $('activitySource').onchange();
+  assert.ok(signal.aborted);
+  slow.resolve({today:'2025-01-05', hours:{}}); await previous;
+  assert.match(h.day('2025-01-01').getAttribute('aria-label'),/，1 件/);
+  h.get = (name,q) => name === 'calendar' ? Promise.reject(Error('无法读取')) : respond(name,q);
+  await h.stats();
+  assert.ok($('activityData').hidden && $('activityView').disabled);
+  assert.match($('activityStatus').textContent,/刷新/);
 });
 
 test('filters, continuation, pagination and source add/remove use only documented payloads', async () => {
@@ -221,6 +354,45 @@ test('hover, drag selection, full resolution, zoom, navigation and lifecycle dis
   h.doc.hidden = false; await frame.click(); const last = stage.firstElementChild;
   h.main.hidden = true; h.observe(); assert.equal(last.released,1); assert.equal(video.released,1); assert.equal($('gal').children.length,0);
   assert.ok(log.released.includes(image)); assert.equal($('shelfLightbox').open,false);
+});
+
+test('recorder buttons follow the current image and preserve tag order', async () => {
+  const moss = '<lora:ink:-0.75:0> <lora:ink:0.333:0.3335>', k2 = '<lora:k:1>';
+  const moss_all = '<lora:boost:1> ' + moss;
+  const h = harness({items:[row('dual.png',{auto:{bridge_style:{moss,moss_all,k2}}}),
+    row('single.png',{auto:{bridge_style:{moss:'',k2}}})]});
+  await h.load(true);
+  await h.frame(0).click();
+  const buttons = () => h.$('shelfModelInfo').querySelectorAll('button');
+  for (const btn of buttons()) await btn.click();
+  assert.deepEqual(h.log.copies, [moss,moss_all,k2]);
+  await h.frame(1).click();
+  assert.equal(buttons().length, 1);
+  await buttons()[0].click();
+  assert.deepEqual(h.log.copies, [moss,moss_all,k2,k2]);
+});
+
+test('send only effective prompt fields to the enabled local test center', async () => {
+  const h = harness({items:[row('one.png', {manual:{positive:'revised', negative:''}}),
+    row('two.png', {manual:{positive:'',negative:''}})]});
+  const {$, context} = h, received = [];
+  let admin = false, accepted = false;
+  context.agentBridgePanels = {localAdmin:()=>admin, list:()=>[{id:'extractor'}]};
+  context.TestCenter = {open:payload=>{received.push(plain(payload));return accepted;}};
+  await h.load(true); await h.frame(0).click();
+  assert.equal($('shelfDetailTest').hidden,true);
+  admin = true;
+  await h.frame(1).click();
+  assert.equal($('shelfDetailTest').hidden,true);
+  await h.frame(0).click();
+  assert.equal($('shelfDetailTest').hidden,false);
+  $('shelfDetailTest').click();
+  assert.equal($('shelfLightbox').open,true);
+  accepted = true;
+  $('shelfDetailTest').click();
+  assert.equal($('shelfLightbox').open,false);
+  assert.deepEqual(received.at(-1),{positive:'revised',negative:''});
+  assert.equal(h.log.writes.length,0);
 });
 
 test('null vs empty overrides, copy, default reference and decimal seed transfer are explicit', async () => {

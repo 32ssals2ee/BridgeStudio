@@ -13,8 +13,8 @@ PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello 
            'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
            'console webui node_manager model_hub env_manager').split()
 GROUPS = {
-    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py',
-    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js',
+    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
+    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js',
     '.github/workflows': 'offline.yml',
     '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md AGENTS.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
     'bin': 'agent.cmd comfyctl.cmd comfyctl-web.cmd galleryctl.cmd promptctl.cmd upgrade.cmd 允许手机访问.cmd',
@@ -36,7 +36,7 @@ GROUPS = {
     'plugins/models': 'web_api.py',
     'plugins/preset': 'web_api.py',
     'plugins/lora': 'web_api.py',
-    'plugins/lora_hub': 'catalog.py files.py manager.py sites.py styles.py README.md',
+    'plugins/lora_hub': 'catalog.py files.py lab.py manager.py sites.py styles.py README.md',
     'plugins/lora_hub/static': 'index.html app.css app.js logic.js',
     'plugins/civitai_hub': 'assets.py buzz.py client.py daily.py generate.py generate_mapping.py generate_preflight.py media.py normalize.py plugin.py README.md',
     'plugins/civitai_hub/static': 'index.html app.css app.js',
@@ -52,11 +52,11 @@ GROUPS = {
     'plugins/qqinbox': 'inbox.py receiver.py README.md',
     'plugins/qqinbox/static': 'index.html app.css app.js',
     'companions/astrbot_plugin_studio_inbox': 'main.py bridge.py _conf_schema.json metadata.yaml README.md',
-    'plugins/intake': 'capabilities.py standalone.py README.md',
+    'plugins/intake': 'prompt_cards.py capabilities.py standalone.py README.md',
     'plugins/intake/intake_core': '__init__.py api.py api_ingest.py api_catalog.py api_export.py assets.py contribution.py inspect_media.py availability.py errors.py importer.py libraries.py lib_io.py lib_md.py lib_dedupe.py lib_registry.py lib_styles.py style_render.py lib_prompts.py metadata.py node_push.py resources.py thumbs.py',
     'plugins/extractor': 'mix.py mix_drafts.py',
     'plugins/extractor/terminal_core': '__init__.py errors.py importers.py jsonio.py normalize.py render.py scan.py store.py store_core.py store_volumes.py store_search.py store_settings.py store_migrate.py',
-    'plugins/toolflow/toolflow_core': '__init__.py analyzer.py api.py assets.py bridge.py cli.py editor.py errors.py format.py importer.py recipes.py runner.py store.py uiconvert.py',
+    'plugins/toolflow/toolflow_core': '__init__.py adapter.py analyzer.py api.py assets.py bridge.py cli.py controls.py editor.py errors.py format.py importer.py mimi.py recipes.py runner.py store.py uiconvert.py',
     'plugins/style': 'service.py README.md',
     'plugins/toolflow': 'README.md',
     'plugins/style/static': 'index.html style.css style-page.js',
@@ -73,7 +73,7 @@ GROUPS = {
     'plugins/tag_library/static': 'index.html app.css logic.js app.js',
     'plugins/intake/static': 'index.html app.css app.js app-core.js app-ingest.js app-styles.js app-gen.js app-gallery.js app-manage.js logic.js',
     'plugins/extractor/static': 'index.html app.css app.js app-core.js app-render.js app-actions.js app-import.js app-pick.js app-wardrobe.js app-native.js core.js',
-    'plugins/toolflow/static': 'index.html app.css app.js',
+    'plugins/toolflow/static': 'index.html app.css app.js adapter.css adapter.js',
     'tools': 'source_release.py build_manual.py plugin_package.py portable.py runtime-win64.json upgrade.py launch.py ui2api.py harden_firewall.ps1 verify_release.py',
     'companions/ComfyUI-Image-Meta-Inspector': '__init__.py nodes.py parsers.py web/image_meta_inspector.js README.md',
     'tests': 'maintenance_smoke.py civitai_ui.test.cjs bridge-sdk.test.cjs shelf-keys.test.cjs test_builtin_workflows.py test_tray.py test_desktop_host_integration.py theme.test.cjs test_lorahub.py test_lorahub_catalog.py test_lorahub_files.py test_lorahub_manager.py test_lorahub_draft.py lorahub.test.cjs lorahub_draft.test.cjs run_release.py test_source.py test_studio.py test_assets.py test_rebuild.py test_workers.py test_plugin_package.py test_host.py test_intake_paths.py test_mix.py test_launcher.py test_inspector.py test_qqinbox.py test_qqreceiver.py test_astrbridge.py test_contribution.py test_inspect_media.py test_qqcollect.py test_qqcollect_http.py qqcollect.test.cjs studio.test.cjs qqinbox.test.cjs test_agent_gateway.py test_jobs.py jobs.test.cjs test_queue_memory.py test_annotations.py annotations.test.cjs test_desktop_lifecycle.py test_reroll_http.py test_reroll_mapping.py test_reroll_queue.py test_reroll_drafts.py reroll.test.cjs test_gallery_shelf.py test_gallery_folders.py test_gallery_metadata.py test_gallery_drag.py media-shelf.test.cjs shelf-library.test.cjs test_merged_host.py offline.py test_setup_flow.py test_toolflow_import.py test_core_utils.py test_static_gates.py test_style_recipe.py test_update.py update-ui.test.cjs test_tag_library.py tag-library.test.cjs intake-gen.test.cjs test_previz.py previz.test.cjs previz-golden.json setup-wizard.test.cjs qa-ui-regressions.test.cjs test_lora_presets_api.py plugin-manage-ui.test.cjs test_plugin_management.py',
@@ -85,19 +85,37 @@ GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
 GROUPS['tests'] += ' inspector-ui.test.cjs'
 GROUPS['web/static'] += ' creative-bridge.js workspaces.js workspaces.css'
+GROUPS['web/static'] += ' creation-stats.js creation-stats.css'
 GROUPS['web/static'] += ' studio-edits.js'
 GROUPS['py/agentbridge/services'] += ' studio_edits.py'
+GROUPS['py/agentbridge/services'] += ' studio_chain.py'
+GROUPS['plugins/gallery'] += ' semantic.py'
+GROUPS['web/static'] += ' studio-chain.js shelf-tools.js shelf-tools.css'
+GROUPS['tests'] += ' test_studio_chain.py shelf-tools.test.cjs'
 GROUPS['py/agentbridge/services'] += ' studio_sweep.py'
 GROUPS['web/static'] += ' lora-sweep.js lora-sweep.css'
 GROUPS['tests'] += ' test_studio_sweep.py lora-sweep.test.cjs'
+GROUPS['py/agentbridge/services'] += ' studio_session.py'
+GROUPS['web/static'] += ' studio-session.js'
 GROUPS['plugins/creative_studio/static'] += ' studio-tools.js studio-ui.css icons.js'
 GROUPS['plugins/creative_studio'] += ' LUCIDE-LICENSE.txt'
 GROUPS['docs/images'] = 'studio.png composition.png storyboard.png ai-craft.png'
 GROUPS['docs'] += ' screenshots.json bridge-share.md'
+GROUPS['tests'] += ' test_workflow_adapter.py'
+GROUPS['plugins/toolflow/static'] += ' loras.js styles.css styles.js chat.js chat.css image-review.js image-review.css'
+GROUPS['web/static'] += ' agent-bindings.js image-drop.js'
+GROUPS['py/agentbridge'] += ' local_agents.py process_tree.py'
+GROUPS['tests'] += ' image-review.test.cjs test_local_agents.py'
+GROUPS['web/static'] += ' help.js help.css workbench-grid.js workbench-grid.css'
+GROUPS['plugins/toolflow/static'] += ' creative.js layout.js references.js'
+GROUPS['plugins/creative_studio/static'] += ' workflow.js'
+GROUPS['tests'] += ' help.test.cjs workbench-grid.test.cjs workflow-inputs.test.cjs'
 GROUPS['py/agentbridge'] += ' bridge_share.py'
 GROUPS['companions/ComfyUI-Image-Meta-Inspector'] += ' bridge_share.py'
 GROUPS['tests'] += ' test_bridge_share.py'
 GROUPS['plugins/creative_studio/skills/prompt-craft'] = 'SKILL.md LICENSE'
+GROUPS['plugins/creative_studio/skills/fantasy-design'] = 'SKILL.md'
+GROUPS['plugins/creative_studio/skills/fantasy-design/references'] = 'design.md terms.md examples.md'
 GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'aesthetic-craft.md anime-ip-pack.md bridge-previz.md cinematic-lighting.md critique-and-rules.md '
     'directing-tensions.md director-core.md east-asian-poster.md genre-playbooks.md '
@@ -105,6 +123,9 @@ GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'moss_pitfalls.json multi-engine-guide.md onboarding-aesthetic.md personal_profile.json '
     'perspectives-27.md reverse-engineer.md starter_bank.json structure-bank.md user_bank.json')
 GROUPS['tests'] += ' bench_plugin_bus.py installer_smoke.py'
+GROUPS['companions/ComfyUI-BridgeStudio-Style-Recorder'] = '__init__.py recorder.py trace.py web/recorder.js README.md'
+GROUPS['py/agentbridge'] += ' style_record.py'
+GROUPS['tests'] += ' test_style_recorder.py style-recorder.test.cjs'
 GROUPS['companions/desktop'] += ' MaintenanceGate.cs Registration.cs Setup.cs SetupPlan.cs build_setup.py portable-manifests.json'
 
 

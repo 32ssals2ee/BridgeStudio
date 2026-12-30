@@ -115,6 +115,7 @@ function renderWorkflowSelect() {
     var isLora = type === 'loras' || type === 'lora_stack';
     var isSeed = type === 'seed';
     var row = fieldRow(f.key, f.label || f.key, type, f.hint || '', {
+      input: f.input,
       value: f.default !== undefined && f.default !== null ? f.default : '',
       options: f.options,
       min: f.min, max: f.max, step: f.step,
@@ -141,7 +142,9 @@ function fieldRow(key, label, type, hint, cfg) {
   cfg = cfg || {};
   var row = el('div', { class: 'paramrow' });
   var id = 'f-' + key.replace(/[^A-Za-z0-9_-]/g, '_');
-  row.appendChild(el('label', { for: id, text: label }));
+  var title = el('label', { for: id, text: label });
+  var help = window.BridgeHelp.field({ key, label, type, hint, input: cfg.input });
+  row.appendChild(help ? el('div', {}, title, ' ', help) : title);
   var input;
   if (cfg.options && cfg.options.length && (type === 'select' || type === 'choice')) {
     input = el('select', { id: id, dataset: { key: key } });
@@ -177,7 +180,6 @@ function fieldRow(key, label, type, hint, cfg) {
     row.appendChild(dl);
     input.setAttribute('list', cfg.datalist);
   }
-  if (hint) row.appendChild(el('div', { class: 'rowhint', text: hint }));
   return row;
 }
 
@@ -278,7 +280,7 @@ function renderEntry(entry) {
     'aria-current': S.selected && S.selected.id === entry.id ? 'true' : 'false'
   });
   var row1 = el('div', { class: 'row1' });
-  row1.appendChild(el('span', { class: 'eid', title: entry.id, text: entry.id }));
+  row1.appendChild(el('span', { class: 'eid', title: entry.id, text: entry.name || (entry.seq ? '词条 ' + entry.seq : entry.id) }));
   if (entry.tag) row1.appendChild(el('span', { class: 'etag', text: entry.tag }));
   row1.appendChild(el('button', {
     type: 'button', class: 'favbtn', 'data-act': 'favorite-entry',
@@ -288,11 +290,11 @@ function renderEntry(entry) {
     text: fav ? '★' : '☆'
   }));
   li.appendChild(row1);
-  if (entry.name) li.appendChild(el('div', { class: 'ename', text: entry.name }));
+  if (entry.preview) li.title = entry.preview;
   var bits = [];
   var len = entry.chars != null ? entry.chars : entry.length;
   if (len != null) bits.push(len + ' 字');
-  if (entry.seq != null) bits.push('#' + entry.seq);
+  if (entry.library_name) bits.push(entry.library_name);
   if (entry.volume) bits.push('卷 ' + entry.volume);
   if (entry.range && entry.range !== entry.volume) bits.push(entry.range);
   if (bits.length) li.appendChild(el('div', { class: 'emeta', text: bits.join(' · ') }));
@@ -371,7 +373,8 @@ async function selectEntry(id) {
 }
 
 function renderPreviewHeader(entry) {
-  setText($('#prevId'), entry.id);
+  setText($('#prevId'), entry.name || entry.library_name || entry.id);
+  $('#prevId').title = entry.id;
   setText($('#prevTag'), entry.tag || '');
   var meta = $('#prevMeta');
   clear(meta);
@@ -380,7 +383,7 @@ function renderPreviewHeader(entry) {
   var len = entry.chars != null ? entry.chars : entry.length;
   if (len != null) meta.appendChild(el('span', { text: len + ' 字' }));
   if (entry.seq != null) meta.appendChild(el('span', { text: '#' + entry.seq }));
-  if (entry.library_id) meta.appendChild(el('span', { text: '库 ' + entry.library_id }));
+  if (entry.library_name) meta.appendChild(el('span', { text: entry.library_name }));
   const note=extractorNote(entry);
   $('#btnFav').hidden=!!note;
   if (note) notes.mount(meta,note);

@@ -111,7 +111,11 @@ def _resolve_data_root(ctx) -> tuple[Path, str]:
     pointer = _read_pointer(ctx)
     if pointer is not None:
         return pointer, "pointer"
-    return ctx.state_dir(STATE_SUB), "default"
+    # 旧库就地继续使用。新库位于框架保留的 .state 内，独立于插件文件和混搭批次。
+    root = ctx.state_dir(STATE_SUB)
+    if any((root / name).exists() for name in ("libraries", "settings.json", "favorites.json", "imports")):
+        return root, "default"
+    return ctx.state_dir("extractor/library"), "default"
 
 
 def _get_store(ctx) -> tuple[TerminalStore, Path, str]:
@@ -239,6 +243,7 @@ def _options(ctx) -> dict:
                 "id": spec["id"],
                 "name": spec.get("name") or spec["id"],
                 "prompt_slot": slot,
+                "negative_slot": spec.get("negative_slot") or "negative",
                 "fields": fields,
                 "aspect_mode": aspect_mode,
                 "aspect_fields": aspect_fields,
@@ -296,6 +301,7 @@ def _api_entries(ctx):
             "favorite": favorite,
             "query": _first(q, "q") or None,
         }
+        kwargs['previews'] = ctx.can_write() and ctx.is_loopback()
         if len(ids) > 1:
             return store.list_entries_multi(ids, **kwargs)
         return store.list_entries(ids[0] if ids else None, **kwargs)
@@ -790,6 +796,17 @@ def _register_capabilities(ctx) -> None:
             query=payload.get("q") or None,
         )
 
+    def favorites(payload):
+        store, _, _ = _get_store(ctx)
+        libraries = [lib['id'] for lib in store.list_libraries()]
+        if not libraries:
+            return {'items': [], 'total': 0}
+        page = store.list_entries_multi(libraries, favorite=True, query=payload.get('q'),
+                                        cursor=payload.get('offset'), limit=payload.get('limit', 24))
+        for item in page['items']:
+            item['text'] = store.get_entry(item['library_id'], item['id'])['text']
+        return {'items': page['items'], 'total': page['total']}
+
     def get(payload):
         store, _root, _source = _get_store(ctx)
         entry = store.get_entry(payload.get("library_id") or None, str(payload.get("entry_id") or ""))
@@ -845,6 +862,8 @@ def _register_capabilities(ctx) -> None:
         description="落点由抽取器自己的库设置决定")
     add("prompt.libraries", wrap(libraries), title="抽取器库列表", kind="source")
     add("prompt.list", wrap(entries), title="抽取器条目", kind="source")
+    add("prompt.favorites", wrap(favorites), title="检索工作台收藏", kind="source", scope="local",
+        admin_only=True, public=lambda data: data)
     add("prompt.get", wrap(get), title="条目摘要", kind="source",
         description="默认只给 length/sha256；include_text 仅 admin")
     add("prompt.import_text", wrap(import_text), title="导入提示词文本", kind="action",
@@ -857,7 +876,7 @@ def setup(ctx) -> None:
     ctx.register_panel(
         {
             "id": "extractor",
-            "title": "提示词工作台",
+            "title": "测试中心",
             "icon": "✂",
             "url": "/plugin/extractor/",
             "order": 20,

@@ -315,6 +315,8 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
     meta = inspect_media.parse_checked(clean)
     if not meta.get("ok"):
         return {"results": [{"target": "*", "ok": False, "error": "no_metadata"}]}
+    if 'bridge_style' in meta and not meta['groups']:
+        return {'results': [{'target': '*', 'ok': False, 'error': 'no_style_loras'}]}
 
     state = libraries.state_root(opts.get("state"))
     settings = opts.get("settings")
@@ -332,6 +334,8 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
             selected[target] = lib
     if not selected:
         return {'results': [{'target': t, 'ok': False, 'error': 'library_not_found'} for t in wanted]}
+    if 'bridge_style' in meta and any(lib['type'] != STYLE_LIB_TYPE for lib in selected.values()):
+        return {'results': [{'target': '*', 'ok': False, 'error': '请选择画风库保存纯 LoRA 记录'}]}
     asset, original = archive(src, state, settings, meta, list(selected.values()),
                               str(opts.get('slug') or src.stem), opts.get('tags') or [])
     results = []

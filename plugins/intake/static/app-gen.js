@@ -39,7 +39,10 @@ function renderGenForm(detail) {
     var value = field.default;
     var wrap = el('div', 'gen-field');
     var labelText = String(field.label || key) + (field.stale ? '（图里残留值）' : '');
-    wrap.appendChild(el('div', 'field-label', labelText));
+    var label = el('div', 'field-label', labelText);
+    var help = window.BridgeHelp.field(field);
+    if (help) label.append(' ', help);
+    wrap.appendChild(label);
 
     var control;
     if (type === 'textarea') {
@@ -52,7 +55,14 @@ function renderGenForm(detail) {
       control.rows = 3;
       control.spellcheck = false;
       control.placeholder = '<lora:名:模型权重:CLIP权重> 或 名:权重,名:权重';
-      control.value = loraFieldText(value);
+      if (!field.virtual && Array.isArray(field.default_items)) {
+        const loras = field.default_items.map(row => ({
+          name: row.name, model_weight: row.strength, clip_weight: row.clipStrength, active: row.active
+        }));
+        control.value = LOGIC.groupText({loras});
+      } else {
+        control.value = loraFieldText(value);
+      }
     } else if (type === 'int' || type === 'float' || type === 'seed') {
       control = document.createElement('input');
       // 64 位 seed 超出 JS Number 安全整数范围：seed 用文本输入，保留原始十进制字符串。
@@ -98,7 +108,6 @@ function renderGenForm(detail) {
 
     control.id = 'gen-f-' + key;
     wrap.appendChild(control);
-    if (field.hint) wrap.appendChild(el('p', 'hint', String(field.hint)));
     genForm.appendChild(wrap);
     genState.fields.push({ key: key, type: type, control: control });
   });
@@ -799,7 +808,7 @@ async function openStylePicker() {
   if (!genStyles.length) {
     try {
       var data = await api('/api/intake/styles?limit=200');
-      genStyles = data && Array.isArray(data.items) ? data.items : [];
+      genStyles = data && Array.isArray(data.items) ? data.items.flatMap(LOGIC.stageChoices) : [];
     } catch (error) {
       setStatus(genStatus, '画风加载失败：' + errText(error), 'err');
       return;

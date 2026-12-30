@@ -1,4 +1,5 @@
 """Offline checks for Bridge Studio. Run this file in a fresh process."""
+import base64
 import importlib.util
 import json
 import os
@@ -174,9 +175,25 @@ class StudioTests(unittest.TestCase):
         client = mock.return_value
         client.upload_image.return_value = {'ref': 'new.png'}
         self.assertEqual(studio.reference({'file': 'album/test.png'}), {'ref': 'new.png'})
-        client.upload_image.assert_called_once_with(self.output / 'album/test.png', overwrite=False)
+        client.upload_image.assert_called_once_with(self.output / 'album/test.png', overwrite=False, require_receipt=True)
         with self.assertRaises(CliError):
             studio.reference({'file': 'test.mp4'})
+
+    @patch('requests.Session.post')
+    def test_web_upload_requires_confirmed_reference(self, post):
+        payload = dict(filename='test.png', data=base64.b64encode(sample_png()).decode())
+        response = post.return_value.__enter__.return_value
+        for status, content in [(200, b'{}'), (204, b''), (200, b'{"type":"output","name":"old.png"}')]:
+            response.status_code = status
+            response.iter_content.return_value = [content]
+            with self.assertRaises(CliError) as caught:
+                server.api_upload({}, payload)
+            self.assertEqual(caught.exception.code, 'upload_failed')
+        response.status_code = 200
+        response.iter_content.return_value = [b'{"type":"input","name":"test (1).png","subfolder":"refs"}']
+        data = json.loads(server.api_upload({}, payload)[2])['data']
+        self.assertEqual((data['original_name'], data['ref']), ('test.png', 'refs/test (1).png'))
+        self.assertEqual(post.call_args.kwargs['data']['overwrite'], 'false')
 
     def test_companion(self):
         folder = ROOT / 'companions/ComfyUI-Image-Meta-Inspector'

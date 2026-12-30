@@ -355,6 +355,7 @@ class TagLibraryService:
             "total_characters": int(by_category.get("4", 0)),
             "total_decisions": total_decisions,
             "by_category": by_category,
+            "instance": config.active_instance()["id"],
             "seed_version": seed_version,
             "last_indexed_at": last_indexed_at,
             "db_bytes": db_bytes,
@@ -728,40 +729,28 @@ class TagLibraryService:
         return out
 
     # ---------------- import helpers ----------------
-    def _normalize_import_params(self, body: dict, *, is_db: bool = False):
-        if not isinstance(body, dict):
-            raise TagLibraryError("bad_param", "请求体必须是对象")
-        fmt = body.get("format", "auto")
-        if fmt is None:
-            fmt = "auto"
-        if not isinstance(fmt, str):
-            raise TagLibraryError("bad_param", "format 不合法")
-        fmt = fmt.strip() or "auto"
-        allowed = {"auto", "json", "csv", "tsv", "txt", "anima-pools",
-                   "qianhui-tags-sqlite", "danbooru-dictionary"}
-        if fmt not in allowed:
-            raise TagLibraryError("bad_param", "不支持的导入格式")
+    def _tag_text_response(self, dataset: dict, body: dict) -> dict:
         mode = body.get("mode", "merge")
         if mode not in ("merge", "replace"):
             raise TagLibraryError("bad_param", "mode 只能是 merge 或 replace")
         dry_run = body.get("dry_run", True)
-        if not isinstance(dry_run, bool):
-            raise TagLibraryError("bad_param", "dry_run 必须是布尔值")
         confirm_replace = body.get("confirm_replace", False)
         if not isinstance(confirm_replace, bool):
             raise TagLibraryError("bad_param", "confirm_replace 必须是布尔值")
-        if not is_db and fmt in ("qianhui-tags-sqlite", "danbooru-dictionary"):
-            raise TagLibraryError("bad_param", "该格式只能从 SQLite 文件路径导入")
-        return fmt, mode, dry_run, confirm_replace
-
-    def _tag_text_response(self, dataset: dict, mode: str, dry_run: bool, confirm_replace: bool) -> dict:
-        if mode == "replace" and not confirm_replace:
+        if mode == "replace" and not dry_run and not confirm_replace:
             raise TagLibraryError("confirmation_required", "替换标签数据集需要 confirm_replace=true")
-        with self._read_conn() as conn:
-            importers.assign_synthetic_ids(dataset, importers.next_synthetic_id(conn))
-            stats = importers.compute_stats(conn, dataset, mode)
+        importers.configure_import(dataset, body)
         if dry_run:
+            sample = [dict(name=tag["name"][:256], category=tag["category"], post_count=tag["post_count"])
+                      for tag in dataset["tags"][:6]]
+            names = {tag["name"] for tag in sample}
+            labels = {tr["tag_name"]: tr["translated"][:256] for tr in dataset["translations"] if tr["tag_name"] in names}
+            for tag in sample:
+                tag["translated"] = labels.get(tag["name"], "")
+            with self._read_conn() as conn:
+                stats = importers.prepare_import(conn, dataset, mode)
             return {
+                "sample": sample,
                 "dry_run": True,
                 "target": "tags",
                 "format": dataset["format"],
@@ -771,9 +760,12 @@ class TagLibraryService:
                 "stats": stats,
                 "applied": False,
             }
-        return self._start_tag_import_job(dataset, mode, stats)
+        if not any(dataset[k] for k in ("tags", "translations", "decisions", "static")):
+            raise TagLibraryError("bad_param", "没有可写入的条目，请检查格式和字段映射")
+        self._prepare()
+        return self._start_tag_import_job(dataset, mode)
 
-    def _start_tag_import_job(self, dataset: dict, mode: str, stats: dict) -> dict:
+    def _start_tag_import_job(self, dataset: dict, mode: str) -> dict:
         total = len(dataset["tags"]) + len(dataset["translations"]) + len(dataset["decisions"])
 
         def runner(job):
@@ -825,6 +817,11 @@ class TagLibraryService:
             return None
         return obj if anima.looks_like_anima(obj) else None
 
+    @staticmethod
+    def _check_anima_target(body):
+        if body.get("target") == "tags":
+            raise TagLibraryError("confirmation_required", "检测到 Anima 衣橱预设，请在「衣橱 JSON」中预演并确认替换")
+
     def _validate_common_format_dry(self, body: dict):
         if not isinstance(body, dict):
             raise TagLibraryError("bad_param", "请求体必须是对象")
@@ -867,15 +864,13 @@ class TagLibraryService:
         raw_bytes = text.encode("utf-8")
         if len(raw_bytes) > 8 * 1024 * 1024:
             raise TagLibraryError("limit_exceeded", "导入文本超过 8MB", 413)
-        if fmt_peek == "anima-pools":
+        if fmt_peek == "anima-pools" or (fmt_peek == "auto" and self._detect_anima_obj(text) is not None):
+            self._check_anima_target(body)
             return self.import_anima_text(text, filename, dry_run=dry_run)
-        if fmt_peek == "auto":
-            anima_obj = self._detect_anima_obj(text)
-            if anima_obj is not None:
-                return self.import_anima_text(text, filename, dry_run=dry_run)
-        fmt, mode, dry_run, confirm_replace = self._normalize_import_params(body)
-        dataset = importers.parse_text_dataset(text, fmt if fmt != "auto" else "auto")
-        return self._tag_text_response(dataset, mode, dry_run, confirm_replace)
+        if fmt_peek in ("qianhui-tags-sqlite", "danbooru-dictionary"):
+            raise TagLibraryError("bad_param", "该格式只能从 SQLite 文件路径导入")
+        dataset = importers.parse_text_dataset(text, fmt_peek, body.get("mapping"))
+        return self._tag_text_response(dataset, body)
 
     def _allowed_import_roots(self) -> list[Path]:
         roots = [self.imports_dir.resolve()]
@@ -931,11 +926,13 @@ class TagLibraryService:
             raise TagLibraryError("path_denied", "路径不在允许的导入目录内")
         return resolved
 
-    def _read_import_file(self, resolved: Path, fmt: str):
+    def _read_import_file(self, resolved: Path, fmt: str, mapping=None):
         """返回 ('anima', payload) 或 ('tags', dataset, mode...) 的原始材料。"""
         suffix = resolved.suffix.lower()
         size = resolved.stat().st_size
         if suffix in (".db", ".sqlite", ".sqlite3"):
+            if mapping:
+                raise TagLibraryError("bad_param", "SQLite 数据库使用内置结构，请清空字段映射")
             if fmt in ("json", "csv", "tsv", "txt", "anima-pools"):
                 raise TagLibraryError("bad_param", "SQLite 文件不能按文本格式导入")
             if size > 2 * 1024 * 1024 * 1024:
@@ -965,7 +962,7 @@ class TagLibraryService:
                 if len(raw) > anima.ANIMA_MAX_INPUT_BYTES:
                     raise TagLibraryError("limit_exceeded", "Anima 词库输入超过 4MB", 413)
                 return ("anima", raw)
-        dataset = importers.parse_text_dataset(text, fmt if fmt != "auto" else "auto")
+        dataset = importers.parse_text_dataset(text, fmt, mapping)
         return ("tags", dataset)
 
     def import_path(self, body: dict) -> dict:
@@ -974,11 +971,11 @@ class TagLibraryService:
         fmt_peek, dry_run = self._validate_common_format_dry(body)
         raw_path = body.get("path")
         resolved = self._validate_import_path(raw_path)
-        kind, payload = self._read_import_file(resolved, fmt_peek)
+        kind, payload = self._read_import_file(resolved, fmt_peek, body.get("mapping"))
         if kind == "anima":
+            self._check_anima_target(body)
             return self.import_anima_raw(payload, resolved.name, dry_run=dry_run)
-        fmt, mode, dry_run, confirm_replace = self._normalize_import_params(body)
-        return self._tag_text_response(payload, mode, dry_run, confirm_replace)
+        return self._tag_text_response(payload, body)
 
     def reindex(self) -> dict:
         self._prepare()
@@ -1023,14 +1020,9 @@ class TagLibraryService:
             return self.import_anima_raw(payload, resolved.name, dry_run=not apply, wait=self.JOB_LOCK_WAIT)
         if mode == "replace" and not confirm_replace:
             raise TagLibraryError("confirmation_required", "替换标签数据集需要 --confirm-replace")
-        with self._read_conn() as conn:
-            importers.assign_synthetic_ids(payload, importers.next_synthetic_id(conn))
-            stats = importers.compute_stats(conn, payload, mode)
         if not apply:
-            return {
-                "dry_run": True, "target": "tags", "format": payload["format"], "mode": mode,
-                "errors": payload["errors"], "warnings": [], "stats": stats, "applied": False,
-            }
+            return self._tag_text_response(payload, {"mode": mode})
+        self._prepare()
         with self.write_guard(self.JOB_LOCK_WAIT):
             if mode == "replace":
                 self._backup_db()
@@ -1046,7 +1038,7 @@ class TagLibraryService:
         }
 
     # ---------------- capabilities ----------------
-    def capability_search(self, payload: dict) -> dict:
+    def capability_search(self, payload: dict, *, groups=()) -> dict:
         if not isinstance(payload, dict):
             raise TagLibraryError("bad_param", "payload 必须是对象")
         query_text = payload.get("query", "")
@@ -1080,7 +1072,7 @@ class TagLibraryService:
         with self._read_conn() as conn:
             return query.search_tags(
                 conn, query=query_text, category=category, limit=limit, offset=offset,
-                match_mode=match_mode, taxonomy_category=taxonomy_category,
+                match_mode=match_mode, taxonomy_category=taxonomy_category, groups=groups,
             )
 
     def capability_stats(self, payload: dict) -> dict:

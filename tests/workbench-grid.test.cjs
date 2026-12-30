@@ -1,0 +1,261 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const {columns, readLayout, mergeRows, project, pack, relocate, resize, resizedRows} = require('../web/static/workbench-grid.js');
+
+function check(rows, count) {
+  const height = pack(rows, count);
+  for (const row of rows) {
+    assert.ok(row.x >= 0 && row.x + row.w <= count);
+    assert.ok(row.y >= 0 && row.y + row.h <= height);
+    for (const other of rows) {
+      if (other === row || row.x >= other.x + other.w || other.x >= row.x + row.w) continue;
+      assert.ok(row.y + row.h + 12 <= other.y || other.y + other.h + 12 <= row.y);
+    }
+  }
+  return height;
+}
+
+const cards = [
+  {id:'prompt', w:8, x:0, medium:{w:6, x:0}},
+  {id:'output', w:4, x:8, medium:{w:6, x:6}},
+  {id:'seed', w:6, medium:{x:0}},
+  {id:'style', w:6, medium:{x:6}}
+];
+
+function measured(width, saved = []) {
+  const rows = project(cards, saved, width);
+  rows.forEach((row, i) => { row.h = [322, 104, 65, 43][i]; });
+  check(rows, columns(width));
+  return rows;
+}
+
+test('natural heights compact independently and extra narrow cards fill the shortest column', () => {
+  const rows = measured(920);
+  assert.deepEqual(rows.map(({x,w,y}) => [x,w,y]), [[0,8,0], [8,4,0], [0,6,334], [6,6,334]]);
+  rows[0].h = 42;
+  assert.equal(check(rows, 12), 159);
+  assert.equal(rows[2].y, 54);
+  const narrow = [...rows.slice(0, 2), {id:'small', w:4, h:100}];
+  narrow[0].h = 450;
+  check(narrow, 12);
+  assert.equal(narrow[2].x, 8);
+  assert.equal(narrow[2].y, 116);
+  assert.equal(pack([], 12), 0);
+});
+
+test('breakpoints refer to the container, and minimum pixel widths round up to the next track', () => {
+  assert.deepEqual([319,519,520,779,780,1380].map(columns), [1,1,6,6,12,12]);
+  assert.deepEqual(measured(520).map(row => row.w), [3,3,3,3]);
+  assert.deepEqual(measured(385).map(row => row.w), [1,1,1,1]);
+  assert.deepEqual(measured(780).map(row => row.w), [8,4,6,6]);
+  const [row] = project([{id:'p', x:11, w:2, minPx:310}], [], 850);
+  assert.equal(row.w, 5);
+  assert.equal(row.x, 7);
+});
+
+test('move previews exchange equal lanes and insert above or below unequal heights without changing the origin', () => {
+  const rows = measured(660);
+  const original = structuredClone(rows);
+  const exchanged = relocate(rows, rows[0], 3, 0);
+  check(exchanged, 6);
+  assert.equal(exchanged.find(row => row.id === 'prompt').x, 3);
+  assert.equal(exchanged.find(row => row.id === 'output').x, 0);
+  const down = relocate(rows, rows[0], 0, 330);
+  check(down, 6);
+  const seed = down.find(row => row.id === 'seed');
+  assert.equal(seed.y, 0);
+  const prompt = down.find(row => row.id === 'prompt');
+  assert.equal(prompt.y, seed.h + 12);
+  const up = relocate(down, prompt, 0, 0);
+  check(up, 6);
+  assert.equal(up.find(row => row.id === 'prompt').y, 0);
+  assert.deepEqual(rows, original);
+});
+
+test('a wide console card and its narrow neighbour stay together above unrelated stacked rows', () => {
+  const rows = Array.from({length:4}, (_, index) => ({id:'left' + index, x:0, w:8, h:326}));
+  rows.push({id:'side', x:8, w:4, h:180});
+  check(rows, 12);
+  const moved = relocate(rows, rows[0], 4, 2);
+  check(moved, 12);
+  assert.deepEqual(moved.slice(0, 2).map(({id, x, y}) => [id, x, y]), [['side',0,0], ['left0',4,0]]);
+  assert.equal(moved[2].y, 338);
+});
+
+test('a tall card can be dropped between two short cards using their headers', () => {
+  const rows = [570,50,50,50].map((h, id) => ({id, h, x:0, w:1}));
+  check(rows, 1);
+  const moved = relocate(rows, rows[0], 0, rows[1].y);
+  check(moved, 1);
+  assert.deepEqual(moved.map(row => row.id), [1,0,2,3]);
+});
+
+test('resizing clamps to card and viewport bounds and preserves automatic height on a horizontal gesture', () => {
+  const [first, second] = measured(920);
+  const narrow = resize(first, 12, -20, 0, 322);
+  assert.equal(narrow.w, first.min);
+  assert.equal(narrow.height, null);
+  assert.equal(resize(first, 12, 20, 3, 322).height, 346);
+  assert.equal(resize(first, 12, 20, -99, 322).height, 80);
+  assert.equal(resize(second, 12, 20, 0, 104).w, 12 - second.x);
+  const wider = resize(second, 12, -3, 0, 104, 'left');
+  assert.deepEqual([wider.x, wider.w], [5, 7]);
+  const result = resizedRows([first, second], second, wider);
+  check(result, 12);
+  assert.equal(result[0].id, second.id);
+  assert.equal(result[1].y, 116);
+  assert.equal(first.y, 0);
+});
+
+test('persisted geometry round trips separately by breakpoint and retains temporarily absent cards', () => {
+  const rows = measured(1080);
+  const saved = mergeRows([], rows);
+  const next = mergeRows(saved, [{...rows[2], height:185}, rows[0], rows[3]]);
+  assert.deepEqual(next.map(row => row.id), ['seed', 'output', 'prompt', 'style']);
+  assert.deepEqual(next[1], saved[1]);
+  const state = readLayout(JSON.stringify({version:1, hidden:['output'], views:{12:next, 1:mergeRows([], measured(370))}}));
+  assert.deepEqual(state.views[12], next);
+  assert.deepEqual(state.hidden, ['output']);
+  assert.equal(project(cards, state.views[12], 1100)[0].height, 185);
+  assert.equal(project(cards, state.views[1], 370)[0].height, null);
+  assert.deepEqual(Object.keys(next[0]), ['id','x','w','height']);
+});
+
+test('old and malformed browser values fall back to defaults and mixed records salvage valid cards', () => {
+  const empty = {version:1, hidden:[], views:{}};
+  for (const raw of [null, '', '[]', 'null', '{', '{"version":2}', '{"version":1,"views":false}']) {
+    assert.deepEqual(readLayout(raw), empty);
+  }
+  const raw = {version:1, hidden:['x','x',null,2], views:{6:[
+    null, {id:'x',x:0,w:-1}, {id:'y',x:1,w:6}, {id:'z',x:false,w:3},
+    {id:'__proto__', x:0, w:6, height:999999}, {id:'__proto__', x:1, w:1}
+  ]}};
+  const recovered = readLayout(JSON.stringify(raw));
+  assert.deepEqual(recovered.hidden, ['x']);
+  assert.deepEqual(recovered.views[6], [{id:'__proto__', x:0, w:6, height:4096}]);
+});
+
+test('all lanes remain disjoint through repeated drag, resize, save and reload', () => {
+  for (const width of [318, 520, 710, 780, 1320]) {
+    const count = columns(width);
+    let rows = measured(width);
+    for (let i = 0; i < 36; i++) {
+      const picked = rows[i % rows.length];
+      const x = (i * 5) % (count - picked.w + 1);
+      rows = relocate(rows, picked, x, (i * 31) % 490);
+      rows[0] = resize(rows[0], count, i % 3 - 1, i % 4 - 2, rows[0].h);
+      check(rows, count);
+      rows = measured(width, mergeRows([], rows));
+    }
+  }
+});
+
+function browser(storage) {
+  class Element extends EventTarget {
+    constructor() {
+      super();
+      this.children = [];
+      this.dataset = {};
+      this.style = {setProperty(){}, removeProperty(){}};
+      const classes = new Set();
+      this.classList = {
+        add: name => classes.add(name), remove: name => classes.delete(name),
+        toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+        contains: name => classes.has(name)
+      };
+    }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = nodes; }
+    get clientWidth() { return 920; }
+    get offsetHeight() { return 70; }
+    getBoundingClientRect() { return {top:0, left:0}; }
+    setAttribute(name, value) { this[name] = value; }
+    matches() { return false; }
+    setPointerCapture(id) { this.captured = id; }
+    hasPointerCapture(id) { return this.captured === id; }
+    releasePointerCapture() { this.captured = null; }
+    scrollIntoView() {}
+    pointer(type, x) {
+      this.dispatchEvent(Object.assign(new Event(type), {pointerId:1, clientX:x, clientY:16}));
+    }
+  }
+  class Observer { observe() {} disconnect() {} }
+  const node = () => new Element();
+  const window = Object.assign(new EventTarget(), {localStorage:storage, BridgeHelp:{button:node}, innerHeight:740});
+  const document = {createElement:node, scrollingElement:node()};
+  const source = fs.readFileSync(require.resolve('../web/static/workbench-grid.js'), 'utf8');
+  vm.runInNewContext(source, {
+    window, document, AbortController, DOMException, ResizeObserver:Observer, MutationObserver:Observer,
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {}
+  });
+  const host = node(), toolbar = node();
+  const items = cards.map(item => ({...item, label:item.id, node:node()}));
+  const mount = (key = 'test') => window.WorkbenchGrid.mount(host, {toolbar, items, key});
+  mount();
+  toolbar.children[0].onclick();
+  const tile = () => host.children[0];
+  const handle = () => tile().children[0].children[0];
+  const hide = () => tile().children[0].children[1].onclick();
+  return {window, host, toolbar, mount, tile, handle, hide, items};
+}
+
+test('a disabled or full browser store keeps hidden fields connected through a redraw and recovers on the next successful save', () => {
+  for (const name of ['SecurityError', 'QuotaExceededError']) {
+    const values = new Map();
+    const storage = {
+      getItem(key) {
+        if (name === 'SecurityError') throw new DOMException('disabled', name);
+        return values.get(key);
+      },
+      setItem() { throw new DOMException('unavailable', name); }
+    };
+    const {mount, hide, tile, items, toolbar} = browser(storage);
+    hide();
+    const api = mount();
+    assert.equal(tile().classList.contains('wb-hidden'), true);
+    assert.equal(tile().children[1].children[0], items[0].node);
+    assert.ok(!tile().hidden);
+    assert.match(toolbar.children.at(-1).textContent, /仅本次/);
+    storage.setItem = (key, raw) => values.set(key, JSON.parse(raw));
+    api.reveal('prompt');
+    assert.equal(tile().classList.contains('wb-hidden'), false);
+    assert.deepEqual([...values.values()][0].hidden, []);
+    assert.equal(toolbar.children.at(-1).textContent, '');
+  }
+});
+
+test('pointer cancellation, escape, lost capture and redraw roll back; a completed drop survives reopening', () => {
+  const data = new Map();
+  const {window, host, mount, handle, tile, toolbar} = browser({
+    getItem:key => data.get(key), setItem:(key, value) => data.set(key, value)
+  });
+  function drag() {
+    const button = handle();
+    button.onpointerdown({currentTarget:button, clientX:30, clientY:16, button:0, pointerId:1, isPrimary:true});
+    button.pointer('pointermove', 330);
+    assert.ok(host.classList.contains('wb-dragging'));
+    return button;
+  }
+  for (const type of ['pointercancel','lostpointercapture','Escape','remount']) {
+    const button = drag();
+    if (type === 'Escape') window.dispatchEvent(Object.assign(new Event('keydown'), {key:'Escape'}));
+    else if (type === 'remount') mount();
+    else button.pointer(type, 330);
+    button.pointer('pointerup', 330);
+    assert.equal(host.classList.contains('wb-dragging'), false);
+    assert.equal(data.size, 0);
+    assert.equal(tile().style.left, '0px');
+  }
+  drag().pointer('pointerup', 330);
+  assert.equal(data.size, 1);
+  const position = tile().style.left;
+  assert.notEqual(position, '0px');
+  mount('other');
+  assert.equal(tile().style.left, '0px');
+  mount();
+  assert.equal(tile().style.left, position);
+  toolbar.children[2].onclick();
+  assert.equal(tile().style.left, '0px');
+});

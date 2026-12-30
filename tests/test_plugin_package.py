@@ -202,12 +202,12 @@ class PluginPackageTests(unittest.TestCase):
         self.untouched()
 
     def test_incompatible_host_api_and_manifest(self):
-        # These plugins import studio_sweep and workflow_inputs from the host.
-        for pid in ('studio', 'toolflow'):
+        # These plugins require the host's planner, Manager inventory or submission/receipt API.
+        for pid in ('studio', 'toolflow', 'lora_hub', 'image', 'intake', 'extractor'):
             with self.subTest(plugin=pid):
                 meta = pkg._describe(pid, payload(self.source, pid))
                 with self.assertRaisesRegex(ValueError, 'too old'):
-                    pkg._compatible(meta, ('0.31.0', 2))
+                    pkg._compatible(meta, ('0.31.1', 2))
                 pkg._compatible(meta, (self.version, 2))
         pkg.install_package(self.new, self.host)
         version, _ = release.checked_source()

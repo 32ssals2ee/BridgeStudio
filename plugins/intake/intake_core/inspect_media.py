@@ -99,7 +99,7 @@ def _png_field(kind, body, remaining):
 def _checked_png(raw):
     """校验完整块链，包括 IDAT 后的块。下游只看像素块和白名单明文 tEXt。"""
     keep = (b'prompt', b'workflow', b'parameters', b'Comment', b'Description',
-            b'Software', b'Source', b'Title')
+            b'Software', b'Source', b'Title', b'bridge_style')
     clean = bytearray(raw[:8])
     fields = {}
     offset, remaining = 8, MAX_PNG_TEXT_BYTES
@@ -116,6 +116,7 @@ def _checked_png(raw):
             key, body, used = _png_field(kind, raw[offset + 8:end], remaining)
             remaining -= used
             if kind != b'iCCP' and key in keep and body:
+                _check(key != b'bridge_style' or key not in fields, '重复的画风记录。')
                 fields[key] = body
         elif kind == b'brSg':
             shared = True
@@ -276,7 +277,10 @@ def _image(encoded):
     if parsed['ok'] and parsed['source'] in ('a1111', 'comfyui', 'novelai', 'swarmui'):
         positive, negative = parsed['positive'], parsed['negative']
         groups = _groups(parsed['groups'])
-        if 'lora_weight_unresolved' not in parsed['warnings']:
+        if 'bridge_style' in parsed:
+            for group, original in zip(groups, parsed['groups']):
+                group['stage'] = original['stage']
+        elif 'lora_weight_unresolved' not in parsed['warnings']:
             groups = groups or _tag_groups(positive)
         if parsed['source'] == 'novelai':
             if positive or negative or groups:

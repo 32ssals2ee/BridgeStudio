@@ -26,8 +26,7 @@ const CreativeModel=(()=>{
       throw Error('请选择有效正文，每条最多 100 万字');
     const target=asPages?s.pages:pg.sections;
     if(target.length+rows.length>(asPages?500:250))throw Error('剩余页面或段落数不足，本次未导入');
-    const added=rows.map(({position,text})=>{
-      const title='搭配 · '+position;
+    const added=rows.map(({position,text,title='搭配 · '+position})=>{
       const item=section(title,text);
       return asPages?{...page(title),sections:[item]}:item;
     });

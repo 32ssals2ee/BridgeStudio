@@ -1,22 +1,5 @@
-/* 抽取器终端 · 页面逻辑（三模式：plugin / standalone / file 离线）。
- *
- * 铁律：
- *  - 只用 textContent / createElement / setAttribute 建 DOM，不拼 innerHTML。
- *  - 页面只请求根绝对路径 /api/extractor/v1/；file:// 模式零网络请求。
- *  - 发送体固定 {library_id,entry_id,workflow,params,render}；params 不覆盖 prompt_slot。
- *  - 模式只由 capabilities 判定，不用 fetch 失败猜。
- */
 /* extractor 前端 · 核心：工具、状态、网络层、启动与数据加载 */
 'use strict';
-
-/* 抽取器终端 · 页面逻辑（三模式：plugin / standalone / file 离线）。
- *
- * 铁律：
- *  - 只用 textContent / createElement / setAttribute 建 DOM，不拼 innerHTML。
- *  - 页面只请求根绝对路径 /api/extractor/v1/；file:// 模式零网络请求。
- *  - 发送体固定 {library_id,entry_id,workflow,params,render}；params 不覆盖 prompt_slot。
- *  - 模式只由 capabilities 判定，不用 fetch 失败猜。
- */
 
 var C = window.ExtractorCore;
 if (!C) { document.body.textContent = '核心脚本未加载'; throw new Error('ExtractorCore 未加载'); }
@@ -322,7 +305,6 @@ async function boot() {
     bind();
     if (typeof initTagPicker === 'function') initTagPicker();
     if (notes && S.mode==='plugin' && S.canWrite) {
-      notes.indexLink($('#scope').parentNode,'extractor');
       if(jump?.type==='extractor') jumpEntry(jump.parts).catch(e=>toast(e.message));
     }
     if (S.mode !== 'offline' && !S.canWrite) setStatus('只读账号：可以浏览、复制、导出');

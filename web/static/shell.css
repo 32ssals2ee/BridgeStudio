@@ -12,7 +12,7 @@
 .preference input[role=switch]:checked {background:var(--accent)}
 .preference input[role=switch]::after {content:"";display:block;width:16px;height:16px;border-radius:50%;margin:2px;background:#fff;transition:transform .18s ease}
 .preference input[role=switch]:checked::after {transform:translateX(16px)}
-#machineTrigger {display:flex;align-items:center;justify-content:center;gap:8px;background:transparent;border:1px solid var(--line);border-radius:var(--r-sm);font-size:12px;font-variant-numeric:tabular-nums;padding:5px 8px;min-height:34px;color:var(--fg);white-space:nowrap}
+#machineTrigger {display:flex;flex:none;align-items:center;justify-content:center;gap:8px;background:transparent;border:1px solid var(--line);border-radius:var(--r-sm);font-size:12px;font-variant-numeric:tabular-nums;padding:5px 8px;min-height:34px;color:var(--fg);white-space:nowrap}
 #machineTrigger:hover {background:var(--accent-soft);border-color:var(--accent)}
 #machineTrigger .ico {color:var(--accent);height:18px;width:18px}
 #machineTrigger span {text-align:left;min-width:61px}
@@ -60,10 +60,15 @@
 #app #studioWindow button:hover{background:var(--panel2);color:var(--fg)}
 #app #studioWindow button[data-caption=close]:hover{color:white;background:#cd3a50}
 #studioWindow svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.35}
-@media(max-width:1280px) {
+@media(max-width:1440px) {
+  :root[data-desktop] header:has(#titlebarSlots:not([hidden])) #machineTrigger span {display:none}
+}
+@media(max-width:1320px) {
   :root[data-desktop] header .hbtn span, :root[data-desktop] #machineTrigger span {display:none}
 }
-@media(max-width:1020px) {
-  :root[data-desktop] #app > header {flex-wrap:wrap}
-  :root[data-desktop] #studioWindow {margin-left:auto}
+@media(max-width:900px) {
+  :root[data-desktop] .studioSession {flex-basis:100%}
+}
+@media(max-width:430px) {
+  :root[data-desktop] .brand span {display:none}
 }

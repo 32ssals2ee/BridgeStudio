@@ -39,10 +39,11 @@ function harness() {
   const tab = new Element('tab'), buttons = new Element('tools'), actions = new Element('actions');
   const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,main:body};
   const posts = [], messages = [], opened = [], gets = [];
+  const fileInput = new Element('input');
   const record = {kind:'vault',scope:'lib-A',path:'images/one.png',size:140,mtime:7,name:'one.png'};
   const app = {record, locate:record, meta:{positive:'prompt',negative:'noise',sampler:{seed_text:'18446744073709551001',sampler:'euler'},size:[512,768]}};
   const context = {
-    window, document:{body,createElement:tag=>new Element(tag),createDocumentFragment:()=>new Element('fragment')}, $:q=>nodes[q],
+    window, document:{body,createElement:tag=>tag==='input' ? fileInput : new Element(tag),createDocumentFragment:()=>new Element('fragment')}, $:q=>nodes[q],
     toast:s=>messages.push(s), Image:class extends Element{constructor(){super('image');}},
     URL:{createObjectURL:()=> 'blob:test',revokeObjectURL:()=>{}},URLSearchParams,
     Option:class { constructor(name,value) {this.value=value;} },
@@ -65,7 +66,7 @@ function harness() {
   vm.runInNewContext(source,context);
   const dialog=body.children[0];
   function drop(files){tab.events.drop({dataTransfer:{files},preventDefault(){}});}
-  return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window,context};
+  return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window,context,fileInput};
 }
 
 test('temporary drop scans only and sends bytes for import only after choosing a library and confirming',async()=>{
@@ -110,6 +111,37 @@ test('multi-drop is local only until clicked and rejects unsupported or oversize
   assert.equal(h.posts.length,0);assert.equal(h.messages.length,1);
   h.drop([{name:'a.png',size:100},{name:'b.jpg',size:100}]);await tick();
   assert.equal(h.posts.length,0);assert.equal(h.dialog.querySelector('.library-grid').children.length,2);
+});
+
+test('temporary shelf keeps 11 MiB images locally and only scans through 8 MiB', async () => {
+  const h = harness();
+  const mib = 1024 * 1024;
+  const grid = h.dialog.querySelector('.library-grid');
+  const status = h.dialog.querySelector('[role=status]');
+  h.fileInput.files = [{name:'picked.jpg', size:11*mib}];
+  h.fileInput.onchange();
+  await tick();
+  assert.equal(grid.children.length, 1);
+  assert.equal(grid.children[0].children[0].src, 'blob:test');
+  assert.match(status.textContent, /8 MiB/);
+  await grid.children[0].onclick();
+  h.window.openGalleryFiles([{name:'global.png', size:8*mib+1}]);
+  await tick();
+  assert.match(status.textContent, /8 MiB/);
+  h.drop([{name:'large.webp', size:9*mib}, {name:'tiny.png', size:50}]);
+  await tick();
+  assert.equal(grid.children.length, 4);
+  assert.match(status.textContent, /8 MiB/);
+  await grid.children[1].onclick();
+  assert.equal(h.posts.length, 0);
+  assert.equal(h.opened.length, 0);
+  h.drop([{name:'too-large.png', size:11*mib+1}]);
+  assert.match(h.messages.at(-1), /11 MiB/);
+  assert.equal(grid.children.length, 4);
+  h.drop([{name:'valid.png', size:8*mib}]);
+  await tick();
+  assert.deepEqual(h.posts.map(([url]) => url), ['/api/intake/scan']);
+  assert.equal(h.opened[0].name, 'valid.png');
 });
 
 test('a library with an identically named replacement cannot reuse an old preview',async()=>{

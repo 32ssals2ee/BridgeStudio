@@ -26,23 +26,14 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .item .grow{flex:1;min-width:0}
 .item .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .sub{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
-th{color:var(--dim);font-weight:500}
 .ok{color:var(--ok)}.bad{color:var(--err)}
 .pill{display:inline-block;padding:1px 8px;border-radius:99px;background:var(--panel2);font-size:11px;color:var(--dim)}
 .role-badge{font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);color:var(--dim);white-space:nowrap}
 .banner{margin:10px 0 0;padding:8px 12px;border:1px solid #6b4b1f;background:rgba(255,190,90,.10);color:#ffcf8a;border-radius:10px;font-size:12px}
-.mono{font-family:ui-monospace,Consolas,monospace}
-.item.backup .name{font-size:12px}
-.item.backup .sub{white-space:normal;text-overflow:clip}
-button.warn{border-color:#8a5a2b;background:linear-gradient(180deg,#7a4a1f,#5d3616)}
-label.lbl{font-size:12px;color:var(--dim)}
-.restore-result{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#080a0f;font-size:12px}
-.restore-result .kv{display:flex;gap:10px;margin-top:3px}
-.restore-result .k{color:var(--dim);min-width:120px;flex:none}
-.restore-result .v{word-break:break-word}
-.restore-ok{color:var(--ok);font-weight:600}
-.restore-bad{color:var(--err);font-weight:600}
-body.readonly .item.backup button.warn{opacity:.45}
+#tab-maint :is(input,select,textarea){max-width:100%;background:var(--field)}
+#tab-maint summary{cursor:pointer;font-weight:600}
+#wf-select,#wf-snapshots{flex:1 1 240px}
+#wf-info,#wf-backup-info{overflow-wrap:anywhere}
+#edit-fields{min-height:clamp(180px,34vh,480px)}
+#wf-links h2{margin-top:12px}
 @media(max-width:760px){main{padding:10px}header{padding:10px 12px}.tabs{padding:8px 12px}}

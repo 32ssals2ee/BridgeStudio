@@ -164,6 +164,16 @@ class Jobs(unittest.TestCase):
         self.assertIn('no-store', headers['Cache-Control'])
         self.assertEqual(len(result['missing']), 6)
 
+    def test_ordered_style_blocks_are_scoped_to_successful_admin_job(self):
+        row = dict(tag='<lora:ink:-0.44:0>', fixed=False)
+        record = dict(v=1, moss=[row, row], k2=[])
+        result = self._make_hist({}, outputs={'10': {'bridge_style': [record]}})
+        self.up.replies = [{PID: result} for _ in range(3)]
+        for query in (None, {'id': [PID]}):
+            data = self.read(query=query)[2]
+            self.assertEqual(data['style_records'], [dict(node='10', moss=' '.join([row['tag']] * 2), k2='')])
+        self.assertNotIn('style_records', self.read('viewer', {'id': [PID]})[2])
+
     def test_admin_capabilities_and_route_reject_viewer(self):
         with plugins.request_context('viewer'):
             for key, kind in [('queue.detail', 'inventory'), ('queue.cancel_pending', 'action')]:

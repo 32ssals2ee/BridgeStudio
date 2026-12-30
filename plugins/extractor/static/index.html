@@ -6,9 +6,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
-<title>提示词工作台</title>
+<title>测试中心</title>
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
+<link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
 <div id="app" class="app">
@@ -16,23 +17,149 @@
   <header class="topbar">
     <div class="brand">
       <span id="connDot" class="dot" aria-hidden="true"></span>
-      <h1>提示词工作台</h1>
+      <h1>测试中心</h1>
     </div>
+    <nav id="centerViews" hidden aria-label="测试中心页面">
+      <button type="button" class="btn" id="mixOpen" data-view="mixBox">随机搭配</button>
+      <button type="button" class="btn" data-view="layout">提取器与词条</button>
+      <button type="button" class="btn" data-view="mixRecords">草稿与历史</button>
+    </nav>
     <div class="topactions">
       <span id="modeBadge" class="badge" title="运行模式">连接中</span>
       <span id="comfyBadge" class="badge badge-quiet" title="ComfyUI 状态">ComfyUI ?</span>
-      <button type="button" class="btn" data-act="toggle-compose" id="btnCompose">新增</button>
-      <button type="button" class="btn btn-primary" hidden id="drawLibrary">随机词库</button>
-      <button type="button" class="btn" hidden id="mixOpen">智能搭配</button>
-      <button type="button" class="btn" data-act="open-history">历史</button>
+
+      <button type="button" class="btn" data-act="open-history" id="entryHistory">词条历史</button>
       <button type="button" class="btn" data-act="open-settings">设置</button>
     </div>
   </header>
 
-  <div id="libBar" class="libbar" aria-label="库切换"></div>
-
+  <section id="mixBox" hidden aria-label="随机搭配">
+    <div class="mix-tools" id="experimentTools" hidden>
+      <button class="btn" data-experiment="strength">LoRA 对照</button>
+      <button class="btn" data-experiment="model">底模对照</button>
+      <button class="btn" data-experiment="steps">参数对照</button>
+      <button class="btn" data-experiment="ai">AI 迭代</button>
+      <button class="btn" data-experiment="archive">实验档案</button>
+    </div>
+    <form id="mixForm" class="mix-workbench">
+      <section class="mix-card mix-source">
+        <div class="rowline"><h2>随机来源</h2><button type="button" class="btn" id="nativeOpen" hidden>管理词库与配方</button></div>
+        <div id="drawSources" aria-label="选择随机来源"></div>
+        <div id="mixLibrary" hidden>
+          <label>搜索提示词<input type="search" id="mixQuery" maxlength="256" placeholder="正文、名称或标签"></label>
+          <label><input type="checkbox" id="mixStarred"> 只抽收藏</label>
+        </div>
+        <div id="mixIndex" class="mix-grid" hidden>
+          <label>提示词库<select id="mixPrompt"></select></label>
+          <label id="mixPromptTag">提示词标签<input id="mixPt" placeholder="不限"></label>
+        </div>
+        <label id="mixPoolRow" hidden>本地池<select id="mixPool"></select></label>
+        <div id="nativeControls" hidden>
+          <label>模板配方<select id="nativeRecipe"><option value="">内置搭配 · 9 个字段</option></select></label>
+          <details id="nativeChoice" open><summary>指定字段选项</summary><div id="nativePicks" class="mix-grid"></div></details>
+          <p class="hint" id="nativeStatus" role="status"></p>
+        </div>
+      <div id="wardSelectors" hidden>
+        <div><button id="ward-characters" class="btn" type="button">选择角色</button><button id="clear-characters" class="btn" type="button" hidden>清除角色</button></div>
+        <div><button id="ward-scenes" class="btn" type="button">选择场景</button><button id="clear-scenes" class="btn" type="button" hidden>清除场景</button></div>
+        <button id="ward-outfits" class="btn" type="button">浏览服装与复制名称</button>
+      </div>
+        <label id="wardToggle" hidden><input id="wardTune" type="checkbox"> 启用衣橱字段微调</label>
+        <p class="hint" id="mixHelp"></p>
+        <button type="button" class="btn" id="mixProbe" hidden>检查衣橱连接和版本</button>
+        <div class="mix-grid mix-draw">
+          <label>组合种子<input id="mixSeed" placeholder="随机" autocomplete="off"></label>
+          <button id="mixSingle" type="button" class="btn btn-primary">抽一条</button>
+        </div>
+        <section id="wardTuning" hidden>
+          <p class="hint">左侧锁定取值，右侧调整权重或单独重抽。</p>
+          <div class="mix-tools" id="wardTools">
+            <button type="button" class="btn" data-lock="all">全锁</button>
+            <button type="button" class="btn" data-lock="none">解锁</button>
+            <button type="button" class="btn" data-lock="invert">反选锁</button>
+            <button type="button" class="btn" data-lock="weights">重置权重</button>
+          </div>
+          <div id="wardFields"></div>
+          <button class="btn" id="wardPartial" type="button">只重抽勾选字段</button>
+          <button class="btn" id="wardReroll" type="button">重抽未锁字段</button>
+          <button class="btn" id="wardReset" type="button">重置微调</button>
+        </section>
+        <div id="materials" hidden>
+          <h3>取用素材</h3><div class="mix-tools" id="materialKinds"></div>
+        </div>
+      </section>
+      <section class="mix-card mix-editor">
+        <div class="rowline"><h2>提示词草稿</h2>
+          <button class="btn" id="mixUndo" type="button" disabled>撤销</button>
+          <button class="btn" id="mixOriginal" type="button" disabled>恢复首次</button>
+        </div>
+        <label>正向<textarea id="mixPositive" rows="4" placeholder="抽一条、从素材中心加入，或在此输入" spellcheck="false"></textarea></label>
+        <label>反向<textarea id="mixNegative" rows="2" placeholder="要排除的内容" spellcheck="false"></textarea></label>
+        <div class="mix-tools" id="draftActions">
+          <select id="favoriteTarget" aria-label="收藏目标库" hidden></select>
+          <button class="btn" type="button" id="mixFavorite" hidden>收藏到库</button>
+          <button class="btn" type="button" id="mixCompose">追加到词条</button>
+          <button class="btn" type="button" id="mixStudio" hidden>送到出图参数</button>
+        </div>
+        <div id="mixReferences"></div>
+        <p id="mixDiff" class="hint"></p>
+        <div class="rowline mix-section"><h3>画风与批次</h3>
+          <button type="button" class="btn" id="mixRollStyle" hidden>抽取并固定画风</button>
+        </div>
+        <div class="mix-grid">
+          <label>工作流<select id="mixWf" required></select></label>
+          <label>画风来源<select id="mixStyle"></select></label>
+        </div>
+        <div id="mixStyleFields" hidden>
+          <div class="mix-grid">
+            <label>画风标签<input id="mixSt" placeholder="不限"></label>
+            <label id="mixStackRow" hidden>LoRA 栈<select id="mixStack"></select></label>
+          </div>
+          <label><input type="checkbox" id="mixText" checked> 合并画风正向文字</label>
+          <div id="styleSample" hidden></div>
+        </div>
+        <div class="mix-grid">
+          <label>批次正文<select id="mixMode"><option value="draw">按来源随机抽取</option><option value="editor">使用当前草稿</option><option value="split">草稿按空行分批</option></select></label>
+          <label>张数（1–50）<input id="mixCount" type="number" min="1" max="50" required value="1"></label>
+        </div>
+        <label><input type="checkbox" id="mixUnique" checked> <span id="mixUniqueLabel">正文不重复</span></label>
+        <button id="mixPreview" type="submit" class="btn btn-primary">预览批次</button>
+      </section>
+    </form>
+    <section class="mix-card mix-results" id="mixResults" hidden>
+      <div class="rowline"><h2>最终预览</h2><button id="mixSubmit" type="button" class="btn btn-primary" disabled>确认提交</button></div>
+      <p id="mixSummary" class="hint"></p>
+      <div id="mixEdit" class="mix-tools" hidden></div>
+      <div id="mixJobs"></div>
+    </section>
+    <p id="mixStatus" role="status"></p>
+  </section>
+    <section id="mixRecords" class="mix-card" hidden aria-labelledby="mixHistoryTitle">
+      <div class="rowline"><h3>批次草稿 <button type="button" class="fieldHelp" aria-label="批次草稿说明" data-help="点「恢复预览」只会重新打开预览。想分段或分页使用多条结果，可在创作中心的资料库中打开「素材」，再选择「批次草稿」。">?</button></h3><button type="button" class="btn" id="draftRefresh">刷新草稿</button></div>
+      <div id="mixDrafts"></div>
+      <div class="rowline mix-section">
+        <h3 id="mixHistoryTitle">批次历史</h3>
+        <button type="button" class="btn" id="mixRefresh">刷新</button>
+      </div>
+      <p class="hint">仅管理员可见。已排队不代表出图成功。</p>
+      <p id="mixHistoryStatus" role="status" class="hint"></p>
+      <div id="mixHistory"></div>
+    </section>
   <div class="layout" id="layout">
+    <aside class="book-rail">
+      <h2>我的词库</h2>
+      <div id="libBar" class="libbar" aria-label="库切换"></div>
+      <div class="library-ops">
+        <button class="btn" type="button" data-act="open-import">导入词库</button>
+        <button class="btn" type="button" data-act="export">导出</button>
+      </div>
+    </aside>
     <section class="col-list" aria-label="条目列表">
+      <div class="book-heading">
+        <h2>提示词条</h2>
+        <button type="button" class="btn" data-act="open-tag-picker" id="btnTagPicker" hidden>从素材中心加入</button>
+        <button type="button" class="btn btn-primary" data-act="toggle-compose" id="btnCompose">＋ 新增</button>
+      </div>
       <form id="composer" class="composer" hidden autocomplete="off">
         <label class="fieldlabel" for="composeText">新增条目</label>
         <textarea id="composeText" rows="4" placeholder="写一条内容，保存后立即出现在列表里"></textarea>
@@ -51,9 +178,6 @@
           <option value="all">全部</option>
           <option value="favorites">收藏</option>
         </select>
-        <button type="button" class="btn" data-act="open-import">导入</button>
-        <button type="button" class="btn" data-act="export">导出</button>
-        <button type="button" class="btn" data-act="open-tag-picker" id="btnTagPicker" hidden>从图鉴加入</button>
       </div>
 
       <div id="listMeta" class="listmeta" aria-live="polite"></div>
@@ -66,6 +190,7 @@
 
     <aside id="preview" class="col-preview" aria-label="预览与发送" aria-hidden="true">
       <div class="prevhead">
+        <h2>正文预览</h2>
         <div class="prevtitle">
           <span id="prevId" class="eid"></span>
           <span id="prevTag" class="etag"></span>
@@ -75,11 +200,14 @@
       <div id="prevMeta" class="prevmeta"></div>
       <pre id="prevText" class="prevtext" tabindex="0"></pre>
       <div class="prevactions">
+        <button type="button" class="btn btn-primary" id="mixEntry" hidden>用于搭配</button>
         <button type="button" class="btn" data-act="copy" id="btnCopy">复制</button>
         <button type="button" class="btn" data-act="studio" id="btnStudio" hidden>送回创作台</button>
         <button type="button" class="btn" data-act="favorite" id="btnFav">收藏</button>
       </div>
 
+      <details id="send-panel">
+      <summary>出图参数与发送</summary>
       <form id="sendForm" class="params" autocomplete="off">
         <div id="paramRows" class="paramrows"></div>
         <details id="advancedBox" class="advanced" hidden>
@@ -90,6 +218,7 @@
         <button type="submit" class="btn btn-primary btn-send" id="btnSend" disabled>发送到 ComfyUI</button>
         <div id="sendStatus" class="sendstatus" aria-live="polite" hidden></div>
       </form>
+      </details>
     </aside>
   </div>
 
@@ -101,89 +230,11 @@
 </div>
 
 <dialog id="nativeEditor" aria-labelledby="nativeTitle">
-  <div class="rowline"><h2 id="nativeTitle">原生词库</h2><button id="nativeCancel" type="button" class="btn">取消</button></div>
+  <div class="rowline"><h2 id="nativeTitle">随机词库</h2><button id="nativeCancel" type="button" class="btn">取消</button></div>
   <nav class="mix-tools" id="nativeTabs" aria-label="词库分类"></nav>
   <div id="nativeBody"></div>
   <div class="rowline"><span role="status" id="nativeMessage" class="hint"></span>
-    <button type="button" id="nativeSave" class="btn btn-primary">保存并使用</button></div>
-</dialog>
-<dialog id="mixBox" aria-labelledby="mixTitle">
-  <form method="dialog" class="rowline"><h2 id="mixTitle">智能搭配</h2><button class="btn">关闭</button></form>
-  <div class="mix-workbench">
-    <form id="mixForm">
-      <h3>提示词抽取</h3>
-      <div id="drawSources" aria-label="随机词库来源"></div>
-      <label>提示词来源<select id="mixProvider">
-        <option value="index">统一资源库</option>
-      </select></label>
-      <div id="mixIndex">
-        <label>提示词库<select id="mixPrompt"></select></label>
-        <label>提示词标签<input id="mixPt" placeholder="不限"></label>
-      </div>
-      <label id="mixPoolRow" hidden>本地池<select id="mixPool"></select></label>
-      <div id="nativeControls" hidden>
-        <label>模板配方<select id="nativeRecipe"><option value="">内置搭配 · 9 个字段</option></select></label>
-        <div id="nativePicks"></div>
-        <button id="nativeOpen" class="btn" type="button">管理词库与配方</button>
-        <p class="hint" id="nativeStatus" role="status"></p>
-      </div>
-      <div id="wardSelectors" hidden>
-        <div><button id="ward-characters" class="btn" type="button">选择角色</button><button id="clear-characters" class="btn" type="button" hidden>清除角色</button></div>
-        <div><button id="ward-scenes" class="btn" type="button">选择场景</button><button id="clear-scenes" class="btn" type="button" hidden>清除场景</button></div>
-        <button id="ward-outfits" class="btn" type="button">浏览服装 · 只读</button>
-      </div>
-      <div id="mixTuning" hidden>
-        <label><input id="wardTune" type="checkbox"> 单抽后显示字段锁定与权重</label>
-        <section id="wardTuning" hidden>
-          <p class="hint">勾选保留本次值，右侧调整抽取权重。锁定和调权各限 16 项，同样用于批量。</p>
-          <div class="mix-tools" id="wardTools">
-            <button type="button" class="btn" data-lock="all">全锁</button>
-            <button type="button" class="btn" data-lock="none">解锁</button>
-            <button type="button" class="btn" data-lock="invert">反选锁</button>
-            <button type="button" class="btn" data-lock="weights">重置权重</button>
-          </div>
-          <div id="wardFields"></div>
-          <button class="btn" id="wardPartial" type="button">只重抽勾选字段</button>
-          <button class="btn" id="wardReroll" type="button">换种子重抽未锁字段</button>
-          <button class="btn" id="wardReset" type="button">清除锁定与权重</button>
-        </section>
-      </div>
-      <p class="hint" id="mixHelp"></p>
-      <button type="button" class="btn" id="mixProbe" hidden>检查衣橱连接和版本</button>
-      <label>组合种子<input id="mixSeed" placeholder="留空自动生成"></label>
-      <button id="mixSingle" type="button" class="btn" hidden>仅抽一条提示词</button>
-      <h3 class="mix-section">批量跑图</h3>
-      <label>工作流<select id="mixWf" required></select></label>
-      <label>画风来源<select id="mixStyle"></select></label>
-      <div id="mixStyleFields">
-        <label>画风标签<input id="mixSt" placeholder="不限"></label>
-        <label><input type="checkbox" id="mixText" checked> 合并画风正向文字</label>
-      </div>
-      <label>张数（1–50）<input id="mixCount" type="number" min="1" max="50" required value="1"></label>
-      <label><input type="checkbox" id="mixUnique" checked> <span id="mixUniqueLabel">本批组合不重复</span></label>
-      <button id="mixPreview" type="submit" class="btn btn-primary">预览组合</button>
-    </form>
-    <section class="mix-results">
-      <div class="rowline"><h3>本次预览</h3>
-        <button id="mixSubmit" type="button" class="btn btn-primary" disabled>确认提交</button>
-      </div>
-      <p id="mixStatus" role="status"></p>
-      <div id="mixEdit" class="mix-tools" hidden></div>
-      <div id="mixJobs"></div>
-    </section>
-    <section class="mix-history" aria-labelledby="mixHistoryTitle">
-      <div class="rowline"><h3>批次草稿</h3><button type="button" class="btn" id="draftRefresh">刷新草稿</button></div>
-      <p class="hint">在创作中心 → 资料库 → 素材 → 批次草稿中，可将多条结果分段或分页导入。恢复只生成预览。</p>
-      <div id="mixDrafts"></div>
-      <div class="rowline mix-section">
-        <h3 id="mixHistoryTitle">批次历史</h3>
-        <button type="button" class="btn" id="mixRefresh">刷新</button>
-      </div>
-      <p class="hint">仅管理员可见。已排队不代表出图成功。</p>
-      <p id="mixHistoryStatus" role="status" class="hint"></p>
-      <div id="mixHistory"></div>
-    </section>
-  </div>
+    <button type="button" id="nativeSave" class="btn btn-primary">保存词库</button></div>
 </dialog>
 <dialog id="wardDirectory" aria-labelledby="wardTitle">
   <form method="dialog" class="rowline"><h2 id="wardTitle">衣橱目录</h2><button class="btn">关闭</button></form>
@@ -212,9 +263,8 @@
     </div>
     <div class="modalbody">
       <section class="block">
-        <h3>保存目录（数据根）</h3>
+        <h3>词库保存目录 <button type="button" class="fieldHelp" aria-label="数据根目录说明" data-help="新安装默认使用框架用户数据目录下的 .state/extractor/library。升级和卸载保留 .state，已有词库继续使用原目录。需要更换位置时，请填写绝对路径并保存。">?</button></h3>
         <div id="dataRootBox" class="muted"></div>
-        <div class="hint">保存目录 = 数据根：新库、分卷、索引、设置都写在这里。</div>
         <label class="fieldlabel" for="dataRootInput">切换到别处（绝对路径，留空不改）</label>
         <input id="dataRootInput" type="text" placeholder="例如 /data/extractor（绝对路径）">
         <div class="rowline" style="margin-top:8px">
@@ -256,7 +306,7 @@
     <div class="modalbody">
       <div class="rowline">
         <button type="button" class="btn" data-act="history-refresh">刷新</button>
-        <span class="muted">普通提交只存元数据；随机批次请到「随机跑图」查看</span>
+        <span class="muted">普通提交只存元数据；随机批次请到「草稿与历史」查看</span>
       </div>
       <ul id="historyList" class="historylist"></ul>
       <div id="historyState" class="state" hidden></div>
@@ -277,8 +327,8 @@
       <label class="fieldlabel" for="importLibrary">目标库</label>
       <select id="importLibrary"></select>
       <section class="block" id="scanBlock">
-        <h3>扫描提示词库目录</h3>
-        <div class="hint" id="scanHint">默认扫描提示词库目录 + intake 多库目录 + 设置里的扫描目录。</div>
+        <h3>扫描提示词库目录 <button type="button" class="fieldHelp" aria-label="扫描提示词库目录说明" data-help="默认扫描提示词库目录、画风档案库登记的多库目录和设置中指定的扫描目录。可按文件名或路径筛选结果。">?</button></h3>
+        <div class="hint" id="scanHint" role="status"></div>
         <input id="scanFilter" type="search" placeholder="筛选文件名 / 路径" autocomplete="off" spellcheck="false">
         <div class="rowline"><button type="button" class="btn" data-act="scan-dirs">重新扫描</button></div>
         <ul id="scanList" class="scanlist"></ul>
@@ -302,10 +352,10 @@
 
 <dialog id="tagPickerBox" class="picker-dialog" aria-labelledby="tagPickerTitle">
   <div class="picker-head">
-    <h2 id="tagPickerTitle">从画师与图鉴加入</h2>
+    <h2 id="tagPickerTitle">从素材中心加入</h2>
     <button type="button" class="btn" data-act="close-tag-picker" id="btnTagPickerClose">关闭</button>
   </div>
-  <iframe id="tagPickerFrame" class="picker-frame" title="画师与图鉴" sandbox="allow-scripts allow-same-origin allow-forms allow-modals"></iframe>
+  <iframe id="tagPickerFrame" class="picker-frame" title="素材中心" sandbox="allow-scripts allow-same-origin allow-forms allow-modals"></iframe>
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -313,6 +363,7 @@
 
 <script src="/plugin/annotations/annotations.js"></script>
 <script src="/static/bridge-sdk.js"></script>
+<script src="/static/help.js"></script>
 <script src="core.js"></script>
 <script src="app-core.js"></script>
 <script src="app-render.js"></script>

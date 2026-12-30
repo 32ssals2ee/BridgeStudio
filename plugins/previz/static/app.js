@@ -1609,13 +1609,16 @@
     if (!refs.lightbox) return;
     const group = refs.groups[refs.lightbox.groupIndex]; const a = group && group.angles[refs.lightbox.angleIndex];
     if (!a) return;
+    loadReference(a.image_url);
+  }
+  function loadReference(url) {
     const img = new Image();
     img.onload = () => {
       engine.state.refImg = img; engine.state.refOpacity = parseFloat($('refOpacitySlider').value) || 0.4;
       render(); closeModal('pvRefLightbox'); closeModal('pvRefsModal'); toast('已设为 3D 参考底图（仅当前会话）');
     };
     img.onerror = () => toast('参考图加载失败');
-    img.src = a.image_url;
+    img.src = url;
   }
   function copyRefInfo() {
     if (!refs.lightbox) return;
@@ -1678,6 +1681,28 @@
     }
     requestAnimationFrame(tick);
   }
+  let pendingMaterial;
+  window.receivePanelData = data => {
+    if (!window.Previz) { pendingMaterial = data; return; }
+    if (!role.localAdmin) return toast('仅本机管理员可接收素材');
+    if (data?.target === 'references') return openRefs();
+    if (data?.target === 'library') return openLibraryModal();
+    if (data?.target !== 'previz' || !Array.isArray(data.items)) return;
+    const find = key => data.items.find(item => item[key])?.[key];
+    const pose = catalog.poses.library.find(item => item.id === find('poseId'));
+    const view = catalog.views.items.find(item => item.id === find('viewId'));
+    const scene = catalog.scenes.items.find(item => item.id === find('sceneId'));
+    if ((find('poseId') && !pose) || (find('viewId') && !view) || (find('sceneId') && !scene)) {
+      return toast('预设已变化，请刷新素材中心后重新选择');
+    }
+    if (scene) engine.loadScenePreset(scene.id);
+    if (pose) applyPosePreset(pose);
+    if (view) engine.applyView(view);
+    syncAll();
+    render();
+    const ref = find('reference');
+    if (ref) loadReference('/api/previz/v1/refs/image?' + new URLSearchParams({gallery:ref.gallery,item:ref.item,size:'full'}));
+  };
   async function init() {
     canvas = $('mainCanvas');
     canvasCtx = canvas.getContext('2d');
@@ -1728,6 +1753,10 @@
     startRenderLoop();
     renderSceneObjectUIOnly();
     installCreativeBridge();
+    if (pendingMaterial) {
+      window.receivePanelData(pendingMaterial);
+      pendingMaterial = null;
+    }
   }
 
   function installCreativeBridge(){

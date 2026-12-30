@@ -3,11 +3,12 @@
   "name": "画风档案库",
   "version": "1.9.0",
   "api": 2,
-  "min_framework_version": "0.18.0",
+  "min_framework_version": "0.32.0",
   "description": "画风档案库（intake）：图片元数据解析、多库入库（自定义增删改/默认库/跨库去重）+ 画风/提示词浏览复制 + 推送到 ComfyUI 节点；含面板/生图/独立运行",
   "author": "",
   "entry": "plugin.py",
   "uses": [
+    {"provider": "extractor", "capability": "prompt.favorites", "operation": "浏览提示词工作台收藏"},
     {"provider": "workflow", "operation": "选择工作流和读取字段"},
     {"provider": "run", "operation": "提交画风出图任务"},
     {"provider": "queue", "operation": "查看任务进度和预览"},

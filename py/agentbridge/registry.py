@@ -40,6 +40,7 @@ import re
 import threading
 import unicodedata
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ from . import MAX_PROMPT_CHARS, config
 from .filelock import atomic_write_json
 from .output import CliError, E_BAD_PARAM, E_WF_INVALID, E_WF_NOT_FOUND
 
+MANAGER_STACKS = {'Lora Loader (LoraManager)', 'Lora Stacker (LoraManager)'}
 REQUIRED = ("id", "api_file", "fields")
 # 工作流 id 会直接拼进 `workflows/<id>.json`：允许 Unicode，但禁止路径分隔符、
 # 控制字符、首尾点/空格、`..`、`.api.`/`.raw.` 与 Windows 保留名。
@@ -257,6 +259,29 @@ def api_path(spec: dict, variant: str | None = None) -> Path:
     return rp
 
 
+def normalize_manager_inputs(graph: dict) -> None:
+    """兼容 API 导出的行数组与旧注册图。自动补全元数据只用于画布编辑器。"""
+    if not isinstance(graph, dict):
+        return
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get('inputs')
+        if not isinstance(inputs, dict):
+            continue
+        if node.get('class_type') in MANAGER_STACKS:
+            inputs.pop('__lm_autocomplete_meta_text', None)
+            names = ('loras',)
+        elif node.get('class_type') == 'CreateBoundingBoxes':
+            names = ('editor_state', 'last_incoming')
+        else:
+            continue
+        for name in names:
+            rows = inputs.get(name)
+            if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+                inputs[name] = {'__value__': rows}
+
+
 def load_graph(spec: dict, values: dict | None = None) -> dict:
     variant = variant_id(spec, values) if values is not None or variants(spec) else None
     p = api_path(spec, variant)
@@ -270,6 +295,7 @@ def load_graph(spec: dict, values: dict | None = None) -> dict:
             f"{p.name} 顶层不是对象（应该是 {{\"节点id\": 节点}}）",
             hint="这多半是导出成了 UI 格式；用 `comfyctl wf import <ui.json> --id x` 重新转。",
         )
+    normalize_manager_inputs(data)
     return data
 
 
@@ -374,7 +400,7 @@ def _lora_number(value: Any) -> str:
         raise CliError(E_BAD_PARAM, "LoRA 权重必须是有限数值") from None
     if isinstance(value, bool) or not math.isfinite(number):
         raise CliError(E_BAD_PARAM, "LoRA 权重必须是有限数值")
-    return str(number).removesuffix(".0")
+    return format(Decimal(str(number)), 'f').removesuffix(".0")
 
 
 def _lora_entry(name: str, strength: float, clip: float | None = None) -> dict:
@@ -464,15 +490,25 @@ def _loras_text(entries: list[dict]) -> str:
     """把栈渲染成 `<lora:名字:权重[:CLIP权重]>` 串（兼容老节点，保留 clipStrength）。"""
     parts = []
     for e in entries:
-        if not e.get("active", True):
+        if not isinstance(e, dict) or not e.get('name') or not e.get("active", True):
             continue
         strength = e.get("strength", 1.0)
-        clip = e.get("clipStrength", strength)
+        clip = e.get("clipStrength", e.get('clip_strength', strength))
         if clip is not None and str(clip) != str(strength):
             parts.append(f"<lora:{e['name']}:{strength}:{clip}>")
         else:
             parts.append(f"<lora:{e['name']}:{strength}>")
     return " ".join(parts)
+
+
+def _sync_lora_text(text: str, entries: list[dict]) -> str:
+    """Replace the Manager stack while retaining prose between and around the tag slots."""
+    tags = (_loras_text([entry]) for entry in entries if isinstance(entry, dict) and entry.get("active", True))
+    updated = _LORA_TAG.sub(lambda match: next(tags, ""), text)
+    extra = " ".join(tags)
+    if not extra:
+        return updated
+    return updated + (" " if updated and not updated[-1].isspace() else "") + extra
 
 
 def dump_lora_specs(entries: list[dict]) -> list[dict]:
@@ -554,9 +590,11 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
             if node is None:
                 raise CliError(E_WF_INVALID, f"图形里没有节点 {node_id}（字段 {key}）")
             inputs = node.setdefault("inputs", {})
+            if _is_lora_link(inputs.get(inp_name)):
+                raise CliError(E_BAD_PARAM, f"#{node_id}.{inp_name} 已连线，不能覆盖")
             inputs[inp_name] = {"__value__": entries}
-            if "text" in inputs and node_id not in mapped_text:
-                inputs["text"] = _loras_text(entries)
+            if isinstance(inputs.get("text"), str) and node_id not in mapped_text:
+                inputs["text"] = _sync_lora_text(inputs["text"], entries)
             continue
 
         if not f:
@@ -579,7 +617,19 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
         # image 字段留空 = 不覆盖图里原本写死的那张图（清空它会直接让 LoadImage 报错）
         if f.get("type") == "image" and (val is None or str(val).strip() == ""):
             continue
-        inputs[inp_name] = coerce(f, val)
+        if f.get('box_widget') and node.get('class_type') == 'CreateBoundingBoxes' and inp_name == 'editor_state':
+            original = inputs.get(inp_name)
+            if not isinstance(original, dict) or not isinstance(original.get('__value__'), list):
+                raise CliError(E_BAD_PARAM, '画框来源已变化，请重新加载')
+            try:
+                boxes = json.loads(val)
+            except (ValueError, TypeError) as exc:
+                raise CliError(E_BAD_PARAM, '画框 JSON 无法解析') from exc
+            if not isinstance(boxes, list) or not all(isinstance(box, dict) for box in boxes):
+                raise CliError(E_BAD_PARAM, '画框需要对象数组')
+            inputs[inp_name] = {**original, '__value__': boxes}
+        else:
+            inputs[inp_name] = coerce(f, val)
 
     if chain_entries is not None:
         from .services.lora import rebuild_chain
@@ -643,6 +693,8 @@ def describe(spec: dict, full: bool = True) -> dict:
         d["api_file"] = ""
         d["api_error"] = exc.message
     if full:
+        if spec.get('negative_slot'):
+            d['negative_slot'] = spec['negative_slot']
         try:
             graph = load_graph(spec)
         except CliError:
@@ -848,6 +900,8 @@ def public_fields(spec: dict, *, lora_options: list | None = None, include_image
 def validate_workflow_value(value: Any, depth: int = 0) -> None:
     if depth > 32:
         raise CliError(E_BAD_PARAM, "工作流输入嵌套超过 32 层")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise CliError(E_BAD_PARAM, "工作流数值必须有限")
     if isinstance(value, (dict, list, tuple)):
         items = value.values() if isinstance(value, dict) else value
         for item in items:

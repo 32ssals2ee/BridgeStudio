@@ -1,55 +1,56 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-bridge-panel="tag_library">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
 <meta name="referrer" content="no-referrer">
-<title>画师与图鉴 · Bridge Studio</title>
+<title>素材中心 · Bridge Studio</title>
+<link rel="stylesheet" data-bridge-style="theme" href="/static/theme.css">
+<link rel="stylesheet" data-bridge-style="theme-panel" href="/static/theme-panel.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="app" class="app">
   <header class="topbar">
     <div class="brand">
-      <span class="mark" aria-hidden="true">✦</span>
-      <h1>画师与图鉴</h1>
+      <h1>素材中心</h1>
     </div>
     <div id="topStatus" class="top-status" role="status">读取中…</div>
     <div class="top-actions">
       <button id="btnReload" class="btn" type="button">刷新</button>
-      <button id="btnImport" class="btn" type="button">数据导入</button>
-      <button id="btnSendTop" class="btn btn-primary" type="button" disabled>发送到抽取器</button>
+      <button id="btnAI" class="btn" type="button" hidden>AI 选材</button>
+      <button id="btnImport" class="btn btn-primary" type="button" hidden>导入与管理</button>
     </div>
   </header>
-  <div id="pickerBar" class="picker-bar" hidden>从「画师与图鉴」选择标签后点击「加入抽取器」，将加入抽取器编辑框。</div>
+  <div id="pickerBar" class="picker-bar" hidden>选择素材后加入编辑框。</div>
   <div id="notice" class="notice" role="alert" hidden></div>
   <div class="layout">
-    <nav id="navIndex" class="col-index" aria-label="词库索引">
-      <div class="col-head">词库索引</div>
+    <nav id="navIndex" class="col-index" aria-label="素材分类">
       <div id="navTree" class="nav-tree"></div>
     </nav>
-    <section class="col-sub" aria-label="核心分类">
+    <section class="col-sub" aria-label="细分分类" hidden>
       <div class="col-head">
         <span id="subHeadTitle">核心分类</span>
-        <span class="sync">本地词库</span>
       </div>
       <div id="subNote" class="note"></div>
-      <input id="subFilter" class="input" type="search" placeholder="快速筛选..." autocomplete="off" spellcheck="false">
+      <input id="subFilter" class="input" type="search" placeholder="筛选分类…" autocomplete="off" spellcheck="false">
       <div id="subList" class="sub-list"></div>
     </section>
     <main class="col-main">
       <div class="main-head">
         <div class="main-title">
-          <h2 id="mainTitle">选择左侧分类</h2>
+          <h2 id="mainTitle">素材列表</h2>
           <div id="mainMeta" class="meta"></div>
         </div>
         <div id="mainScope" class="scope"></div>
       </div>
+      <div id="sourceTabs" class="sources"></div>
       <div class="pool-row">
-        <input id="poolFilter" class="input" type="search" placeholder="池内过滤..." autocomplete="off" spellcheck="false">
-        <span class="muted">双击复制 · Ctrl/Cmd+单击多选</span>
+        <input id="poolFilter" class="input" type="search" aria-label="筛选素材" placeholder="筛选素材…" autocomplete="off" spellcheck="false">
+        <span class="muted">单击多选 · 双击复制</span>
+        <label class="check" id="artistOption"><input id="catalogAt" type="checkbox" checked>画师加 @</label>
       </div>
       <div id="selBar" class="sel-bar" hidden>
         <div id="selChips" class="chips"></div>
@@ -57,8 +58,11 @@
           <span id="selCount" class="muted">已选 0 个</span>
           <button id="btnCopyAll" class="btn" type="button">复制全部</button>
           <button id="btnClearSel" class="btn" type="button">清空</button>
-          <button id="btnSendSel" class="btn btn-primary" type="button">发送到抽取器</button>
-          <button id="btnPickSel" class="btn btn-primary" type="button" hidden>加入抽取器</button>
+          <span class="spacer"></span>
+          <button id="btnSave" class="btn" type="button" hidden>存到词库</button>
+          <select id="sendTarget" aria-label="素材用途" hidden></select>
+          <button id="btnSendSel" class="btn btn-primary" type="button" hidden>使用所选</button>
+          <button id="btnPickSel" class="btn btn-primary" type="button" hidden>加入编辑框</button>
         </div>
         <div id="selError" class="sel-error" role="alert"></div>
       </div>
@@ -66,7 +70,7 @@
         <button type="button" class="btn" id="catalogPrev" aria-label="上一页" title="上一页">‹</button>
         <span id="catalogPage" class="muted"></span>
         <button type="button" class="btn" id="catalogNext" aria-label="下一页" title="下一页">›</button>
-        <label class="check"><input id="catalogAt" type="checkbox" checked>画师加 @</label>
+
       </div>
       <div id="cardGrid" class="grid"></div>
       <div id="gridSentinel" class="sentinel" hidden>加载更多…</div>
@@ -76,7 +80,6 @@
         <span id="statusCounts" class="muted"></span>
         <span id="statusBadges" class="badges"></span>
         <span class="spacer"></span>
-        <button id="btnClearCache" class="linkbtn" type="button">清除标签缓存</button>
       </footer>
     </main>
   </div>
@@ -85,10 +88,26 @@
 <dialog id="importDialog" class="dialog">
   <div class="dialog-box">
     <div class="dialog-head">
-      <h2>数据导入</h2>
+      <h2>导入与管理</h2>
       <button class="btn btn-icon" type="button" data-close="importDialog" aria-label="关闭">✕</button>
     </div>
     <div class="dialog-body">
+      <div id="importTabs" class="sources">
+        <button class="sub-item" type="button" data-pane="textPanel">自定义词库</button>
+        <button class="sub-item" type="button" data-pane="hfPanel">Anima 在线</button>
+        <button class="sub-item" type="button" data-pane="animaPanel">衣橱 JSON</button>
+        <button class="sub-item" type="button" data-pane="managePanel">已有库</button>
+      </div>
+      <section id="managePanel" class="panel" hidden>
+        <h3>本地素材</h3>
+        <p id="librarySummary"></p>
+        <div class="row">
+          <button id="btnReindex" type="button" class="btn">重建索引</button>
+          <button id="manageRefs" type="button" class="btn">登记或移除姿势图库</button>
+          <button id="manage3D" type="button" class="btn">管理 3D 扩展包</button>
+        </div>
+        <div id="manageMsg" class="hint" role="status"></div>
+      </section>
       <section id="hfPanel" class="panel" hidden>
         <h3>Anima 在线标签库</h3>
         <div class="hint"><a href="https://huggingface.co/datasets/freedumb2000/anima-tagger-artifacts" target="_blank" rel="noopener noreferrer">Hugging Face · freedumb2000</a> · 29.9 MiB · 273,009 条 · 英文 · 含成人标签</div>
@@ -104,8 +123,8 @@
         </details>
         <div id="hfMsg" class="hint" role="status"></div>
       </section>
-      <section class="panel">
-        <h3>标签数据集</h3>
+      <section id="textPanel" class="panel">
+        <h3>本机导入</h3>
         <p class="hint">支持千绘 tags.sqlite / danbooru-dictionary / 插件快照 JSON / CSV / TSV / TXT（文本上限 8MB）。</p>
         <div class="form-row">
           <label>格式
@@ -126,7 +145,23 @@
             </select>
           </label>
         </div>
-        <label class="check"><input id="importConfirmReplace" type="checkbox"> 确认替换清空现有标签数据</label>
+        <div class="form-row">
+          <label>素材分类<select id="importMaterial"><option value="">沿用源数据</option></select></label>
+          <label>同名处理<select id="importDuplicates">
+            <option value="keep">保留已有标签</option><option value="update">更新热度和类别</option>
+          </select></label>
+        </div>
+        <details id="mapping"><summary>字段映射 · JSON / CSV / TSV</summary>
+          <p class="hint">填写源文件中的列名或 JSON 键，留空自动识别。相同标签取第一条，合并保留已有译文。</p>
+          <div class="form-row">
+            <label>标签或提示词<input class="input" data-field="name" placeholder="name" maxlength="128"></label>
+            <label>中文或显示名<input class="input" data-field="translated" placeholder="translated" maxlength="128"></label>
+            <label>热度<input class="input" data-field="post_count" placeholder="post_count" maxlength="128"></label>
+            <label>类别编号<input class="input" data-field="category" placeholder="category" maxlength="128"></label>
+            <label>图鉴分类<input class="input" data-field="translatedCategory" placeholder="translatedCategory" maxlength="128"></label>
+          </div>
+        </details>
+        <label class="check" hidden><input id="importConfirmReplace" type="checkbox"> 确认替换清空现有标签数据</label>
         <input id="importFile" type="file" accept=".json,.csv,.tsv,.txt">
         <textarea id="importText" class="textarea" rows="5" placeholder="或粘贴 JSON / CSV / TSV / TXT 文本"></textarea>
         <div class="row">
@@ -141,12 +176,12 @@
         </div>
       </section>
       <section id="pathPanel" class="panel" hidden>
-        <h3>本机路径导入 / 重建索引</h3>
+        <h3>从绝对路径读取 · 支持 SQLite</h3>
         <input id="importPath" class="input" type="text" placeholder="本机文件绝对路径（仅本机管理员）" spellcheck="false">
         <div class="row">
           <button id="btnPathDry" class="btn" type="button">预演路径文件</button>
           <button id="btnPathApply" class="btn btn-primary" type="button">导入路径文件</button>
-          <button id="btnReindex" class="btn" type="button">重建索引</button>
+
         </div>
         <div id="pathMsg" class="hint" aria-live="polite"></div>
       </section>
@@ -167,10 +202,30 @@
   </div>
 </dialog>
 
+<dialog id="aiDialog" class="dialog dialog-small">
+  <div class="dialog-box">
+    <div class="dialog-head">
+      <h2>AI 选材</h2>
+      <button class="btn btn-icon" type="button" data-close="aiDialog" aria-label="关闭">✕</button>
+    </div>
+    <div class="dialog-body">
+      <label>模型<select id="aiModel"></select></label>
+      <label>任务与发送范围<select id="aiScope">
+        <option value="search">自然语言检索 · 仅发送需求文字</option>
+        <option value="selected">整理搭配 · 只用已选素材</option>
+        <option value="page">推荐组合 · 当前结果前 30 条</option>
+      </select></label>
+      <textarea id="aiQuery" class="textarea" rows="3" maxlength="1200" aria-label="选材需求" placeholder="描述你想找的素材或搭配要求"></textarea>
+      <div class="row"><button id="aiRun" class="btn btn-primary" type="button">生成建议</button><span id="aiState" class="hint" role="status"></span></div>
+      <div id="aiResults" class="sources"></div>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="sendDialog" class="dialog">
   <div class="dialog-box dialog-small">
     <div class="dialog-head">
-      <h2>发送到抽取器</h2>
+      <h2>保存为提示词</h2>
       <button class="btn btn-icon" type="button" data-close="sendDialog" aria-label="关闭">✕</button>
     </div>
     <div class="dialog-body">
@@ -202,6 +257,7 @@
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script src="/static/bridge-sdk.js"></script>
+<script src="/static/agent-bindings.js"></script>
 <script src="logic.js"></script>
 <script src="app.js"></script>
 </body>

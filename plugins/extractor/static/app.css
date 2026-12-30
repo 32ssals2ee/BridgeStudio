@@ -1,17 +1,5 @@
 /* 抽取器终端 · 页面样式（无内嵌数据，纯 UI）。 */
 
-#mixBox{background:#171b24;border:1px solid var(--line);color:var(--fg);border-radius:18px;max-height:90vh;overflow:auto;width:min(720px,94vw);padding:20px}
-#mixBox::backdrop{background:#000b}#mixBox h2{margin:0 auto 0 0}#mixForm label{display:block;margin:10px 0}#mixForm select,#mixForm input:not([type=checkbox]){display:block;margin-top:6px;min-height:42px;width:100%;border-radius:10px;border:1px solid var(--line);padding:8px;background:var(--bg);color:var(--fg)}.mix-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(204px,1fr));gap:0 14px}
-#mixStatus{color:var(--dim);overflow-wrap:anywhere}
-#mixBox details{padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
-#mixBox summary{cursor:pointer}
-#mixBox pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:38vh;overflow:auto}
-.mix-history{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
-.mix-history h3{font-size:16px;margin-right:auto}
-#mixHistory{margin-top:10px}
-#mixHistory summary{font-size:14px}
-#mixBox .mix-error{color:var(--err)}
-#mixHistory .mix-queued{color:var(--ok)}
 :root{
   --bg:#0b0d12;
   --panel:rgba(255,255,255,.055);
@@ -32,16 +20,59 @@
 html{-webkit-text-size-adjust:100%}
 html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);
   font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
-body{background-image:radial-gradient(900px 500px at 50% -10%,rgba(110,168,254,.12),transparent 70%),
-  radial-gradient(700px 400px at 100% 100%,rgba(167,139,250,.09),transparent 70%);
-  background-attachment:fixed;overflow-x:hidden}
+body{overflow-x:hidden}
 [hidden]{display:none !important}
 h1,h2,h3,p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
 ul{list-style:none;margin:0;padding:0}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
-.app{width:100%;max-width:1080px;margin:0 auto;padding:10px 12px 16px;min-width:0}
+.app{width:100%;max-width:1640px;margin:0 auto;padding:18px;min-width:0}
+.book-heading,.library-ops{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.book-heading{margin-bottom:14px}
+.layout h2{font-size:15px;font-weight:600;margin-right:auto}
+.book-rail{min-width:0;display:flex;flex-direction:column;gap:16px;padding:14px 0}
+.book-rail h2{color:var(--dim)}
+.library-ops .btn{font-size:13px;flex:auto}
+#send-panel{min-width:0;border-top:1px solid var(--line);padding-top:10px}
+#send-panel summary{cursor:pointer;color:var(--accent);font-weight:600;padding:6px 0}
+#preview[aria-hidden=true] :is(.prevactions,#send-panel,.prevhead button){display:none}
+#preview[aria-hidden=true] #prevText{display:grid;place-items:center;text-align:center;color:var(--dim);border-style:dashed}
+#preview .prevhead{flex-wrap:wrap}
+#preview .prevtitle{max-width:100%;overflow:hidden}
+#preview .prevtext{font:inherit;line-height:1.75;min-height:170px}
+#preview .prevactions .btn{min-width:fit-content;flex:1;padding-inline:8px}
+#app .btn,#app .libbtn{border-radius:9px;font-size:13px;min-height:36px;padding:7px 11px}
+#app .libbtn.active{background:var(--accent-soft,#1b3d42);color:var(--accent);border-color:var(--accent)}
+#app .topbar{gap:12px;padding:0 0 16px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+#app .topbar h1{font-size:20px}
+#app .col-list,#app .col-preview{padding:16px;border-radius:14px;min-width:0}
+#app .entry{border-radius:9px;padding:12px}
+#app .entry[aria-current=true]{border-color:var(--accent);background:var(--accent-soft,#213744)}
+#app .epreview{font-size:14px;color:var(--fg);line-height:1.6;margin:8px 0;overflow-wrap:anywhere}
+#app .toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(80px,30%)}
+#app .toolbar :is(input,select){min-width:0;width:100%}
+#app .statusbar{flex-wrap:wrap}
+@media(min-width:960px){
+  #app .layout{grid-template-columns:minmax(150px,16%) minmax(0,1.15fr) minmax(310px,1fr);gap:16px}
+  .book-rail,#preview{position:sticky;top:12px;max-height:calc(100dvh - 28px);overflow:auto}
+  #libBar{flex-direction:column;overflow:auto;padding:0}
+  #libBar .libbtn{text-align:left;display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere}
+  .library-ops{padding-top:12px;border-top:1px solid var(--line)}
+}
+@media(max-width:959px){
+  .book-rail{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:0 0 10px}
+  .book-rail h2{display:none}
+  #libBar{padding:0}
+}
+@media(max-width:520px){
+  #app .col-list,#app .col-preview{padding:12px}
+  .book-rail{grid-template-columns:minmax(0,1fr)}
+  .library-ops .btn{flex:none}
+  #app .topactions{gap:6px}
+  #app .badge{font-size:11px}
+  #app .topbar{gap:8px}
+}
 .spacer{flex:1 1 auto}
 .muted{color:var(--dim);font-size:12px}
 .hint{color:var(--dim);font-size:12px;line-height:1.55;margin-top:6px;overflow-wrap:anywhere}
@@ -140,7 +171,6 @@ ul{list-style:none;margin:0;padding:0}
 .paramrow label{font-size:12px;color:var(--dim)}
 .paramrow input,.paramrow select{min-height:var(--tap);background:rgba(0,0,0,.28);border:1px solid var(--line);
   border-radius:10px;padding:8px 10px;min-width:0;width:100%}
-.paramrow .rowhint{font-size:11px;color:var(--dim)}
 .advanced{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:rgba(0,0,0,.14)}
 .advanced summary{cursor:pointer;font-size:12px;color:var(--dim);min-height:44px;display:flex;align-items:center}
 .advanced .paramrows{margin-top:8px}
@@ -251,7 +281,6 @@ ul{list-style:none;margin:0;padding:0}
 .picker-head h2{margin:0;font-size:15px}
 .picker-frame{flex:1 1 auto;width:100%;border:0;background:#0f172a;min-height:0}
 
-#mixBox{width:min(1320px,96vw);max-width:none}
 #nativeEditor{width:min(850px,94vw);max-width:none;max-height:92vh;background:#171b24;color:var(--fg);border:1px solid var(--line);border-radius:16px;padding:18px}
 #nativeEditor::backdrop{background:#070a11cc}
 #nativeEditor[open]{display:flex;flex-direction:column;gap:10px}
@@ -277,29 +306,16 @@ ul{list-style:none;margin:0;padding:0}
   #nativeBody .mix-tools label{flex-basis:100%}
   #nativeBody .mix-tools{gap:4px}
 }
-#mixBox h3{font-size:16px;margin-right:auto}
-.mix-workbench{display:grid;grid-template-columns:minmax(238px,1fr) minmax(320px,1.55fr) minmax(235px,1fr);gap:16px;margin-top:16px}
-.mix-workbench>form,.mix-workbench>section{min-width:0;max-height:calc(90vh - 112px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:14px;padding:16px;margin:0;background:var(--panel)}
-.mix-workbench .mix-results{background:var(--bg)}
-.mix-workbench .hint,#mixStatus{margin:10px 0;line-height:1.6;color:#adb9cf;font-size:13px}
-#mixForm label{font-size:13px;color:#c8d2e4}
-#mixForm .btn{width:100%}
-.mix-section{padding-top:14px;margin-top:16px;border-top:1px solid var(--line)}
-#mixBox .mix-caption{font:inherit;font-size:14px;line-height:1.65;padding:12px;border-radius:10px;background:var(--panel);user-select:text}
-#mixBox .mix-caption+.btn{margin-bottom:12px}
-#mixBox summary{font-weight:550;font-size:14px}
-#mixJobs:empty::before{display:block;content:"抽取后可在这里检查正文和参数。";padding:36px 12px;text-align:center;color:var(--dim);border:1px dashed var(--line);border-radius:12px}
-@media(max-width:960px){
-  .mix-workbench{grid-template-columns:minmax(212px,1fr) minmax(280px,1.5fr)}
-  .mix-history{grid-column:1/-1}
-  .mix-workbench>form,.mix-workbench>section{max-height:none;overflow:visible}
+#wardDirectory .ward-card{cursor:pointer}
+#wardDirectory #wardList{min-height:72px;flex:1 1 auto}
+#wardDirectory .rowline{flex-shrink:0}
+#nativeEditor #nativeBody label,#nativeEditor #nativeBody .hint{color:var(--dim)}
+@media(max-width:520px){
+  #wardDirectory[open]{max-height:96dvh;padding:10px;gap:8px;overflow:auto}
+  #wardDirectory .ward-tools{grid-template-columns:1fr auto}
+  #wardDirectory .ward-tools input{grid-column:1/-1}
+  #wardDirectory #wardList{grid-template-columns:repeat(2,minmax(0,1fr));min-height:130px}
 }
-@media(max-width:630px){
-  #mixBox{padding:12px}
-  .mix-workbench{grid-template-columns:minmax(0,1fr);gap:10px}
-  .mix-workbench>form,.mix-workbench>section{padding:12px}
-}
-#mixBox .btn-primary:hover{background:linear-gradient(135deg,#99c6ff,#bca4ff)}
 #wardSelectors{display:grid;gap:7px}
 #wardSelectors>div{display:flex;gap:6px;min-width:0}
 #wardSelectors>div .btn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -322,14 +338,6 @@ button.ward-card:hover,button.ward-card[aria-pressed=true]{border-color:var(--ac
   .ward-tools input{grid-column:1/-1}
   #wardCount{font-size:12px}
 }
-@media(min-width:961px){
-  #mixForm label{margin:7px 0}
-  #mixForm select,#mixForm input:not([type=checkbox]){min-height:36px;margin-top:4px;padding:6px}
-  #mixForm .btn{min-height:36px;padding:7px 10px}
-  #mixForm .mix-section{margin-top:12px;padding-top:10px}
-  #mixForm .hint{line-height:1.45}
-}
-
 .ward-options,#wardChips{margin:0;gap:12px;font-size:13px}
 #wardApply{margin-left:auto}
 #wardChips{flex:none;gap:6px;max-height:90px;overflow:auto}
@@ -340,30 +348,90 @@ button.ward-card:hover,button.ward-card[aria-pressed=true]{border-color:var(--ac
 .ward-card[aria-pressed=true] strong{padding-right:16px}
 .ward-photo{height:134px;display:grid;place-items:center;background:linear-gradient(135deg,#25364e,#2e2746);border-radius:8px;color:#b2c2dd;font-size:28px;margin-bottom:5px}
 .ward-photo img{width:100%;height:134px;object-fit:contain;border-radius:8px}
-#wardTuning,.ward-field label{min-width:0}
-#wardFields{max-height:240px;overflow:auto;overscroll-behavior:contain}
-.ward-field{display:grid;grid-template-columns:minmax(0,1fr) 76px;align-items:center;gap:8px;border-top:1px solid var(--line)}
-#mixForm .ward-field select{margin:0}
-#wardTuning .btn{margin-top:6px}
 @media(max-width:630px){
   .ward-photo,.ward-photo img{height:100px}
   .ward-options{gap:8px}
   #wardApply{margin-left:0}
 }
 
-.mix-tools{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:6px 0}
-#mixForm .mix-tools .btn,.mix-tools .btn{width:auto;min-height:30px;font-size:12px;padding:5px 8px}
-.mix-tools strong{margin-right:auto;overflow-wrap:anywhere}
-#wardFields{max-height:340px}
-#wardFields .mix-tools{background:var(--panel,#18202e);padding:4px;border-radius:6px}
-#wardFields .ward-field{grid-template-columns:minmax(0,1fr) auto 62px;gap:4px}
-#wardFields .pick-label{white-space:nowrap;font-size:12px;color:var(--dim)}
 #mixJobs .mix-item{margin:10px 0;padding:9px;border:1px solid var(--line);border-radius:10px;min-width:0}
 #mixJobs .mix-item:has(>label input:checked){border-color:var(--accent)}
 #mixJobs .mix-item>label{display:block;color:var(--dim);font-size:12px;overflow-wrap:anywhere}
-#mixJobs .mix-item details{margin-bottom:0}
-#mixJobs .mix-item summary{overflow-wrap:anywhere}
-#mixJobs .mix-diff{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;color:var(--accent)}
-#drawSources{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:12px}
-#drawSources .btn{font-size:12px;padding:6px 8px;border-radius:12px}
-#drawSources .btn[aria-pressed=true]{color:var(--accent);background:var(--accent-soft);border-color:currentColor}
+
+/* 测试中心 */
+#app .topbar{background:transparent}
+#app #mixBox{background:transparent}
+#centerViews,#drawSources,.mix-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#centerViews{border-radius:12px;padding:4px;background:var(--panel)}
+#app #centerViews .btn{background:transparent;border-color:transparent;min-height:32px;padding:5px 10px}
+#app #centerViews .btn[aria-pressed=true],#app #drawSources .btn[aria-pressed=true]{color:var(--accent);background:var(--accent-soft,#213744);border-color:currentColor;font-weight:600}
+#experimentTools{margin:0 0 14px;gap:8px}
+#app #experimentTools button{flex:1 1 auto;font-weight:550;background:var(--glass,var(--panel));border-color:var(--rim,var(--line))}
+#app #experimentTools button:hover{color:var(--accent);border-color:currentColor}
+#app #experimentTools [data-experiment=ai]{color:var(--accent)}
+.mix-workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:16px;align-items:start}
+.mix-card{background:var(--card,var(--panel));border:1px solid var(--rim,var(--line));border-radius:16px;padding:18px;min-width:0}
+.mix-card :is(h2,h3){font-size:16px;font-weight:620;margin-right:auto}
+.mix-card .rowline{gap:6px;margin-bottom:10px}
+.mix-card h3{font-size:15px}
+.mix-card .btn{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.mix-card details{min-width:0;overflow-wrap:anywhere;padding:10px 0;border-top:1px solid var(--line)}
+.mix-card summary{cursor:pointer;font-weight:550;font-size:14px}
+.mix-card pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:36vh;overflow:auto}
+.mix-card .mix-caption{font:inherit;font-size:14px;line-height:1.65;padding:12px;margin:6px 0 14px;border-radius:10px;background:var(--field,var(--bg))}
+.mix-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
+.mix-draw{align-items:end;margin-bottom:12px}
+#mixForm label{display:block;min-width:0;font-size:13px;margin:6px 0}
+#mixForm :is(select,textarea,input:not([type=checkbox])){display:block;min-height:36px;width:100%;min-width:0;background:var(--field,var(--bg));color:var(--fg);border:1px solid var(--line);border-radius:9px;margin-top:5px;padding:7px 9px;font-size:14px}
+#mixForm textarea{resize:vertical;line-height:1.6;padding:10px 12px}
+#mixForm input[type=checkbox]{vertical-align:middle;margin:0 3px 0 0;width:16px;height:16px}
+#mixForm .mix-draw label{margin-bottom:0}
+#mixForm #favoriteTarget{width:auto;max-width:36%;margin:0;font-size:12px}
+#mixForm .mix-tools .btn,.mix-tools .btn,#app .mix-card .mix-tools .btn{min-height:32px;font-size:12px;padding:5px 8px}
+#mixForm #mixPreview{width:100%;margin-top:6px;min-height:40px}
+.mix-section,#materials{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
+.mix-tools{margin:8px 0}
+.mix-tools strong{margin-right:auto;overflow-wrap:anywhere}
+#drawSources{margin-bottom:10px}
+#app #drawSources .btn{font-size:13px;padding:6px 9px}
+#mixForm #nativeChoice{margin-top:12px}
+#nativePicks{grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:0 10px}
+#nativePicks :is(select,label){overflow-wrap:anywhere}
+#mixHelp:empty,#mixDiff:empty,#mixStatus:empty{display:none}
+#mixStatus{margin:12px auto 0;font-size:13px;overflow-wrap:anywhere;max-height:8em;overflow:auto}
+#materialKinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr))}
+@media(min-width:761px) and (min-height:760px){.mix-editor{position:sticky;top:8px}}
+#app .mix-error,#app #mixStatus.mix-error{color:var(--err)}
+#mixHistory .mix-queued{color:var(--ok)}
+#mixHistory,.mix-results{margin-top:14px}
+#mixReferences .btn img{height:64px;display:block;margin:auto}
+#styleSample{background:var(--accent-soft,var(--panel));border-radius:10px;padding:10px 12px;font-size:13px;overflow-wrap:anywhere}
+#styleSample .btn{margin-left:8px}
+#styleSample p{max-height:9em;overflow:auto;white-space:pre-wrap}
+#mixBox #wardFields{max-height:56vh;overflow:auto;scrollbar-width:thin;padding-right:3px}
+#wardFields .mix-tools{background:var(--panel);padding:4px;border-radius:6px}
+.ward-field{display:grid;grid-template-columns:minmax(0,1fr) 68px auto auto;align-items:center;gap:8px;border-top:1px solid var(--line)}
+#mixForm .ward-field select{margin:0;padding:6px}
+#mixForm .ward-field .btn{min-height:32px;font-size:12px;padding:5px 8px}
+#mixForm .ward-field:has(.field-lock:checked){background:var(--accent-soft,var(--panel))}
+#wardTuning>button{margin-top:8px}
+#wardSelectors>div{flex-wrap:wrap}
+#wardSelectors>div .btn:first-child{flex:1 1 120px}
+@media(max-width:760px){
+  [data-bridge-panel] #modeBadge{display:none}
+  .mix-workbench{grid-template-columns:minmax(0,1fr);gap:12px}
+  #centerViews{order:3;width:100%;gap:4px}
+  #app #centerViews .btn{flex:1 1 auto;padding-inline:5px}
+  #app .topactions{width:auto;flex:1 1 auto;justify-content:end}
+  #app .topactions .btn{flex:none}
+  #app .topbar{padding-bottom:10px;margin-bottom:10px}
+  .mix-card{padding:12px}
+  #experimentTools{gap:6px;margin-bottom:10px}
+  #mixBox #wardFields{max-height:none;overflow:visible}
+  #app #experimentTools .btn{padding:6px 8px;font-size:12px}
+  #app .mix-card .rowline .btn{padding:5px 8px;font-size:12px}
+  #nativePicks{grid-template-columns:repeat(3,minmax(0,1fr));gap:0 6px}
+  #mixForm #nativePicks select{padding-inline:5px;font-size:13px}
+  #app #drawSources .btn{font-size:12px;padding:5px 7px}
+  .ward-field{gap:4px}
+}

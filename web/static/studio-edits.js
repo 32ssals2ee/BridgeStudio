@@ -162,11 +162,11 @@ window.StudioEdits=(()=>{
     drawRows();preview();componentStatus();schedule();
   }
   function snapshot(){
-    const {positive,negative,fields,loraActiveKey,loraDrafts,autoTriggers,components}=draft();
+    const {positive,negative,emptyNegative,fields,loraActiveKey,loraDrafts,autoTriggers,components}=draft();
     const images=new Set(state.detail.fields.filter(f=>f.type==='image').map(f=>f.key));
     const safe=fields.filter(([k,v])=>!images.has(k)||!(/[:\\]|^\/|(?:^|\/)\.\.(?:\/|$)/.test(v)));
     const groups=Object.fromEntries(Object.entries(loraDrafts||{}).map(([k,{dirty,stack}])=>[k,{dirty,stack}]));
-    return {positive,negative,fields:safe,loraActiveKey,loraDrafts:groups,autoTriggers,components};
+    return {positive,negative,emptyNegative,fields:safe,loraActiveKey,loraDrafts:groups,autoTriggers,components};
   }
   const status=text=>$('#draftStatus').textContent=text;
   function store(action,keepalive=false){
@@ -259,7 +259,7 @@ window.StudioEdits=(()=>{
     saveUndo();
     const old=record.data;
     if(state.detail.prompt_slot)$('#positive').value=old.positive;
-    if(!$('#negative').hidden)$('#negative').value=old.negative;
+    if(!$('#negative').hidden){$('#negative').value=old.negative;setEmptyNegative();}
     for(const [k,v] of old.fields){
       const f=state.detail.fields.find(x=>x.key===k),el=fieldFor(k);
       if(!el||!f||f.type==='image'||k===state.detail.variant_field||f.lookup||el.closest('[hidden]'))continue;
@@ -270,8 +270,7 @@ window.StudioEdits=(()=>{
     status('已恢复兼容字段，勾选记忆可覆盖旧存档');preview();
   };
   $('#defaultDraft').onclick=()=>{
-    saveUndo();state.autoTriggers=false;state.componentChanges={};
-    renderParams(state.detail);renderLoraMini(state.detail);render();
+    saveUndo();resetDesk();render();
   };
   function componentStatus(){
     const slots=currentSlots();
@@ -324,6 +323,8 @@ window.StudioEdits=(()=>{
     }finally{open.disabled=false;}
   };
   for(const event of ['input','change','click'])$('#tab-gen').addEventListener(event,e=>{
+    if(event==='input'&&state.emptyNegative&&
+       (e.target===$('#negative')?'negative':e.target.dataset.k)===state.emptyNegative)setEmptyNegative();
     if(!record)return;
     if(e.target.dataset?.k===state.detail.variant_field&&event==='change')render();
     else{preview();schedule();}

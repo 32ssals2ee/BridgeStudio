@@ -9,6 +9,7 @@
 <title>画风档案库 · intake</title>
 <link rel="stylesheet" href="/plugin/intake/app.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
+<link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
 <div id="intake-root">
@@ -16,7 +17,7 @@
     <div class="topbar-row">
       <div class="brand">
         <span class="dot" id="conn-dot" aria-hidden="true"></span>
-        <h1>画风档案库</h1>
+        <h1 id="material-title">画风库</h1>
       </div>
       <div class="lib-meta" id="lib-meta">连接中…</div>
     </div>
@@ -34,8 +35,9 @@
   <nav class="tabs" role="tablist" aria-label="功能分区">
     <button type="button" class="tab active" role="tab" id="tab-ingest" aria-selected="true" aria-controls="panel-ingest" data-tab="ingest">入库</button>
     <button type="button" class="tab" role="tab" id="tab-assets" aria-selected="false" aria-controls="panel-assets" data-tab="assets">资源库</button>
-    <button type="button" class="tab" role="tab" id="tab-styles" aria-selected="false" aria-controls="panel-styles" data-tab="styles">画风档案库</button>
-    <button type="button" class="tab" role="tab" id="tab-prompts" aria-selected="false" aria-controls="panel-prompts" data-tab="prompts">提示词</button>
+    <button type="button" class="tab" role="tab" id="tab-styles" aria-selected="false" aria-controls="panel-styles" data-tab="styles">画风档案</button>
+    <button class="tab" type="button" id="open-recipes" hidden>参数配方</button>
+    <button type="button" class="tab" role="tab" id="tab-prompts" aria-selected="false" aria-controls="panel-prompts" data-tab="prompts">提示词库</button>
     <button type="button" class="tab" role="tab" id="tab-gen" aria-selected="false" aria-controls="panel-gen" data-tab="gen">生图</button>
     <button type="button" class="tab" role="tab" id="tab-gal" aria-selected="false" aria-controls="panel-gal" data-tab="gal">图库</button>
     <button type="button" class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" data-tab="settings">设置</button>
@@ -145,13 +147,38 @@
     <section class="panel" id="panel-prompts" role="tabpanel" aria-labelledby="tab-prompts">
       <div class="card toolbar-card">
         <div class="row">
+          <button class="btn" id="prompt-star" aria-pressed="false">☆ 收藏</button>
           <select id="prompt-lib-select" aria-label="提示词库分类"></select>
-          <input type="search" id="prompt-search" placeholder="搜索提示词 / 反向" autocomplete="off" spellcheck="false">
+          <input type="search" id="prompt-search" placeholder="搜索正向、反向或标签" maxlength="256" autocomplete="off" spellcheck="false">
           <button type="button" class="btn" id="prompt-refresh">刷新</button>
+        </div>
+        <div class="row" id="prompt-tools" hidden>
+          <button class="btn primary" id="prompt-new">＋ 新建提示词</button>
+          <button class="btn" id="prompt-ingest">从图片导入</button>
+          <button class="btn" id="prompt-draw">随机抽取</button>
+          <label>重跑工作流<select id="prompt-workflow"></select></label>
         </div>
         <div class="status" id="prompts-status" role="status" aria-live="polite"></div>
       </div>
       <div class="prompt-list" id="prompt-list"></div>
+      <button class="btn" id="prompt-more" hidden>加载更多</button>
+      <dialog class="asset-info" id="prompt-editor" aria-labelledby="prompt-title">
+        <form id="prompt-create">
+          <h2 id="prompt-title">新建提示词</h2>
+          <label>存入<select id="prompt-destination" required></select></label>
+          <label>正向提示词<textarea id="prompt-positive" rows="6" required></textarea></label>
+          <label>反向提示词<textarea id="prompt-negative" rows="3"></textarea></label>
+          <label>标签<input id="prompt-labels" placeholder="用逗号分隔"></label>
+          <label>例图（可选）<input type="file" id="prompt-image" accept="image/png,image/jpeg,image/webp"></label>
+          <span id="prompt-feedback" role="status"></span>
+          <div class="row"><button class="btn primary" id="prompt-save">保存</button><button type="button" class="btn" id="prompt-cancel">取消</button></div>
+        </form>
+      </dialog>
+      <dialog class="asset-info" id="prompt-reader" aria-label="提示词详情">
+        <form method="dialog" class="row"><strong>提示词详情</strong><button class="btn">关闭</button></form>
+        <div id="prompt-detail"></div>
+        <div id="prompt-reader-status" class="status" role="status"></div>
+      </dialog>
       <div class="empty" id="prompts-empty" hidden>提示词库为空，或还没有配置提示词库。</div>
     </section>
 
@@ -220,10 +247,9 @@
     <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
       <div class="card">
         <div class="card-head">
-          <h2>库管理 · 多库分类</h2>
+          <h2>库管理 · 多库分类 <button type="button" class="fieldHelp" aria-label="多库分类说明" data-help="添加文件夹并命名，入库时选择目标库。停用和删除只调整登记，磁盘文件仍保留。「提示词入库」「画风入库」及发送到节点时，未指定库的内容会进入默认库。">?</button></h2>
           <span class="pill" id="library-count">0</span>
         </div>
-        <p class="hint">添加文件夹并命名；入库时可选目标库。停用/删除只改登记，不动磁盘上的库文件。默认库用于「提示词入库 / 画风入库 / → 节点」未指定库时的落点。</p>
         <div id="library-list" class="library-list"></div>
         <details class="advanced" id="library-add-box">
           <summary>＋ 添加库</summary>
@@ -249,13 +275,13 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>存储设置</h2>
+          <h2>存储设置 <button type="button" class="fieldHelp" aria-label="存储设置说明" data-help="相对路径按插件状态目录解析。每个输入框下方显示安装默认值和当前已保存的实际位置。">?</button></h2>
           <span class="pill">框架用户数据</span>
         </div>
-        <p class="hint">相对路径按插件状态目录解析。下方显示安装默认值和已保存的有效位置。改路径只切换位置，不自动迁移或删除旧文件。</p>
+        <p class="hint">改路径只切换位置，不自动迁移或删除旧文件。</p>
 
-        <h2>统一资源存储</h2>
-        <p class="hint">索引、原图、预览留空时跟随资源根；指定过的路径不随根变化。换索引会切换资源库。已有资源时不能只换原图或预览目录。回收不删除兼容导出件。</p>
+        <h2>统一资源存储 <button type="button" class="fieldHelp" aria-label="统一资源存储说明" data-help="索引、原图和预览目录留空时跟随资源根目录。单独指定的路径保持固定。回收统一资源后，兼容导出件仍会保留。">?</button></h2>
+        <p class="hint">换索引会切换资源库。已有资源时不能只换原图或预览目录。</p>
         <label class="field-label" for="asset-root">资源根目录</label><input type="text" id="asset-root"><div class="hint" id="asset-root-default"></div>
         <label class="field-label" for="asset-db">索引文件（.sqlite3）</label><input type="text" id="asset-db"><div class="hint" id="asset-db-default"></div>
         <label class="field-label" for="asset-mini">微型预览目录 · WebP / 最长边 160px</label>
@@ -264,10 +290,8 @@
         <input type="text" id="settings-original-dir" autocomplete="off" spellcheck="false">
         <div class="hint" id="settings-original-default"></div>
 
-        <h2>兼容导出</h2>
-        <p class="hint">修改目录后保存，会将该目录设为对应类型的默认库。清空已填目录可切回内置目录。手动选库优先；在入库页点「两项跟随默认」可取消手选。跨库去重仍生效。</p>
+        <h2>兼容导出 <button type="button" class="fieldHelp" aria-label="兼容导出说明" data-help="修改目录后保存，会将该目录设为对应类型的默认库。清空已填目录可切回内置目录。手动选库优先，在入库页点「两项跟随默认」可取消手选。跨库去重仍生效。">?</button></h2>
         <label class="field-label"><input type="checkbox" id="asset-legacy" checked> 同时写入兼容库（JSON / Markdown）</label>
-        <p class="hint">下方旧目录会增加候选库。请在入库时选择该库，或在库管理中设置默认库。</p>
         <label class="field-label" for="settings-prompt-dir">提示词兼容库目录或 JSON 文件</label>
         <input type="text" id="settings-prompt-dir" autocomplete="off" spellcheck="false" placeholder="默认：<state>/libraries/prompts">
         <div class="hint" id="settings-prompt-default"></div>
@@ -338,6 +362,7 @@
 </div>
 <script src="/plugin/annotations/annotations.js"></script>
 <script src="/static/bridge-sdk.js"></script>
+<script src="/static/help.js"></script>
 <script src="/plugin/intake/logic.js"></script>
 <script src="/plugin/intake/app-core.js" defer></script>
 <script src="/plugin/intake/app-ingest.js" defer></script>

@@ -11,6 +11,14 @@
 #sweepForm { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr)); }
 #sweepForm label { display:grid; gap:6px; min-width:0; }
 #sweepForm :is(.hint,.sweepLine) { grid-column:1/-1; }
+#sweepForm fieldset { display:grid; align-content:start; min-width:0; gap:10px; padding:14px; margin:0;
+  border:1px solid var(--line); border-radius:var(--r-sm); }
+#sweepForm :is(textarea,input,select) { width:100%; min-width:0; box-sizing:border-box; }
+#sweepForm textarea { resize:vertical; }
+#sweepForm .sweepLine select { flex:1 1 130px; }
+#sweepForm .hint { white-space:pre-line; overflow-wrap:anywhere; }
+#sweepForm .hint:empty { display:none; }
+#sweepDialog [hidden] { display:none !important; }
 #sweepSummary { white-space:pre-line; padding:12px 15px; background:var(--field); border-radius:var(--r-sm); font-size:14px; }
 #sweepStatus { font-size:14px; color:var(--dim); }
 #sweepStatus.bad { color:var(--err); }
@@ -22,5 +30,10 @@
 #sweepRows small { font-size:12px; color:var(--dim); }
 #sweepRows img { display:block; width:100%; height:clamp(150px,24vh,260px); object-fit:contain; border-radius:6px; background:var(--field); }
 #sweepRows, #sweepSummary, #sweepStatus { overflow-wrap:anywhere; }
+#sweepDialog pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:28vh; overflow:auto; }
+#sweepGoal { width:100%; box-sizing:border-box; margin-bottom:8px; }
+#sweepReply, #sweepBase { white-space:pre-line; overflow-wrap:anywhere; }
+#sweepRows :is(input[type=text],select), #sweepModel { max-width:100%; min-width:0; }
+#sweepRows .sweepLine label { color:var(--dim); font-size:13px; }
 #sweepNew, #sweepDownload { margin-left:auto; }
 #sweepCanvas { width:100%; max-height:54vh; object-fit:contain; margin-bottom:8px; }

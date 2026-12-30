@@ -174,10 +174,14 @@ def _check_stack(group):
 
 
 def _check_data(data, spec, graphs, slots):
-    require(isinstance(data, dict) and set(data) == {
+    require(isinstance(data, dict) and set(data) - {'emptyNegative'} == {
         'positive', 'negative', 'fields', 'loraActiveKey', 'loraDrafts', 'autoTriggers', 'components'})
     require(_text(data['positive']) and _text(data['negative']) and type(data['autoTriggers']) is bool)
     fields = registry.field_map(spec)
+    if 'emptyNegative' in data:
+        key = data['emptyNegative']
+        require(_text(key, 512) and key == (spec.get('negative_slot') or 'negative') and key in fields
+                and fields[key].get('type', 'text') in ('text', 'textarea', 'string'))
     require(isinstance(data['fields'], list))
     for pair in data['fields']:
         require(isinstance(pair, list) and len(pair) == 2 and _text(pair[0], 512))

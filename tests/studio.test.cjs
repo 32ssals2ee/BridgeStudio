@@ -41,6 +41,7 @@ test('style workflow chips escape both the label and data attribute', () => {
 
 function editHarness(panel='extractor'){
   const h=harness();h.studio();
+  h.context.state.detail.fields=[{key:'positive',type:'textarea'},{key:'negative',type:'textarea'}];
   const frame=h.el('panelFrame'), host=h.el('panelHost'), origin=h.context.location.origin;
   const nav={panel,generation:1,now:0,clicks:0};
   h.context.crypto=webcrypto;
@@ -66,6 +67,35 @@ test('working draft, matching fields, unavailable options and undo',()=>{
   event.source=h.frame.contentWindow;h.listeners.message(event);
   assert.equal(h.el('positive').value,'B');assert.equal(input.value,'999999999999999999');assert.equal(option.value,'ok');
   h.el('undoDraft').onclick();assert.equal(h.el('positive').value,'A');assert.equal(input.value,'42');
+});
+
+test('test center empty negative overrides defaults, older drafts and other transfers retain omission semantics',()=>{
+  for(const panel of ['extractor','intake']){
+    const h=editHarness(panel),ticket=h.issue();
+    h.deliver(ticket,{data:{type:'bridge.edit',ticket,positive:'CENTER',negative:''}});
+    const explicit=panel==='extractor';
+    assert.equal(h.run('collectParams(true).negative'),explicit?'':'old');
+    h.run('keepDraft()');
+    h.el('undoDraft').onclick();
+    assert.equal(h.run('collectParams(true).negative'),'old');
+    h.run('restoreDraft(state.wf)');
+    assert.equal(h.run('collectParams(true).negative'),explicit?'':'old');
+    h.run("applyDraft({positive:'old',negative:'',fields:[]})");
+    assert.equal(h.run('collectParams(true).negative'),undefined);
+  }
+});
+
+test('test center uses the workflow negative slot and keeps an omitted positive prompt',()=>{
+  const h=editHarness(),ticket=h.issue();
+  h.el('negative').hidden=true;
+  const custom=h.el('avoid');custom.dataset.k='avoid';custom.value='old';h.fields.push(custom);
+  h.context.state.detail.negative_slot='avoid';
+  h.context.state.detail.fields=[{key:'positive',type:'textarea'},{key:'avoid',type:'text'}];
+  h.context.document.querySelectorAll=s=>s==='#params [data-k]'?[custom]:[];
+  h.deliver(ticket,{data:{type:'bridge.edit',ticket,negative:''}});
+  assert.deepEqual(structuredClone(h.run('collectParams(true)')),{positive:'A',avoid:''});
+  h.el('undoDraft').onclick();
+  assert.equal(h.run('collectParams(true).avoid'),'old');
 });
 
 test('hidden, switched, navigated and expired edit messages cannot change draft, undo or tab',()=>{
@@ -115,6 +145,19 @@ test('edit tickets require active sender and current document; wrong source, mis
 
 test('retired viewer cannot request an edit ticket',()=>{
   const h=editHarness('viewer');assert.ok(!h.issue());
+});
+
+test('experiment panels hide main without dropping active parameters or including inactive variants',()=>{
+  const h=harness();h.studio();
+  for(const [key,value] of [['noise','18446744073709551615'],['other_variant','9']]){
+    const input=h.el(key);
+    input.value=value;input.dataset={k:key};
+    input.closest=selector=>selector==='[hidden]'||key==='other_variant'?{}:null;
+    h.fields.push(input);
+  }
+  const params=h.context.collectParams(true);
+  assert.equal(params.noise,'18446744073709551615');
+  assert.equal(params.other_variant,undefined);
 });
 
 test('batch preserves decimal seed precision and stops on a partial failure',async()=>{
@@ -186,6 +229,8 @@ test('image swap and undo restore references and thumbnails, leave masks and hid
   assert.equal(h.el('a-img').hidden,false);
   a.value='';
   assert.throws(()=>h.context.collectParams(),/请先选图/);
+  assert.deepEqual({...h.context.collectParams(true, 'a')}, {b:'b.png', m:'mask.png'});
+  assert.throws(()=>h.context.collectParams(true, 'b'), /请先选图/);
 });
 
 test('gallery uses the chosen visible slot and ignores stale responses',async()=>{

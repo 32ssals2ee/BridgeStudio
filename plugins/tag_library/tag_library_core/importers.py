@@ -223,6 +223,7 @@ def _parse_snapshot(obj: dict) -> dict:
             _add_error(dataset, f"第 {index + 1} 项：缺少 name 字段，已跳过")
             continue
         if name in seen_names:
+            dataset["duplicates"] = dataset.get("duplicates", 0) + 1
             continue
         seen_names.add(name)
         dataset["tags"].append({
@@ -274,22 +275,29 @@ def _parse_snapshot(obj: dict) -> dict:
     return dataset
 
 
-def _parse_json_object(obj) -> dict:
+def _parse_json_object(obj, mapping=None) -> dict:
     if isinstance(obj, dict) and isinstance(obj.get("tags"), list) and (
             "schema_version" in obj or "translations" in obj or "decisions" in obj or "static" in obj):
+        if mapping:
+            raise TagLibraryError("bad_param", "快照已有标准字段，请清空字段映射")
         return _parse_snapshot(obj)
     dataset = _new_dataset("json")
     items = obj if isinstance(obj, list) else [obj]
+    if mapping:
+        _check_columns(mapping, {k for item in items if isinstance(item, dict) for k in item})
     seen_names = set()
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             _add_error(dataset, f"第 {index + 1} 项：不是有效对象，已跳过")
             continue
+        if mapping:
+            item = {**item, **{dest: item.get(src, "") for dest, src in mapping.items()}}
         name = _safe_str(_first_value(item, "name", "tag", "tag_name", "tagName"))
         if not name:
             _add_error(dataset, f"第 {index + 1} 项：缺少 name 字段，已跳过")
             continue
         if name in seen_names:
+            dataset["duplicates"] = dataset.get("duplicates", 0) + 1
             continue
         seen_names.add(name)
         dataset["tags"].append({
@@ -320,12 +328,12 @@ def _parse_json_object(obj) -> dict:
     return dataset
 
 
-def parse_json_dataset(text: str) -> dict:
+def parse_json_dataset(text: str, mapping=None) -> dict:
     try:
         obj = json.loads(text)
     except Exception as exc:
         raise TagLibraryError("bad_param", "JSON 解析失败，请检查文件格式") from exc
-    return _parse_json_object(obj)
+    return _parse_json_object(obj, mapping)
 
 
 def _resolve_field(raw: str) -> str:
@@ -333,7 +341,13 @@ def _resolve_field(raw: str) -> str:
     return FIELD_ALIASES.get(text, text)
 
 
-def _parse_delimited(text: str, delimiter: str, require_header: bool) -> dict:
+def _check_columns(mapping, columns):
+    missing = [src for src in mapping.values() if src not in columns]
+    if missing:
+        raise TagLibraryError("bad_param", "找不到映射列：" + "、".join(missing))
+
+
+def _parse_delimited(text: str, delimiter: str, require_header: bool, mapping=None) -> dict:
     fmt = "tsv" if delimiter == "\t" else "csv"
     dataset = _new_dataset(fmt)
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
@@ -342,8 +356,13 @@ def _parse_delimited(text: str, delimiter: str, require_header: bool) -> dict:
         _add_error(dataset, "文件为空")
         return dataset
     first = rows[0]
+    raw_header = [trim_shared(cell) for cell in first]
+    if mapping:
+        _check_columns(mapping, raw_header)
     header = [_resolve_field(cell) for cell in first]
     name_index = header.index("name") if "name" in header else -1
+    if mapping and "name" in mapping:
+        name_index = raw_header.index(mapping["name"])
     headerless = False
     if name_index == -1:
         if delimiter == "," and len(first) >= 2 and re.match(r"^\d+$", trim_shared(first[0])):
@@ -362,6 +381,7 @@ def _parse_delimited(text: str, delimiter: str, require_header: bool) -> dict:
                 _add_error(dataset, f"第 {line_no} 行：缺少 tag name，已跳过")
             return
         if name in seen_names:
+            dataset["duplicates"] = dataset.get("duplicates", 0) + 1
             return
         seen_names.add(name)
         id_value = _safe_int(fields[indices["id"]], None) if indices.get("id", -1) >= 0 and indices["id"] < len(fields) else None
@@ -410,42 +430,39 @@ def _parse_delimited(text: str, delimiter: str, require_header: bool) -> dict:
     for col in ("id", "name", "post_count", "category", "translated", "translatedCategory",
                 "card_group", "character_work", "artist_style", "source"):
         indices[col] = header.index(col) if col in header else -1
+    for dest, src in (mapping or {}).items():
+        indices[dest] = raw_header.index(src)
     for index in range(1, len(rows)):
         add_row(rows[index], index + 1, indices)
     return dataset
 
 
-def parse_text_dataset(text: str, fmt: str = "auto") -> dict:
+def parse_text_dataset(text: str, fmt: str = "auto", mapping=None) -> dict:
+    if mapping is not None:
+        fields = {"name", "translated", "post_count", "category", "translatedCategory"}
+        if (not isinstance(mapping, dict) or set(mapping) - fields or
+                any(not isinstance(src, str) or not 1 <= len(src) <= 128 for src in mapping.values()) or
+                len(set(mapping.values())) != len(mapping)):
+            raise TagLibraryError("bad_param", "字段映射需使用不同的列名，每个列名最多 128 字")
     clean = text.lstrip("\ufeff")
-    if fmt in ("json", "csv", "tsv", "txt"):
-        if fmt == "json":
-            return parse_json_dataset(clean)
-        if fmt == "csv":
-            return _parse_delimited(clean, ",", False)
-        if fmt == "tsv":
-            return _parse_delimited(clean, "\t", True)
-        return parse_text_lines(clean)
-    stripped = clean.strip()
-    if not stripped:
-        return parse_text_lines(clean)
-    if stripped.startswith("{") or stripped.startswith("["):
-        try:
-            obj = json.loads(clean)
-        except Exception as exc:
-            raise TagLibraryError("bad_param", "JSON 解析失败，请检查文件格式") from exc
-        return _parse_json_object(obj)
-    first_line = next((line for line in clean.splitlines() if line.strip()), "")
-    if "\t" in first_line:
-        return _parse_delimited(clean, "\t", True)
-    if "," in first_line:
-        try:
+    if fmt == "auto":
+        first_line = next((line for line in clean.splitlines() if line.strip()), "")
+        if first_line.lstrip().startswith(("{", "[")):
+            fmt = "json"
+        elif "\t" in first_line:
+            fmt = "tsv"
+        elif "," in first_line:
             first = next(csv.reader([first_line]))
-        except Exception:
-            first = []
-        resolved = [_resolve_field(cell) for cell in first]
-        if "name" in resolved or "id" in resolved or (
-                first and re.match(r"^\d+$", trim_shared(first[0])) and len(first) >= 2):
-            return _parse_delimited(clean, ",", False)
+            resolved = [_resolve_field(cell) for cell in first]
+            if mapping or "name" in resolved or "id" in resolved or (
+                    len(first) >= 2 and re.match(r"^\d+$", trim_shared(first[0]))):
+                fmt = "csv"
+    if fmt == "json":
+        return parse_json_dataset(clean, mapping)
+    if fmt in ("csv", "tsv"):
+        return _parse_delimited(clean, "\t" if fmt == "tsv" else ",", fmt == "tsv", mapping)
+    if mapping:
+        raise TagLibraryError("bad_param", "字段映射适用于带表头的 CSV、TSV 或 JSON 对象")
     return parse_text_lines(clean)
 
 
@@ -454,7 +471,10 @@ def parse_text_lines(text: str) -> dict:
     seen = set()
     for line in text.splitlines():
         name = trim_shared(line)
-        if not name or name in seen:
+        if not name:
+            continue
+        if name in seen:
+            dataset["duplicates"] = dataset.get("duplicates", 0) + 1
             continue
         seen.add(name)
         dataset["tags"].append({"id": None, "name": name, "post_count": 0, "category": 0})
@@ -502,6 +522,7 @@ def _read_qianhui(conn: sqlite3.Connection, tables: set) -> dict:
     post_expr = "post_count" if "post_count" in tag_cols else "0"
     cat_expr = "category" if "category" in tag_cols else "0"
     seen_tags = set()
+    seen_names = set()
     for row in conn.execute(f"SELECT id, name, {post_expr}, {cat_expr} FROM tags"):
         if len(dataset["tags"]) >= MAX_DB_ROWS:
             raise TagLibraryError("limit_exceeded", "标签数据库行数超过上限", 413)
@@ -509,9 +530,11 @@ def _read_qianhui(conn: sqlite3.Connection, tables: set) -> dict:
         name = _safe_str(row[1]) if isinstance(row[1], str) else ""
         if tag_id is None or not name:
             continue
-        if tag_id in seen_tags:
+        if tag_id in seen_tags or name in seen_names:
+            dataset["duplicates"] = dataset.get("duplicates", 0) + 1
             continue
         seen_tags.add(tag_id)
+        seen_names.add(name)
         dataset["tags"].append({
             "id": tag_id, "name": name,
             "post_count": _safe_int(row[2], 0) or 0,
@@ -584,6 +607,9 @@ def _read_danbooru(conn: sqlite3.Connection, tables: set) -> dict:
         if tag_id is None or not name:
             continue
         category = _safe_int(row[3], 0) or 0
+        if name in tag_category:
+            dataset["duplicates"] = dataset.get("duplicates", 0) + 1
+            continue
         tag_category[name] = category
         dataset["tags"].append({
             "id": tag_id, "name": name,
@@ -664,8 +690,33 @@ def probe_db_tables(path: str | Path) -> dict:
         conn.close()
 
 
+def configure_import(dataset, body):
+    policy = body.get("duplicates", "update")
+    if policy not in ("keep", "update"):
+        raise TagLibraryError("bad_param", "同名标签请选择保留或更新")
+    dataset["keep_existing"] = policy == "keep"
+    kind = body.get("material", "")
+    if kind == "":
+        return
+    groups = taxonomy.material_groups(kind) if isinstance(kind, str) else ()
+    if kind in ("artist", "character"):
+        groups = (kind,)
+    if not groups:
+        raise TagLibraryError("bad_param", "未知素材分类")
+    category = {"artist": 1, "character": 4}.get(kind, 0)
+    translations = {t["tag_name"]: t for t in dataset["translations"]}
+    for tag in dataset["tags"]:
+        tag["category"] = category
+        name = tag["name"]
+        tr = translations.get(name)
+        if tr and tr["category"] not in groups:
+            tr.update(category=groups[0], card_group=None)
+        elif not tr and not category:
+            dataset["translations"].append(dict(tag_name=name, translated=name, category=groups[0],
+                                                source="identity", classification_revision=0))
+
+
 def assign_synthetic_ids(dataset: dict, next_id: int) -> int:
-    existing_ids = {tag["id"] for tag in dataset["tags"] if isinstance(tag.get("id"), int)}
     used = set()
     for tag in dataset["tags"]:
         if isinstance(tag.get("id"), int):
@@ -699,7 +750,8 @@ def _chunks(items, size=500):
         yield items[i:i + size]
 
 
-def compute_stats(conn: sqlite3.Connection, dataset: dict, mode: str) -> dict:
+def prepare_import(conn: sqlite3.Connection, dataset: dict, mode: str) -> dict:
+    """Resolve IDs and count changes on a freshly parsed dataset used only once."""
     tags = dataset["tags"]
     translations = dataset["translations"]
     decisions = dataset["decisions"]
@@ -708,14 +760,27 @@ def compute_stats(conn: sqlite3.Connection, dataset: dict, mode: str) -> dict:
         new_translations, skipped_translations = len(translations), 0
         new_decisions, skipped_decisions = len(decisions), 0
     else:
-        tag_ids = [tag["id"] for tag in tags]
-        existing_tags = set()
-        for chunk in _chunks(tag_ids):
+        # Source IDs can refer to unrelated tags in another database. Resolve names first, under the writer lock.
+        existing = {}
+        taken = set()
+        for chunk in _chunks(tags):
             placeholders = ",".join("?" for _ in chunk)
-            existing_tags.update(int(r[0]) for r in conn.execute(
-                f"SELECT id FROM tags WHERE id IN ({placeholders})", tuple(chunk)).fetchall())
-        skipped_tags = sum(1 for value in tag_ids if value in existing_tags)
-        new_tags = len(tag_ids) - skipped_tags
+            names = [tag["name"] for tag in chunk]
+            for tag_id, name in conn.execute(
+                    f"SELECT id, name FROM tags WHERE name COLLATE NOCASE IN ({placeholders})", names):
+                existing.setdefault(name, tag_id)
+            ids = [tag["id"] for tag in chunk]
+            if any(value is not None for value in ids):
+                taken.update(row[0] for row in conn.execute(f"SELECT id FROM tags WHERE id IN ({placeholders})", ids))
+        for tag in tags:
+            if tag["name"] in existing:
+                tag["id"] = existing[tag["name"]]
+            elif tag["id"] in taken:
+                tag["id"] = None
+        skipped_tags = sum(t["name"] in existing for t in tags)
+        new_tags = len(tags) - skipped_tags
+        if dataset.get("keep_existing"):
+            dataset["tags"] = [t for t in tags if t["name"] not in existing]
         tr_names = [item["tag_name"] for item in translations]
         existing_tr = set()
         for chunk in _chunks(tr_names):
@@ -732,8 +797,11 @@ def compute_stats(conn: sqlite3.Connection, dataset: dict, mode: str) -> dict:
                 f"SELECT id FROM tag_classification_decisions WHERE id IN ({placeholders})", tuple(chunk)).fetchall())
         skipped_decisions = sum(1 for value in decision_ids if value in existing_decisions)
         new_decisions = len(decision_ids) - skipped_decisions
+    assign_synthetic_ids(dataset, next_synthetic_id(conn))
     return {
         "tags_processed": len(tags),
+        "duplicates": dataset.get("duplicates", 0),
+        "updated_tags": 0 if dataset.get("keep_existing") else skipped_tags,
         "new_tags": new_tags,
         "skipped_tags": skipped_tags,
         "translations_processed": len(translations),
@@ -749,14 +817,9 @@ def compute_stats(conn: sqlite3.Connection, dataset: dict, mode: str) -> dict:
 
 
 def _insert_tags(conn: sqlite3.Connection, tags: list, *, replace: bool) -> None:
-    if replace:
-        sql = ("INSERT INTO tags (id, name, post_count, category) VALUES (?, ?, ?, ?) "
-               "ON CONFLICT(id) DO UPDATE SET name = excluded.name, post_count = excluded.post_count, "
-               "category = excluded.category")
-    else:
-        sql = ("INSERT INTO tags (id, name, post_count, category) VALUES (?, ?, ?, ?) "
-               "ON CONFLICT(id) DO UPDATE SET name = excluded.name, post_count = excluded.post_count, "
-               "category = excluded.category")
+    sql = "INSERT INTO tags (id, name, post_count, category) VALUES (?, ?, ?, ?)"
+    if not replace:
+        sql += " ON CONFLICT(id) DO UPDATE SET post_count = excluded.post_count, category = excluded.category"
     conn.executemany(sql, [(tag["id"], tag["name"], tag["post_count"], tag["category"]) for tag in tags])
 
 
@@ -791,48 +854,17 @@ def _apply_seed_ignore(conn: sqlite3.Connection) -> None:
 
 
 def apply_merge(conn: sqlite3.Connection, dataset: dict, *, progress=None, cancel=None) -> dict:
-    stats = compute_stats(conn, dataset, "merge")
-    tags = dataset["tags"]
-    translations = dataset["translations"]
-    decisions = dataset["decisions"]
+    stats = prepare_import(conn, dataset, "merge")
     for table, rows in (dataset.get("static") or {}).items():
         if table in dbmod.STATIC_TABLES:
             dbmod.insert_static_rows(conn, table, rows, mode="upsert")
     dbmod.cleanup_known_static(conn)
-    total = max(1, len(tags) + len(translations) + len(decisions))
-    processed = 0
-    for chunk in _chunks(tags):
-        if cancel and cancel():
-            raise _Cancelled()
-        _insert_tags(conn, chunk, replace=False)
-        processed += len(chunk)
-        if progress:
-            progress("writing", processed, total)
-    for chunk in _chunks(translations):
-        if cancel and cancel():
-            raise _Cancelled()
-        _insert_translations(conn, chunk, replace=False)
-        processed += len(chunk)
-        if progress:
-            progress("writing", processed, total)
-    for chunk in _chunks(decisions):
-        if cancel and cancel():
-            raise _Cancelled()
-        _insert_decisions(conn, chunk, replace=False)
-        processed += len(chunk)
-        if progress:
-            progress("writing", processed, total)
-    if progress:
-        progress("indexing", total, total)
-    dbmod.rebuild_fts(conn)
-    dbmod.write_metadata(conn, "next_synthetic_tag_id", next_synthetic_id(conn))
-    dbmod.touch_indexed(conn)
-    dbmod.bump_data_revision(conn)
+    _write_rows(conn, dataset, False, progress, cancel)
     return stats
 
 
 def apply_replace(conn: sqlite3.Connection, dataset: dict, *, progress=None, cancel=None) -> dict:
-    stats = compute_stats(conn, dataset, "replace")
+    stats = prepare_import(conn, dataset, "replace")
     dbmod.replace_clear(conn)
     if dataset.get("static_complete"):
         for table, rows in (dataset.get("static") or {}).items():
@@ -846,39 +878,32 @@ def apply_replace(conn: sqlite3.Connection, dataset: dict, *, progress=None, can
             if table in dbmod.STATIC_TABLES:
                 dbmod.insert_static_rows(conn, table, rows, mode="upsert")
     dbmod.write_metadata(conn, dbmod.SEED_VERSION_KEY, dbmod.SEED_VERSION)
-    tags = dataset["tags"]
-    translations = dataset["translations"]
-    decisions = dataset["decisions"]
-    total = max(1, len(tags) + len(translations) + len(decisions))
+    _write_rows(conn, dataset, True, progress, cancel)
+    return stats
+
+
+def _write_rows(conn, dataset, replace, progress, cancel):
+    inserts = (("tags", _insert_tags), ("translations", _insert_translations), ("decisions", _insert_decisions))
+    total = max(1, sum(len(dataset[key]) for key, _ in inserts))
     processed = 0
-    for chunk in _chunks(tags):
-        if cancel and cancel():
-            raise _Cancelled()
-        _insert_tags(conn, chunk, replace=True)
-        processed += len(chunk)
-        if progress:
-            progress("writing", processed, total)
-    for chunk in _chunks(translations):
-        if cancel and cancel():
-            raise _Cancelled()
-        _insert_translations(conn, chunk, replace=True)
-        processed += len(chunk)
-        if progress:
-            progress("writing", processed, total)
-    for chunk in _chunks(decisions):
-        if cancel and cancel():
-            raise _Cancelled()
-        _insert_decisions(conn, chunk, replace=True)
-        processed += len(chunk)
-        if progress:
-            progress("writing", processed, total)
+    for key, insert in inserts:
+        for chunk in _chunks(dataset[key]):
+            if cancel and cancel():
+                raise _Cancelled()
+            insert(conn, chunk, replace=replace)
+            processed += len(chunk)
+            if progress:
+                progress("writing", processed, total)
+    if cancel and cancel():
+        raise _Cancelled()
     if progress:
         progress("indexing", total, total)
     dbmod.rebuild_fts(conn)
     dbmod.write_metadata(conn, "next_synthetic_tag_id", next_synthetic_id(conn))
     dbmod.touch_indexed(conn)
     dbmod.bump_data_revision(conn)
-    return stats
+    if cancel and cancel():
+        raise _Cancelled()
 
 
 class _Cancelled(Exception):

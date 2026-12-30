@@ -7,13 +7,14 @@
   <meta name="referrer" content="no-referrer">
   <title>模型库</title>
   <link rel="stylesheet" href="./app.css">
+  <link rel="stylesheet" href="/static/help.css">
+  <script src="/static/help.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
   <header class="mast">
     <div>
-      <h1>模型库</h1>
-      <p class="muted">分类扫描、共享只读目录、哈希查重、整理回收站、Civitai / HuggingFace 市场与统一下载队列。</p>
+      <h1>模型库 <button type="button" class="fieldHelp" aria-label="模型库说明" data-help="按分类扫描当前实例的模型，勾选「包含只读共享目录」可一并查找外部模型。可写模型支持移动和回收。市场选中的文件会填入下载表单，确认后才加入队列。">?</button></h1>
     </div>
     <div class="row">
       <span class="badge" id="accessBadge">本机管理员</span>
@@ -26,7 +27,7 @@
   <main>
     <section id="librarySection" class="panel" aria-labelledby="libraryHeading">
       <div class="sectionHead">
-        <h2 id="libraryHeading">本地模型</h2>
+        <h2 id="libraryHeading">本地模型 <button type="button" class="fieldHelp" aria-label="本地模型说明" data-help="先按分类、名称或相对路径查找。计算哈希可为模型生成文件指纹，再点「查找重复」核对内容相同的文件。任务进度见「后台任务」。">?</button></h2>
         <span id="modelSummary" class="muted"></span>
       </div>
       <div class="toolbar">
@@ -91,7 +92,7 @@
     </section>
 
     <section id="civitaiSection" class="panel" aria-labelledby="civitaiHeading">
-      <h2 id="civitaiHeading">Civitai 市场</h2>
+      <h2 id="civitaiHeading">Civitai 市场 <button type="button" class="fieldHelp" aria-label="Civitai 匹配说明" data-help="可直接搜模型名，也可选中本地模型后按文件哈希匹配版本。按 ID 匹配时填写本地扫描项 ID。确认版本和文件后，再核对下载目标。">?</button></h2>
       <form id="civitaiForm" class="toolbar" autocomplete="off">
         <label class="grow">关键词<input id="civitaiQuery" type="search" maxlength="120" placeholder="模型名或关键词"></label>
         <label>类型<select id="civitaiType"><option value="">全部类型</option></select></label>
@@ -119,7 +120,7 @@
     </section>
 
     <section id="hfSection" class="panel" aria-labelledby="hfHeading">
-      <h2 id="hfHeading">HuggingFace 市场</h2>
+      <h2 id="hfHeading">HuggingFace 市场 <button type="button" class="fieldHelp" aria-label="HuggingFace 文件说明" data-help="搜索仓库，打开文件列表并选择需要的模型。下载表单会带入仓库、文件路径和版本。revision 可填分支名或提交版本，默认使用 main。">?</button></h2>
       <form id="hfForm" class="toolbar" autocomplete="off">
         <label class="grow">关键词<input id="hfQuery" type="search" maxlength="120" placeholder="仓库名或关键词"></label>
         <label class="check"><input id="hfMirror" type="checkbox" checked>使用 hf-mirror.com</label>
@@ -134,7 +135,7 @@
     </section>
 
     <section id="downloadSection" class="panel" aria-labelledby="downloadHeading">
-      <h2 id="downloadHeading">发起下载</h2>
+      <h2 id="downloadHeading">发起下载 <button type="button" class="fieldHelp" aria-label="模型下载说明" data-help="可以从市场带入文件信息，或手动选择来源并填写对应字段。目标分类决定保存目录。若提供期望 SHA-256，下载后将核对文件内容。确认后可在下方队列查看进度。">?</button></h2>
       <form id="downloadForm" autocomplete="off">
         <div class="toolbar">
           <label>来源<select id="dlProvider">

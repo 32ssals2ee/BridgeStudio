@@ -9,7 +9,8 @@
 | 安装、登录或改用浏览器 | [快速开始](quickstart.md) · [Windows 桌面与托盘](../companions/desktop/README.md) |
 | 查看原图、入库、复用参数或重抽 | [用户手册](user.md) · [画风档案库](../plugins/intake/README.md) |
 | 组织文稿、构图或分格 | [创作中心](../plugins/creative_studio/README.md) · [构图预演](previz.md) · [预演插件与自动化](../plugins/previz/README.md) |
-| 抽词、选标签或保存参数 | [提示词工作台与智能搭配](features.md) · [画师与图鉴](../plugins/tag_library/README.md) · [工作流配方](../plugins/style/README.md) |
+| 随机搭配、对照参数或迭代画风 | [测试中心与批次草稿](features.md) · [工作流配方](../plugins/style/README.md) |
+| 导入画师、角色、服装或姿势 | [素材中心](../plugins/tag_library/README.md) · [画风库与提示词库](../plugins/intake/README.md) |
 | 导入工作流、查节点或选模型 | [工作流工具台](../plugins/toolflow/README.md) · [工作流适配](workflow-adaptation.md) · [LoRA 中心](../plugins/lora_hub/README.md) |
 | 在 ComfyUI 保存、读图与分享 | [节点安装与输出](../companions/ComfyUI-Image-Meta-Inspector/README.md) · [BridgeShare](bridge-share.md) |
 | 从站点或群聊整理素材 | [Civitai 中心](../plugins/civitai_hub/README.md) · [独立采集器](../plugins/qqcollect/README.md) · [采集箱](../plugins/qqinbox/README.md) · [AstrBot 适配器](../companions/astrbot_plugin_studio_inbox/README.md) |

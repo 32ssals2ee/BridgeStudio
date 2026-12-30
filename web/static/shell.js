@@ -6,14 +6,7 @@
     function apply(on) {
       input.checked = on;
       root.dataset[key] = on?'on':'off';
-      const frame = document.getElementById('panelFrame');
-      window.BridgeTheme?.applyFrame(frame);
-      if (key==='expert' && !on && frame?.dataset.panelUrl==='/plugin/toolflow/') {
-        try {
-          const doc=frame.contentDocument;
-          if(doc?.querySelector('#tab-link.active')) doc.querySelector('[data-tab=lib]')?.click();
-        } catch {}
-      }
+      window.BridgeTheme?.applyFrame(document.getElementById('panelFrame'));
     }
     let pref;
     try { pref=localStorage.getItem(stored); } catch {}

@@ -270,7 +270,7 @@ def _card_query(db: sqlite3.Connection, category: str, card_group, query_text: s
 
 
 def search_tags(db: sqlite3.Connection, *, query: str = "", category=None, limit=50, offset=0,
-                match_mode: str = "prefix", taxonomy_category=None) -> dict:
+                match_mode: str = "prefix", taxonomy_category=None, groups=()) -> dict:
     c = _clamp_limit(limit)
     l = _norm_offset(offset)
     cat = int(category) if isinstance(category, (int, float)) and not isinstance(category, bool) else None
@@ -283,8 +283,27 @@ def search_tags(db: sqlite3.Connection, *, query: str = "", category=None, limit
             return query_long_tail_card(db, cat_name, original_q)
         return _card_query(db, cat_name, card_group, original_q)
     mode = match_mode if match_mode in MATCH_MODES else "prefix"
+    if groups:
+        group_params = {f"group{i}": group for i, group in enumerate(groups)}
+        group_where = "tr.category IN (" + ",".join("@" + key for key in group_params) + ")"
+        # Anima 的公开快照只有大类。未细分的通用标签按图鉴现有检索词匹配，保留人工分类优先级。
+        terms = taxonomy.material_terms(groups)
+        if terms:
+            group_params["groupMatch"] = "name : (" + " OR ".join(f'"{escape_fts5_term(term)}"' for term in terms) + ")"
+            group_where = (f"({group_where} OR (IFNULL(tr.category, 'general') = 'general' AND "
+                           "t.id IN (SELECT rowid FROM tags_fts WHERE tags_fts MATCH @groupMatch)))")
+        group_where = "t.category = 0 AND " + group_where
     if not original_q:
-        if cat is not None:
+        if groups:
+            rows = db.execute(
+                "SELECT t.id, t.name, t.post_count, t.category, tr.translated, "
+                "tr.category AS translation_category, tr.source AS translation_source, COUNT(*) OVER() AS _total "
+                "FROM tags t LEFT JOIN tag_translations tr ON tr.tag_name = t.name "
+                f"WHERE {group_where} ORDER BY t.post_count DESC, t.name COLLATE NOCASE, t.id LIMIT @limit OFFSET @offset",
+                {**group_params, "limit": c, "offset": l},
+            ).fetchall()
+            total = int(rows[0]["_total"]) if rows else 0
+        elif cat is not None:
             total = int(db.execute("SELECT COUNT(*) AS total FROM tags WHERE category = ?", (cat,)).fetchone()[0] or 0)
             if total == 0:
                 return {"items": [], "total": 0, "query": "", "limit": c, "offset": l}
@@ -344,6 +363,9 @@ def search_tags(db: sqlite3.Connection, *, query: str = "", category=None, limit
     params["limit"] = c
     params["offset"] = l
     cat_sql = "AND t.category = @category" if cat is not None else ""
+    if groups:
+        params.update(group_params)
+        cat_sql += " AND " + group_where
     sql = f"""
       WITH search_results(id, name, post_count, category, translated, translation_category, translation_source, translation_character_work, translation_artist_style, relevance) AS (
         SELECT t.id, t.name, t.post_count, t.category,

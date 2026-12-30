@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from agentbridge.registry import validate_workflow_value as validate_value
+from agentbridge.registry import MANAGER_STACKS, validate_workflow_value as validate_value
 from .errors import CliError, E_BAD_PARAM
 
 MAX_NODES = 5000
@@ -71,6 +71,16 @@ def validate_api(data: dict) -> None:
         if not isinstance(inputs, dict):
             _bad(f"节点 {nid} 的 inputs 不是对象")
         for name, value in inputs.items():
+            if (cls in MANAGER_STACKS and name == '__lm_autocomplete_meta_text'
+                    and isinstance(value, dict)):
+                validate_value(value)
+                continue
+            if ((cls in MANAGER_STACKS and name == 'loras'
+                 or cls == 'CreateBoundingBoxes' and name in ('editor_state', 'last_incoming'))
+                    and isinstance(value, list)
+                    and all(isinstance(row, dict) for row in value)):
+                validate_value(value)
+                continue
             if _valid_link(value):
                 continue
             if isinstance(value, dict):

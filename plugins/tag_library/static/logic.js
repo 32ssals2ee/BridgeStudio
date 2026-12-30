@@ -1,4 +1,4 @@
-/* 画师与图鉴 · 纯逻辑（无 DOM、无网络；Node 可直接 require）。 */
+/* 素材中心 · 纯逻辑（无 DOM、无网络；Node 可直接 require）。 */
 (function (root, factory) {
   var api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -24,6 +24,9 @@
     face: { label: '面部表情', color: 'text-orange-600', bg: 'bg-orange-50' },
     body_features: { label: '身体特征', color: 'text-amber-600', bg: 'bg-amber-50' },
     non_human: { label: '非人特征', color: 'text-teal-600', bg: 'bg-teal-50' },
+    coat: { label: '服装' },
+    pose: { label: '姿势' },
+    scene: { label: '场景' },
     clothing_tops: { label: '上装/全身', color: 'text-sky-600', bg: 'bg-sky-50' },
     clothing_bottoms: { label: '下装/腿部', color: 'text-indigo-600', bg: 'bg-indigo-50' },
     swimwear_lingerie: { label: '泳装/内衣', color: 'text-cyan-600', bg: 'bg-cyan-50' },
@@ -80,11 +83,11 @@
 
   function pickerErrorMessage(error) {
     var map = {
-      empty: '没有可加入抽取器的标签',
+      empty: '没有可加入编辑框的标签',
       too_many: '标签过多（最多 200 个）',
       too_long_item: '单个标签过长（最多 256 字符）'
     };
-    return map[error] || '标签列表不合法，无法加入抽取器';
+    return map[error] || '标签列表不合法，无法加入编辑框';
   }
 
   function buildPickerMessage(ticket, tags) {

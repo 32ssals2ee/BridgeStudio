@@ -235,8 +235,8 @@
     refreshMeta();
   }
   async function addComfyButton() {
-    var header = document.querySelector('header');
-    if (!header || el('openComfyUIBtn')) return;
+    var session = document.querySelector('.studioSession');
+    if (!session || el('openComfyUIBtn')) return;
     var status;
     try { status = await call('/api/webui/status'); } catch (e) { return; }
     if (!status || !status.url) return;
@@ -253,7 +253,7 @@
         window.open('/plugin/webui/', '_blank', 'noopener,noreferrer');
       }
     };
-    header.insertBefore(btn, el('comfyAction') || null);
+    session.insertBefore(btn, el('comfyAction') || null);
   }
   function init() {
     if (el('wfChips') || el('flowBar')) ensureControls();

@@ -276,7 +276,7 @@
     const btn = e.target.closest('button');
     if (!btn) return;
     menu.hidePopover?.();
-    if (btn.id === 'shelfSourceAdd' || btn.id === 'shelfTrash') showTools(true);
+    if (btn.id === 'shelfTrash') showTools(false);
   }, true);
   win.addEventListener('resize', () => { if (menuOpen()) anchorMenu(); });
   el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
@@ -347,6 +347,7 @@
     el('shelfTagControls').hidden = !annotations;
     el('shelfDetailRecycle').disabled = busy || !!listRequest;
     el('shelfFilters').disabled = busy;
+    el('shelfDateReset').disabled = busy;
     el('shelfSourceRemove').disabled = !sources.some(s => s.scope === el('shelfSource').value && !s.default);
     el('more').disabled = !!listRequest || busy;
   }
@@ -540,9 +541,10 @@
     if (!tab.classList.contains('ms-active')) showTools(false);
     tab.classList.add('ms-active');
     grid.classList.toggle('ms-trash', trash);
+    el('shelfDateChip').hidden = trash || !period;
     el('shelfTrash').setAttribute('aria-pressed', String(trash));
     el('shelfTrash').textContent = trash ? '返回作品' : '回收站';
-    el('shelfSearch').hidden = el('galQuery').hidden = trash;
+    el('shelfFilters').hidden = el('galQuery').hidden = trash;
     el('shelfSourceAdd').hidden = trash;
     el('shelfSourceRemove').hidden = trash;
     if (trash) el('shelfFolderForm').hidden = true;
@@ -603,19 +605,74 @@
     try { await post(base+'source',{action:'rename',scope,label}); await load(true,scope); }
     catch(e) { status(message(e),true); }
   };
-  el('shelfMeta').onclick = e => {
-    const b = e.currentTarget;
-    b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed') !== 'true')); load(true);
+  const markSwitches = {marked:'shelfMarked', tagged:'shelfTagged', noted:'shelfNoted'};
+  const choices = {color:'shelfColor', match:'shelfMatch', sort:'shelfSort'};
+  const pressed = id => el(id).getAttribute('aria-pressed') === 'true';
+  for (const id of ['shelfMeta', ...Object.values(markSwitches)]) {
+    el(id).onclick = () => {
+      el(id).setAttribute('aria-pressed', String(!pressed(id)));
+      return load(true);
+    };
+  }
+  for (const id of Object.values(choices)) el(id).onchange = () => load(true);
+  el('shelfClassify').onclick = () => {
+    const panel = el('shelfCriteria');
+    panel.hidden = !panel.hidden;
+    el('shelfClassify').setAttribute('aria-expanded', String(!panel.hidden));
   };
+  el('shelfNotes').onclick = () => win.agentBridgePanels.open('annotations');
+  function clearFilters() {
+    for (const id of ['onlyFavorites', 'shelfMeta', ...Object.values(markSwitches)]) el(id).setAttribute('aria-pressed','false');
+    for (const id of ['galKind', 'shelfFamily', ...Object.values(choices)]) el(id).selectedIndex = 0;
+    el('shelfTag').value = el('galQuery').value = '';
+  }
+  el('shelfReset').onclick = () => {
+    clearFilters();
+    period = null;
+    el('shelfDateChip').hidden = true;
+    return load(true);
+  };
+  function classification() {
+    const active = {};
+    for (const [name,id] of Object.entries(markSwitches)) if (pressed(id)) active[name] = '1';
+    for (const [name,id] of Object.entries(choices)) {
+      const value = el(id).value;
+      if (value && value !== 'all' && value !== 'recent') active[name] = value;
+    }
+    return active;
+  }
   el('shelfFamily').onchange = () => load(true);
+  let period = null;
+  function openPeriod({scope, kind, date_from, date_to}) {
+    if (legacy || busy) return false;
+    // A statistics drilldown covers the whole source, including its subfolders.
+    trash = false;
+    first = false;
+    folder = '';
+    clearFilters();
+    el('galKind').value = kind;
+    period = {date_from, date_to, source:scope || '*'};
+    modes();
+    el('shelfDates').textContent = date_from === date_to ? date_from : date_from + ' 至 ' + date_to;
+    return win.agentBridgePanels.openTab('gal');
+  }
+  el('shelfDateReset').onclick = () => {
+    period = null;
+    el('shelfDateChip').hidden = true;
+    el('galQuery').focus();
+    return load(true);
+  };
   function filters() {
     const chosen = el('shelfSource').value;
     const scope = chosen === '*' ? '' : chosen;
     if (trash) return {scope};
     return {scope, ...(scope ? {folder} : {}),
+      ...(period ? {date_from:period.date_from, date_to:period.date_to} : {}),
       ...(el('shelfMeta').getAttribute('aria-pressed') === 'true' ? {meta:'1'} : {}),
-      ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}), q:el('galQuery').value.trim(), kind:el('galKind').value,
-      fav:el('onlyFavorites').getAttribute('aria-pressed') === 'true' ? '1' : '0', tag:el('shelfTag').value.trim()};
+      ...classification(),
+      ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}),
+      q:el('galQuery').value.trim(), kind:el('galKind').value,
+      fav:pressed('onlyFavorites') ? '1' : '0', tag:el('shelfTag').value.trim()};
   }
   function endPage() {
     snapshot = ''; more = false; el('more').hidden = true;
@@ -636,7 +693,7 @@
     const target = jump?.type === 'gallery' && jump.parts?.length === 2 ? jump.parts : null;
     first = false;
     if (preferred || target) folder = '';
-    const original = preferred ?? el('shelfSource').value;
+    const original = preferred ?? period?.source ?? el('shelfSource').value;
     const oldFocus = session;
     el('more').disabled = true;
     grid.setAttribute('aria-busy','true');
@@ -647,7 +704,13 @@
         const data = await read('sources', null, signal);
         if (signal.aborted) return true;
         if (!Array.isArray(data?.items)) throw Error('目录接口不可用');
+        if (period?.source && original !== '*' && !data.items.some(item => item.scope === original)) {
+          el('shelfDateChip').hidden = false;
+          locating = true;
+          throw Error('来源目录已移除，请清除日期筛选后刷新图库。');
+        }
         setSources(data.items, target?.[0] || original);
+        if (period) period.source = null;
         modes();
       }
       const filter = filters(), signature = JSON.stringify([trash,filter]);
@@ -678,6 +741,12 @@
         snapshot = !trash && !target && typeof data.snapshot === 'string' ? data.snapshot : '';
       }
       annotations = !trash && data.annotations !== false;
+      const criteria = ['tag','meta','noted','color','sort','family'].filter(key => filter[key]);
+      el('shelfClassify').textContent = '分类与筛选' + (criteria.length ? ' · ' + criteria.length : '') + ' ▾';
+      el('shelfNotes').hidden = !annotations;
+      for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch']) {
+        el(id).disabled = !annotations;
+      }
       for (const item of incoming) addCard(item);
       count = data.count ?? rows.length;
       offset = Number(data.offset ?? args.offset ?? 0) + incoming.length;
@@ -735,7 +804,7 @@
       item.tags = mode === 'add' ? [...new Set([...old, ...tags])] : mode === 'remove' ? old.filter(t => !tags.includes(t)) : tags.slice();
       if (item.annotation) item.annotation.tags = item.tags;
       if (card) paintTags(card);
-      if (filters().tag && !item.tags.includes(filters().tag)) removeCard(item);
+      refreshMarkFilters();
     }
   }
   async function runBatch(action, items, options = {}) {
@@ -802,11 +871,26 @@
     el('shelfDetailReference').hidden = item.external || !item.default || item.kind !== 'image' ||
       !/\.(png|jpe?g|webp)$/i.test(item.relative) || typeof useReference !== 'function';
     el('shelfDetailTransfer').hidden = typeof transferEdit !== 'function';
+    const panels = win.agentBridgePanels;
+    el('shelfDetailTest').hidden = !win.TestCenter || !panels?.localAdmin?.() ||
+      !panels.list().some(panel => panel.id === 'extractor') ||
+      !(effective(item,'positive') || effective(item,'negative'));
     const modelInfo = el('shelfModelInfo');
     const workflow = item.workflow_name || item.auto?.workflow_name || item.workflow_match || item.auto?.workflow_match;
     const models = item.auto?.model_chain?.join(' → ') || item.auto?.model || item.model;
     modelInfo.replaceChildren(node('strong','',evidence(item)));
     if (models) modelInfo.append(node('span','',models));
+    const recipe = item.auto?.bridge_style;
+    if (recipe) {
+      for (const side of ['moss','k2']) {
+        for (const suffix of ['', '_all']) {
+          const text = recipe[side + suffix];
+          if (!text) continue;
+          const label = '复制 ' + side.toUpperCase() + (suffix ? ' 含固定加速' : ' 画风');
+          modelInfo.append(button(label, label, () => copy(text)));
+        }
+      }
+    }
     if (workflow) modelInfo.append(node('span','',(item.workflow_name ? '工作流 · ' : '匹配 · ') + workflow));
     modelInfo.hidden = false;
     el('shelfDetailSource').textContent = item.auto?.warning || item.auto?.source || item.source || '未识别来源';
@@ -824,6 +908,7 @@
     const parameters = {...data};
     if (item.auto?.model) parameters.model = item.auto.model;
     if (item.auto?.loras?.length) parameters.loras = item.auto.loras;
+    if (recipe) parameters.bridge_style = recipe;
     el('shelfDetailSettings').textContent = typeof data === 'string' ? data : JSON.stringify(parameters, null, 2);
     el('shelfDetailNotes').replaceChildren();
     if (!item.external && !mountNotes(el('shelfDetailNotes'), item, false) && editing) {
@@ -1016,16 +1101,20 @@
     if (pointer?.id === e.pointerId) pointer = null;
   };
 
-  async function copyPhoto(photo) {
+  async function copyCanvas(canvas) {
     if (!navigator.clipboard?.write || !win.ClipboardItem) throw Error('需要本机安全页面和剪贴板权限');
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw Error('转为 PNG 失败');
+    await navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})]);
+  }
+
+  async function copyPhoto(photo) {
     await photo.decode();
     if (photo.naturalWidth * photo.naturalHeight > 32000000) throw Error('原图超过 3200 万像素');
     const canvas = doc.createElement('canvas');
     canvas.width = photo.naturalWidth; canvas.height = photo.naturalHeight;
     canvas.getContext('2d').drawImage(photo, 0, 0);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-    if (!blob) throw Error('转为 PNG 失败');
-    await navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})]);
+    return copyCanvas(canvas);
   }
 
   el('shelfCopyImage').onclick = async () => {
@@ -1473,6 +1562,12 @@
     if (!current || busy || typeof transferEdit !== 'function') return;
     const data = draft(current); close(); transferEdit(data);
   };
+  el('shelfDetailTest').onclick = () => {
+    if (!current || busy || el('shelfDetailTest').hidden) return;
+    const {positive,negative} = draft(current);
+    if (win.TestCenter.open({positive,negative})) close();
+    else detailStatus('请检查测试中心是否启用及本机管理员权限。',true);
+  };
   el('shelfDetailReference').onclick = () => {
     if (!current || current.external || !current.default || el('shelfDetailReference').hidden) return;
     const file = current.relative; close(); return useReference(file);
@@ -1539,6 +1634,12 @@
   win.addEventListener('pagehide', close);
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
+  function refreshMarkFilters() {
+    const {marked, tagged, noted, tag, color} = filters();
+    if (!(marked || tagged || noted || tag || color)) return;
+    clearTimeout(tagTimer);
+    tagTimer = setTimeout(() => { if (active()) load(true); }, 180);
+  }
   win.addEventListener('bridge:annotations-changed', ({detail}) => {
     if (detail?.type !== 'gallery') return;
     const apply = item => {
@@ -1555,6 +1656,7 @@
     };
     apply(current);
     for (const card of cards.values()) apply(card.item);
+    refreshMarkFilters();
   });
   win.addEventListener('blur', stopPreview);
   const observer = new win.MutationObserver(() => { if (!active()) leave(); });
@@ -1682,6 +1784,7 @@
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, exportMode:() => exportMode, shareFor, beginExport,
+  win.MediaShelf = {load, open, close, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
+  win.MediaShelf.openPeriod = openPeriod;
 })(window, document);

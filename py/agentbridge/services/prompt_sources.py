@@ -314,7 +314,7 @@ _TUNABLE = _COMMON | {"locks", "partial", "weights"}
 _DESCRIPTORS = {
     "index": ("统一资源库", "由资源索引提供提示词和画风。", {"batch", "seed"}),
     "pool": ("本地提示词池", "本机抽取，种子逐次递增。", _COMMON),
-    "native": ("原生搭配", "可离线使用。默认沿用内置搭配，选择配方可用自定义词库。", _TUNABLE | {"recipes"}),
+    "native": ("原生搭配", "可离线使用。抽一条后可锁定字段、调权和局部重抽。", _TUNABLE | {"recipes"}),
     "wardrobe": ("Anima 衣橱 V6", "仅本机 SFW。局部重抽只核验开放的 0 级字段，其他内容可能变化。",
                  _TUNABLE | {"characters", "scenes", "outfits", "thumbnails", "multi_role"}),
 }

@@ -189,7 +189,9 @@
   }
   $('editor').addEventListener('input', dirty);
   $('targets').onchange = controls;
-  for (const type of ['dragover', 'drop']) document.addEventListener(type, e => e.preventDefault());
+  if (window.parent === window) {
+    for (const type of ['dragover', 'drop']) document.addEventListener(type, e => e.preventDefault());
+  }
   async function libraries() {
     const stamp = ++libVersion;
     const previous = targets();

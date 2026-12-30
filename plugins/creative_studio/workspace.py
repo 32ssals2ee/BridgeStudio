@@ -25,8 +25,8 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
-def text(value, limit=32000):
-    require(isinstance(value, str) and len(value) <= limit and '\0' not in value)
+def text(value, limit=32000, message='请检查工坊参数'):
+    require(isinstance(value, str) and len(value) <= limit and '\0' not in value, message)
     return value
 
 
@@ -55,6 +55,27 @@ def find_page(doc, key):
     raise CliError("not_found", "页面不存在")
 
 
+def validate_skill(item):
+    text(item.get('description', ''), 1000, '技能适用场景最多 1000 字')
+    triggers = text(item.get('triggers', ''), 256, '技能关键词最多 256 字')
+    require(item.get('mode', 'manual') in ('off', 'manual', 'auto'), '请选择技能启用方式')
+    require(item.get('mode') != 'auto' or re.search(r'[^\s,，、]', triggers), '请填写自动使用的关键词')
+    body = item.get('text')
+    require(isinstance(body, str) and '\0' not in body, '技能正文须为纯文本')
+    total = len(body.encode())
+    require(total <= 256 * 1024, '技能正文超过 256 KiB，请拆分为参考文件')
+    refs = item.get('refs', {})
+    require(isinstance(refs, dict) and len(refs) <= 32, '技能最多包含 32 个参考文件')
+    for name, content in refs.items():
+        require(re.fullmatch(r'[^/\\:\x00-\x1f<>"|?*]{1,180}\.(md|txt|json)', name, re.I),
+                '参考文件仅支持 references 目录下的 MD、TXT 或 JSON 文本')
+        require(isinstance(content, str) and '\0' not in content, '技能参考文件须为纯文本')
+        size = len(content.encode())
+        require(size <= 128 * 1024, '单个技能参考文件超过 128 KiB')
+        total += size
+    require(total <= 1024 * 1024, '技能及参考文件合计超过 1 MiB')
+
+
 def validate(doc, old=None):
     require(isinstance(doc, dict) and doc.get('version') == 1)
     seen = set()
@@ -80,7 +101,7 @@ def validate(doc, old=None):
         for line in c.get("clothes", []):
             text(line)
     for item in group(doc, "skills", 200):
-        text(item.get("text"))
+        validate_skill(item)
     for series in group(doc, 'series', 300, 1):
         text(series.get('notes', ''))
         text(series.get('style', ''), MAX_PROMPT_CHARS)
@@ -200,7 +221,25 @@ class Store:
     def state(self, _=None):
         with self.db() as con:
             rev, doc = self.read(con)
-            return dict(rev=rev, doc=doc, suggestions=self.get(con, 'inbox', []))
+            return dict(rev=rev, doc=doc, suggestions=self.get(con, 'inbox', []),
+                        global_skills=self.get(con, 'skills', []), skill_version=self.get(con, 'skill_version', 0))
+
+    def save_skills(self, p):
+        items = p.get('global_skills')
+        require(isinstance(items, list) and len(items) <= 200, '全局技能最多 200 个')
+        for item in items:
+            require(isinstance(item, dict))
+            ident(item.get('id'))
+            validate_skill(item)
+            require(text(item.get('title'), 256).strip() and item['text'].strip(), '请补全技能名称和内容')
+        require(len({x['id'] for x in items}) == len(items), '技能编号重复')
+        require(len(encode(items).encode()) <= 8*1024*1024, '全局技能超过 8 MiB')
+        with self.db() as con:
+            version = self.get(con, 'skill_version', 0)
+            require(version == p.get('skill_version'), '全局技能已变化，请刷新后重试', 'conflict')
+            self.put(con, 'skills', items)
+            self.put(con, 'skill_version', version + 1)
+            return dict(skill_version=version + 1)
 
     def history(self, payload):
         with self.db() as con:

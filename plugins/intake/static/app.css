@@ -544,66 +544,33 @@ input[type="number"]:focus { border-color: var(--accent); }
 }
 
 /* ---------- 提示词 ---------- */
-.prompt-list { display: grid; gap: 0; }
-.prompt-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px 12px;
-  align-items: start;
-  padding: 12px;
-  margin: 8px 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-.prompt-index {
-  flex: 0 0 auto;
-  min-width: 30px;
-  padding: 2px 7px;
-  border-radius: 7px;
-  background: var(--panel2);
-  color: var(--dim);
-  font-size: 11px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.prompt-main { min-width: 0; display: flex; gap: 10px; align-items: flex-start; }
-.prompt-body { min-width: 0; flex: 1; }
-.prompt-thumb {
-  width: 96px;
-  height: 96px;
-  flex: 0 0 auto;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: #111;
-  cursor: zoom-in;
-}
-@media (max-width: 560px) {
-  .prompt-thumb { width: 72px; height: 72px; }
-}
-.prompt-text {
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 13px;
-  line-height: 1.6;
-}
-.prompt-text.clamp {
-  max-height: 6.4em;
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(#000 65%, transparent 100%);
-  mask-image: linear-gradient(#000 65%, transparent 100%);
-}
-.prompt-neg { margin-top: 5px; color: var(--dim); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
-.prompt-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-
-@media (max-width: 560px) {
-  .prompt-row { grid-template-columns: auto minmax(0, 1fr); }
-  .prompt-actions { grid-column: 1 / -1; }
-  .prompt-actions .btn { flex: 1; }
-}
+#panel-prompts .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+#panel-prompts .row[hidden] { display:none; }
+#panel-prompts .row select { width:auto; max-width:100%; }
+#prompt-search { flex:1 1 200px; }
+#prompt-tools { margin-top:10px; }
+#prompt-tools label { display:flex; gap:8px; align-items:center; flex-wrap:wrap; color:var(--dim); }
+#prompt-tools select { min-width:0; }
+#prompt-star[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
+#prompt-create, #prompt-create label { display:grid; gap:10px; }
+#prompt-create { gap:14px; text-align:left; grid-template-columns:minmax(0,1fr); }
+#prompt-create h2 { margin:0; }
+#prompt-create label { grid-template-columns:minmax(0,1fr); }
+#prompt-create .row { position:sticky; bottom:-20px; padding:10px 0; margin:0; background:var(--bg); }
+#prompt-create #prompt-feedback:empty { display:none; }
+#prompt-feedback { color:var(--err); }
+.prompt-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(225px,100%),1fr)); gap:14px; margin:14px 0; }
+.prompt-row { display:flex; flex-direction:column; gap:10px; min-width:0; padding:12px; border:1px solid var(--line); background:var(--panel); border-radius:14px; }
+.prompt-row small { color:var(--dim); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.prompt-row:hover { border-color:var(--accent); }
+.prompt-row .prompt-cover,.prompt-static { position:relative; display:grid; place-items:center; width:100%; height:154px; padding:0; overflow:hidden; border:1px dashed var(--line); border-radius:9px; background:var(--bg); color:var(--dim); cursor:pointer; }
+.prompt-cover img { width:100%; height:154px; object-fit:contain; }
+.prompt-cover img+span { position:absolute; right:6px; bottom:6px; padding:5px 8px; border-radius:7px; background:var(--panel); font-size:12px; }
+.prompt-row .prompt-summary { color:inherit; padding:0; border:0; background:none; text-align:left; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; cursor:pointer; line-height:1.6; }
+.prompt-tools { margin-top:auto; }
+.prompt-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.prompt-actions .btn { flex:auto; padding:7px; }
+#prompt-more { margin:12px auto; }
 
 /* ---------- 空态 / 提示 / 认证 ---------- */
 .empty {

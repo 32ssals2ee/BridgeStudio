@@ -9,10 +9,12 @@
 <title>参数配方</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
+<link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
 <header>
-  <h1>◈ 参数配方</h1>
+  <button type="button" hidden id="backToStyles">‹ 画风库</button>
+  <h1>参数配方 <button type="button" class="fieldHelp" aria-label="参数配方说明" data-help="新建时从工作流默认值中勾选参数。点击配方卡片会把配方写入对应工作流，下次出图生效。「撤销上次」可还原最近一次切换。">?</button></h1>
   <span id="count" class="badge">加载中</span>
   <span class="spacer"></span>
   <input id="search" type="search" placeholder="搜参数配方 / 工作流" autocomplete="off">
@@ -47,6 +49,7 @@
 
 <script src="/plugin/annotations/annotations.js"></script>
 <script src="/static/bridge-sdk.js"></script>
+<script src="/static/help.js"></script>
 <script src="style-page.js"></script>
 </body>
 </html>

@@ -23,16 +23,15 @@
     return value === null || value === undefined ? '' : String(value);
   }
 
-  /* 权重文本：与后端 `_fmt_w` 同口径（两位小数，再去掉多余的 0），
-   * 这样 `loras` 数组兜底拼出来的串和画风库里的 loras_text 长得一样。 */
+  /* Manager 文本框只接收十进制权重，保留原始有效位。 */
   function weightText(value, fallback) {
     var raw = value;
     if (raw === null || raw === undefined || raw === '') raw = fallback;
     var num = Number(raw);
     if (!isFinite(num)) return raw === null || raw === undefined ? '1' : String(raw);
-    var fixed = num.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
-    if (fixed === '' || fixed === '-0') fixed = '0';
-    return fixed;
+    const text = String(num);
+    const small = /^(-?)([0-9])[.]?([0-9]*)e-([0-9]+)$/.exec(text);
+    return small ? small[1] + '0.' + '0'.repeat(Number(small[4]) - 1) + small[2] + small[3] : text;
   }
 
   /* 单条 LoRA → `<lora:名:模型权重:CLIP权重>`；CLIP 权重缺失回填模型权重。 */
@@ -61,6 +60,15 @@
       return parts.join(' ');
     }
     return asText(group.loras_text).trim();
+  }
+
+  function stageChoices(item) {
+    const groups = item?.groups || [];
+    if (groups.length !== 2 || !groups.some(g => g?.stage === 'moss') || !groups.some(g => g?.stage === 'k2')) {
+      return [item];
+    }
+    return groups.map(group => ({...item, title: (item.title || item.file || '画风') + ' · ' + group.stage.toUpperCase(),
+      groups: [group], all_loras: group.loras}));
   }
 
   /* 画风档案 → lora_stack：按 groups 顺序、空格 join、跳过空组。 */
@@ -95,6 +103,9 @@
       lora_stack: loraStack(src),
       positive: asText(src.positive)
     };
+    if (!params.positive && src.groups?.length === 1 && ['moss', 'k2'].includes(src.groups[0]?.stage)) {
+      delete params.positive;
+    }
     var negative = asText(src.negative);
     if (negative) params.negative = negative;
     Object.keys(extra).forEach(function (key) {
@@ -193,7 +204,7 @@
   }
 
   return {
-    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields, scanLabel,
+    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields, scanLabel, groupText, stageChoices,
     detectMode: detectMode,
     buildRunParams: buildRunParams,
     withToken: withToken

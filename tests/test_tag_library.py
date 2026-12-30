@@ -569,6 +569,49 @@ class ReviewTests(Base):
 
 
 class ImportTests(Base):
+    def test_material_mapping_preview_retry_and_id_collision(self):
+        self.apply_snapshot([{"id": 1, "name": "old", "post_count": 3, "category": 1}])
+        data = {"text": "id,key,label,heat\n1,coat_a,外套,7\n2,coat_a,衣服,3\n3,coat_b,大衣,1",
+                "mapping": {"name": "key", "translated": "label", "post_count": "heat"},
+                "material": "coat", "duplicates": "keep"}
+        preview = self.svc.import_text(data)
+        self.assertEqual(preview["sample"][0], dict(name="coat_a", translated="外套", post_count=7, category=0))
+        self.assertEqual(preview["stats"]["duplicates"], 1)
+        self.assertEqual(self.svc.status()["total_tags"], 1)
+        for new in (2, 0):
+            result = self.svc.import_text(dict(data, dry_run=False))
+            job = wait_job(self.svc, result["job_id"])
+            self.assertEqual(job["status"], "done", job)
+            self.assertEqual(job["result"]["stats"]["new_tags"], new)
+        self.assertEqual(self.svc.status()["total_tags"], 3)
+        self.assertEqual(self.svc.capability_search({"category": 1})["items"][0]["name"], "old")
+        for term, names in [("", ["coat_a", "coat_b"]), ("外套", ["coat_a"]), ("old", [])]:
+            res = call_route("GET", "search", {"material": ["coat"], "query": [term]})
+            self.assertEqual([item["name"] for item in parse_response(res)[2]["data"]["items"]], names)
+        with self.assertRaises(TagLibraryError):
+            self.svc.import_text(dict(data, mapping={"name": "missing"}, dry_run=False))
+        mapped = self.svc.import_text(dict(data, text='[{"key": "coat_b", "label": "乙", "heat": 5}]'))
+        self.assertEqual(mapped["stats"]["skipped_tags"], 1)
+        self.assertEqual(mapped["sample"][0]["translated"], "乙")
+
+    def test_plain_tags_match_existing_taxonomy_without_overriding_classifications(self):
+        self.apply_snapshot([{"id": i, "name": name, "category": 0} for i, name in enumerate(
+            ("long_jacket", "white_shirt", "blue_shirt", "other_item"), 1)],
+            translations={"blue_shirt": {"translated": "已有分类", "category": "other"}})
+        for term, count in [("", 2), ("white", 1), ("blue", 0)]:
+            res = call_route("GET", "search", {"material": ["coat"], "query": [term]})
+            self.assertEqual(parse_response(res)[2]["data"]["total"], count)
+
+    def test_txt_repeated_merge_and_category_without_translation(self):
+        for _ in range(2):
+            data = self.svc.import_text(dict(text="jump\nlean", format="txt", material="pose", dry_run=False))
+            self.assertEqual(wait_job(self.svc, data["job_id"])["status"], "done")
+        self.assertEqual(self.svc.status()["total_tags"], 2)
+        result = call_route("GET", "search", {"material": ["pose"]})
+        rows = parse_response(result)[2]["data"]
+        self.assertEqual(rows["total"], 2)
+        self.assertEqual(rows["items"][0]["translationCategory"], "pose")
+
     def test_replace_uses_the_backed_up_instance_after_switch(self):
         from agentbridge import config, instances
 
@@ -1128,6 +1171,9 @@ class AnimaTests(Base):
         self.assertTrue(dry["dry_run"])
         self.assertFalse(dry["applied"])
         self.assertEqual(dry["warnings"][0]["code"], "preset_missing")
+        with self.assertRaises(TagLibraryError) as caught:
+            self.svc.import_text({"text": text_in, "target": "tags", "dry_run": False})
+        self.assertEqual(caught.exception.code, "confirmation_required")
         self.assertEqual(self.svc.get_anima(), {"imported": False, "meta": None, "sections": [], "canon_count": 0})
         applied = self.svc.import_text({"text": text_in, "format": "anima-pools", "dry_run": False, "mode": "replace"})
         self.assertTrue(applied["applied"])

@@ -215,10 +215,10 @@ def draw(seed, options):
     weights = options.get('weights', {})
     fixed = {s['key']: s['fixed'] for s in recipe['slots']}
     picks = options.get('picks', {})
-    _check(isinstance(picks, dict) and all(k in fields and k in ('subject', 'coat')
+    _check(isinstance(picks, dict) and all(k in fields
            and isinstance(v, str) and v and (not fixed[k] or v == fixed[k])
            and any(o['key'] == v and o['weight'] for o in fields[k]['options'])
-           for k, v in picks.items()), '角色或服装与配方冲突，或选项已停用')
+           for k, v in picks.items()), '指定字段与配方冲突，或选项已停用')
     fixed.update(picks)
     candidates = {k: _candidates(f, seed, f['weight'] * weights.get(k, 1), fixed[k], pinned.get(k))
                   for k, f in fields.items()}

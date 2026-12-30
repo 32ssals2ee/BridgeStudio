@@ -81,6 +81,24 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(route({}, dict(action='preview', plan=self.plan))['submitted'])
         self.client.submit.assert_not_called()
 
+    def test_lab_modes(self):
+        stack = self.plan['params']['studio_loras_0']
+        stack[0]['name'] = stack[1]['name']
+        self.plan.update(mode='off', weights=[])
+        self.assertEqual(self.preview()['weights'], ['L1', 'L2'])
+        self.submit()
+        for i, call in enumerate(self.client.submit.call_args_list):
+            for j, entry in enumerate(stack):
+                inputs = call.args[0][f'bs_lora_0_{j}']['inputs']
+                self.assertEqual(inputs['strength_model'], 0 if i == j else entry['strength'])
+                self.assertEqual(inputs['strength_clip'], 0 if i == j else entry['clipStrength'])
+        stack[1]['clipStrength'] = .6
+        self.plan.update(mode='linked', weights=[.6, .4, .4])
+        self.assertEqual(self.preview()['weights'], [.4])
+        self.submit()
+        result = self.client.submit.call_args.args[0]['bs_lora_0_1']['inputs']
+        self.assertEqual((result['strength_model'], result['strength_clip']), (.4, .4))
+
     def test_ambiguous_native_and_third_party_loaders(self):
         stack = self.plan['params']['studio_loras_0']
         stack[0]['name'] = stack[1]['name']
@@ -211,7 +229,8 @@ class SweepTests(unittest.TestCase):
         with patch.object(sweep.time, 'monotonic', return_value=10**20), self.assertRaises(CliError):
             self.submit()
         self.preview()
-        def in_flight(graph):
+        def in_flight(graph, *, require_receipt):
+            self.assertTrue(require_receipt)
             with self.assertRaises(CliError):
                 self.submit()
             self.target.return_value = ('new', 'http://localhost')
@@ -219,6 +238,133 @@ class SweepTests(unittest.TestCase):
         self.client.submit.side_effect = in_flight
         self.assertEqual([r['status'] for r in self.submit()['rows']], ['queued', 'pending', 'pending'])
         self.client.submit.assert_called_once()
+
+    def test_xy_model_prompt_and_trigger_words_do_not_leak_into_receipts(self):
+        self.spec.update(prompt_slot='description', fields=[
+            dict(key='base', node='model', input='ckpt_name', type='select'),
+            dict(key='description', node='text', input='text', type='textarea')])
+        self.plan = dict(workflow='flow', params=dict(description='start', __studio_words=['fixed']), axes=[
+            dict(kind='model', key='base', values=['a.safetensors', 'b.safetensors']),
+            dict(kind='prompt', key='description', values=['red sky', 'blue sky'])])
+        cells = self.preview()['cells']
+        self.assertEqual(len(set(c['hash'] for c in cells)), 4)
+        self.assertEqual(cells[-1]['changes'], {'base': 'b.safetensors', 'description': 'blue sky'})
+        self.assertEqual(cells[-1]['mergedPrompt'], 'blue sky, fixed')
+        self.assertNotIn('blue sky', str(sweep._records))
+        with self.assertRaisesRegex(CliError,'整批未提交'):
+            self.submit()
+        self.client.submit.assert_not_called()
+        self.info['CheckpointLoaderSimple']['input']['required'] = {'ckpt_name':[['a.safetensors','b.safetensors']]}
+        self.preview()
+        self.client.submit.side_effect = ['A', 'B', 'C', 'D']
+        self.submit()
+        for i, call in enumerate(self.client.submit.call_args_list):
+            expected = deepcopy(self.graph)
+            expected['model']['inputs']['ckpt_name'] = 'ab'[i%2]+'.safetensors'
+            expected['text']['inputs']['text'] = ['red sky', 'blue sky'][i//2]+', fixed'
+            self.assertEqual(call.args[0], expected)
+            self.assertEqual(sweep._digest(expected), cells[i]['hash'])
+
+    def test_fixed_trigger_prompt_is_returned_once_for_archive_backfill(self):
+        self.spec.update(prompt_slot='description', fields=[dict(key='description', node='text', input='text', type='textarea')])
+        self.plan['params'].update(description='X', __studio_words=['ink'])
+        summary = self.preview()
+        self.assertEqual(summary['mergedPrompt'], 'X, ink')
+        self.assertTrue(all('mergedPrompt' not in cell for cell in summary['cells']))
+
+    def test_unmapped_unet_component_and_second_sampler_only(self):
+        self.graph['base2'] = node('UNETLoader', unet_name='a.pt')
+        self.graph['g']['inputs']['model'] = ['base2', 0]
+        self.graph['s1']['inputs']['steps'] = 12
+        self.graph['s3'] = node('KSampler', model=['base2', 0], latent_image=['s2', 0], seed=9, steps=8)
+        self.graph['out']['inputs']['images'] = ['s3', 0]
+        self.spec['fields'] = [dict(key='steps_3', type='int', input='steps', node='s3')]
+        edits = sweep.studio_edits
+        slot = next(f for f in edits.component_fields(self.spec, self.graph, None) if f['node'] == 'base2')
+        self.plan = dict(workflow='flow', params={}, axes=[dict(kind='model', key=slot['key'], values=['a.pt','b.pt']),
+                                                          dict(kind='steps', key='steps_3', values=[4,8])])
+        self.info['UNETLoader'] = {'input': {'required': {'unet_name': [['a.pt', 'b.pt']]}}}
+        self.client.submit.side_effect = ['A', 'B', 'C', 'D']
+        with patch.object(edits, 'with_options', side_effect=lambda fs:[dict(f,options=['a.pt','b.pt']) for f in fs]):
+            self.assertEqual([a['node'] for a in self.preview()['axes']], ['base2','s3'])
+            self.submit()
+        for i, call in enumerate(self.client.submit.call_args_list):
+            self.assertEqual(call.args[0]['s1'], self.graph['s1'])
+            self.assertEqual(call.args[0]['s3']['inputs']['steps'], [4,8][i//2])
+            self.assertEqual(call.args[0]['base2']['inputs']['unet_name'], ['a.pt','b.pt'][i%2])
+
+    def test_same_axis_conflicts_limit_disconnected_slots_and_changed_graph(self):
+        self.graph['s1']['inputs'].update(steps=5, cfg=3)
+        self.spec['fields'] = [dict(key=k, node='s1', input=k, type=t) for k,t in [('steps','int'),('cfg','float')]]
+        steps = dict(kind='steps', key='steps', values=[1,2,3,4])
+        cfg = dict(kind='cfg', key='cfg', values=[1,2,3,4])
+        self.plan = dict(workflow='flow', params={}, axes=[steps,cfg])
+        for axes, message in [([steps,cfg], '12'), ([steps,steps], '同一'), ([dict(steps,key='cfg')], '映射'),
+                              ([dict(steps,values=[True,2])], '采样'), ([dict(cfg,values=[1,1])], '相同')]:
+            self.plan['axes'] = axes
+            with self.assertRaisesRegex(CliError,message):
+                self.preview()
+        self.plan['axes'] = [steps]
+        self.graph['s1']['inputs']['steps'] = ['n',0]
+        with self.assertRaisesRegex(CliError,'连线'):
+            self.preview()
+        self.graph['s1']['inputs']['steps'] = 5
+        def alter(_, payload):
+            payload['graph']['s1']['inputs']['seed'] = payload['graph']['s1']['inputs']['steps']
+        self.hooks.side_effect = alter
+        with self.assertRaisesRegex(CliError,'其他变化'):
+            self.preview()
+        self.client.submit.assert_not_called()
+
+    def test_combo_file_and_strength_changes_preserve_other_inputs(self):
+        key = self.plan['key']
+        self.plan = dict(workflow='flow', params=self.plan['params'], axes=[
+            dict(kind='combo', key=key, index=0, values=[[0],[0,1],[]])])
+        cells = self.preview()['cells']
+        self.assertEqual([[x['strength'] for x in c['changes'][key]] for c in cells], [[.5,0],[.5,.6],[0,0]])
+        self.plan['axes'] = [dict(kind='file', key=key, index=0, values=['a/one.pt','b/two.pt']),
+                             dict(kind='strength', key=key, index=0, values=[0,.3])]
+        self.info['LoraLoader']['input']['required']['lora_name'] = [['a/one.pt','b/two.pt','ink.safetensors']]
+        self.preview()
+        self.client.submit.side_effect = ['A','B','C','D']
+        self.submit()
+        for i, call in enumerate(self.client.submit.call_args_list):
+            inputs = call.args[0]['bs_lora_0_0']['inputs']
+            self.assertEqual(inputs['lora_name'], ['a/one.pt','b/two.pt'][i%2])
+            self.assertEqual(inputs['strength_model'], [0,.3][i//2])
+            self.assertEqual(inputs['strength_clip'], .7)
+
+    def test_manager_uses_verified_names_and_preserves_text_outside_tags(self):
+        kind = 'Lora Loader (LoraManager)'
+        self.graph['mgr'] = node(kind, model=['model',0], clip=['model',1], text='fixed words', loras={'__value__':[]})
+        self.graph['s1']['inputs']['model'] = ['mgr',0]
+        self.spec['fields'] = [dict(key='group', type='loras', input='loras', node='mgr')]
+        self.plan = dict(workflow='flow', params={'group':self.plan['params'][self.plan['key']]},
+                         axes=[dict(kind='file', key='group', index=0, values=['a.pt','b.pt'])])
+        self.info[kind] = {'input':{}}
+        self.client.get.return_value = ['a.pt','ink.safetensors']
+        self.preview()
+        with self.assertRaisesRegex(CliError,'缺少'):
+            self.submit()
+        self.client.submit.assert_not_called()
+        self.client.get.return_value = ['a.pt','b.pt','ink.safetensors']
+        self.preview()
+        self.submit()
+        self.assertEqual(self.client.get.call_count, 2)
+        for i, call in enumerate(self.client.submit.call_args_list):
+            inputs = call.args[0]['mgr']['inputs']
+            self.assertTrue(inputs['text'].startswith('fixed words <lora:'+['a.pt','b.pt'][i]))
+            self.assertEqual(inputs['loras']['__value__'][1]['clipStrength'], '0')
+
+    def test_invalid_or_duplicate_receipt_stops_remaining_tasks_and_cannot_be_resent(self):
+        for second in ('invalid/id', 'one'):
+            self.client.submit.reset_mock()
+            self.client.submit.side_effect = ['one', second, 'third']
+            self.preview()
+            self.assertEqual([r['status'] for r in self.submit()['rows']], ['queued','unknown','pending'])
+            with self.assertRaises(CliError):
+                self.submit()
+            self.assertEqual(self.client.submit.call_count, 2)
 
 
 if __name__ == '__main__':

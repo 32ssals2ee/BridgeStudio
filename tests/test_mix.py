@@ -107,6 +107,26 @@ class MixTests(unittest.TestCase):
             return dict(deepcopy(self.records[data['id']]), scope=scope)
         return {'scope': scope, 'ids': [1] if data['kind'] == 'prompt' else [2, 3]}
 
+    def test_prompt_library_rerun_uses_workflow_slots_and_preflight(self):
+        self.graph['1']['inputs'].update(steps=12, seed=1)
+        self.graph['2']['inputs']['loras'] = []
+        self.graph['3']['inputs']['ckpt_name'] = self.models[0]
+        request = dict(workflow='art', p='orchard', n='fog', confirm=True)
+        with self.assertRaises(self.error):
+            self.call('intake/prompts/rerun', dict(request, confirm=False))
+        self.client.submit.assert_not_called()
+        result = self.plugins.call_capability('prompt.library.rerun', request, plugin='intake')['result']
+        self.assertEqual(result['prompt_id'], 'first')
+        self.client.submit.assert_called_once()
+        inputs = self.client.submit.call_args.args[0]['1']['inputs']
+        self.assertEqual((inputs['positive'], inputs['negative']), ('orchard', 'fog'))
+        self.assertTrue(self.client.submit.call_args.kwargs['require_receipt'])
+        self.client.submit.side_effect = ['']
+        with self.assertRaises(self.error) as lost:
+            self.call('intake/prompts/rerun', request)
+        self.assertEqual(lost.exception.code, 'receipt_unknown')
+        self.assertEqual(self.client.submit.call_count, 2)
+
     def test_jsonl_string_import_decodes_once_and_keeps_plain_lines(self):
         raw = r'"paper\n\u821f"' + '\r\n' + r'"\\n"' + '\r\nplain\r\n"quoted" text'
         for suffix in ('jsonl', 'ndjson'):
@@ -209,7 +229,8 @@ class MixTests(unittest.TestCase):
         with patch.object(self.mix.prompt_sources, 'preview', side_effect=self.draw_item):
             batch = self.draw_preview()
         with patch.object(self.run_api, 'submission_target', return_value=original) as target:
-            def switch(graph):
+            def switch(graph, *, require_receipt):
+                self.assertTrue(require_receipt)
                 target.return_value = ('other', 'http://127.0.0.1:8189')
                 return 'first'
             self.client.submit.side_effect = switch
@@ -235,7 +256,8 @@ class MixTests(unittest.TestCase):
     def test_generated_graph_change_after_first_stops_remaining_jobs(self):
         with patch.object(self.mix.prompt_sources, 'preview', side_effect=self.draw_item):
             batch = self.draw_preview()
-        def change(graph):
+        def change(graph, *, require_receipt):
+            self.assertTrue(require_receipt)
             self.graph['1']['inputs']['review_marker'] = 'changed'
             return 'first'
         self.client.submit.side_effect = change
@@ -503,13 +525,68 @@ class MixTests(unittest.TestCase):
         self.assertEqual(self.draw_send(batch)['queued'], 2)
 
     def test_draw_routes_are_local_only(self):
-        for path in ('draw-preview', 'draw-edit', 'draw-submit', 'draw-drafts'):
+        for path in ('draw-preview', 'draw-edit', 'draw-submit', 'draw-drafts', 'style-preview'):
             fn = self.routes['POST', '/api/extractor/v1/mix/' + path]
             self.assertTrue(fn.local_browser_only and fn.no_store)
             for role, peer in [('viewer', 'localhost'), ('admin', '203.0.113.3')]:
                 with self.plugins.request_context(role, peer), self.assertRaisesRegex(self.error, '本机管理员'):
                     fn({}, {})
 
+    def test_reviewed_text_and_fixed_style_keep_both_prompts_until_submit(self):
+        style = self.call('extractor/v1/mix/style-preview', dict(seed='24'))
+        rows = [dict(positive='a garden', negative='blur')]
+        opts = dict(source='editor', rows=rows, style_asset=style['id'], style_scope=style['scope'])
+        with self.assertRaisesRegex(self.error, '去重'):
+            self.draw_preview(**opts)
+        with self.assertRaisesRegex(self.error, '预览正文过大'):
+            self.draw_preview(source='editor', rows=[dict(positive='花' * 30_000, negative='')], count=50, unique=False)
+        batch = self.draw_preview(**opts, unique=False)
+        self.assertTrue(batch['editing']['frozen'])
+        for job in batch['jobs']:
+            self.assertEqual(job['style_asset'], style['id'])
+            self.assertEqual(job['params']['avoid'], 'blur, fog')
+        self.assertTrue(batch['jobs'][1]['duplicate'])
+        rows[0]['positive'] = 'changed'
+        with self.assertRaises(self.error):
+            self.edit_draw(batch, 'prompt', [0])
+        key = self.draft('save', preview_id=batch['preview_id'], indices=[1])['id']
+        result = self.draw_send(self.draft('restore', id=key))
+        self.assertEqual(result['items'][0]['positive'], 'a garden, watercolor')
+        self.assertEqual(self.history()[0]['params']['avoid'], 'blur, fog')
+        for extra in (dict(rows=rows), dict(q='x'), dict(style_asset=2)):
+            with self.assertRaises(self.error):
+                self.draw_preview(source='native', **extra)
+
+    def test_library_search_pages_are_shared_and_draws_are_frozen(self):
+        rows = [dict(p=f'color {i}', n='noise', type='asset', key=str(i), label='color') for i in range(55)]
+        def search(name, payload, plugin):
+            self.assertEqual((name, plugin), ('prompt.library.search', 'intake'))
+            self.assertTrue(payload['favorite'])
+            start = payload['offset']
+            return {'result': dict(scope='a', total=len(rows), items=rows[start:start + payload['limit']])}
+        with patch.object(self.plugins, 'call_capability', side_effect=search) as reads:
+            batch = self.draw_preview(source='library', favorite=True, count=50)
+            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(len({j['positive'] for j in batch['jobs']}), 50)
+            self.assertEqual(batch['jobs'][:2], self.draw_preview(source='library', favorite=True)['jobs'])
+            reads.reset_mock()
+            result = self.draw_send(self.edit_draw(batch, 'keep', [0, 1]))
+            self.assertEqual(result['items'][0]['params']['avoid'], 'noise, fog')
+            reads.assert_not_called()
+
+    def test_grouped_style_maps_distinct_managers_or_explicit_stack(self):
+        self.spec['fields'].append(dict(key='aux', type='loras', node='4', input='loras'))
+        self.graph['4'] = deepcopy(self.graph['2'])
+        self.graph['2']['inputs']['model'] = ['4', 0]
+        with self.assertRaisesRegex(self.error, 'LoRA 栈'):
+            self.preview()
+        self.assertIn('aux', self.preview(lora_slot='aux')['jobs'][0]['params'])
+        for i in (2, 3):
+            self.records[i]['style']['groups'].append(dict(loras=[dict(name='Blue', clip_weight=0.0)]))
+        batch = self.preview()
+        self.assertEqual(self.send(batch)['queued'], 2)
+        for call in self.client.submit.call_args_list:
+            self.assertEqual(float(call.args[0]['4']['inputs']['loras']['__value__'][0]['clipStrength']), 0.0)
 
     def test_offline_preview_and_text_style(self):
         self.assertEqual(self.preview()['jobs'], self.preview()['jobs'])
@@ -623,6 +700,25 @@ class MixTests(unittest.TestCase):
         self.send(self.preview(count=1, include_style_text=False))
         self.assertEqual([row['position'] for row in self.history(batch=sent['batch'])], [3, 2, 1])
 
+    def test_invalid_and_repeated_receipts_stop_both_batch_routes(self):
+        from agentbridge.comfy import ComfyClient
+        self.client.submit.side_effect = lambda graph, **kwargs: ComfyClient.submit(self.client, graph, **kwargs)
+        self.client.post.side_effect = [{'prompt_id': True}, {'prompt_id': 'next'}]
+        sent = self.send(self.preview())
+        self.assertEqual((sent['queued'], self.client.post.call_count), (0, 1))
+        first, = self.history(batch=sent['batch'])
+        self.assertEqual(first['error'], 'receipt_unknown')
+        self.assertNotIn('prompt_id', first)
+        self.client.post.reset_mock()
+        self.client.post.side_effect = [{'prompt_id': key} for key in ('same', 'same', 'next')]
+        batch = self.draw_preview(source='native', count=3)
+        result = self.draw_send(batch)
+        self.assertEqual((result['queued'], self.client.post.call_count), (1, 2))
+        self.assertEqual(result['items'][1]['error'], 'receipt_unknown')
+        self.assertIn('核对', result['items'][1]['message'])
+        with self.assertRaisesRegex(self.error, '过期'):
+            self.draw_send(batch)
+
     def test_submit_failure_and_read_history(self):
         batch = self.preview()
         self.client.submit.side_effect = ['first', self.error('comfy_http', 'upstream stopped')]
@@ -630,7 +726,8 @@ class MixTests(unittest.TestCase):
         self.assertEqual(sent['queued'], 1)
         rows = self.history(batch=sent['batch'])
         self.assertEqual(rows, sent['items'][::-1])
-        self.assertEqual((rows[0]['position'], rows[0]['error']), (2, 'comfy_http'))
+        self.assertEqual((rows[0]['position'], rows[0]['error']), (2, 'receipt_unknown'))
+        self.assertIn('核对', rows[0]['message'])
         self.assertEqual(rows[1]['prompt_id'], 'first')
         self.assertEqual(rows[1]['params']['weights'][0]['clipStrength'], 0.0)
         self.assertEqual(rows[1]['sources']['style']['library'], 's')

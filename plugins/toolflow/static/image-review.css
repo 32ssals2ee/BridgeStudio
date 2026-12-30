@@ -1,0 +1,39 @@
+#ac-review {min-width:0;scroll-margin-top:72px;overflow-wrap:anywhere}
+#ac-review>summary,#imp-editor>summary {cursor:pointer;color:var(--accent);font-weight:600;padding:10px 0}
+#ac-inspect,.ir-group,.ir-prompt {display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+.ir-image {width:100%;max-height:220px;object-fit:contain;background:var(--field);border-radius:8px}
+.ir-row {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.ir-row>small,.ir-row>strong,.ir-actions button {flex:1;min-width:0}
+#ac-review .ir-row>:is(button,select),#ac-review>div>button {padding:6px 8px;font-size:13px}
+#ac-review .ir-single:not(:disabled) {background:var(--accent);color:var(--on-accent);font-weight:650;border-color:var(--accent)}
+#ac-review .ir-single {flex-basis:100%;white-space:normal}
+#ac-review textarea {min-height:0;font-size:13px;line-height:1.5;background:var(--field)}
+#ac-review :is(small,dt),.ir-status {font-size:12px;color:var(--dim)}
+#ac-review .bad {color:var(--err)}
+.ir-status:empty {display:none}
+.ir-group {border-top:1px solid var(--line);padding-top:10px}
+.ir-params {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 12px;margin:0;font-size:13px}
+.ir-params dd {margin:0}
+main>#ac-review {border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:4px 14px;margin:12px 0}
+main>#ac-review[open] {padding-bottom:14px}
+#ac-run {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#tab-adapt #ac-run button {font-size:12px;padding:5px 8px}
+@media(min-width:801px) {
+  main:has(>#ac-review[open]:not([hidden])) {display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,30%);gap:0 18px;align-items:start}
+  main>#ac-review[open] {grid-column:2;grid-row:2;position:sticky;top:72px;max-height:calc(100dvh - 88px);overflow:auto}
+  main:has(>#ac-review[open]:not([hidden]))>.tab {grid-row:2;min-width:0}
+  main:has(>#ac-review[open]:not([hidden]))>.tab:not(#tab-adapt) {overflow-x:auto}
+  main:has(#tab-adapt.active)>#ac-review[open] {top:12px;max-height:calc(100dvh - 24px);margin-top:0}
+  #ro-banner {grid-column:1/-1}
+}
+@media(max-width:800px) {
+  body>header {gap:8px;flex-wrap:wrap;padding:8px 12px}
+  #ac-review .ir-row>select {min-width:0;max-width:100%}
+  body>header h1 {flex:1;white-space:nowrap}
+  #status:not(:empty) {order:5;flex-basis:100%;max-height:48px;overflow:auto;overflow-wrap:anywhere}
+  #status:empty {display:none}
+  body>header button {padding:5px 8px;font-size:13px}
+  #ac-review {scroll-margin-top:116px}
+  .tab:not(#tab-adapt) {min-width:0;overflow-x:auto}
+  .tab :is(input,select,textarea) {max-width:100%}
+}

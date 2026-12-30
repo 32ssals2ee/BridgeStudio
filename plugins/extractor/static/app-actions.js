@@ -276,7 +276,7 @@ function renderSettings() {
   var root = dr.data_root || (S.caps && (S.caps.data_root || S.caps.data_dir)) || '由服务端决定';
   box.appendChild(el('div', { text: String(root) }));
   var notes = [];
-  if (dr.source) notes.push('来源 ' + dr.source);
+  if (dr.source) notes.push(({default:'框架用户数据目录 · 升级和卸载时保留',pointer:'自定义目录',env:'环境变量'})[dr.source] || dr.source);
   if (dr.writable === false || (S.caps && S.caps.data_root_writable === false)) notes.push('当前不可写：保存、导入会失败');
   if (dr.env_locked) notes.push('EXTRACTOR_HOME 已锁定');
   if (!notes.length) notes.push('写入前会做备份');

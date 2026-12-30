@@ -71,7 +71,6 @@ def update_fields(wf_id: str, fields: list[dict], prompt_slot=...) -> dict:
     cleaned = wf_svc.validate_fields(fields)
     _check_fields_against_graph(wf_id, cleaned)
     wf_svc.replace_fields(wf_id, cleaned, prompt_slot)
-    store.write_analysis  # noqa: B018
     return registry.describe(registry.get(wf_id), full=False)
 
 
@@ -116,7 +115,15 @@ def update_node(wf_id: str, node_id: str, input_name: str, value,
 
     validate_value(value)
 
-    def mutate_in_graph(graph):
+    # workflow_store passes the writable spec before the graphs. Keep changes to
+    # explicit field defaults and graph literals inside the same snapshot.
+    fields = []
+    default_variant = registry.variant_id(spec)
+
+    def bind_fields(data):
+        fields.extend(data.get('fields') or [])
+
+    def mutate_in_graph(graph, variant=None):
         node = graph.get(str(node_id))
         if node is None:
             raise CliError(E_NOT_FOUND, f"图中没有节点 {node_id}")
@@ -137,43 +144,45 @@ def update_node(wf_id: str, node_id: str, input_name: str, value,
                     new_value = int(value)
                 elif isinstance(old, float):
                     new_value = float(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise CliError(E_BAD_PARAM, f"节点 {node_id}.{input_name} 需要 {type(old).__name__}")
+            validate_value(new_value)
         ins[input_name] = new_value
+        for field in fields:
+            if field.get('virtual') or not registry.field_active(field, variant):
+                continue
+            if registry.field_target(field, variant) != (str(node_id), input_name):
+                continue
+            variants = field.get('variants') or []
+            primary = variants[0] if variants and default_variant not in variants else default_variant
+            if 'default' in field and variant == primary:
+                field['default'] = new_value
+            if variant in (field.get('variant_defaults') or {}):
+                field['variant_defaults'][variant] = new_value
         if input_name == "loras":
             entries = new_value.get("__value__") if isinstance(new_value, dict) else new_value
             if isinstance(entries, list) and isinstance(ins.get("text"), str):
-                ins["text"] = " ".join(
-                    f"<lora:{e.get('name')}:{e.get('strength', 1.0)}>"
-                    for e in entries if isinstance(e, dict) and e.get("name") and e.get("active", True)
-                )
+                ins["text"] = registry._sync_lora_text(ins["text"], entries)
 
     variant_ids = sorted(registry.variants(spec))
     if variant_ids:
         vf = str(spec.get("variant_field"))
-        default_variant = registry.variant_id(spec, None)
-        graphs = {vid: registry.load_graph(spec, {vf: vid}) for vid in variant_ids}
-        present = [vid for vid, g in graphs.items() if str(node_id) in g]
+        present = [vid for vid in variant_ids if str(node_id) in registry.load_graph(spec, {vf: vid})]
         if not present:
             raise CliError(E_NOT_FOUND, f"图中没有节点 {node_id}")
-        default_src = graphs.get(default_variant) if default_variant in present else None
+        primary_path = registry.api_path(spec)
+        primary = next((vid for vid in present if registry.api_path(spec, vid) == primary_path), None)
 
-        def make_mutator(source):
-            def mut(target):
-                mutate_in_graph(source)
-                target.clear()
-                target.update(source)
-            return mut
+        def make_mutator(vid):
+            return lambda graph: mutate_in_graph(graph, vid)
 
         res = workflow_store.mutate(
-            wf_id, "edit_node",
-            mutate_graph=make_mutator(default_src) if default_src is not None else None,
-            mutate_variant_graphs={
-                vid: make_mutator(graphs[vid]) for vid in present if vid != default_variant
-            } or None,
+            wf_id, "edit_node", mutate_spec=bind_fields,
+            mutate_graph=make_mutator(primary) if primary else None,
+            mutate_variant_graphs={vid: make_mutator(vid) for vid in present if vid != primary},
         )
     else:
-        res = workflow_store.mutate(wf_id, "edit_node", mutate_graph=mutate_in_graph)
+        res = workflow_store.mutate(wf_id, "edit_node", mutate_spec=bind_fields, mutate_graph=mutate_in_graph)
     return {"workflow": wf_id, "target": "graph", "node": node_id,
             "input": input_name, "backup": res.get("backup")}
 
@@ -250,7 +259,7 @@ def delete(wf_id: str, scope: str = "effective", force_refs: bool = False) -> di
 def backups(wf_id: str) -> list[dict]:
     items = workflow_store.backups(wf_id)
     return [
-        {"ts": m.get("ts"), "reason": m.get("reason"), "created": m.get("created"),
+        {"ts": m.get("ts"), "reason": m.get("reason"), "created": m.get("created"), "source": m.get('source'),
          "spec_sha256": m.get("spec_sha256"), "api_sha256": m.get("api_sha256")}
         for m in items
     ]
@@ -293,9 +302,7 @@ def set_lora_stack(wf_id: str, node: str, items: list[dict]) -> dict:
         if isinstance(ins.get("loras"), (dict, list)):
             ins["loras"] = {"__value__": normalized}
             if isinstance(ins.get("text"), str):
-                ins["text"] = " ".join(
-                    f"<lora:{e['name']}:{e['strength']}>" for e in normalized if e.get("active", True)
-                )
+                ins["text"] = registry._sync_lora_text(ins["text"], normalized)
         elif isinstance(ins.get("lora_name"), str):
             if len(normalized) == 1:
                 ins["lora_name"] = normalized[0]["name"]

@@ -13,6 +13,7 @@ import threading
 import time
 from contextvars import ContextVar
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from .errors import CliError, resolve_within
 from .metadata import _as_float
@@ -234,7 +235,9 @@ def _as_bool(value, default: bool = True) -> bool:
     return str(value).strip().lower() not in ("", "0", "false", "no", "off", "否", "关")
 
 def _fmt_w(value) -> str:
-    return f"{_as_float(value, 0.0):.2f}"
+    number = _as_float(value, 0.0)
+    rounded = f'{number:.2f}'
+    return rounded if float(rounded) == number else format(Decimal(str(number)), 'f')
 
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 

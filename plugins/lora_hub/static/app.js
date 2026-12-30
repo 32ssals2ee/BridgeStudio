@@ -8,6 +8,7 @@
   const state = {
     page: 'library', mode: 'auto', offset: 0, rows: [], selected: new Map(), stack: [],
     target: null, status: null, synced: '', stale: false, managing: false,
+    revision: null, query: null,
     styleOffset: 0, styles: [], file: null, session: null, sending: null
   };
   const versions = new Map();
@@ -116,8 +117,10 @@
       if (b.dataset.page === name) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
+    if (name === 'library') updateLibrary(true);
     if (name === 'styles' && !state.styles.length) loadStyles(0);
     if (name === 'sites') drawTarget();
+    if (name === 'archive') return records();
     window.scrollTo(0, 0);
   }
   document.querySelectorAll('[data-page]').forEach(b => on(b, 'click', () => page(b.dataset.page)));
@@ -159,6 +162,7 @@
   let loading = 0;
   const observer = new IntersectionObserver(entries => {
     for (const {target, isIntersecting} of entries) {
+      if (!target.isConnected) observer.unobserve(target);
       if (isIntersecting && target.isConnected) pending.add(target);
       else pending.delete(target);
     }
@@ -169,6 +173,7 @@
       const box = pending.values().next().value;
       pending.delete(box);
       observer.unobserve(box);
+      if (!box.isConnected) continue;
       loading++;
       loadPreview(box);
     }
@@ -190,7 +195,7 @@
   }
   function modelCard(row, readOnly) {
     const card = node('article', 'model');
-    const label = row.name || row.rel || '未命名模型';
+    const label = row.model_name || row.name || row.rel || '未命名模型';
     if (!readOnly) {
       const choose = node('input');
       choose.type = 'checkbox';
@@ -224,7 +229,8 @@
     if (row.locations?.length > 1) meta.append(tag(`${row.locations.length} 个位置`, 'warn'));
     if (L.sha(row.id)) meta.append(node('code', 'path', row.id.slice(0, 10)));
     if (!readOnly) meta.append(node('span', '', size(row.size)));
-    for (const item of array(row.tags).slice(0, 3)) meta.append(tag(item, 'neutral'));
+    const tags = new Set([...array(row.tags), ...array(row.sidecar_tags)]);
+    for (const item of [...tags].slice(0, 3)) meta.append(tag(item, 'neutral'));
     summary.append(title, path, meta);
     card.append(summary);
     const actions = node('div', 'actions');
@@ -252,17 +258,37 @@
       managerReady() ? '按 SHA-256 合并位置，叠加已同步的管理器信息。' :
       state.stale ? '快照已失效，当前显示本地索引。请手动重新同步。' : '按 SHA-256 合并重复位置。同步管理器后可查看匹配信息。';
   }
-  async function list(offset = 0) {
+  function clearPreviews() {
+    for (const cover of $('results').querySelectorAll('[data-preview]')) {
+      observer.unobserve(cover);
+      pending.delete(cover);
+    }
+  }
+  function visibleCard() {
+    if (state.page !== 'library' || !visible || !window.scrollY) return null;
+    const header = document.querySelector('.topbar').getBoundingClientRect();
+    for (const card of $('results').querySelectorAll('[data-sha]')) {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > header.bottom && rect.top < window.innerHeight) {
+        return {id: card.dataset.sha, top: rect.top};
+      }
+    }
+    return null;
+  }
+  async function list(offset = 0, keepPage = false) {
     const current = next('list');
-    observer.disconnect();
-    pending.clear();
     state.offset = offset;
-    const query = L.listQuery(filters(), offset);
+    // Refresh the submitted filters, leaving any new text in the search box alone.
+    const query = L.listQuery(keepPage && state.query ? state.query : filters(), offset);
+    state.query = query;
     paintModes();
-    $('pager').replaceChildren();
-    $('results').replaceChildren(hint('正在读取索引…'));
-    state.rows = [];
-    drawSelection();
+    if (!keepPage) {
+      clearPreviews();
+      $('pager').replaceChildren();
+      $('results').replaceChildren(hint('正在读取索引…'));
+      state.rows = [];
+      drawSelection();
+    }
     if (state.mode === 'manager' && !managerReady()) {
       $('total').textContent = '—';
       $('results').replaceChildren(empty('没有可用的管理器快照', '同步后再浏览，或切换到本地模式。', button('前往管理器', () => page('manager'))));
@@ -276,6 +302,12 @@
         invalidateManager();
         if (query.mode === 'manager') return list(0);
       }
+      if (offset > 0 && offset >= data.total) {
+        return list(Math.max(0, Math.ceil(data.total / query.limit) - 1) * query.limit, keepPage);
+      }
+      const anchor = keepPage && visibleCard();
+      if (keepPage) clearPreviews();
+      if (query.mode !== 'manager') state.revision = data.revision;
       state.rows = data.items;
       $('total').textContent = data.total.toLocaleString();
       const categories = new Set(array(data.categories).filter(Boolean));
@@ -294,15 +326,20 @@
         const filtered = query.q || query.category || query.duplicates || query.favorite || query.missing || offset;
         const msg = filtered ? empty('没有匹配的模型', '换个关键词或放宽筛选条件。', button('清空筛选', reset)) :
           query.mode === 'manager' ? empty('管理器清单为空', '可在管理器页手动同步。') :
-          empty('还没有模型', '扫描已有目录，或选择一个 safetensors 文件安装。', button('扫描目录', () => $('scan').click(), 'accent'));
+          empty('模型库为空', '可以在设置中指定模型目录，或直接安装本地模型。', button('安装模型', () => page('install'), 'accent'));
         $('results').append(msg);
       }
       pager($('pager'), offset, query.limit, data.total, list);
       drawSelection();
+      if (anchor) {
+        const card = $('results').querySelector('[data-sha="' + anchor.id + '"]');
+        if (card) window.scrollBy(0, card.getBoundingClientRect().top - anchor.top);
+      }
     } catch (error) {
       if (!current()) return;
-      $('total').textContent = '—';
       if (error.code === 'stale') invalidateManager();
+      if (keepPage) throw error;
+      $('total').textContent = '—';
       $('results').replaceChildren(empty('清单暂不可用', error.message,
         button('查看本地索引', () => mode('local'))));
       if (error.code === 'forbidden') report(error);
@@ -333,14 +370,62 @@
   });
   click('unselect', () => { state.selected.clear(); drawSelection(); });
   click('addSelected', () => { addLocal([...state.selected.values()]); state.selected.clear(); drawSelection(); });
-  click('scan', () => busy($('scan'), '扫描中…', async () => {
-    if (!confirm('扫描本机已配置的模型目录并更新索引？不删除源文件。')) return;
-    await api.run('scan');
-    state.selected.clear();
-    state.target = null;
-    toast('本地扫描完成');
-    await refresh(true);
-  }));
+  // The host caches hidden iframes, so document.hidden alone cannot determine panel visibility.
+  const scanInterval = 60_000;
+  const idleLimit = 5 * 60_000;
+  const retryable = new Set(['network', 'timeout', 'busy', 'stale', 'missing']);
+  let visible = false, ready = false, lastActivity = Date.now(), nextScan = 0;
+  function indexStatus(message) {
+    $('indexStatus').textContent = message;
+    $('indexStatus').hidden = !message;
+    $('libraryHint').hidden = !!message;
+  }
+  function updateLibrary(background) {
+    const now = Date.now();
+    if (background && (!ready || !visible || document.hidden || state.page !== 'library' || state.mode === 'manager' ||
+        now < nextScan || now - lastActivity >= idleLimit)) return;
+    return busy($('scan'), '更新中…', async () => {
+      try {
+        if (!background || nextScan || !state.status) await status();
+        if (background && !state.status?.configured && !state.rows.length) {
+          nextScan = Date.now() + scanInterval;
+          return;
+        }
+        indexStatus(state.rows.length ? '正在检查本地模型变化…' : '正在检查模型目录…');
+        const result = await api.run('scan', background ? {background: true} : {});
+        check(typeof result?.revision === 'string' && result.revision, '未收到更新后的模型库版本');
+        if (!background || (state.mode !== 'manager' && state.revision !== result.revision)) {
+          await list(state.offset, true);
+        }
+        nextScan = Date.now() + scanInterval;
+        indexStatus(result.skipped ? '已跳过 ' + result.skipped + ' 个无效文件。' : '');
+        if (!background) toast('本地模型库已刷新');
+      } catch (error) {
+        const retry = retryable.has(error.code);
+        nextScan = retry ? Date.now() + scanInterval : Infinity;
+        const reason = error.code === 'timeout' ? '本地更新等待超时。' : error.message;
+        indexStatus(reason + (retry ? ' 浏览时将自动重新检查。' : ' 请手动刷新模型库。'));
+        if (!background || error.code === 'forbidden') report(error);
+      }
+    });
+  }
+  function resume() {
+    lastActivity = Date.now();
+    updateLibrary(true);
+  }
+  const panelObserver = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    if (visible) resume();
+  });
+  panelObserver.observe(document.body);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+  for (const type of ['pointerdown', 'keydown', 'scroll']) {
+    document.addEventListener(type, e => {
+      if (Date.now() - lastActivity >= idleLimit && !e.target.closest?.('#scan')) resume();
+      else lastActivity = Date.now();
+    }, {passive: true});
+  }
+  click('scan', () => updateLibrary(false));
 
   // Details are text only. Preview URLs are restricted to local data images.
   function info(entries) {
@@ -378,11 +463,13 @@
   function showDetail(row, readOnly) {
     const dialog = $('detail'), body = $('detailBody');
     const current = next('preview');
-    $('detailTitle').textContent = row.name || row.rel || '模型详情';
+    $('detailTitle').textContent = row.model_name || row.name || row.rel || '模型详情';
     const preview = node('div');
     body.replaceChildren(preview, info([
       ['SHA-256', row.id], ['相对名', row.rel], ['文件大小', readOnly ? '' : size(row.size)],
-      ['底模', row.base_model || row.manager?.base_model], ['触发词', array(row.words || row.manager?.words).join(', ')],
+      ['底模', row.base_model || row.manager?.base_model],
+      ['触发词', [...new Set([...array(row.words), ...array(row.manager?.words)])].join(', ')],
+      ['文件标签', array(row.sidecar_tags).join(' · ')],
       ['管理器标签', array(readOnly ? row.tags : row.manager?.tags).join(' · ')], ['模型 ID', row.model_id], ['版本 ID', row.version_id]
     ]));
     if (readOnly) {
@@ -416,6 +503,12 @@
       add.disabled = !selectable(row);
       const actions = node('div', 'row');
       actions.append(save, add, button('关联网站来源', () => { dialog.close(); state.target = row; page('sites'); }));
+      if (embedded && selectable(row)) actions.append(button('选择基准作品', () => {
+        dialog.close(); return bases(row.rel);
+      }));
+      actions.append(button('查看实测', () => {
+        dialog.close(); return openRecords(row.rel, false);
+      }));
       body.append(category.box, tags.box, note.box, label, actions);
       if (row.manager && !row.missing) {
         body.append(node('h3', '', '管理器同步'), hint(`上游${row.manager.favorite ? '已收藏' : '未收藏'}。先保存本地状态，再手动写回。`));
@@ -447,6 +540,121 @@
     dialog.scrollTop = 0;
   }
 
+  const selectedLens=new Set();
+  async function readLens(files){
+    const current=next('lens');
+    selectedLens.clear();$('lensRows').replaceChildren();$('queries').hidden=true;$('lensInfo').textContent='';
+    check(files.length<=32,'每次最多选择 32 个文件');
+    const rows=[], errors=[];
+    const scan=body=>BridgeSDK.api('/api/intake/scan',{method:'POST',body:JSON.stringify(body)});
+    for(const file of files){
+      $('lensInfo').textContent='正在读取 '+file.name;
+      try{
+        const found=await L.lensFile(file,scan);
+        if(!found.length)errors.push(file.name+' · 未识别到 LoRA');
+        rows.push(...found);
+      }catch(e){errors.push(file.name+' · '+(e instanceof SyntaxError?'JSON 格式错误':e.message));}
+      if(!current())return;
+    }
+    const conflicts=L.lensConflicts(rows);
+    $('lensInfo').textContent=[rows.length+' 条候选 · '+conflicts.size+' 组同名待核对',...errors].join('\n');
+    for(const row of rows){
+      const box=node('label','box'), mark=node('input');mark.type='checkbox';
+      const conflict=conflicts.has(L.stem(row.name));
+      mark.checked=!conflict;
+      if(mark.checked)selectedLens.add(row);
+      on(mark,'change',()=>{
+        if(mark.checked)selectedLens.add(row);else selectedLens.delete(row);
+        $('queries').hidden=true;
+      });
+      box.append(mark,node('strong',conflict?'warn':'',(conflict?'同名待核对 · ':'')+row.name),
+        hint([row.origin,'MODEL '+(row.model??'—'),'CLIP '+(row.clip??'—'),row.hash,...array(row.words)].filter(Boolean).join(' · ')));
+      $('lensRows').append(box);
+    }
+  }
+  click('copyQuery',async()=>{
+    check(selectedLens.size,'请先勾选候选');
+    const text=[...new Set([...selectedLens].map(row=>row.hash||row.name))].join('\n');
+    try{await navigator.clipboard.writeText(text);toast('已复制查询');}
+    catch{$('queries').hidden=false;$('queries').value=text;$('queries').select();}
+  });
+  click('saveLens',()=>{
+    check(selectedLens.size,'请先勾选候选');
+    download('lora-lens.json',JSON.stringify({items:[...selectedLens]},null,2));
+  });
+
+  function lab(data) {
+    check(embedded, '请从工作台打开 LoRA 中心');
+    window.parent.postMessage({type:'bridge.lora.lab', ...data}, location.origin);
+  }
+  async function bases(target, offset=0, snapshot='') {
+    const current=next('base'), dialog=$('baselines');
+    if(!dialog.open)dialog.showModal();
+    $('baseInfo').textContent='正在检索图库…';
+    $('baseRows').replaceChildren();$('basePager').replaceChildren();
+    const combo=Array.isArray(target);
+    const names=combo?target.map(x=>x.name.split('/').pop()):[target.split('/').pop()];
+    const query=new URLSearchParams({kind:'image',offset,limit:12,snapshot});
+    if(combo)query.set('members',JSON.stringify(names));
+    else query.set('lora',names[0]);
+    const result=await BridgeSDK.api('/api/gallery/list?'+query);
+    if(!current()||!dialog.open)return;
+    $('baseInfo').textContent=names.join(' → ')+' · '+result.count+' 张文件名匹配候选，点图核对原始参数、模型路径和当前工作流';
+    if(result.pending)$('baseInfo').append(button('继续索引 · '+result.pending,()=>bases(target)));
+    for(const {scope,relative,version,name,thumb,loras} of result.items){
+      const b=button(name,()=>lab({source:{scope,relative,version,
+        target:combo?'':target,members:combo?target.map(x=>x.name):null}}));
+      if(combo)b.append(hint(L.variant(target,loras)),hint(loras.map(x=>x.name+' '+
+        (x.model_weight??'?')+'/'+(x.clip_weight??'?')).join(' → ')));
+      const image=node('img');image.src=thumb;image.alt='';b.prepend(image);$('baseRows').append(b);
+    }
+    pager($('basePager'),offset,12,result.count,n=>bases(target,n,result.snapshot));
+  }
+  function openRecords(q, match) {
+    $('recordQuery').value=q;$('sameStack').checked=match;$('starred').checked=false;
+    return page('archive');
+  }
+  on(window,'message',e=>{
+    if(embedded&&e.origin===location.origin&&e.source===parent&&e.data?.type==='bridge.lora.archive')
+      return openRecords('',false);
+  });
+  click('matches',()=>openRecords('',true));
+  click('history',()=>{
+    const active=state.stack.filter(x=>x.active).map(x=>({...x}));
+    L.stackPayload(active);
+    check(active.length<=32,'图库最多识别 32 个 LoRA');
+    return bases(active);
+  });
+  on($('recordForm'),'submit',()=>records());
+  async function records(offset=0) {
+    const current=next('archive'), rows=$('recordRows'), chosen=new Set();
+    rows.replaceChildren();$('recordPager').replaceChildren();$('recordInfo').textContent='';
+    $('reopen').disabled=true;
+    const p={q:$('recordQuery').value.trim(),favorite:$('starred').checked,offset};
+    if($('sameStack').checked){
+      const active=state.stack.filter(x=>x.active);
+      L.stackPayload(active);
+      p.recipe=active.map(({name,strength,clipStrength})=>({name,strength,clipStrength}));
+    }
+    const data=await api.call('records',p);
+    if(!current())return;
+    const stats=data.stats.map(s=>s.scene+' · '+s.effect+' '+s.count+'/'+s.total);
+    $('recordInfo').textContent=[data.total+' 条实测'+(p.recipe?' · 统计仅含当前筛选中同序、同权重且已标注场景与效果的记录':''),...stats].join('\n');
+    for(const item of data.items){
+      const r=item.record, box=node('article','box'), mark=node('input');mark.type='checkbox';
+      const title=node('label');title.append(mark,(r.star?'★ ':'')+(p.recipe?(item.exact?'原配方 · ':'变体 · '):'')+r.label+' · '+r.workflow+' · '+r.seed);
+      on(mark,'change',()=>{
+        if(mark.checked)chosen.add(item);else chosen.delete(item);
+        $('reopen').disabled=!chosen.size;
+      });
+      box.append(title,hint(r.recipe.map(x=>x.name+' '+x.strength+'/'+x.clipStrength).join(' → ')),
+        node('p','',[r.scene,...r.effects,r.summary].filter(Boolean).join(' · ')),hint('任务 '+r.job));
+      rows.append(box);
+    }
+    $('reopen').onclick=()=>lab({rows:[...chosen],instance:data.instance});
+    pager($('recordPager'),offset,20,data.total,records);
+  }
+
   // Stack edits stay in this document. resolve is mandatory before any handoff.
   function append(items) {
     check(!state.sending, '正在发送，请稍候');
@@ -465,6 +673,15 @@
     }
     if (items.length) append(items); else toast('所选模型已在组合栈中');
   }
+  function stackCover(row) {
+    const cover = button('暂无预览', () => showDetail({...row, rel:row.rel || row.name}, true), 'cover');
+    cover.title = '查看模型详情';
+    if (L.sha(row.id)) {
+      cover.dataset.preview = row.id;
+      observer.observe(cover);
+    }
+    return cover;
+  }
   function drawStack() {
     const box = $('stackRows'), rows = state.stack;
     $('stackCount').textContent = rows.length;
@@ -473,7 +690,7 @@
     $('bridgeControls').hidden = !embedded;
     if (!embedded) $('sendHint').textContent = '独立页面可复制或导出组合。在工作台内打开即可发送草稿。';
     const locked = !!state.sending;
-    for (const key of ['clear', 'send', 'copy', 'export']) $(key).disabled = !rows.length || locked;
+    for (const key of ['clear', 'send', 'sendWorkflow', 'copy', 'export']) $(key).disabled = !rows.length || locked;
     $('sendMode').disabled = locked;
     box.replaceChildren();
     if (!rows.length) box.append(empty('组合栈还是空的', '在模型库点加号，或多选后一次加入。'));
@@ -486,7 +703,7 @@
       title.title = row.name;
       title.append(active, row.name);
       on(active, 'change', () => { row.active = active.checked; $('copyText').hidden = true; });
-      top.append(title);
+      top.append(stackCover(row), title);
       for (const [delta, symbol, name] of [[-1, '↑', '上移'], [1, '↓', '下移'], [0, '×', '移除']]) {
         const b = button(symbol, () => {
           rows.splice(i, 1);
@@ -522,12 +739,27 @@
     try { await navigator.clipboard.writeText(json); toast('已复制组合 JSON'); }
     catch { $('copyText').hidden = false; $('copyText').value = json; $('copyText').select(); toast('请手动复制选中内容'); }
   });
-  click('export', () => {
+  function download(name, json) {
     const a = node('a');
-    a.download = 'lora-stack.json';
-    a.href = URL.createObjectURL(new Blob([L.exportStack(state.stack)], {type: 'application/json'}));
+    a.download = name;
+    a.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  click('export', () => download('lora-stack.json', L.exportStack(state.stack)));
+  click('sendWorkflow', async () => {
+    if (!embedded || state.sending) return;
+    const send = parent.beginWorkflowStyle?.(document);
+    check(send, '请在工作台中重新打开 LoRA 中心');
+    const sent = L.stackPayload(state.stack);
+    state.sending = new AbortController();
+    drawStack();
+    $('sendHint').textContent = '正在核对本地模型…';
+    try {
+      const result = await api.call('resolve', {items:sent});
+      if (!state.sending.signal.aborted) send({items:L.resolveResult(result, sent), mode:$('sendMode').value});
+    } catch (e) { $('sendHint').textContent = e.message; throw e; }
+    finally { state.sending = null; drawStack(); }
   });
   const handoff = L.bridge(window);
   click('send', async () => {
@@ -575,7 +807,7 @@
         card.append(name, choose);
         box.append(card);
       }
-      if (!box.childElementCount) box.append(hint('没有候选，请更换关键词或先扫描本地目录。'));
+      if (!box.childElementCount) box.append(hint('没有候选，请更换关键词或刷新模型库。'));
       pager($('pickPager'), offset, limit, data.total, loadPicker);
     } catch (e) { if (current()) box.replaceChildren(hint(e.message)); }
   }
@@ -641,7 +873,7 @@
           main.append(node('strong', '', item.name), hint(`Model ${item.model_weight ?? 1} · CLIP ${item.clip_weight ?? item.model_weight ?? 1} · ${item.active === false ? '停用' : '启用'}`));
           if (item.error || !L.sha(item.id) || !L.relative(item.rel)) main.append(node('p', 'warn', item.error?.message || item.error || '需要手动匹配'));
           else main.append(node('span', 'path', item.rel));
-          row.append(main, button('手工映射', () => pick('映射 · ' + item.name, '', async target => {
+          row.append(stackCover(item), main, button('手工映射', () => pick('映射 · ' + item.name, '', async target => {
             check(current(), '画风已切换，请重新选择');
             if (!confirm(`为画风「${chosen.title || asset_id}」保存映射？\n${item.name} → ${target.rel}\nSHA-256: ${target.id}`)) return;
             await api.call('bind', {asset_id, scope, name: item.name, id: target.id, confirm: true});
@@ -812,14 +1044,16 @@
       $('connection').textContent = '状态读取失败';
       $('notice').textContent = e.message;
       $('notice').hidden = false;
-      if (e.code === 'forbidden' || e.code === 'unauthorized') return;
+      if (e.code === 'forbidden' || e.code === 'unauthorized') {
+        nextScan = Infinity;
+        return;
+      }
     }
     if (local) { state.mode = 'local'; await reset(); }
     else await list(state.offset);
     if (state.page === 'styles') await loadStyles(state.styleOffset);
     if (state.page === 'sites') drawTarget();
   }
-  click('reload', () => refresh());
   click('embed', () => $('frameHost').childElementCount ? closeFrame() : openFrame());
   click('reloadFrame', openFrame);
   click('browseManager', () => { page('library'); return mode('manager'); });
@@ -895,12 +1129,20 @@
     $('uploadInfo').textContent = '点击上传并校验，不会自动安装。';
     uploadControls();
   }
-  on($('file'), 'change', e => chooseFile(e.target.files));
-  for (const event of ['dragover', 'dragleave', 'drop']) on($('drop'), event, e => {
-    e.preventDefault();
-    $('drop').classList.toggle('drag', event === 'dragover');
-    if (event === 'drop') { $('file').value = ''; chooseFile(e.dataTransfer.files); }
-  });
+  function fileDrop(input, choose) {
+    const area=input.closest('.drop');
+    on(input, 'change', () => choose([...input.files]));
+    for (const event of ['dragover', 'dragleave', 'drop']) on(area, event, e => {
+      e.preventDefault();
+      area.classList.toggle('drag', event === 'dragover');
+      if (event === 'drop') {
+        input.value = '';
+        return choose([...e.dataTransfer.files]);
+      }
+    });
+  }
+  fileDrop($('file'), chooseFile);
+  fileDrop($('lensFiles'), readLens);
   click('stage', async () => {
     if (state.session || !state.file) return;
     const session = state.session = {controller: new AbortController()};
@@ -968,5 +1210,8 @@
   drawStack();
   drawManager();
   uploadControls();
-  refresh().catch(report);
+  refresh().then(() => {
+    ready = true;
+    window.BridgeSDK.createPoller(() => updateLibrary(true), {interval: scanInterval});
+  }).catch(report);
 })();

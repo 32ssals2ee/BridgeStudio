@@ -29,7 +29,8 @@ os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT), INTA
                   INTAKE_REGISTRY=str(HOME / 'intake' / 'library-registry.json'),
                   INTAKE_VAULT=str(HOME / 'vault'), EXTRACTOR_HOME=str(HOME / 'extractor'))
 (HOME / 'config.json').write_text('{"lora_manager":false}', encoding='utf8')
-from agentbridge import plugins
+from agentbridge import config, plugins
+from agentbridge.services import lora
 from agentbridge.output import CliError
 from lora_hub import sites
 import server
@@ -136,7 +137,9 @@ class Host(unittest.TestCase):
             http.close()
 
     def complete(self, name, body):
-        key = self.request(name, body)['job']
+        return self.wait_job(self.request(name, body)['job'])
+
+    def wait_job(self, key):
         for _ in range(200):
             job = self.request('job', {'job': key})
             if job['state'] != 'running':
@@ -144,6 +147,43 @@ class Host(unittest.TestCase):
                 return job['result']
             time.sleep(.015)
         self.fail('job timed out')
+
+    def test_lab_archive(self):
+        stack = [dict(name='a.safetensors', strength=.4, clipStrength=0),
+                 dict(name='b.safetensors', strength=.6, clipStrength=1)]
+        row = dict(job='job-1', recipe=stack, scene='人像', effects=['柔和'], star=True,
+                   label='L1', seed='18446744073709551615', workflow='ink', summary='')
+        body = dict(instance='default', record=row, revision=0)
+        self.request('record', body, viewer=True, expected=403)
+        self.request('record', dict(body, record=dict(row, prompt='private')), expected=400)
+        saved = self.request('record', body)
+        self.assertEqual(self.request('record', body), saved)
+        self.request('record', dict(body, record=dict(row, scene='风景')), expected=400)
+        for job, recipe in [('reverse', stack[::-1]), ('one', stack[:1]),
+                            ('weight', [dict(stack[0], strength=.5), stack[1]])]:
+            self.request('record', dict(body, record=dict(row, job=job, recipe=recipe)))
+        page = self.request('records', dict(recipe=stack, q='柔和'))
+        self.assertEqual(page['total'], 3)
+        self.assertEqual(sum(r['exact'] for r in page['items']), 1)
+        self.assertEqual(page['stats'], [dict(scene='人像', effect='柔和', count=1, total=1)])
+        self.assertEqual(self.request('records', dict(q='a.safetensors'))['total'], 4)
+        self.request('record', dict(body, revision=1, record=dict(row, star=False)))
+        self.assertEqual(self.request('records', dict(recipe=stack, favorite=True))['total'], 2)
+
+    def test_experiment_archive_without_loras_and_guarded_reproduction(self):
+        plan = dict(workflow='xy', params=dict(seed='18446744073709551615', positive='test prompt'),
+                    axes=[dict(kind='steps', key='steps', values=[10,20])])
+        experiment = dict(plan=plan, row=1, hashes=['a'*64,'b'*64])
+        row = dict(job='job-xy', recipe=[], scene='', effects=[], star=False, label='步数 20',
+                   seed=plan['params']['seed'], workflow='xy', summary='', experiment=experiment)
+        body = dict(instance='default', record=row, revision=0)
+        for bad in [dict(experiment, row=2), dict(experiment, hashes=['xyz']),
+                    dict(experiment, plan=dict(plan, workflow='other')),
+                    dict(experiment, plan=dict(plan, params={'image':'/private/image.png'}))]:
+            self.request('record', dict(body,record=dict(row,experiment=bad)), expected=400)
+        self.assertEqual(self.request('record', body), {'instance':'default','revision':1})
+        found = self.request('records', dict(q='job-xy'))['items']
+        self.assertEqual(found[0]['record'],row)
 
     def test_host_contract(self):
         self.assertFalse(plugins.errors())
@@ -162,6 +202,56 @@ class Host(unittest.TestCase):
         with plugins.request_context('viewer', '127.0.0.1'):
             with self.assertRaises(CliError):
                 plugins.call_capability('lorahub.resolve', {}, plugin='lora_hub')
+
+    def test_background_scan_is_shared_and_tracks_the_configured_root(self):
+        self.request('scan', {'background': 1}, expected=400)
+        base = HOME / 'local-library'
+        first, second = base / 'first', base / 'comfy' / 'models' / 'loras'
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        model = first / 'ink.safetensors'
+        model.write_bytes(BLOB)
+        model.with_suffix('.metadata.json').write_text('{"model_name":"Wash"}', encoding='utf8')
+        started, release = threading.Event(), threading.Event()
+        read = lora._read_meta
+
+        def hold(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise AssertionError('scan was never released')
+            return read(*args, **kwargs)
+
+        cfg = dict(config.load(), data_dir=str(base), comfy_lora_dir=str(first))
+        with patch.object(config, 'load', return_value=cfg):
+            self.assertTrue(self.request('status')['configured'])
+            self.assertEqual(self.request('list', {})['total'], 0)
+            with patch.object(lora, '_read_meta', side_effect=hold):
+                job = self.request('scan', {'background': True})
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.assertEqual(self.request('scan', {}), job)
+                    self.assertEqual(self.request('list', {})['total'], 0)
+                finally:
+                    release.set()
+                result = self.wait_job(job['job'])
+            self.assertTrue(result['changed'])
+            self.assertEqual(self.request('scan', {'background': True}), job)
+            self.assertEqual(self.request('list', {'q': 'wash'})['revision'], result['revision'])
+            self.request('edit', {'id': SHA, 'favorite': True})
+            model.rename(first / 'moved.safetensors')
+            updated = self.complete('scan', {})
+            self.assertNotEqual(updated['revision'], result['revision'])
+            self.assertEqual(self.request('list', {'favorite': True})['items'][0]['rel'], 'moved.safetensors')
+            cfg.update(comfy_lora_dir=' ', comfy_dir=str(base / 'comfy'))
+            self.assertEqual(self.request('list', {})['total'], 0)
+            self.assertEqual(self.request('job', job, expected=400), 'stale')
+            (second / 'other.safetensors').write_bytes(BLOB)
+            second_scan = self.complete('scan', {'background': True})
+            self.assertNotEqual(second_scan['revision'], result['revision'])
+            self.assertEqual(self.request('list', {})['items'][0]['rel'], 'other.safetensors')
+            cfg['comfy_lora_dir'] = str(first)
+            page = self.request('list', {})
+            self.assertEqual((page['revision'], page['items'][0]['rel']), (updated['revision'], 'moved.safetensors'))
 
     def upload(self):
         uid = self.request('begin', {'name': 'ink.safetensors', 'size': len(BLOB)})['upload']
@@ -212,7 +302,9 @@ class Host(unittest.TestCase):
         # Create the synthetic style through intake's public capability, not a database write.
         registry = HOME / 'intake' / 'library-registry.json'
         registry.parent.mkdir(exist_ok=True)
-        registry.write_text(json.dumps([{'id': 's', 'type': 'style-md', 'path': str(HOME / 'synthetic')}]), encoding='utf8')
+        library = HOME / 'vault' / 'synthetic'
+        library.mkdir(parents=True)
+        registry.write_text(json.dumps([{'id': 's', 'type': 'style-md', 'path': str(library)}]), encoding='utf8')
         from PIL import Image
         image = io.BytesIO()
         Image.new('RGB', (220, 240), 'teal').save(image, 'PNG')
@@ -245,6 +337,53 @@ class Host(unittest.TestCase):
                                                          clipStrength=item['clip_weight'])]))
         self.assertFalse(resolved['submitted'])
         self.assertEqual(resolved['items'], [dict(name='青墨/ink.safetensors', strength=.6, clipStrength=0, active=False)])
+
+        self.check_recorder_import()
+
+    def check_recorder_import(self):
+        from PIL import Image, PngImagePlugin
+        from agentbridge import registry
+        from agentbridge.services import lora
+        routes = {(method, path): h for method, path, h in plugins.all_routes()}
+
+        def post(path, **body):
+            return plugins.call_route(routes['POST', '/api/' + path], {}, body)
+
+        tags = ['<lora:ink:-0.3333:0>', '<lora:boost:1>', '<lora:ink:0.333:0.3335>']
+        record = dict(v=1, moss=[dict(tag=tag, fixed=i == 1) for i, tag in enumerate(tags)],
+                      k2=[dict(tag='<lora:ink:0.5:-0.2>', fixed=False)])
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text('bridge_style', json.dumps(record))
+        image = io.BytesIO()
+        Image.new('RGB', (64, 64), 'blue').save(image, 'PNG', pnginfo=meta)
+        encoded = base64.b64encode(image.getvalue()).decode()
+        with plugins.request_context('admin', '127.0.0.1'), patch('agentbridge.services.lora.scan_loras', return_value=[]):
+            scan = post('intake/scan', data_b64=encoded, temporary=True)
+            self.assertEqual(scan['bridge_style']['moss'], tags[0] + ' ' + tags[2])
+            self.assertEqual([g['stage'] for g in scan['groups']], ['moss', 'k2'])
+            saved = post('intake/import', data_b64=encoded, targets=['s'])
+            self.assertTrue(saved['results'][0]['ok'], saved['results'])
+            key = saved['asset']['id']
+            self.assertEqual(post('intake/import', data_b64=encoded, targets=['s'])['asset']['id'], key)
+            archive, = plugins.call_route(routes['GET', '/api/intake/styles'], {})['items']
+            self.assertEqual([g['stage'] for g in archive['groups']], ['moss', 'k2'])
+            with patch.object(registry, 'get', return_value=dict(id='demo', fields=[])):
+                recipe = post('style/from_archive', title='MB', workflow='demo', loras=archive['groups'][0]['loras'])
+                self.assertEqual(recipe['lora_count'], 2)
+                stack = registry.parse_lora_specs(scan['bridge_style']['moss'])
+                for ordered, expected in ((stack, ['MB']), (stack[::-1], [])):
+                    with patch.object(lora, 'current_stack', return_value=(ordered, 'graph')):
+                        styles = plugins.call_route(routes['GET', '/api/style/list'], {'wf': ['demo']})
+                        self.assertEqual(styles['current']['demo'], expected)
+        groups = self.request('style', {'asset_id': key})['groups']
+        self.assertEqual([g['stage'] for g in groups], ['moss', 'k2'])
+        self.assertEqual(groups[1]['items'][0]['clip_weight'], -.2)
+        rows = groups[0]['items']
+        self.assertEqual([r['id'] for r in rows], [SHA, SHA])
+        stack = self.request('resolve', dict(items=[dict(id=r['id'], strength=r['model_weight'],
+                                                        clipStrength=r['clip_weight']) for r in rows]))
+        self.assertFalse(stack['submitted'])
+        self.assertEqual([(e['strength'], e['clipStrength']) for e in stack['items']], [(-.3333, 0), (.333, .3335)])
 
     def test_missing_provider_and_invalid_combinations(self):
         with patch.object(plugins, 'call_capability', side_effect=CliError('capability_not_found', 'offline')):

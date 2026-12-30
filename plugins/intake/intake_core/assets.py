@@ -358,10 +358,61 @@ class AssetIndex:
             roles = {v['role']: v['sha256'] for v in item['variants']}
             return _describe(item, roles.get('original'), roles.get('preview'))
 
-    def search(self, q='', *, collection=None, tag=None, include_deleted=False, deleted_only=False, limit=50, offset=0) -> list[dict]:
+    def prompt_page(self, query, collection, ids, offset, limit):
+        clauses = ["a.deleted_at IS NULL", "trim(p.positive) <> ''"]
+        values = []
+        if query:
+            clauses.append('''(instr(lower(p.positive), lower(?)) OR instr(lower(p.negative), lower(?))
+                OR EXISTS (SELECT 1 FROM asset_tags m JOIN tags t ON t.id=m.tag_id
+                           WHERE m.asset_id=a.id AND instr(lower(t.name), lower(?))))''')
+            values.extend([query] * 3)
+        if collection:
+            clauses.append('''a.id IN (SELECT m.asset_id FROM collection_assets m
+                            JOIN collections c ON c.id=m.collection_id WHERE c.name=?)''')
+            values.append(collection)
+        if ids is not None:
+            clauses.append('a.id IN (SELECT value FROM json_each(?))')
+            values.append(json.dumps(ids))
+        source = ' FROM assets a JOIN prompts p ON a.id=p.asset_id WHERE ' + ' AND '.join(clauses)
+        with self._transaction() as db:
+            total = db.execute('SELECT count(*)' + source, values).fetchone()[0]
+            columns = '''SELECT a.id, p.positive AS p, p.negative AS n,
+                EXISTS(SELECT 1 FROM variants v WHERE v.asset_id=a.id AND v.role='preview') AS preview'''
+            rows = db.execute(columns + source + ' ORDER BY a.id DESC LIMIT ? OFFSET ?', [*values, limit, offset])
+            return [dict(row) for row in rows], total
+
+    def archived_prompt_keys(self, collection):
+        # Compatibility JSON exports contain only a display name and normalized positive text.
+        from .lib_dedupe import _prompt_key
+        with self._transaction() as db:
+            rows = db.execute("""SELECT p.positive FROM prompts p
+                        JOIN collection_assets m ON m.asset_id=p.asset_id
+                        JOIN collections c ON c.id=m.collection_id WHERE c.name=?""", (collection,))
+            return {_prompt_key(row[0]) for row in rows}
+
+    def prompt_examples(self, keys):
+        if not keys:
+            return {}
+        with self._transaction() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prompt_examples'").fetchone():
+                return {}
+            return dict(db.execute('SELECT ref, webp FROM prompt_examples WHERE ref IN (SELECT value FROM json_each(?))',
+                                   (json.dumps(keys),)))
+
+    def set_prompt_example(self, ref, webp):
+        # Independent of the original and its generated thumbnail, including for legacy text-only cards.
+        with self._transaction(write=True) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS prompt_examples(ref TEXT PRIMARY KEY, webp BLOB NOT NULL)')
+            db.execute('INSERT INTO prompt_examples VALUES(?,?) ON CONFLICT(ref) DO UPDATE SET webp=excluded.webp',
+                       (ref, webp))
+
+    def search(self, q='', *, collection=None, tag=None, include_deleted=False, deleted_only=False,
+               styles_only=False, limit=50, offset=0) -> list[dict]:
         """返回摘要，检索文本按字面匹配，不将 % 和 _ 解释为通配符。"""
         clauses = ['a.deleted_at IS NOT NULL' if deleted_only else ('1' if include_deleted else 'a.deleted_at IS NULL')]
         args = []
+        if styles_only:
+            clauses.append('s.asset_id IS NOT NULL')
         if collection is not None:
             clauses.append('''a.id IN (SELECT m.asset_id FROM collection_assets m
                            JOIN collections c ON c.id=m.collection_id WHERE c.name=?)''')

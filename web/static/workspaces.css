@@ -26,14 +26,12 @@ nav .toolEntry.chosen, nav .toolEntry.chosen:hover, .dockButton:is(.selected,[ar
 nav .toolEntry.chosen::before {background:currentColor; width:3px; height:16px; top:calc(50% - 8px); left:19px; border-radius:2px}
 .toolEntries .toolEntry:focus-visible {outline-offset:-2px}
 .toolEmpty {padding:15px; color:var(--dim); font-size:13px}
-#app:has(nav.organized) .panel-host:has(iframe[data-panel-url="/plugin/creative_studio/"]) {padding:0}
-iframe[data-panel-url="/plugin/creative_studio/"] {border-radius:0; border:none}
 :root[data-motion=on] .toolRegion {transition:grid-template-rows .22s var(--ease),opacity .16s,visibility 0s linear .22s}
 :root[data-motion=on] .toolGroup.expanded .toolRegion {transition-delay:0s,30ms,0s}
 :root[data-motion=on] :is(.toolEntries,.disclose) {transition:transform .24s var(--ease)}
 :root[data-motion=on] nav .toolEntry.chosen::before {animation:nav-mark .25s var(--ease)}
 @keyframes nav-mark {from {opacity:0; transform:scaleY(.15)}}
-@media(max-width:760px) {
+@media(max-width:900px) {
   nav.organized {position:relative; display:block; z-index:18}
   .toolDock {display:flex; align-items:center; justify-content:space-around}
   .toolDock .dockButton {flex:1; min-width:0; font-size:12px}

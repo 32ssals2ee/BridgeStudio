@@ -75,6 +75,28 @@ class ContributionTests(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [self.registry])
         self.assertFalse(caps['asset.contribute'].args[1](review())['duplicate'])
 
+    def test_workflow_styles_in_selected_library(self):
+        first = dict(name='sample.v2', model_weight=0.75, clip_weight=-0.25, active=True)
+        disabled = dict(first, active=False, model_weight=0, clip_weight=0.5)
+        groups = [dict(loras=[first, disabled]), dict(loras=[first])]
+        scope = resources.index_scope(resources.open_index().database)
+        body = dict(targets=['s'], scope=scope, slug='Preset', groups=groups)
+        with self.assertRaises(CliError):
+            resources.save_workflow_style({}, dict(body, scope='stale'))
+        with self.assertRaises(CliError):
+            resources.save_workflow_style({}, dict(body, targets=['p']))
+        saved = resources.save_workflow_style({}, body)
+        self.assertTrue(resources.save_workflow_style({}, body)['duplicate'])
+        contribute(review())
+        found = resources.list_items({'kind': 'style', 'collection': 's'})
+        self.assertEqual([x['id'] for x in found['items']], [saved['id']])
+        data = resources.get({'id': str(saved['id']), 'scope': scope})
+        self.assertEqual(data['style']['groups'], groups)
+        self.assertEqual(data['style']['slug'], 'Preset')
+        larger = dict(body, groups=[dict(loras=[disabled])] * 164)
+        self.assertFalse(resources.save_workflow_style({}, larger)['duplicate'])
+        self.assertEqual(len(resources.list_items({'kind': 'style'})['items']), 2)
+
     def test_library_choices_and_contribute_never_read_history(self):
         ctx = Mock()
         resources.routes(ctx)
@@ -140,7 +162,8 @@ class ContributionTests(unittest.TestCase):
         with patch.object(inspect_media, 'inspect_media', side_effect=AssertionError):
             result = contribute(review())
         key = result['id']
-        self.assertEqual(result, dict(id=key, duplicate=False, has_original=False,
+        self.assertEqual(result, dict(id=key, scope=resources.index_scope(resources.open_index().database),
+                                      duplicate=False, has_original=False,
                                       preview_ready=False, legacy_status='disabled'))
         record = resources.get({'id': [str(key)]})
         self.assertEqual(record['kind'], 'text')

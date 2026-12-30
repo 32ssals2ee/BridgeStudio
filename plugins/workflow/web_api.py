@@ -106,6 +106,12 @@ def api_workflows(web, q):
             "description": s.get("description", ""),
             "prompt_slot": s.get("prompt_slot"),
             "fields": len(s.get("fields", [])),
+            # Saved presets always write defaults.lora_stack. Virtual slots only accept drafts.
+            "has_default_lora": any(
+                isinstance(f, dict) and f.get("key") == "lora_stack"
+                and f.get("type") == "loras" and not f.get("virtual")
+                for f in s.get("fields", [])
+            ),
             "source": s.get("_source", "user"),
             "default": s["id"] == default_id,
         }

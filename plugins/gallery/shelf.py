@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from datetime import date
 from functools import lru_cache
 from urllib.parse import urlencode
 
@@ -18,7 +19,7 @@ from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 9
+PARSER_VERSION = 10
 
 def _json_object(raw, fallback):
     if not raw:
@@ -292,6 +293,33 @@ def _sources():
     return {entry['scope']: entry for entry in folders.sources()}
 
 
+def _mark_filter(q):
+    color = q.get('color', '')
+    require(color in ('', 'red', 'orange', 'green', 'blue', 'purple'))
+    mode = q.get('match', 'all')
+    require(mode in ('any', 'all'))
+    marked = q.get('marked') == '1'
+    tagged = q.get('tagged') == '1'
+    noted = q.get('noted') == '1'
+    tags = {text(t.strip(), 40).casefold() for t in re.split('[,，]', text(q.get('tag', ''), 656)) if t.strip()}
+    require(len(tags) <= 16, '最多筛选 16 个标签。')
+    if not (marked or tagged or noted or color or tags):
+        return None
+
+    def matches(note):
+        labels = note.get('tags', ())
+        if marked and not (note.get('color') or labels or note.get('note')):
+            return False
+        if (color and note.get('color') != color) or (noted and not note.get('note')):
+            return False
+        if not tags:
+            return bool(labels) or not tagged
+        actual = {t.casefold() for t in labels}
+        return bool(tags & actual) if mode == 'any' else tags <= actual
+
+    return matches
+
+
 def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     keys = identity(row)
     scope, rel, version = keys
@@ -321,6 +349,15 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
 # Cache identity includes the file generation. A manual-only row is not parsed.
 _PENDING = "(m.parser IS NOT :parser OR m.auto IS NULL OR m.auto = '')"
 _ORDER = ' ORDER BY i.mtime DESC, i.scope, i.relative'
+_SORTS = {
+    'recent': _ORDER,
+    'oldest': ' ORDER BY i.mtime, i.scope, i.relative',
+    'large': ' ORDER BY i.size DESC, i.scope, i.relative',
+    'small': ' ORDER BY i.size, i.scope, i.relative',
+    'name': ' ORDER BY filename(i.relative) COLLATE NOCASE, i.scope, i.relative',
+    'reverse': ' ORDER BY filename(i.relative) COLLATE NOCASE DESC, i.scope, i.relative',
+    'folder': ' ORDER BY i.scope, i.relative COLLATE NOCASE, i.relative',
+}
 _PAGE = ' LIMIT :limit OFFSET :offset'
 
 
@@ -333,7 +370,7 @@ def _enrich(db, candidates, args, sources):
         keys = 'SELECT i.scope, i.relative, i.version, m.auto '
         wanted = {}
         if args['offset'] and not args['term']:
-            visible = keys + ', ' + _PENDING + ' AS pending ' + candidates + _ORDER + _PAGE
+            visible = keys + ', ' + _PENDING + ' AS pending ' + candidates + _SORTS[args['sort']] + _PAGE
             for row in db.execute(visible, args):
                 if row['pending']:
                     wanted[row[:3]] = row['auto']
@@ -370,6 +407,13 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     # The total includes only visible rows. Pending includes candidates whose
     # metadata (and thus search match) isn't yet known, even outside the page.
     visible = []
+    if args.get('lora') or args.get('members'):
+        def has_lora(raw):
+            names = [str(item.get('name', '')).casefold() for item in _json_object(raw, {}).get('loras', [])
+                     if isinstance(item, dict)]
+            return sorted(names) == args['members'] if args['members'] else args['lora'] in names
+        db.create_function('has_lora', 1, has_lora)
+        visible.append('has_lora(m.auto)')
     if family:
         def matches(raw):
             names = _families(_json_object(raw, {}))
@@ -386,7 +430,7 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
                                 candidates, args).fetchone()
     if condition:
         candidates += ' AND ' + condition
-    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _ORDER
+    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _SORTS[args['sort']]
     if term:
         count = 0
     else:
@@ -414,35 +458,84 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     return page, count, pending
 
 
+def calendar(q):
+    scope, kind = q.get('scope', ''), q.get('kind', 'image')
+    require(kind in ('image', 'video'))
+    # Group the complete source without parsing media or returning paths and prompts.
+    hours = {}
+    today = date.today().isoformat()
+    with (folders.shelf_index(q.get('snapshot', ''), scope) as (snapshot_id, index, _),
+          closing(sqlite_util.connect(index, readonly=True)) as db):
+        for stamp, count in db.execute("""
+                SELECT strftime('%Y-%m-%d %H', mtime, 'unixepoch', 'localtime'), COUNT(*)
+                FROM media_index WHERE snapshot_id=? AND kind=? GROUP BY 1
+                """, (snapshot_id, kind)):
+            if stamp and stamp[:10] <= today:
+                day = stamp[:10]
+                if day not in hours:
+                    hours[day] = [0] * 24
+                hours[day][int(stamp[11:])] = count
+    return dict(hours=hours, today=today, snapshot=snapshot_id)
+
+
+def _date_filter(q):
+    start, end = q.get('date_from', ''), q.get('date_to', '')
+    if not start and not end:
+        return None
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise CliError('bad_param', '请提供有效的起止日期（年-月-日）。') from None
+    require(first.isoformat() == start and last.isoformat() == end and first <= last <= date.today(),
+            '请按先后顺序选择起止日期，最晚可选今天。')
+    return start, end
+
+
 def listing(q):
     scope = q.get('scope', '')
     kind = q.get('kind', '')
     require(kind in ('', 'image', 'video', 'json'))
     folder = text(q.get('folder', ''), 2048)
+    dates = _date_filter(q)
     family = q.get('family', '')
     require(family in ('', 'NAI', 'NAI 4.5', 'NAI 5', 'Anima', 'MOSS', 'K2'))
     meta_only = q.get('meta') == '1'
     limit = number(q.get('limit', '48'), 1, 200)
     offset = number(q.get('offset', '0'), 0, 1000000)
     term = text(q.get('q', ''), 256).strip().casefold()
-    tag = text(q.get('tag', ''), 40).strip().casefold()
+    tag = _mark_filter(q)
+    sort = q.get('sort', 'recent')
+    require(sort in _SORTS)
     exact = q.get('file', '')
     require(isinstance(exact, str))
     favorite_only = q.get('fav') == '1'
     supplied_snapshot = q.get('snapshot', '')
+    members = []
+    if 'members' in q:
+        try:
+            names = json.loads(q['members'])
+        except (ValueError, RecursionError):
+            raise CliError('bad_param', '组合成员无效。') from None
+        require(kind == 'image' and not q.get('lora') and isinstance(names, list) and 1 <= len(names) <= 32)
+        members = sorted(text(name, 512, empty=False).casefold() for name in names)
     with (folders.shelf_index(supplied_snapshot, scope) as (snapshot_id, index, sources),
           database(index.parent) as db):
         marks, enabled = annotations() if term or tag else ({}, False)
         default = next(src for src in sources.values() if src.default)
         favorites = gallery.load_fav() if not scope or scope == default.scope else set()
         args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
-                    offset=offset, limit=limit, term=term, default_scope=default.scope)
+                    offset=offset, limit=limit, term=term, default_scope=default.scope,
+                    lora=text(q.get('lora', ''), 512).casefold(), members=members)
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
         star = '''CASE WHEN i.scope=:default_scope THEN output_star(i.relative)
                   ELSE EXISTS(SELECT 1 FROM stars s WHERE s.scope=i.scope AND s.relative=i.relative) END'''
         candidates = '''FROM catalog.media_index i LEFT JOIN media m USING(scope,relative,version)
                         WHERE i.snapshot_id=:snapshot'''
+        if dates:
+            args['date_from'], args['date_to'] = dates
+            # Match the calendar's local civil days, including daylight saving changes.
+            candidates += " AND date(i.mtime, 'unixepoch', 'localtime') BETWEEN :date_from AND :date_to"
         children = []
         folder_media_count = 0
         if 'folder' in q and not exact and scope:
@@ -460,7 +553,7 @@ def listing(q):
                 folder_media_count += media_count
                 if child:
                     children.append(dict(name=child, count=count))
-            if not (term or tag or favorite_only or family or meta_only or kind):
+            if not (dates or term or tag or favorite_only or family or meta_only or kind):
                 candidates += f" AND instr({tail},'/')=0"
         if kind:
             candidates += ' AND i.kind=:kind'
@@ -469,11 +562,11 @@ def listing(q):
         if favorite_only:
             candidates += ' AND ' + star
         if tag:
-            def tagged(src, rel):
-                note = marks.get(note_key(src, rel), {})
-                return any(tag == t.casefold() for t in note.get('tags', ()))
-            db.create_function('tagged', 2, tagged)
-            candidates += ' AND tagged(i.scope,i.relative)'
+            db.create_function('marked', 2, lambda src, rel: tag(marks.get(note_key(src, rel), {})))
+            candidates += ' AND marked(i.scope,i.relative)'
+        args['sort'] = sort
+        if sort in ('name', 'reverse'):
+            db.create_function('filename', 1, lambda rel: rel.rsplit('/', 1)[-1])
 
         _enrich(db, candidates, args, sources)
         with sqlite_util.read_tx(db):
@@ -483,6 +576,9 @@ def listing(q):
     _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']].default, fav, marks, auto, manual)
              for row, fav, auto, manual in page]
+    if members:
+        for item, (_, _, auto, _) in zip(items, page):
+            item['loras'] = auto['loras']
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
                 pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
                 folder_media_count=folder_media_count)
@@ -694,10 +790,16 @@ def register(ctx):
         rows = folders.trash(q.get('scope', ''))
         return {'items': rows, 'count': len(rows)}
 
+    def semantic(body):
+        from .semantic import execute
+        return execute(body)
+
+    mount('POST', 'semantic', semantic)
     mount('GET', 'copies', sharing.listing)
     mount('POST', 'copies', sharing.write)
     mount('GET', 'sources', lambda q: {'items': folders.sources()})
     mount('GET', 'list', listing)
+    mount('GET', 'calendar', calendar)
     mount('GET', 'detail', detail)
     mount('GET', 'thumb', thumbnail)
     mount('GET', 'trash', trash)

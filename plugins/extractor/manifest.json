@@ -1,18 +1,18 @@
 {
   "id": "extractor",
-  "name": "提示词工作台",
+  "name": "测试中心",
   "version": "3.0.0",
   "api": 2,
-  "min_framework_version": "0.9.0",
+  "min_framework_version": "0.32.0",
   "entry": "plugin.py",
-  "description": "多库浏览与收藏、智能搭配、本地池与可选衣橱预览、画风组合和批量跑图",
+  "description": "多库浏览与收藏、随机搭配与画风组合、批量预览、参数对照与 AI 迭代",
   "author": "agent-bridge",
   "uses": [
     {"provider": "intake", "capability": "asset.libraries", "operation": "列出可用于搭配的资源库"},
     {"provider": "intake", "capability": "asset.source", "operation": "抽取画风和提示词进行搭配"},
-    {"provider": "intake", "operation": "查看搭配素材原始档案"},
+    {"provider": "intake", "capability": "prompt.library.search", "operation": "检索收藏与抽取提示词批次"},
     {"provider": "prompt", "operation": "预览随机池和衣橱提示词"},
     {"provider": "annotations", "operation": "标记提示词和查看译文"},
-    {"provider": "tag_library", "operation": "从图鉴选取标签"}
+    {"provider": "tag_library", "operation": "从素材中心选取标签"}
   ]
 }

@@ -71,7 +71,7 @@ test('buildPickerMessage constructs only normalized valid messages', () => {
   assert.equal(logic.buildPickerMessage('t', ['']), null);
   assert.equal(logic.buildPickerMessage('t', Array.from({ length: 201 }, (_, i) => 'x' + i)), null);
   assert.equal(logic.pickerErrorMessage('too_many'), '标签过多（最多 200 个）');
-  assert.equal(logic.pickerErrorMessage('unknown'), '标签列表不合法，无法加入抽取器');
+  assert.equal(logic.pickerErrorMessage('unknown'), '标签列表不合法，无法加入编辑框');
 });
 
 test('pool filter and category badge/count formulas', () => {
@@ -106,6 +106,24 @@ test('pool filter and category badge/count formulas', () => {
   assert.equal(logic.scopeNote({ kind: 'complete', returned: 3, limit: null }), '');
   assert.equal(logic.formatPostCount(1200), '1.2K');
   assert.equal(logic.formatPostCount(42), '42');
+});
+
+test('Anima cards toggle by click and keyboard and clear only the selected field', () => {
+  const ctx = {window:{TagLibraryLogic:logic},document:{readyState:'loading',addEventListener(){}}};
+  vm.runInNewContext(read('tag_library/static/app.js'),ctx);
+  ctx.el = (tag, props) => ({...props, appendChild(){}, addEventListener(name,fn){ this[name]=fn; },
+    click() { this.onclick({detail:1}); }});
+  ctx.syncSelectionUI = ctx.toast = () => {};
+  const item = {key:'anima:s:coat:1',field:{lab:'coat'},label:'blue coat',value:'blue'};
+  const card = ctx.buildAnimaCard(item);
+  card.click();
+  assert.equal(ctx.S.selected.get(item.key).value,'blue');
+  card.keydown({target:card,key:'Enter',preventDefault(){}});
+  assert.equal(ctx.S.selected.size,0);
+  card.click();
+  ctx.S.selected.set('anima:s:scene:1',{value:'pond'});
+  ctx.buildAnimaCard({...item,key:'anima:s:coat:0',placeholder:true,value:''}).click();
+  assert.deepEqual([...ctx.S.selected.keys()],['anima:s:scene:1']);
 });
 
 test('anima filter, placeholder skip and selection values', () => {
@@ -209,14 +227,14 @@ test('picker sender normalizes candidates and refuses invalid payloads', () => {
     const normalized = logic.normalizeTagList(candidates);
     if (!normalized.ok) return logic.pickerErrorMessage(normalized.error);
     const message = logic.buildPickerMessage(ticket, normalized.tags);
-    if (message === null) return '标签列表不合法，无法加入抽取器';
+    if (message === null) return '标签列表不合法，无法加入编辑框';
     return message;
   };
-  assert.equal(sendError([], 'ticket'), '没有可加入抽取器的标签');
+  assert.equal(sendError([], 'ticket'), '没有可加入编辑框的标签');
   assert.deepEqual(sendError([' a ', 'a'], 'ticket'), { type: 'bridge.taglibrary.pick', ticket: 'ticket', tags: ['a'] });
   assert.equal(sendError(Array.from({ length: 201 }, (_, i) => 'x' + i), 'ticket'), '标签过多（最多 200 个）');
   assert.equal(sendError(['x'.repeat(257)], 'ticket'), '单个标签过长（最多 256 字符）');
-  assert.equal(sendError(['a'], ''), '标签列表不合法，无法加入抽取器');
+  assert.equal(sendError(['a'], ''), '标签列表不合法，无法加入编辑框');
 });
 
 test('app-pick.js initializes in mocked extractor page and handles message flow', async () => {

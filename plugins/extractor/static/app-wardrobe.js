@@ -117,7 +117,7 @@ function bindWardrobe(api, reset, reroll, onTune) {
     list.replaceChildren();
     for (const x of matches.slice(page * pageSize, (page + 1) * pageSize)) {
       const readOnly = category === 'outfits';
-      const card = el(readOnly ? 'div' : 'button', {class:'ward-card', title:x.id});
+      const card = el('button', {type:'button', class:'ward-card', title:x.id});
       if (thumbs.checked) {
         const tile = el('div', {class:'ward-photo', 'aria-hidden':'true', text:Array.from(x.label)[0]});
         if (x.thumb) tile.dataset.thumb = x.id;
@@ -126,8 +126,15 @@ function bindWardrobe(api, reset, reroll, onTune) {
       card.append(el('strong', {text:(x.active ? '当前启用 · ' : '') + x.label}),
         el('span', {text:[x.group, x.no_role && '不保留角色'].filter(Boolean).join(' · ') || x.alias || x.id}));
       if (x.label !== x.id && x.group) card.appendChild(el('small', {text:x.id}));
-      if (!readOnly) {
-        card.type = 'button';
+      if (readOnly) {
+        card.append(el('small', {text:'复制名称'}));
+        card.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(x.label);
+            count.textContent = '已复制 · ' + x.label;
+          } catch (error) { count.textContent = '复制失败 · ' + error.message; }
+        };
+      } else {
         card.onclick = () => {
           if (category === 'characters' && multi.checked) return toggleRole(x);
           if (category === 'characters') roles = [x];
@@ -179,7 +186,10 @@ function bindWardrobe(api, reset, reroll, onTune) {
       render();
       search.focus();
     } catch (err) {
-      if (id === revision) count.textContent = err.message;
+      if (id !== revision) return;
+      count.textContent = '目录读取失败';
+      list.append(el('p', {class:'hint', text:err.message}),
+        el('button', {type:'button', class:'btn', text:'重新加载', onclick:()=>load(kind)}));
     }
   }
   directory.onclose = () => {
@@ -229,8 +239,9 @@ function bindWardrobe(api, reset, reroll, onTune) {
     onTune();
   }
   for (const button of $('#wardTools').children) button.onclick = () => setLocks(button.dataset.lock);
-  function partial() {
-    return {id:snapshot, fields:rowsFor().filter(r => r.querySelector('.field-pick').checked).map(r => r.dataset.key)};
+  function partial(key) {
+    const selected = rowsFor().filter(r => r.querySelector('.field-pick').checked).map(r => r.dataset.key);
+    return {id:snapshot, fields:typeof key === 'string' ? [key] : selected};
   }
   function options(single) {
     const out = {};
@@ -271,27 +282,31 @@ function bindWardrobe(api, reset, reroll, onTune) {
       for (const n of [0, 0.5, 1, 1.5, 2, 2.5, 3]) weight.add(new Option(n + '×', n));
       weight.value = String(previous.weights?.[key] ?? 1);
       const title = el('label', {title:value || '本次未抽到该字段'});
+      const roll = el('button', {class:'btn', type:'button', text:'重抽', 'aria-label':'只重抽'+label,
+        onclick:() => reroll(key)});
       const pick = el('input', {type:'checkbox', class:'field-pick', 'aria-label':'重抽'+label,
         checked:!isLocked && previous.reroll?.fields.includes(key)});
       if (value) {
         const lock = el('input', {type:'checkbox', class:'field-lock', checked:isLocked, 'aria-label':'锁定' + label});
         lock.onchange = () => {
           if (lock.checked) { weight.value = '1'; pick.checked = false; }
-          weight.disabled = pick.disabled = lock.checked;
+          weight.disabled = pick.disabled = roll.disabled = lock.checked;
         };
         lock.onchange();
         title.appendChild(lock);
       }
       title.append(' ' + label, el('small', {text:value || '未抽到'}));
-      row.append(title, el('label', {class:'pick-label'}, pick, ' 重抽'), weight);
+      row.append(title, weight, roll, el('label', {class:'pick-label'}, pick, ' 选'));
       fields.appendChild(row);
     }
   }
-  function sync(busy) {
-    for (const row of rowsFor()) {
-      const locked = busy || !!row.querySelector('.field-lock')?.checked;
-      row.querySelector('select').disabled = row.querySelector('.field-pick').disabled = locked;
-    }
+  function selection() {
+    return {roles, scene, directoryId, tune:tune.checked};
+  }
+  function restore(saved) {
+    ({roles, scene, directoryId} = saved);
+    tune.checked = saved.tune;
+    selectionChanged();
   }
   function clear() {
     directoryId = undefined;
@@ -301,5 +316,5 @@ function bindWardrobe(api, reset, reroll, onTune) {
     clearTuning();
     selectionChanged();
   }
-  return {clear, clearTuning, options, partial, showTuning, sync};
+  return {clear, clearTuning, options, partial, showTuning, selection, restore};
 }

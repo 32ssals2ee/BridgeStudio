@@ -71,7 +71,7 @@
 
 - **收藏与标记（`annotations`）**：收藏以采集器本地状态为准，同时单向镜像到 `annotations.update`（来源类型 `qqcollect`，标识为紧凑 JSON `["<群号>","<md5>"]`）；镜像失败不影响本地收藏。可在 `/plugin/annotations/?type=qqcollect` 查看、加颜色/标签/备注/翻译；在标注页取消星标不会回写采集器本地收藏。
 - **出图（`run`）**：在图片详情点「一键跑图」，选择已登记工作流与种子策略，核对正文后点「提交到 ComfyUI」。此操作调用 `run.submit`。只填写该工作流默认变体下实际可写的正向/负向字段与种子字段（`keep` 沿用原图种子、`random` 随机、`none` 不覆盖）；不还原原图底模、LoRA 栈、采样参数或其他分支。需要 ComfyUI 运行且启用出图插件。
-- **提示词工作台（`extractor`）**：提示词候选可「保存到抽取器」（`prompt.save`），列出库时调用 `prompt.libraries`；不可用时提示降级。
+- **测试中心（`extractor`）**：提示词候选可「保存到抽取器」（`prompt.save`），列出库时调用 `prompt.libraries`；不可用时提示降级。
 - **提示词候选快捷入库**：提示词候选可就地走 `asset.contribute` 文本资源入库（不带原图、`keep_original=false`），目标库由用户勾选。
 
 ## 任务失败或列表为空

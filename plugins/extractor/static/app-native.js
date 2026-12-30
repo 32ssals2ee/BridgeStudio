@@ -11,7 +11,7 @@ function bindNative(api, changed) {
   const grid = (...items) => el('div', {class:'native-grid'}, ...items);
   const hint = text => el('p', {class:'hint', text});
   const option = () => ({key:key(), label:'', text:'', weight:1});
-  let current, draft, tab, active, selectedRecipe, serial=0, saving=false, reading=false;
+  let current, draft, tab, active, selectedRecipe, stale, serial=0, saving=false;
 
   function select(title, list, value, fn) {
     const node = el('select', {'aria-label':title, onchange:() => fn(node.value)});
@@ -36,18 +36,19 @@ function bindNative(api, changed) {
     }, {disabled:j < 0 || j >= list.length});
   }
   function choose(notify=true) {
+    stale = null;
     picks.replaceChildren();
+    $('#nativeChoice').hidden = !recipe.value;
     if (recipe.value && current) {
-      const slots = current.book.recipes.find(r => r.key === recipe.value)?.slots;
-      for (const [id, label] of [['subject','指定角色'], ['coat','指定服装']]) {
-        const f = current.book.fields.find(x => x.key === id), slot = slots?.find(x => x.key === id);
-        if (!f || (slots && !slot)) continue;
+      const slots = current.book.recipes.find(r => r.key === recipe.value)?.slots || current.book.fields;
+      for (const slot of slots) {
+        const f = current.book.fields.find(x => x.key === slot.key);
         const entries = f.options.filter(x => x.weight > 0).map(x => [x.key,x.label]);
-        const node = select(label, [['','按配方随机'], ...entries], slot?.fixed || '', () => changed());
+        const node = select(f.label, [['','随机'], ...entries], slot.fixed || '', changed);
         const field = node.querySelector('select');
-        field.dataset.pick = id;
-        if (slot?.fixed) field.dataset.fixed = 'yes';
-        field.disabled = !!slot?.fixed;
+        field.dataset.pick = f.key;
+        if (slot.fixed) field.dataset.fixed = 'yes';
+        field.disabled = !!slot.fixed;
         picks.append(node);
       }
     }
@@ -59,35 +60,47 @@ function bindNative(api, changed) {
     recipe.value = value;
     choose(!!value);
   }
-  async function load() {
+  async function load(previous='_all') {
     const id = ++serial;
     current = null;
     recipe.replaceChildren(new Option('内置搭配 · 9 个字段',''));
     picks.replaceChildren();
     status.textContent = '正在读取本机词库…';
-    reading = open.disabled = true;
+    open.disabled = true;
     try {
       const data = await api('native-library', {});
       if (id !== serial) return;
       current = data;
-      fill('');
+      fill(previous === '_all' || data.book.recipes.some(r => r.key === previous) ? previous : '');
       status.textContent = '';
     } catch (err) {
       if (id === serial) status.textContent = err.message + ' · 可继续用内置搭配';
     } finally {
-      if (id === serial) reading = open.disabled = false;
+      if (id === serial) open.disabled = false;
     }
   }
   recipe.onchange = () => choose();
   function options() {
+    if (stale) return stale;
     if (!recipe.value || !current) return {};
     const values = {};
     for (const node of picks.querySelectorAll('select')) if (node.value) values[node.dataset.pick] = node.value;
     return {recipe:recipe.value, revision:current.revision, picks:values};
   }
-  function sync(busy) {
-    open.disabled = busy || reading;
-    for (const node of picks.querySelectorAll('select')) node.disabled = busy || !!node.dataset.fixed;
+  function restore(saved) {
+    if (saved.revision && saved.revision !== current?.revision) {
+      stale = saved;
+      const missing = new Option('原词库已变化，请重新选择配方', '', false, true);
+      missing.disabled = true;
+      recipe.add(missing);
+      picks.replaceChildren();
+      $('#nativeChoice').hidden = true;
+      return false;
+    }
+    recipe.value = saved.recipe || '';
+    choose(false);
+    for (const node of picks.querySelectorAll('select')) node.value = saved.picks[node.dataset.pick] || '';
+    return true;
   }
   function fieldChoices() {
     return draft.fields.map(f => [f.key, f.label || '未命名字段']);
@@ -116,8 +129,9 @@ function bindNative(api, changed) {
       active=fields[0].key; render();
     }));
     body.append(grid(input('字段名',f,'label'),input('分组',f,'group'),input('出现权重',f,'weight',3)),
-      hint('字段权重 1 表示 80% 出现，0 关闭随机抽取。选项按相对权重抽取，0 停用。指定和固定值优先。'),
-      bar(el('strong',{text:'选项 · '+f.options.length}), button('添加选项', () => {
+      bar(el('strong',{text:'选项 · '+f.options.length}), window.BridgeHelp.button(
+        '字段权重 1 表示 80% 出现，0 关闭随机抽取。选项按相对权重抽取，0 停用。指定和固定值优先。','字段及选项权重'),
+      button('添加选项', () => {
         f.options.push(option()); render();
         body.querySelector('.native-option:last-child input')?.focus();
       }, {disabled:f.options.length>=256})));
@@ -131,11 +145,11 @@ function bindNative(api, changed) {
     }
   }
   function editRules() {
-    body.append(hint('当指定选项出现时，目标必须匹配或必须排除。任意值指该字段有内容。所有规则同时生效。'),
-      bar(button('添加规则',() => {
+    body.append(bar(button('添加规则',() => {
         draft.rules.push({field:draft.fields[0].key, option:'', kind:'require', target:draft.fields[1].key, value:''});
         render(); body.scrollTop=body.scrollHeight;
-      },{disabled:draft.rules.length>=128})));
+      },{disabled:draft.rules.length>=128}), window.BridgeHelp.button(
+        '当指定选项出现时，目标必须匹配或必须排除。「任意值」指该字段有内容。所有规则同时生效。','搭配规则')));
     for (const r of draft.rules) {
       const side = (label,name,opt) => grid(select(label, fieldChoices(), r[name], v => {
         r[name]=v; r[opt]=''; render();
@@ -158,7 +172,7 @@ function bindNative(api, changed) {
     if (!r) return;
     body.append(grid(input('配方名称',r,'label'),select('分隔符',[[', ','逗号'],['\n','换行'],[' · ','间隔号'],[' ','空格']],
       r.separator,v => { r.separator=v; })),grid(input('前缀',r,'prefix',160),input('后缀',r,'suffix',160)),
-      hint('按槽位顺序拼接非空内容。固定选项会覆盖字段出现概率。配方键 '+r.key));
+      bar(hint('配方键 '+r.key),window.BridgeHelp.button('按槽位顺序拼接非空内容。固定选项会覆盖字段出现概率。','模板配方')));
     const available = fieldChoices().filter(([k]) => !r.slots.some(s => s.key===k));
     if (available.length) body.append(select('添加槽位',[['','选择字段…'],...available],'',v => {
       if (v) { r.slots.push({key:v,fixed:''}); render(); }
@@ -182,12 +196,30 @@ function bindNative(api, changed) {
     else if (tab==='搭配规则') editRules();
     else editField();
   }
-  open.onclick = () => {
-    if (!current) return load();
+  async function manage(kind, label, items) {
+    if (!current) await load(recipe.value);
+    if (!current) { toast(status.textContent); return; }
     draft=structuredClone(current.book); active=draft.fields[0].key; tab='字段';
     selectedRecipe=recipe.value;
+    if (items) {
+      active = ({character:'subject', scene:'place', camera:'shot'})[kind] || kind;
+      let field = draft.fields.find(f => f.key === active);
+      if (!field) {
+        if (draft.fields.length >= 16) return toast('已达 16 个字段，请先整理词库');
+        field = {key:active, label, group:'素材', weight:1, options:[]};
+        draft.fields.push(field);
+      }
+      for (const item of items) {
+        if (field.options.some(o => o.text === item.text)) continue;
+        if (field.options.length >= 256) return toast('选项超过 256，请减少选择数量');
+        field.options.push({...option(), label:item.title || item.text, text:item.text});
+      }
+      selectedRecipe = '_all';
+    }
     render(); editor.showModal(); body.scrollTop=0;
-  };
+    if (items) body.querySelector('.native-option:last-child input')?.focus();
+  }
+  open.onclick = () => manage();
   cancel.onclick = () => editor.close();
   editor.oncancel = e => { if (saving) e.preventDefault(); };
   save.onclick = async () => {
@@ -200,5 +232,5 @@ function bindNative(api, changed) {
     } catch (err) { message.textContent=err.message; }
     finally { saving=save.disabled=cancel.disabled=body.inert=$('#nativeTabs').inert=false; }
   };
-  return {load, options, sync};
+  return {load, options, restore, manage};
 }

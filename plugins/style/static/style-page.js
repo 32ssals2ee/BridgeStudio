@@ -38,7 +38,10 @@
   }
 
   const notes = window.BridgeAnnotations;
-  notes?.indexLink(document.querySelector('header'),'style');
+  if (window.parent !== window && window.parent?.agentBridgePanels?.list().some(p=>p.id==='intake')) {
+    $('backToStyles').hidden = false;
+    $('backToStyles').onclick = () => parent.agentBridgePanels.open('intake');
+  }
   let jump = notes?.target();
   function load() {
     return api('/api/style/list').then(function (d) {

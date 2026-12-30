@@ -3,6 +3,8 @@
   'use strict';
   const tab = $('#tab-gal');
   const maxBytes = 11 * 1024 * 1024;
+  const scanLimit = 8 * 1024 * 1024;
+  const scanHint = '超过 8 MiB 的图片仅显示本地缩略图，无法反查。';
   const shelf = () => window.MediaShelf;
   const notes = window.BridgeAnnotations;
   let detailRevision = 0;
@@ -47,6 +49,7 @@
     leave.observe($('main'),{attributes:true,attributeFilter:['hidden']});
   }
   const local = item => item.source === 'temporary';
+  const previewOnly = item => local(item) && item.size > scanLimit;
   const file64 = async file => {
     if (file.size > maxBytes) throw new Error('入库解析每张图片最多 11 MiB。');
     return fileToBase64(file);
@@ -58,6 +61,7 @@
   }
   async function readItem(item) {
     const request = ++generation;
+    if (previewOnly(item)) return say(scanHint);
     say('正在提取生成参数…');
     try {
       if (!local(item)) {
@@ -103,10 +107,13 @@
       const btn = action('', () => readItem(item));
       const img = new Image(); img.loading = 'lazy'; img.alt = ''; img.src = item.url;
       const label = document.createElement('span'); label.textContent = item.name;
-      btn.append(img, label); btn.title = item.name; frag.append(btn);
+      btn.append(img, label);
+      btn.title = previewOnly(item) ? item.name + ' · ' + scanHint : item.name;
+      frag.append(btn);
     }
     grid.replaceChildren(frag);
     more.hidden = picker.value==='temporary' || offset>=total;
+    if (items.some(previewOnly)) return say(scanHint);
     say(picker.value==='temporary' ? `临时查看 ${items.length} 张 · 仅在点击入库后保存` : `当前 ${items.length} 张 · 已载入 ${offset} / ${total}`);
   }
   async function fetchPage(reset) {
@@ -128,7 +135,7 @@
   let renderTimer=0;
   query.oninput=()=>{ clearTimeout(renderTimer); renderTimer=setTimeout(render, 180); };
   ui.addEventListener('cancel',()=>{generation++;});
-  ui.addEventListener('close',()=>{generation++;});
+  ui.addEventListener('close',()=>{if (!ui.open) generation++;});
   ui.querySelector('[data-bottom]').append(more,action('清空临时图片',()=>{
     generation++;
     for(const item of dropped) URL.revokeObjectURL(item.url);
@@ -136,20 +143,25 @@
   }));
   const input=document.createElement('input'); input.type='file';input.multiple=true;input.accept='image/png,image/jpeg,image/webp';
   function addFiles(files) {
-    const incoming = [...files].filter(file=>/\.(png|webp|jpe?g)$/i.test(file.name) && file.size<=maxBytes);
+    const incoming = [...files].filter(file => file.size > 0 && (/\.(png|webp|jpe?g)$/i.test(file.name) ||
+      /^image\/(png|jpeg|webp)$/i.test(file.type)) && file.size <= maxBytes);
     if (!incoming.length) return toast('请选择 PNG、JPEG 或 WebP，单张不超过 11 MiB。');
+    generation++;
     const selected = incoming.slice(0, Math.max(0, 48-dropped.length));
     for (const file of selected) dropped.unshift({source:'temporary', external:true, kind:'image', name:file.name,
       file, size:file.size, scope:'temporary', relative:file.name, url:URL.createObjectURL(file)});
     browse(true);
-    if (selected.length!==files.length) say('已跳过不支持、过大或超过临时上限（48 张）的图片。');
+    if (selected.length!==files.length) say('已跳过不支持、超过 11 MiB 或超过临时上限（48 张）的图片。' +
+      (selected.some(file => file.size > scanLimit) ? scanHint : ''));
     else if (selected.length===1) readItem(dropped[0]);
   }
+  window.openGalleryFiles = addFiles;
   input.onchange=()=>{addFiles(input.files);input.value='';};
   for (const el of [tab,ui]) {
     el.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files')) e.preventDefault();});
     el.addEventListener('drop',e=>{
-      if (!e.dataTransfer?.files.length || !visible()) return;
+      if (e.defaultPrevented || !e.dataTransfer?.files.length || !visible()) return;
+      if (el === tab && window.StudioImageDrop) return;
       e.preventDefault();addFiles(e.dataTransfer.files);
     });
   }
@@ -245,6 +257,9 @@
       const warning=document.createElement('small');
       showMissingLoras(warning, item.missingLoras);
       el.append(warning);
+      if(!item.external && item.trash_id==null && item.version && item.auto?.loras?.length){
+        el.append(action('以此图做 LoRA 实验',()=>window.LoRASweep.fromGallery(item,()=>active(revision,el))));
+      }
       const box=document.createElement('div');
       if(!item.default && /\.(png|jpe?g|webp)$/i.test(item.name)) el.append(action('用作参考图',()=>useAsInput(item,box,revision)));
       box.append(action('选择入库目标',()=>chooseLibrary(item,box,revision,warning)));el.append(box);

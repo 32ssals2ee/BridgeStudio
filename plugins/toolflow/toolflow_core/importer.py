@@ -183,6 +183,7 @@ def _prepare_preview_data(path: str | None = None, text: str | None = None,
             k: v for k, v in data.items()
             if isinstance(v, dict) and k not in fmt.META_KEYS and not str(k).startswith("_")
         }
+        registry.normalize_manager_inputs(graph)
         analysis = _analyze_graph(graph, None, None, _object_info(_graph_classes(graph)))
     prep["graph"] = graph
     prep["analysis"] = analysis
@@ -232,57 +233,31 @@ def _apply_remaps(graph: dict, analysis: dict) -> None:
         if ins is None:
             continue
         items = stack.get("items") or []
+        by_name = {str(it.get("name")): it["local_name"] for it in items
+                   if it.get("active", True) and it.get("status") == "remapped" and it.get("local_name")}
+        if not by_name:
+            continue
         if stack.get("format") == "power":
             # rgthree Power Lora Loader：inputs 是 lora_1 / lora_2 字典槽。
-            by_name = {str(it.get("name")): it.get("local_name") for it in items
-                       if it.get("status") == "remapped" and it.get("local_name")}
             for value in ins.values():
-                if isinstance(value, dict) and isinstance(value.get("lora"), str):
-                    if value["lora"] in by_name:
-                        value["lora"] = by_name[value["lora"]]
+                if isinstance(value, dict) and value.get("on", value.get("active", True)):
+                    name = value.get("lora")
+                    if isinstance(name, str) and name in by_name:
+                        value["lora"] = by_name[name]
             continue
-
-        def lora_tags(entries):
-            tags = []
-            for e in entries:
-                if not isinstance(e, dict) or not e.get("name") or not e.get("active", True):
-                    continue
-                strength = e.get("strength", 1.0)
-                clip = e.get("clipStrength", e.get("clip_strength", strength))
-                if clip is not None and str(clip) != str(strength):
-                    tags.append(f"<lora:{e.get('name')}:{strength}:{clip}>")
-                else:
-                    tags.append(f"<lora:{e.get('name')}:{strength}>")
-            return " ".join(tags)
-
         if isinstance(ins.get("loras"), (dict, list)):
             raw = ins["loras"]
             entries = raw.get("__value__") if isinstance(raw, dict) else raw
-            if not isinstance(entries, list):
+            if not isinstance(entries, list) or fmt._valid_link(entries):
                 continue
-            by_name = {str(it.get("name")): it.get("local_name") for it in items
-                       if it.get("status") == "remapped" and it.get("local_name")}
             for e in entries:
-                if isinstance(e, dict) and str(e.get("name")) in by_name:
-                    e["name"] = by_name[str(e.get("name"))]
-            ins["loras"] = {"__value__": entries} if isinstance(raw, dict) else entries
-            if isinstance(ins.get("text"), str):
-                ins["text"] = lora_tags(entries)
-        elif isinstance(ins.get("lora_name"), str) and items:
-            first = items[0]
-            if first.get("status") == "remapped" and first.get("local_name"):
-                ins["lora_name"] = first["local_name"]
-        elif isinstance(ins.get("text"), str) and items:
-            # LoraManager 只有 text 的图：按分析项重建，保留 clipStrength。
-            mapped = []
-            for it in items:
-                entry = dict(it)
-                if entry.get("status") == "remapped" and entry.get("local_name"):
-                    entry["name"] = entry["local_name"]
-                if entry.get("clip_strength") is not None:
-                    entry["clipStrength"] = entry.get("clip_strength")
-                mapped.append(entry)
-            ins["text"] = lora_tags(mapped)
+                if isinstance(e, dict) and e.get("active", True) and str(e.get("name")) in by_name:
+                    e["name"] = by_name[str(e["name"])]
+        elif isinstance(ins.get("lora_name"), str):
+            ins["lora_name"] = by_name.get(ins["lora_name"], ins["lora_name"])
+            continue
+        if isinstance(ins.get("text"), str):
+            ins["text"] = assets.remap_lora_tags(ins["text"], by_name)
 
 
 def filter_missing_lora_graph(graph: dict, analysis: dict) -> None:
@@ -295,20 +270,22 @@ def filter_missing_lora_graph(graph: dict, analysis: dict) -> None:
         ins = node.get("inputs") or {}
         raw = ins.get("loras")
         entries = raw.get("__value__") if isinstance(raw, dict) else raw
-        if not isinstance(entries, list):
+        if not isinstance(entries, list) or fmt._valid_link(entries):
             continue
         keep = []
+        removed = {}
         for idx, e in enumerate(entries):
             item = (st.get("items") or [])[idx] if idx < len(st.get("items") or []) else {}
             if item.get("active", True) and item.get("status") == "missing":
+                removed[str(item.get("name"))] = ""
                 continue
             keep.append(e)
-        ins["loras"] = {"__value__": keep} if isinstance(raw, dict) else keep
+        if not removed:
+            continue
+        ins["loras"] = {**raw, "__value__": keep} if isinstance(raw, dict) else keep
         if isinstance(ins.get("text"), str):
-            ins["text"] = " ".join(
-                f"<lora:{e.get('name')}:{e.get('strength', 1.0)}>"
-                for e in keep if isinstance(e, dict) and e.get("name") and e.get("active", True)
-            )
+            text = ins["text"]
+            ins["text"] = assets.remap_lora_tags(text, removed) if text.strip() else registry._loras_text(keep)
 
 
 def resolved_graphs(spec: dict, analysis: dict) -> tuple[dict[str | None, dict], str | None]:
@@ -450,7 +427,7 @@ def import_workflow(*, path: str | None = None, text: str | None = None,
         "prompt_slot": prompts.get("prompt_slot"),
         "fields": prompts.get("fields") or [],
         "defaults": {},
-        "_toolflow": {"source_format": prep["source_format"]},
+        "_toolflow": {"source_format": prep["source_format"], "source_fingerprint": prep["source_fingerprint"]},
     }
 
     def mutate_spec(d):

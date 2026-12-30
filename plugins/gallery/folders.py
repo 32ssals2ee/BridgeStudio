@@ -496,7 +496,7 @@ def _check_snapshot(db, home, snapshot_id, scope, sources=None):
 
 
 @contextmanager
-def shelf_index(snapshot_id, scope):
+def shelf_index(snapshot_id, scope, *, min_ttl=0):
     # Shelf reads join the cache with this catalog. Check the same revision and
     # source identities on both sides of the read, including an empty result.
     with _store() as (db, home):
@@ -504,6 +504,11 @@ def shelf_index(snapshot_id, scope):
         if not snapshot_id:
             snapshot_id = _latest(db, home, scope, sources) or _build_snapshot(db, home, scope, sources)
         _check_snapshot(db, home, snapshot_id, scope, sources)
+        if min_ttl:
+            expires, = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?',
+                                  (snapshot_id,)).fetchone()
+            if expires < time.time_ns() + min_ttl * 1_000_000_000:
+                snapshot_id = _build_snapshot(db, home, scope, sources)
         yield snapshot_id, home / 'folders.sqlite3', sources
         _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
         _check_snapshot(db, home, snapshot_id, scope)

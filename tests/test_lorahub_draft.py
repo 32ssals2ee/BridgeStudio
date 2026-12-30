@@ -166,6 +166,20 @@ class Draft(unittest.TestCase):
             with self.assertRaises(CliError):
                 run_api.prepare_submission('demo', {key:'new'}, dry_run=True, remote='192.0.2.5')
 
+    def test_explicit_empty_negative_survives_draft_storage_and_only_targets_mapped_field(self):
+        self.spec['negative_slot'] = 'avoid'
+        self.spec['fields'].append(dict(key='avoid', type='textarea', node='3', input='text'))
+        self.assertEqual(registry.describe(self.spec)['negative_slot'], 'avoid')
+        with tempfile.TemporaryDirectory() as tmp:
+            first = edits.draft(Path(tmp), dict(workflow='demo'))
+            data = dict(positive='X', negative='', emptyNegative='avoid', fields=[['avoid','']],
+                        loraActiveKey=None, loraDrafts={}, autoTriggers=False, components={})
+            save = dict(workflow='demo', action='save', rev=0, fingerprint=first['fingerprint'], data=data)
+            with self.assertRaises(CliError):
+                edits.draft(Path(tmp), dict(save, data=dict(data, emptyNegative='seed')))
+            edits.draft(Path(tmp), save)
+            self.assertEqual(edits.draft(Path(tmp), dict(workflow='demo'))['data'], data)
+
     def test_draft_versions_fingerprint_and_clear(self):
         with tempfile.TemporaryDirectory() as tmp:
             def call(**kw):

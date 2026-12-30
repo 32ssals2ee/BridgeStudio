@@ -53,9 +53,14 @@
       busy=false;$('#flowImport').disabled=false;$('#flowBar').scrollIntoView({block:'nearest'});
     }
   }
+  window.importStudioWorkflow = file => {
+    if (!window.agentBridgePanels.openTab('gen')) return toast('无法打开出图参数');
+    return loadFile(file);
+  };
   $('#flowImport').onclick=()=>picker.click();
-  picker.onchange=()=>{loadFile(picker.files[0]);picker.value='';};
-  const files=e=>e.dataTransfer?.types.includes('Files') && tab.classList.contains('active') && !document.querySelector('dialog[open]');
+  picker.onchange=()=>{if(picker.files.length)window.importStudioWorkflow(picker.files[0]);picker.value='';};
+  const files=e=>e.dataTransfer?.types.includes('Files') && !window.StudioImageDrop?.hasImage(e.dataTransfer)
+    && tab.classList.contains('active') && !document.querySelector('dialog[open]');
   const main=tab.closest('main');
   main.addEventListener('dragenter',e=>{if(files(e)){e.preventDefault();depth++;overlay.hidden=false;}});
   main.addEventListener('dragover',e=>{if(files(e)){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
@@ -67,10 +72,38 @@
     if(e.dataTransfer.files.length!==1){hint.textContent='一次请选择一个工作流 JSON';return;}
     loadFile(e.dataTransfer.files[0]);
   });
+  const modules = [
+    {id:'promptBox', label:'提示词正文', x:0, w:4, medium:{x:0, w:6}},
+    {id:'promptPresets', label:'提示词预设', x:0, w:4, medium:{x:0, w:6}},
+    {id:'renderOptions', label:'生成参数', x:4, w:4, medium:{x:6, w:6}},
+    {id:'loraCard', label:'LoRA', x:0, w:8, medium:{x:0, w:6}},
+    {id:'resultCard', label:'预览', x:8, w:4, medium:{x:6, w:6}},
+    {id:'monitorCard', label:'当前任务', x:0, w:12}
+  ].map(item => ({...item, node:document.getElementById(item.id)}));
+  let grid, workflow;
+  function syncLayout(){
+    if(grid && workflow===state.wf) return;
+    grid=window.WorkbenchGrid.mount($('#composerGrid'), {
+      key:'params/'+(state.wf || ''), toolbar:$('#composerTools'), items:modules
+    });
+    workflow=state.wf;
+  }
+  window.ComposerLayout={sync:syncLayout, reveal:id=>grid.reveal(id)};
+  syncLayout();
+
   const jumps=[...document.querySelectorAll('#quickSections button')];
-  const target=id=>id==='seed' ? document.querySelector('#params [data-seed]:not([hidden])')?.closest('[data-fkey]') : document.getElementById(id);
+  function target(id){
+    if(id!=='seed') return document.getElementById(id);
+    const seed=activeSeedInputs().find(el=>el.closest('#params') && !el.closest('.inactiveSampler'));
+    return seed?.closest('[data-fkey]');
+  }
   for(const b of jumps) b.onclick=()=>{
     const dest=target(b.dataset.jump);
+    if(dest && !dest.hidden){
+      const details=dest.closest('details');
+      if(details) details.open=true;
+      grid.reveal(dest.closest('.card')?.id);
+    }
     if(!dest || !dest.getClientRects().length){toast('当前工作流没有该参数');return;}
     jumps.forEach(x=>x.setAttribute('aria-current',String(b===x)));
     dest.scrollIntoView({block:'start',behavior:document.documentElement.dataset.motion==='on'?'smooth':'instant'});

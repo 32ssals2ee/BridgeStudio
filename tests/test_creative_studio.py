@@ -8,13 +8,14 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'py'), str(ROOT)]
 from agentbridge.output import CliError
 from plugins.creative_studio import jobs, workspace as ws, assistant as ai, vision, assistant_tools as tools
-from plugins.creative_studio import prompt_craft as craft
+from plugins.creative_studio import prompt_craft as craft, skill_library
 from plugins.agent_gateway import plugin as gateway
 
 
@@ -276,6 +277,91 @@ class Creative(unittest.TestCase):
         with patch.object(ai, 'stream', side_effect=chunks) as stream:
             a._worker(task, [dict(model='first'), dict(model='fallback')], messages)
         return task, messages, stream.call_count
+
+    def test_long_skill_is_preserved_and_chapters_are_requested_separately(self):
+        body = '## 原则\r\n' + 'A' * 6000 + '\n## 镜头\n' + 'B' * 4000 + '依次推进'
+        body = (body + '甲' * 2781 + 'é').ljust(13176, 'C')
+        self.assertEqual(len(body.encode()), 18755)
+        item = skill_library.preview(dict(name='long.md', data=base64.b64encode(body.encode()).decode()))
+        self.state['doc']['skills'] = [dict(id='long', title=item['title'], text=item['text'])]
+        rev = self.store.save(self.state)['rev']
+        self.assertEqual(self.store.state()['doc']['skills'][0]['text'], body)
+        assistant = ai.Assistant(self.store)
+        mid = assistant.configure(dict(url='http://localhost:8000/v1', model='test'))['models'][0]['id']
+        req = dict(models=[mid], rev=rev, skills=['project:long'], craft=False, prompt='@long', confirm=True)
+        with patch.object(ai.threading, 'Thread') as worker:
+            with self.assertRaisesRegex(CliError, '12000'):
+                assistant.estimate(dict(req, instruction=body))
+            with self.assertRaisesRegex(CliError, '90000'):
+                assistant.estimate(dict(req, prompt='p' * 90001))
+            with self.assertRaisesRegex(CliError, '工程已变化'):
+                assistant.start(dict(req, rev=1))
+            usage = assistant.estimate(req)
+            worker.assert_not_called()
+            assistant.start(req)
+            item, chain, messages, cards = worker.call_args.kwargs['args']
+        self.assertEqual(''.join(c['text'] for c in cards.values()), body)
+        self.assertEqual(usage['cards'], len(cards))
+        self.assertNotIn('依次推进', str(messages))
+        self.assertNotIn('镜头', messages[0]['content'])
+        key = next(k for k, c in cards.items() if '依次推进' in c['text'])
+        reply = f'<prompt-craft-ref>{key} director-core.md</prompt-craft-ref>'
+        with patch.object(ai, 'stream', side_effect=[iter([reply]), iter(['done'])]), patch.object(craft, 'load') as load:
+            assistant._worker(item, chain, messages, cards)
+            load.assert_not_called()
+        self.assertEqual(item['refs'], [cards[key]['name']])
+        self.assertIn('依次推进', messages[-1]['content'])
+        self.assertIn('未找到该参考卡', messages[-1]['content'])
+
+    def test_skill_zip_and_global_version(self):
+        def preview(entries):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as archive:
+                for name, content in entries:
+                    archive.writestr(name, content)
+            return skill_library.preview(dict(name='test.zip', data=base64.b64encode(data.getvalue()).decode()))
+
+        skill = ('tool/SKILL.md', '---\nname: 工具\ndescription: 测试\n---\n原文')
+        link = zipfile.ZipInfo('tool/references/link.md')
+        link.external_attr = 0o120777 << 16
+        for name in (link, 'tool/../file.md', 'tool/scripts/tool.py', 'tool/references/a.exe', 'tool/skill.md'):
+            with self.assertRaises(CliError):
+                preview([skill, (name, 'x')])
+        for content in (b'\xff', b'a\x00b', b'a' * (128 * 1024 + 1), b'b' * 1048576):
+            with self.assertRaises(CliError):
+                preview([skill, ('tool/references/x.md', content)])
+        item = preview([skill, ('tool/references/示例.txt', '参考内容')])
+        self.assertEqual((item['title'], item['description'], item['refs']), ('工具','测试',{'示例.txt':'参考内容'}))
+        old = dict(global_skills=[dict(item, id='one')], skill_version=0)
+        version = self.store.save_skills(old)['skill_version']
+        with self.assertRaises(CliError):
+            self.store.save_skills(old)
+        self.assertEqual(self.store.state()['doc']['skills'], [])
+        assistant = ai.Assistant(self.store)
+        mid = assistant.configure(dict(url='http://localhost:8000/v1',model='test'))['models'][0]['id']
+        req = dict(models=[mid], prompt='test', skills=['global:one'], skill_version=version)
+        self.assertEqual(assistant.estimate(req)['cards'], 1)
+        self.store.save_skills(dict(global_skills=[dict(item,id='one',mode='off')],skill_version=version))
+        with self.assertRaisesRegex(CliError, '全局技能已变化'):
+            assistant.start(dict(req,confirm=True))
+        with self.assertRaisesRegex(CliError, '停用'):
+            assistant.estimate(dict(req,skill_version=version+1))
+
+    def test_fantasy_guide_is_optional_and_independent(self):
+        a = ai.Assistant(self.store)
+        mid = a.configure(dict(url='http://localhost:8000/v1',model='test'))['models'][0]['id']
+        req = dict(models=[mid], prompt='test', craft=False)
+        self.assertEqual(a.estimate(req)['skills'], 0)
+        selected = dict(req, skills=['fantasy-design'])
+        self.assertEqual(a.estimate(dict(selected, diagnose=True))['skills'], 0)
+        self.assertEqual(a.configure(dict(tune=mid, context=32768))['models'][0]['context'], 32768)
+        with patch.object(ai.threading, 'Thread') as worker:
+            a.start(dict(selected, confirm=True))
+            _, _, messages, cards = worker.call_args.kwargs['args']
+        self.assertEqual(len(cards), 3)
+        self.assertIn('幻想服饰设计', messages[-1]['content'])
+        self.assertNotIn('出稿自检', str(messages))
+        self.assertIn('出稿自检', str(cards))
 
     def test_prompt_craft_injected_by_default(self):
         self.assertTrue(craft.available())

@@ -86,6 +86,11 @@ function applyLibraryData(data) {
   fillLibSelect(targetPromptLib, promptLibs, 'prompt-json', 'prompt', 'intake.target.prompt');
   fillLibSelect(targetStyleLib, libsOfType('style-md', true), 'style-md', 'style', 'intake.target.style');
   fillLibSelect(promptLibSelect, promptLibs, 'prompt-json', '', '');
+  if (!IS_STANDALONE) {
+    promptLibSelect.prepend(new Option('全部提示词库', ''));
+    promptLibSelect.disabled = false;
+    promptLibSelect.value = promptLibSelect.dataset.manual || '';
+  }
   renderLibraryManager();
   renderLibMeta(libs);
   describeTargets();
@@ -234,10 +239,33 @@ function boot() {
     if (galSource) galSource.textContent = '图库来源：vault + uploads（独立模式）';
   }
   wire();
+  preparePromptTools();
   // 首屏是普通列表：同步按钮的 ghost / aria-pressed，别让「去重」看起来是选中态。
   setStyleMode('normal');
-  selectTab('ingest');
-  if (notes) {
+  const host = parent !== window && parent.agentBridgePanels;
+  const recipes = byId('open-recipes');
+  if (host && host.list().some(p => p.id === 'style')) {
+    recipes.hidden = false;
+    recipes.onclick = () => host.open('style');
+  }
+  function libraryView(view) {
+    selectTab(view === 'prompts' ? 'prompts' : 'styles');
+  }
+  window.addEventListener('message', event => {
+    if (!host || event.source !== parent || event.origin !== location.origin) return;
+    const msg = event.data;
+    if (msg?.type === 'bridge.library') libraryView(msg.view);
+    if (msg?.type !== 'bridge.material' || !(msg.file instanceof File)) return;
+    selectTab('ingest');
+    byId('import-both-btn').classList.remove('primary');
+    for (const kind of ['style', 'prompt']) {
+      byId('import-' + kind + '-btn').classList.toggle('primary', msg.target === kind);
+    }
+    handleFile(msg.file);
+  });
+  if (host) libraryView(window.frameElement.dataset.libraryView);
+  else selectTab('ingest');
+  if (notes && !host) {
     for (const [id,type] of [['asset-list','asset'],['style-list','intake-style'],['prompt-list','prompt'],['gal-status','gallery']]) {
       const slot=document.createElement('span'); byId(id).before(slot); notes.indexLink(slot,type);
     }

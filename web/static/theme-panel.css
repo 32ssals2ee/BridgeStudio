@@ -48,7 +48,6 @@
 :root[data-bridge-panel] :is(.tabs,.toolbar,.tabbar) {border-color:var(--line)}
 :root[data-bridge-panel] :is(.tabs button.on,.tabs button.active,.tabs button[aria-selected=true]) {color:var(--accent);background:var(--accent-soft);border-color:transparent;font-weight:600}
 :root[data-bridge-panel] button:disabled {cursor:not-allowed}
-:root[data-bridge-panel=toolflow]:not([data-expert=on]) :is(.developer-tool,[data-tab=link],#tab-link) {display:none!important}
 
 #recipeDialog {width:min(480px,90vw);padding:20px;max-height:85vh;overflow:auto}
 #recipeDialog h2 {margin:0 0 14px}

@@ -4,7 +4,6 @@
 #activeName { display:none; }
 .workstrip button { padding:8px 13px; }
 #jobCount { color:var(--accent); background:var(--accent-soft); font-variant-numeric:tabular-nums; padding:0 6px; border-radius:6px; }
-.editor, .options { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap); }
 .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 14px; }
 #params > * { min-width:0; }
 #params .wide { grid-column:1/-1; }
@@ -137,10 +136,12 @@ progress { width:100%; height:9px; accent-color:var(--accent); }
   .runOptions input { width:56px; }
   #stop .ico { display:none; }
 }
-@media (max-width:555px) {
+@media (max-width:555px) and (min-height:541px), (max-width:479px) {
   .runOptions { flex:1 0 100%; }
   .runOptions label { display:inline; }
   .runOptions select { flex:1; }
+}
+@media (max-width:555px) {
   #genbar button { padding-inline:8px; }
   #result { min-height:200px; }
   .grid2 { column-gap:9px; }
@@ -151,11 +152,10 @@ progress { width:100%; height:9px; accent-color:var(--accent); }
 }
 @media (max-height:540px) {
   #result { min-height:180px; }
-  #genbar button { min-height:34px; padding-block:5px; }
+  #genbar { gap:4px; padding-block:4px; }
+  #genbar button { min-height:34px; padding:5px 7px; }
+  .runOptions { gap:4px; }
+  .runOptions select { width:106px; }
 }
 
-#params label.f:has(+ .fieldHelp){display:inline-block}
-#tab-gen button.fieldHelp,#genbar button.fieldHelp{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;min-height:0;flex:none;padding:0;border-radius:50%;font-size:12px;color:var(--dim);cursor:help}
-label.f+.fieldHelp{margin-left:6px}
-.fieldTip{position:fixed;z-index:1000;max-width:min(270px,calc(100vw - 16px));padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);box-shadow:0 5px 20px #0003;font-size:13px;line-height:1.6;pointer-events:none}
 #params select[aria-invalid=true]{border-color:var(--err)}

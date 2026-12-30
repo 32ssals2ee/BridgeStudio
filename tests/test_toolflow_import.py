@@ -130,6 +130,76 @@ class ToolflowImportTests(unittest.TestCase):
         handlers = api.routes(ctx or FakeCtx())
         return {(m, p): h for m, p, h in handlers}[method, path]
 
+    def test_advanced_maintenance_and_read_only_projection(self):
+        wf = 'MaintenanceFixture'
+        root = '/api/toolflow/v1/'
+        with patch.object(importer, 'ComfyClient', FakeComfy):
+            importer.import_workflow(text=json.dumps(api_graph()), wf_id=wf, apply=True, allow_duplicate=True)
+
+        def load(write=True):
+            return self.route('GET', root + 'workflow', FakeCtx(write))({'id': [wf], 'editor': ['1']})
+
+        def save(path, revision, **data):
+            return self.route('POST', root + path)({}, dict(id=wf, revision=revision, **data))
+
+        viewer = load(False)
+        self.assertNotIn('defaults_json', viewer)
+        self.assertNotIn('node', viewer['fields_json'])
+        for op in ('snapshot', 'restore', 'fields', 'defaults', 'node'):
+            self.assertEqual(self.route('POST', root + op, FakeCtx(False))({}, {'id':wf})[0], 403)
+        data = load()
+        fields = json.loads(data['fields_json'])
+        seed = next(field for field in fields if field['type'] == 'seed')['key']
+        defaults = json.dumps({seed: 2**64-1})
+        self.assertEqual(save('fields', data['revision'], text='{}')[0], 400)
+        self.assertEqual(save('defaults', data['revision'], text='[')[0], 400)
+        self.assertEqual(save('defaults', data['revision'], text=json.dumps({seed: float('inf')}))[0], 400)
+        save('node', data['revision'], node='2', input='steps', target='graph', text='100')
+        self.assertEqual(save('node', data['revision'], node='2', input='steps', target='graph', text='40')[0], 400)
+        data = load()
+        fields = json.loads(data['fields_json'])
+        self.assertEqual(next(f['default'] for f in fields if f['key'] == 'steps'), 100)
+        self.assertEqual(registry.field_map(registry.describe(registry.get(wf)))['steps']['default'], 100)
+        save('defaults', data['revision'], text=defaults)
+        self.assertEqual(save('defaults', data['revision'], text='{}')[0], 400)
+        data = load()
+        self.assertEqual(json.loads(data['defaults_json'])[seed], 2**64-1)
+        ts = save('snapshot', data['revision'])['ts']
+        self.assertEqual(load()['backups'][0]['ts'], ts)
+        fields[0]['label'] = 'updated'
+        next(f for f in fields if f['key'] == seed)['default'] = 2**64-1
+        save('fields', data['revision'], text=json.dumps(fields), prompt_slot=data['prompt_slot'])
+        self.assertEqual(json.loads(load()['fields_json']), fields)
+        save('defaults', load()['revision'], text='{}')
+        restored = save('restore', load()['revision'], ts=ts, target_layer='custom')
+        self.assertEqual(restored['written_layer'], 'custom')
+        self.assertEqual(json.loads(load()['defaults_json'])[seed], 2**64-1)
+        restored = save('restore', load()['revision'], ts=ts, target_layer='root')
+        self.assertIn('custom', restored['warning'])
+
+    def test_maintenance_preserves_dual_sampler_graph_defaults(self):
+        from agentbridge.services.setup import auto_fields
+
+        graph = api_graph()
+        graph['1']['inputs'].pop('clip')
+        graph['3'] = copy.deepcopy(graph['2'])
+        graph['3']['inputs'].update(latent_image=['2', 0], steps=140)
+        auto = auto_fields(graph)
+        wf = 'DualSamplerFixture'
+        registry.register(dict(id=wf, api_file=wf+'.api.json', prompt_slot=auto['prompt_slot'],
+                               fields=auto['fields'], defaults=auto['defaults']), graph=graph)
+        root = '/api/toolflow/v1/'
+        info = self.route('GET', root+'workflow')({'id':[wf], 'editor':['1']})
+        save = self.route('POST', root+'fields')
+        for bad in (True, 0, -1, 1.5, '1'):
+            fields = json.loads(info['fields_json'])
+            fields[0]['sampler_index'] = bad
+            self.assertEqual(save({}, dict(id=wf, text=json.dumps(fields)))[0], 400)
+        save({}, dict(id=wf, revision=info['revision'], text=info['fields_json'], prompt_slot=info['prompt_slot']))
+        steps = [f for f in registry.describe(registry.get(wf))['fields'] if f.get('input') == 'steps']
+        self.assertEqual([f.get('sampler_index') for f in steps], [1, 2])
+        self.assertEqual([(f['default'], f['default_source']) for f in steps], [(20, 'graph'), (140, 'graph')])
+
     def test_auto_id_handles_api_raw_suffix_and_reserved_names(self):
         self.assertFalse(registry.valid_id('foo.api'))
         self.assertFalse(registry.valid_id('foo.raw'))
@@ -1041,6 +1111,9 @@ class ToolflowImportTests(unittest.TestCase):
         snaps = [b for b in workflow_store.backups("VariantLifeTestA") if b.get("variant_entries")]
         self.assertTrue(snaps)
         editor.update_node("VariantLifeTestA", "1", "text", "changed", target="graph")
+        current = reg.get('VariantLifeTestA')
+        self.assertEqual(reg.field_map(current)['positive']['default'], 'changed')
+        self.assertEqual(reg.field_map(reg.describe(current))['positive']['default'], 'hi')
         self.assertEqual(reg.load_graph(reg.get("VariantLifeTestA"), {"mode": "alt"})["1"]["inputs"]["text"], "changed")
         workflow_store.restore("VariantLifeTestA", snaps[0]["ts"])
         self.assertEqual(reg.load_graph(reg.get("VariantLifeTestA"), {"mode": "alt"})["1"]["inputs"]["text"], "alt")

@@ -268,8 +268,8 @@ document.addEventListener('visibilitychange', ()=>{
     $('#logQuestion').hidden=false;
     $('#logExcerpt').value=(selected()||view.value.split('\n').filter(x=>errorLine.test(x)).slice(-20).join('\n')).slice(0,12000);
     try {
-      const r=await call('creative_studio/settings');
-      model.replaceChildren(...r.models.map(m=>new Option(m.model+' · '+new URL(m.url).host,m.id)));
+      const r=await call('creative_studio/settings',{models_only:true});
+      model.replaceChildren(...r.models.map(m=>new Option(m.model+' · '+(m.agent?'本机 Agent，可能联网':new URL(m.url).host),m.id)));
       feedback.textContent=r.models.length?'':'请在创作中心添加模型';
     } catch(e){feedback.textContent=e.message;}
   };

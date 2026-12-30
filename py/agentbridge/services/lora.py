@@ -18,6 +18,8 @@ import copy
 import os
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from .. import config, registry
@@ -91,16 +93,23 @@ def trigger_words(meta):
     return result
 
 
-def _read_meta(p: Path) -> dict:
+META_SUFFIXES = ('.metadata.json', '.civitai.info', '.json')
+
+
+def _read_meta(p: Path, *, suffixes=META_SUFFIXES, strict=False) -> dict:
     """读 ComfyUI 风格的 `.metadata.json` 边车文件。"""
     d, words = {}, []
-    for suffix in ('.metadata.json', '.civitai.info', '.json'):
+    for suffix in suffixes:
         mp = p.with_suffix(suffix)
         try:
-            if not mp.is_file() or mp.resolve().parent != p.parent.resolve() or mp.stat().st_size > 4*1024*1024:
+            if mp.stat().st_size > 4*1024*1024 or not mp.is_file() or mp.resolve().parent != p.parent.resolve():
                 continue
             meta = json.loads(mp.read_text(encoding='utf-8-sig'))
-        except (ValueError, OSError, RecursionError, RuntimeError):
+        except OSError:
+            if strict:
+                raise
+            continue
+        except (ValueError, RecursionError, RuntimeError):
             continue
         if not isinstance(meta, dict):
             continue
@@ -131,6 +140,12 @@ def manager_available() -> bool:
         return False
 
 
+def lora_stem(name: str) -> str:
+    """Manager 的 file_name 常常已去扩展名，保留版本号中的点。"""
+    base = name.replace('\\', '/').rsplit('/', 1)[-1]
+    return base.rsplit('.', 1)[0] if base.lower().endswith(tuple(LORA_EXT)) else base
+
+
 def manager_loras(page: int = 1, size: int = 500, search: str | None = None) -> dict:
     """翻页拉全 LoraManager 的列表（它的 page_size 上限是 100）。"""
     from ..comfy import ComfyClient
@@ -156,7 +171,7 @@ def manager_loras(page: int = 1, size: int = 500, search: str | None = None) -> 
     for it in raw_items:
         folder = str(it.get("folder") or "").replace("/", "\\")
         fname = it.get("file_name") or ""
-        stem = Path(fname).stem if fname else ""
+        stem = lora_stem(fname)
         items.append(
             {
                 # name 统一成 stem（不带扩展名），和文件扫描后端保持一致
@@ -421,11 +436,25 @@ def run_set(args) -> int:
 LORA_NODE_TYPES = ("LoraLoader", "LoraLoaderModelOnly", "Lora Loader (LoraManager)")
 CHAIN_PREFIX = "ab_lora_"
 LORA_EXTS = (".safetensors", ".ckpt", ".pt", ".bin")
+_batch_indices = ContextVar('lora_batch_indices', default=None)
+
+
+@contextmanager
+def batch_index():
+    """One synchronous batch of dry builds. A later submit must scan again."""
+    token = _batch_indices.set({})
+    try:
+        yield
+    finally:
+        _batch_indices.reset(token)
 
 
 def _lora_index() -> dict[str, str]:
     """stem / rel / 文件名 → `<子目录>\\<文件>.safetensors`。"""
     root = config.lora_dir()
+    batch = _batch_indices.get()
+    if batch is not None and root in batch:
+        return batch[root]
     idx: dict[str, str] = {}
     if not root or not root.exists():
         return idx
@@ -436,7 +465,114 @@ def _lora_index() -> dict[str, str]:
         idx[p.stem] = rel
         idx[rel] = rel
         idx[rel.rsplit("\\", 1)[-1]] = rel
+    if batch is not None:
+        batch[root] = idx
     return idx
+
+
+def _norm_lora(raw: str) -> str:
+    return str(raw or "").replace("\\", "/").strip()
+
+
+def lora_key(name: str) -> str:
+    path = _norm_lora(name)
+    return path.rsplit('.', 1)[0] if path.lower().endswith(LORA_EXTS) else path
+
+
+def relative_lora(path: str) -> bool:
+    return (isinstance(path, str) and ':' not in path and path.isprintable()
+            and all(part not in ('', '.', '..') for part in _norm_lora(path).split('/')))
+
+
+class LoraIndex:
+    """Prefer a complete Manager path. Relocated files need a unique filename."""
+    def __init__(self, files):
+        self.files = list(dict.fromkeys(_norm_lora(p) for p in files if relative_lora(p)))
+        self.paths = {}
+        self.names = {}
+        for path in self.files:
+            key = lora_key(path).lower()
+            self.paths.setdefault(key, []).append(path)
+            self.names.setdefault(key.rsplit('/', 1)[-1], []).append(path)
+
+    def matches(self, name):
+        if not relative_lora(name):
+            return []
+        path = _norm_lora(name).lower()
+        key = lora_key(path)
+        if '/' in key:
+            for prefix in ('', 'models/loras/', 'loras/'):
+                if not key.startswith(prefix):
+                    continue
+                paths = self.paths.get(key[len(prefix):])
+                if paths:
+                    exact = [p for p in paths if p.lower() == path[len(prefix):]]
+                    return exact or paths
+        return self.names.get(key.rsplit('/', 1)[-1], [])
+
+
+def manager_inventory(client):
+    try:
+        files = client.get('/models/loras')
+    except CliError as exc:
+        raise CliError(exc.code, '当前实例 LoRA 清单未核实，请检查连接后刷新') from exc
+    if not (isinstance(files, list) and files and all(map(relative_lora, files))):
+        raise CliError('bad_param', '当前实例 LoRA 清单未核实，请确认扫描完成后刷新')
+    return LoraIndex(files)
+
+
+def resolve_manager_rows(rows, index):
+    result = dict(missing=[], ambiguous=[], unverified=[], remapped={})
+    for i, row in enumerate(rows):
+        if not row.get('active', True):
+            continue
+        if index is None:
+            result['unverified'].append(i)
+            continue
+        name = row['name']
+        matches = index.matches(name)
+        if not matches:
+            result['missing'].append(i)
+        elif len(matches) > 1:
+            result['ambiguous'].append(i)
+        else:
+            key = lora_key(name)
+            path = matches[0]
+            # Keep unambiguous bare names and the Manager's optional extension.
+            has_ext = name.strip().lower().endswith(LORA_EXTS)
+            target = path if has_ext else lora_key(path)
+            if key == lora_stem(path) and '/' not in key:
+                target = target.rsplit('/', 1)[-1]
+            if name.replace('\\', '/') != target:
+                result['remapped'][i] = target
+    return result
+
+
+def check_managers(graph, client, available=None, *, remap=None):
+    """Verify every active Manager entry against one fresh inventory per submission batch."""
+    for key, node in graph.items():
+        if node['class_type'] not in registry.MANAGER_STACKS:
+            continue
+        inputs = node['inputs']
+        value = inputs.get('loras')
+        if not isinstance(value, dict) or not value.get('__value__'):
+            continue
+        rows = registry.parse_lora_specs(value)
+        if not any(row['active'] for row in rows):
+            continue
+        if available is None:
+            available = manager_inventory(client)
+        result = resolve_manager_rows(rows, available)
+        for issue, label, action in [('missing', '缺少', '请替换或停用'), ('ambiguous', '同名', '请选择完整相对路径')]:
+            failed = result[issue]
+            if failed:
+                indexes = '、'.join(str(i + 1) for i in failed[:15])
+                raise CliError('bad_param', f'管理器 #{key} {label} {len(failed)} 条 LoRA（第 {indexes} 行），{action}')
+        if result['remapped']:
+            if remap is None:
+                raise CliError('bad_param', f'管理器 #{key} 的 LoRA 路径有变化，请重新选择完整相对路径')
+            remap(inputs, rows, result['remapped'])
+    return available
 
 
 def resolve_lora_name(name: str, idx: dict[str, str] | None = None) -> str:
@@ -468,7 +604,7 @@ def rebuild_chain(graph: dict, entries: list[dict]) -> dict:
 
     def link(v):
         if isinstance(v, (list, tuple)) and len(v) == 2 and isinstance(v[1], int):
-            return str(v[0]), int(v[1])
+            return [str(v[0]), int(v[1])]
         return None
 
     lora_ids = [nid for nid, n in g.items()
@@ -515,9 +651,14 @@ def rebuild_chain(graph: dict, entries: list[dict]) -> dict:
         for nid, node in g.items():
             if nid in chain:
                 continue
-            for k, v in (node.get("inputs") or {}).items():
+            for k, v in list((node.get("inputs") or {}).items()):
                 src = link(v)
                 if src and src[0] in chain:
+                    if src[1] == 3 and node.get('class_type') == 'BridgeStudioStyleRecorder':
+                        if node['inputs'].get('mode', 'auto') != 'auto':
+                            raise CliError(E_WF_INVALID, '原生链没有 loaded_loras，请先将画风记录切到 auto')
+                        del node['inputs'][k]
+                        continue
                     consumers.append((nid, k, src[1]))
 
         for l in chain:

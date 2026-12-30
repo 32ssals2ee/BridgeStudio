@@ -5,36 +5,406 @@
 
 var bound = false;
 
+let incoming;
+window.receivePanelData = data => { incoming = data; };
+
 function bindMix() {
-  const open=$('#mixOpen'), dialog=$('#mixBox'), form=$('#mixForm');
-  if (!open || !dialog || S.mode!=='plugin' || !S.canWrite) return;
-  open.hidden=false;
-  const library=$('#drawLibrary'), shortcuts=$('#drawSources');
-  if(library){library.hidden=false;library.onclick=()=>openMix('native');}
-  const msg=$('#mixStatus'), jobs=$('#mixJobs'), submit=$('#mixSubmit'), preview=$('#mixPreview');
-  let ticket=null, generation=0, sending=false;
-  const history=$('#mixHistory'), historyStatus=$('#mixHistoryStatus'), refresh=$('#mixRefresh');
+  if (S.mode !== 'plugin' || !S.canWrite) return;
+  const views = $('#centerViews'), form = $('#mixForm'), records = $('#mixRecords');
+  const msg = $('#mixStatus'), jobs = $('#mixJobs'), submit = $('#mixSubmit'), results = $('#mixResults');
+  const editBar = $('#mixEdit'), wf = $('#mixWf'), pool = $('#mixPool'), style = $('#mixStyle');
+  const prompts = $('#mixPrompt'), query = $('#mixQuery'), starred = $('#mixStarred'), tag = $('#mixPt');
+  const single = $('#mixSingle'), mode = $('#mixMode'), seed = $('#mixSeed'), count = $('#mixCount');
+  const positive = $('#mixPositive'), negative = $('#mixNegative'), target = $('#favoriteTarget');
+  const history = $('#mixHistory'), historyStatus = $('#mixHistoryStatus'), refresh = $('#mixRefresh');
+  const local = !parent.agentBridgePanels || parent.agentBridgePanels.localAdmin();
+  const embedded = local && parent !== window && !!parent.agentBridgePanels;
+  const providers = new Map();
+  const button = (text, onclick) => el('button', {type:'button', class:'btn', text, onclick});
+  const post = (url, body) => window.BridgeSDK.api(url, {method:'POST', body:JSON.stringify(body)});
+  const promptApi = (action, body) => post('/api/prompt/v1/' + action, body);
+  const draftApi = body => request('mix/draw-drafts', {body});
+  const workflow = id => S.workflows.find(w => w.id === id);
+  const text = () => ({positive:positive.value, negative:negative.value});
+  let ticket, provider, pinned, working = false, indexReady = false, draws = [], references = [];
+  const wardrobe = bindWardrobe(promptApi, reset, key => draw(true, true, key), reset);
+  const native = bindNative(promptApi, forget);
+  const kinds = {artist:'画师', character:'角色', coat:'服装', pose:'姿势', scene:'场景', camera:'镜头', reference:'参考图'};
+
+  function view(name) {
+    if (name !== 'layout' && $('#preview').getAttribute('aria-hidden') === 'false') closePreview();
+    for (const tab of views.children) {
+      const selected = tab.dataset.view === name;
+      tab.setAttribute('aria-pressed', String(selected));
+      $('#' + tab.dataset.view).hidden = !selected;
+    }
+    $('.statusbar').hidden = $('#entryHistory').hidden = name !== 'layout';
+    if (name === 'mixRecords') { loadDrafts(); loadBatches(); }
+    window.scrollTo(0, 0);
+  }
+  views.hidden = $('#mixEntry').hidden = false;
+  for (const tab of views.children) tab.onclick = () => view(tab.dataset.view);
+  view(jump?.type === 'extractor' ? 'layout' : 'mixBox');
+
+  function clearResults() {
+    editBar.hidden = results.hidden = submit.disabled = true;
+    editBar.replaceChildren(); jobs.replaceChildren(); ticket = null;
+  }
+  function reset() {
+    if (ticket?.generated) {
+      const body = {preview_id:ticket.id, action:'discard', indices:[]};
+      request('mix/draw-edit', {body}).catch(error => toast('旧预览清理失败 · ' + error.message));
+    }
+    clearResults(); msg.textContent = ''; msg.className = '';
+  }
+  function forget() {
+    draws = []; wardrobe.clearTuning(); reset();
+    $('#mixUndo').disabled = $('#mixOriginal').disabled = true;
+    $('#mixDiff').textContent = '';
+  }
+  function sync() {
+    const desc = providers.get(provider), index = provider === 'index', usingDraft = mode.value !== 'draw';
+    const unavailable = node => node.selectedOptions[0]?.disabled;
+    const missing = !desc || (provider === 'pool' && (!pool.value || unavailable(pool))) ||
+      ((index || provider === 'library') && unavailable(prompts)) || (provider === 'native' && unavailable($('#nativeRecipe')));
+    for (const node of $('#drawSources').children) node.setAttribute('aria-pressed', String(node.value === provider));
+    $('#mixIndex').hidden = !index && provider !== 'library';
+    $('#mixPromptTag').hidden = !index;
+    $('#mixLibrary').hidden = provider !== 'library';
+    $('#nativeControls').hidden = $('#nativeOpen').hidden = provider !== 'native';
+    $('#mixPoolRow').hidden = provider !== 'pool';
+    $('#wardSelectors').hidden = $('#mixProbe').hidden = provider !== 'wardrobe';
+    $('#wardToggle').hidden = provider !== 'wardrobe' || !desc?.capabilities.locks;
+    $('#mixHelp').textContent = desc ? desc.detail || desc.hint : '原来源不可用，请重新选择。';
+    single.hidden = index;
+    single.disabled = missing;
+    const requireStyle = index && !usingDraft;
+    style.options[0].disabled = requireStyle;
+    if (requireStyle && !style.selectedIndex && indexReady) style.selectedIndex = 1;
+    $('#mixStyleFields').hidden = !style.selectedIndex;
+    $('#mixStackRow').hidden = $('#mixStack').length < 3 && !unavailable($('#mixStack'));
+    $('#mixRollStyle').disabled = unavailable(style);
+    $('#mixFavorite').disabled = unavailable(target);
+    $('#mixStudio').disabled = !positive.value.trim() && !negative.value.trim();
+    $('#mixUniqueLabel').textContent = requireStyle ? '组合不重复' : '正文不重复';
+    $('#mixPreview').disabled = !wf.value || unavailable(wf) || unavailable(style) ||
+      (style.selectedIndex && unavailable($('#mixStack'))) || (usingDraft ? !positive.value.trim() : missing || (index && !indexReady));
+    count.readOnly = mode.value === 'split';
+    if (count.readOnly) count.value = rows().length;
+  }
+  async function run(work) {
+    if (working) return;
+    working = form.inert = results.inert = records.inert = views.inert = true;
+    msg.className = '';
+    try { await work(); }
+    catch (error) {
+      msg.textContent = error.message; msg.className = 'mix-error';
+      if (!records.hidden || !msg.getClientRects().length || msg.getBoundingClientRect().top >= innerHeight) toast(error.message, 4200);
+    } finally {
+      working = form.inert = results.inert = records.inert = views.inert = false;
+      sync();
+      if (incoming) window.receivePanelData(incoming);
+    }
+  }
+  function choose(id) {
+    if (id === provider) return;
+    forget(); wardrobe.clear(); provider = id;
+    $('#wardTune').checked = id === 'native';
+    mode.value = 'draw'; sync();
+  }
+  function stacks() {
+    const picker = $('#mixStack');
+    picker.replaceChildren(new Option('按分组顺序对应管理器', ''));
+    for (const f of workflow(wf.value)?.fields || []) {
+      if (f.type === 'loras') picker.add(new Option('合并到 ' + f.label, f.key));
+    }
+  }
+  form.oninput = event => {
+    const node = event.target;
+    if (node === target) { sync(); return; }
+    if (node.classList.contains('field-pick')) return;
+    reset();
+    if (node === positive || node === negative) {
+      if (mode.value !== 'split') mode.value = 'editor';
+    } else if (node === wf) stacks();
+    else if (node === style || node === $('#mixSt')) pinStyle(null);
+    else if (node.closest('.mix-source')) mode.value = 'draw';
+    sync();
+  };
+  $('#wardTune').addEventListener('change', forget);
+  $('#wardReset').addEventListener('click', forget);
+  $('#mixProbe').onclick = () => run(async () => {
+    msg.textContent = '正在检查衣橱接口…';
+    const data = await promptApi('sources', {check:'wardrobe'});
+    const row = data.sources.find(x => x.id === 'wardrobe');
+    if (!row.capabilities.locks) { $('#wardTune').checked = false; forget(); }
+    providers.set('wardrobe', row);
+    msg.textContent = row.detail || '已连接衣橱 · ' + row.version;
+  });
+
+  function pinStyle(sample) {
+    pinned = sample;
+    $('#mixRollStyle').textContent = sample ? '换一款画风' : '抽取并固定画风';
+    const box = $('#styleSample');
+    box.hidden = !sample;
+    if (!sample) return;
+    const item = sample.style;
+    const loras = (item.groups || []).flatMap(g => g.loras || []).filter(l => l.active !== false);
+    box.replaceChildren(el('strong', {text:item.slug || '画风 #' + sample.id}),
+      button('解除固定', () => { pinStyle(null); reset(); }),
+      el('p', {text:[item.model, ...loras.map(l => l.name + ' × ' + l.model_weight), item.positive,
+        item.negative && '反向 · ' + item.negative].filter(Boolean).join(' · ')}));
+  }
+  const styleFilters = () => ({style_library:style.value, style_tag:$('#mixSt').value.trim()});
+  $('#mixRollStyle').onclick = () => run(async () => {
+    const body = styleFilters();
+    if (pinned) body.exclude = pinned.id;
+    const sample = await request('mix/style-preview', {body});
+    if (!style.selectedIndex) { style.selectedIndex = 1; sync(); }
+    reset(); pinStyle(sample);
+  });
+
+  function applyText(data) {
+    reset(); view('mixBox');
+    if (typeof data.positive === 'string') positive.value = data.positive;
+    if (typeof data.negative === 'string') negative.value = data.negative;
+    mode.value = 'editor'; sync();
+  }
+  function appendEntry(value) {
+    if (!value.trim()) return toast('请先填写正向提示词');
+    const draft = $('#composeText');
+    draft.value = [draft.value,value].filter(Boolean).join('\n');
+    draft.dispatchEvent(new Event('input', {bubbles:true}));
+    view('layout'); $('#composer').hidden = false; draft.focus();
+  }
+  $('#mixEntry').onclick = () => { if (S.selectedText) applyText({positive:S.selectedText}); };
+  $('#mixCompose').onclick = () => appendEntry(positive.value);
+  $('#mixStudio').hidden = !embedded;
+  $('#mixStudio').onclick = () => {
+    const ticket = parent.beginBridgeEdit?.(document);
+    if (ticket) parent.postMessage({type:'bridge.edit', ticket, positive:positive.value || undefined, negative:negative.value}, location.origin);
+  };
+  $('#mixFavorite').onclick = () => run(async () => {
+    const saved = await post('/api/intake/prompts/save', {...text(), targets:[target.value]});
+    try { await notes.update({type:'asset', id:notes.key(saved.scope, saved.id), favorite:true}); }
+    catch (error) { throw Error('已入库，收藏失败 · ' + error.message); }
+    toast('已收藏至 ' + target.selectedOptions[0].text);
+  });
+
+  const tools = $('#experimentTools');
+  const options = new Map([...tools.children].map(b => [b.dataset.experiment, b.textContent]));
+  function experiment(axis, data) {
+    return run(async () => {
+      if (axis === 'archive') return parent.LoRASweep.archive();
+      const spec = workflow(data.workflow);
+      if (typeof data.negative === 'string' && !spec?.fields.some(f => f.key === spec.negative_slot && f.key !== spec.prompt_slot)) {
+        if (data.negative) throw Error('工作流没有对应的反向提示词字段。');
+        delete data.negative;
+      }
+      if (axis === 'ai') {
+        if (references.length > 1) throw Error('请保留一张用于迭代的参考图');
+        if (references.length) {
+          const response = await fetch(references[0].url, {mode:'same-origin', redirect:'error'});
+          if (!response.ok) throw Error('参考图已不可用，请重新选择');
+          const blob = await response.blob();
+          data.file = new File([blob], references[0].title, {type:blob.type});
+          if (parent.agentBridgePanels.current() !== 'extractor') return;
+        }
+        return parent.BridgeStudioSession.open(data);
+      }
+      return parent.LoRASweep.open({...data, axis, positiveSlot:spec?.prompt_slot, negativeSlot:spec?.negative_slot});
+    });
+  }
+  tools.hidden = !embedded;
+  for (const b of tools.children) b.onclick = () => experiment(b.dataset.experiment, {workflow:wf.value,...text()});
+  if (embedded) {
+    const panels = parent.agentBridgePanels;
+    const has = key => panels.list().some(x => x.id === key);
+    $('#materials').hidden = false;
+    const bar = $('#materialKinds');
+    if (has('tag_library')) for (const [kind,label] of Object.entries(kinds)) {
+      bar.append(button(label, () => panels.open('tag_library', {kind})));
+    }
+    bar.append(button('本地图库', () => panels.openTab('gal')));
+    if (has('intake')) bar.append(button('提示词库', () => panels.open('prompts')), button('画风库', () => panels.open('intake')));
+  }
+
+  function showReferences() {
+    $('#mixReferences').replaceChildren(...references.map(ref => {
+      const remove = button('移除 ' + ref.title, () => { references = references.filter(r => r !== ref); showReferences(); });
+      remove.prepend(el('img', {src:ref.url, alt:'', loading:'lazy'}));
+      return remove;
+    }));
+  }
+  function restoreChoice(node, id, label) {
+    if (!id) return;
+    node.value = id;
+    if (node.selectedIndex < 0) {
+      const missing = new Option(label + '不可用，请重新选择', id, false, true);
+      missing.disabled = true;
+      node.add(missing);
+    }
+  }
+  window.testCenterDraft = () => incoming?.draft || ({...text(), references, provider, pinned, workflow:wf.value,
+    query:query.value, starred:starred.checked, prompt:prompts.value, promptTag:tag.value, target:target.value,
+    style:style.selectedIndex ? style.value : null, styleTag:$('#mixSt').value, mode:mode.value,
+    count:count.value, seed:seed.value, stack:$('#mixStack').value, pool:pool.value,
+    unique:$('#mixUnique').checked, withText:$('#mixText').checked, recipe:native.options(),
+    wardrobe:provider === 'wardrobe' ? wardrobe.selection() : null,
+    tune:draws.at(-1)?.item.tuning ? {item:draws.at(-1).item, source:{...wardrobe.options(true), reroll:wardrobe.partial()}} : null});
+  window.receivePanelData = data => {
+    if (working) { incoming = data; return; }
+    incoming = null;
+    if (!data.draft || data.items || data.styleAsset || 'positive' in data || 'negative' in data) view('mixBox');
+    run(async () => {
+      const draft = data.draft;
+      if (draft) {
+        if (draft.provider) choose(draft.provider);
+        positive.value = draft.positive; negative.value = draft.negative;
+        count.value = draft.count; seed.value = draft.seed; mode.value = draft.mode;
+        query.value = draft.query; starred.checked = draft.starred; tag.value = draft.promptTag;
+        restoreChoice(prompts, draft.prompt, '原提示词库');
+        restoreChoice(target, draft.target, '原收藏库');
+        restoreChoice(wf, draft.workflow, '原工作流'); stacks();
+        if (draft.style === '') style.selectedIndex = 1;
+        else if (draft.style == null) style.selectedIndex = 0;
+        else restoreChoice(style, draft.style, '原画风库');
+        restoreChoice($('#mixStack'), draft.stack, '原 LoRA 栈');
+        restoreChoice(pool, draft.pool, '原提示词池');
+        $('#mixSt').value = draft.styleTag; $('#mixUnique').checked = draft.unique; $('#mixText').checked = draft.withText;
+        references = draft.references; pinStyle(draft.pinned);
+        const recipeReady = native.restore(draft.recipe);
+        if (draft.wardrobe) wardrobe.restore(draft.wardrobe);
+        if (draft.tune && (provider === 'native' ? recipeReady : draft.wardrobe)) {
+          draws = [draft.tune]; wardrobe.showTuning(draft.tune.item.tuning, draft.tune.source);
+          $('#nativeChoice').open = false;
+        }
+      }
+      if ('positive' in data || 'negative' in data) applyText(data);
+      if (data.items) {
+        const items = data.items.filter(x => x.text).map(x => x.text);
+        if (data.target === 'reference') for (const {reference, title} of data.items) {
+          if (reference?.url?.startsWith('/api/previz/v1/refs/image?') && !references.some(x => x.url === reference.url)) {
+            references.push({url:reference.url, title});
+          }
+        }
+        const batch = data.target === 'batch', field = data.target === 'negative' ? negative : positive;
+        if (batch) {
+          const base = field.value.trim();
+          field.value = items.map(item => [base,item].filter(Boolean).join(', ')).join('\n\n');
+          mode.value = 'split';
+        } else if (data.target !== 'reference' && items.length) {
+          field.value = [field.value,...items].filter(Boolean).join(', ');
+          if (field !== negative || mode.value !== 'split') mode.value = 'editor';
+        }
+        const label = kinds[data.target];
+        $('#addToNative')?.remove();
+        if (items.length && label && data.target !== 'reference' && providers.has('native')) {
+          const add = button('加入随机词库 · ' + label, () => {
+            choose('native'); native.manage(data.target, label, data.items);
+          });
+          add.id = 'addToNative'; $('#draftActions').append(add);
+        }
+      }
+      showReferences(); reset();
+      if (data.styleAsset) {
+        const styleAsset = await request('mix/style-preview', {body:{style_asset:data.styleAsset, style_scope:data.scope}});
+        style.selectedIndex = 1; $('#mixSt').value = ''; pinStyle(styleAsset);
+      }
+    });
+  };
+
+  function rows() {
+    if (mode.value === 'editor') return [text()];
+    return positive.value.split(/\r?\n\s*\r?\n/).filter(v => v.trim()).map(value => ({positive:value, negative:negative.value}));
+  }
+  function sourceOptions(onlyText) {
+    const source = {source:provider};
+    if (provider === 'pool') source.pool = pool.value;
+    if (provider === 'native') Object.assign(source, native.options());
+    if (provider === 'library') Object.assign(source, {q:query.value.trim(), lib:prompts.value, favorite:starred.checked});
+    if (provider === 'native' || provider === 'wardrobe') Object.assign(source, wardrobe.options(onlyText));
+    return source;
+  }
+  function showDraw() {
+    const {item, source} = draws.at(-1), before = draws.at(-2)?.item;
+    reset();
+    positive.value = item.text;
+    if (item.negative != null) negative.value = item.negative;
+    mode.value = 'editor';
+    $('#nativeChoice').open = false;
+    wardrobe.showTuning(item.tuning, source);
+    $('#mixUndo').disabled = $('#mixOriginal').disabled = !before;
+    const changes = before?.tuning && item.tuning ? fieldChanges(before.tuning, item.tuning).join(' · ') || '字段未变化' : '';
+    $('#mixDiff').textContent = [item.seed != null && '抽词种子 ' + item.seed, item.version && 'V' + item.version, item.summary, changes].filter(Boolean).join(' · ');
+  }
+  function restoreDraw(size) {
+    draws.length = size; seed.value = draws.at(-1).item.seed ?? '';
+    showDraw(); sync();
+  }
+  $('#mixUndo').onclick = () => restoreDraw(draws.length - 1);
+  $('#mixOriginal').onclick = () => restoreDraw(1);
+  function draw(onlyText, reroll=false, partial=false) {
+    return run(async () => {
+      const value = reroll ? '' : seed.value.trim();
+      const editor = !onlyText && mode.value !== 'draw';
+      const source = editor ? {source:'editor',rows:rows()} : sourceOptions(onlyText);
+      const generated = source.source !== 'index';
+      if (generated && value && (!/^\d{1,16}$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+        throw Error('种子须为 0 到 9007199254740991 的整数，或留空。');
+      }
+      if (partial) {
+        source.reroll = wardrobe.partial(partial);
+        if (!source.reroll.fields.length) throw Error('请勾选要重抽的字段或选择整段。');
+      }
+      msg.textContent = '正在抽取…';
+      if (onlyText) {
+        let item;
+        if (provider === 'library') {
+          const data = await post('/api/intake/prompts/cards', {random:true,q:source.q,lib:source.lib,favorite:source.favorite});
+          const row = data.items[0];
+          item = {text:row.p, negative:row.n, summary:[row.label,...data.warnings].join(' · ')};
+        } else {
+          if (value) source.seed = Number(value);
+          item = await promptApi('preview', source);
+        }
+        if (reroll) seed.value = item.seed;
+        if (draws.length) draws.at(-1).source = source;
+        draws.push({item,source});
+        if (draws.length > 12) draws.splice(1, 1);
+        showDraw();
+        if (innerWidth <= 760 && !reroll) $('.mix-editor').scrollIntoView({block:'start'});
+      } else {
+        const body = {workflow:wf.value, count:Number(count.value), seed:value, ...styleFilters(),
+          unique:$('#mixUnique').checked, include_style_text:$('#mixText').checked};
+        if (generated) Object.assign(body, source, {no_style:style.selectedIndex === 0});
+        else Object.assign(body, {prompt_library:prompts.value, prompt_tag:tag.value.trim()});
+        if (style.selectedIndex && $('#mixStack').value) body.lora_slot = $('#mixStack').value;
+        if (pinned && style.selectedIndex) Object.assign(body, {style_asset:pinned.id, style_scope:pinned.scope});
+        const result = await request(generated ? 'mix/draw-preview' : 'mix/preview', {body});
+        reset(); showBatch(result, generated);
+      }
+    });
+  }
+  single.onclick = () => draw(true);
+  form.onsubmit = event => { event.preventDefault(); if (!$('#mixPreview').disabled) draw(false); };
+
   function labelFor(job){
     const origin=job.sources?.prompt;
     const prompt=job.prompt_asset!=null?'提示词 #'+job.prompt_asset:
-      (providers.get(origin?.source)?.label||origin?.source||'本地池')+' · 种子 '+origin?.seed;
+      (providers.get(origin?.source)?.label||(origin?.source==='editor'?'编辑稿':origin?.source)||'本地池')+' · 种子 '+origin?.seed;
     return prompt+' × '+(job.style_asset!=null?'画风 #'+job.style_asset:'工作流默认');
   }
-  function appendDraft(box,text){
-    box.appendChild(el('pre',{class:'mix-caption',text}));
-    box.appendChild(el('button',{class:'btn',type:'button',text:'追加到新增草稿',onclick:()=>{
-      if(sending)return;
-      const draft=$('#composeText');
-      draft.value=[draft.value,text].filter(Boolean).join('\n');
-      draft.dispatchEvent(new Event('input',{bubbles:true}));
-      dialog.close();$('#composer').hidden=false;draft.focus();
-    }}));
-  }
-  function details(job, title, expanded) {
-    const scope=job.scope;
+  function details(job, title, expanded, id=job.workflow) {
     const box=el('details'), summary=el('summary', {text:title});
     box.open=expanded;
     box.appendChild(summary);
+    const render = () => renderDetail(box,job,id);
+    if (expanded) render(); else box.addEventListener('toggle',render,{once:true});
+    return box;
+  }
+  function renderDetail(box, job, id) {
+    const scope=job.scope;
     if (job.batch) {
       const time=job.time ? new Date(job.time*1000).toLocaleString() : '';
       box.appendChild(el('div',{class:'hint',text:`${time} · ${job.workflow} · 组合种子 ${job.seed} · 批次 ${job.batch}`}));
@@ -50,7 +420,16 @@ function bindMix() {
           .concat(Object.entries(settings.weights||{}).map(([k,v])=>k+' × '+v));
         if(info.length)box.appendChild(el('div',{class:'hint',text:'微调 · '+info.join(' · ')}));
       }
-      appendDraft(box,job.positive);
+      const negative = job.params?.[workflow(id)?.negative_slot || 'negative'];
+      const draft = {positive:job.positive, negative:negative ?? ''};
+      const bar = el('div',{class:'mix-tools'}, button('取回正文', () => {
+        applyText(draft); style.selectedIndex = 0; pinStyle(null); sync(); positive.focus();
+      }), button('追加到词条', () => appendEntry(job.positive)));
+      if (embedded) for (const [axis,label] of options) {
+        if (axis !== 'archive') bar.append(button(label, () => experiment(axis, {workflow:id, params:job.params, positive:job.positive, negative})));
+      }
+      box.append(el('strong',{text:'正向'}), el('pre', {class:'mix-caption', text:job.positive}),
+        el('strong',{text:'反向'}), el('pre',{class:'mix-caption', text:negative == null ? '沿用工作流' : negative || '空'}), bar);
     }
     if (job.sources) {
       for (const [role,label] of [['prompt','提示词'],['style','画风']]) {
@@ -86,7 +465,6 @@ function bindMix() {
     const params=el('pre',{text:job.params ? JSON.stringify(job.params,null,2) : '旧记录未保存参数'});
     if(job.positive)box.appendChild(el('details',{},el('summary',{text:'工作流参数'}),params));
     else box.appendChild(params);
-    return box;
   }
   let historyRequest=0;
   async function loadBatches() {
@@ -99,7 +477,8 @@ function bindMix() {
       history.replaceChildren();
       historyStatus.textContent=data.items.length ? `最近 ${data.items.length} 条，按记录时间倒序` : '暂无随机批次。';
       for (const row of data.items) {
-        const state=row.phase==='preflight' ? '预检失败 · 整批未提交' : (row.status==='queued' ? '已排队' : '提交失败');
+        const state = row.phase === 'preflight' ? '预检失败 · 整批未提交' : row.status === 'queued' ? '已排队' :
+          row.error === 'receipt_unknown' ? '回执未确认 · 请核对任务中心' : '提交失败';
         const position=row.total ? `${row.position}/${row.total}` : row.position;
         const title=`${state} · 第 ${position} 项 · ${labelFor(row)}`;
         const box=details(row,title,false);
@@ -114,341 +493,148 @@ function bindMix() {
     } finally { if(id===historyRequest)refresh.disabled=false; }
   }
   refresh.onclick=loadBatches;
-  const provider=$('#mixProvider'), pool=$('#mixPool'), style=$('#mixStyle'), single=$('#mixSingle');
-  const wf=$('#mixWf'), defaultStyle=new Option('保留工作流默认值','');
-  const editBar=$('#mixEdit'), probe=$('#mixProbe');
-  let loading=false, drawing=false, indexReady=false, session=0, providers=new Map(), draws=[];
-  let promptError='';
-  const currentSource=()=>providers.get(provider.value);
-  function clearResults(){
-    editBar.hidden=true;editBar.replaceChildren();jobs.replaceChildren();
-    ticket=null;submit.disabled=true;
-  }
-  function discard(id){
-    request('mix/draw-edit',{body:{preview_id:id,action:'discard',indices:[]}}).catch(()=>{});
-  }
-  function reset(){
-    if(ticket?.generated)discard(ticket.id);
-    generation++;clearResults();
-    msg.textContent='预览不会排队。确认后先核对整批节点、模型和 LoRA。';msg.className='';
-  }
-  function sync(){
-    wardrobe.sync(drawing||sending||loading);
-    native.sync(drawing||sending||loading);
-    $('#nativeControls').hidden=provider.value!=='native';
-    if(shortcuts)for(const b of shortcuts.children){
-      b.disabled=drawing||sending||loading;
-      b.setAttribute('aria-pressed',String(b.value===provider.value));
-    }
-    const generated=provider.value!=='index', local=provider.value==='pool';
-    if(generated&&!defaultStyle.parentNode){style.prepend(defaultStyle);style.selectedIndex=0;}
-    if(!generated&&defaultStyle.parentNode)defaultStyle.remove();
-    $('#mixIndex').hidden=generated;
-    const desc=currentSource(), caps=desc?.capabilities||{};
-    $('#wardSelectors').hidden=!caps.characters;
-    $('#mixTuning').hidden=!caps.locks;
-    probe.hidden=provider.value!=='wardrobe';
-    for(const b of form.querySelectorAll('#wardSelectors button,#mixTuning button,#mixProbe'))b.disabled=drawing||sending||loading;
-    $('#mixPoolRow').hidden=!local;
-    $('#mixStyleFields').hidden=generated&&style.selectedIndex===0;
-    $('#mixUniqueLabel').textContent=generated?'抽取正文不重复':'本批组合不重复';
-    single.hidden=!caps.single;
-    const missing=local&&!pool.value;
-    const busyNow=loading||drawing||sending;
-    single.disabled=busyNow||missing||!caps.single;
-    preview.disabled=busyNow||missing||!wf.value||(generated?!caps.batch:!indexReady);
-    $('#mixSeed').disabled=busyNow||(generated&&!caps.seed);
-    const hints={missing:'未安装或未加载',disabled:'当前实例不可用',ready:'可用',timeout:'连接超时',
-      unchecked:'尚未检查',offline:'连接失败',incompatible:'版本或接口不兼容',empty:'没有可用的池'};
-    $('#mixHelp').textContent=generated
-      ?[hints[desc?.status],desc?.version,desc?.detail,desc?.hint].filter(Boolean).join(' · ')
-      :[indexReady?'从统一资源库选择提示词和画风。':'统一资源库不可用。',promptError].filter(Boolean).join(' ');
 
-  }
-  function busy(value){
-    drawing=value;
-    for(const field of form.querySelectorAll('input,select'))field.disabled=value||sending;
-    sync();
-  }
-  function onTune(){
-    if(ticket||!draws.length)reset();
-    sync();
-  }
-  form.oninput=e=>{if(e.target.closest('#wardFields'))onTune();else{reset();sync();}};
-  form.onchange=form.oninput;
-  dialog.onclose=()=>{if(!sending){session++;reset();}};
-  const promptApi=(name,body)=>window.BridgeSDK.api('/api/prompt/v1/'+name,{method:'POST',body:JSON.stringify(body)});
-  const wardrobe=bindWardrobe(promptApi,reset,partial=>draw(true,true,partial),onTune);
-  const native=bindNative(promptApi,()=>{draws=[];wardrobe.clearTuning();reset();});
-  function forget(){draws=[];wardrobe.clear();}
-  provider.onchange=forget;
-  $('#wardTune').addEventListener('change',()=>{draws=[];});
-  $('#wardReset').addEventListener('click',()=>{draws=[];});
-  probe.onclick=async()=>{
-    const current=session;
-    forget();busy(true);msg.textContent='正在检查衣橱接口…';
-    try{
-      const data=await promptApi('sources',{check:'wardrobe'});
-      if(current!==session)return;
-      providers=new Map(data.sources.map(x=>[x.id,x]));
-      msg.textContent='已检查连接，未抽取或提交。';
-    }catch(err){if(current===session)msg.textContent=err.message;}
-    finally{if(current===session)busy(false);}
-  };
-
-  open.onclick=()=>openMix();
-  async function openMix(preferred){
-    if(sending){dialog.showModal();return;}
-    const current=++session;
-    $('#mixTitle').textContent=preferred?'随机词库':'智能搭配';
-    forget();dialog.showModal();loadBatches();
-    wf.replaceChildren();style.replaceChildren();pool.replaceChildren();$('#mixPrompt').replaceChildren();
-    for(const w of S.workflows)wf.add(new Option(w.name||w.id,w.id,false,w.id===S.wfId));
-    loading=true;indexReady=false;busy(false);
-    const [index,local]=await Promise.allSettled([request('mix/sources'),promptApi('sources',{})]);
-    if(current!==session)return;
-    defaultStyle.remove();
-    if(index.status==='fulfilled'&&Array.isArray(index.value?.libraries)){
-      indexReady=true;
-      for(const [node,type] of [[$('#mixPrompt'),'prompt-json'],[style,'style-md']]){
-        node.add(new Option('全部已入库资源',''));
-        for(const lib of index.value.libraries.filter(x=>x.type===type&&x.enabled!==false))
-          node.add(new Option(lib.name,lib.id));
-      }
-    }
-    if(local.status==='fulfilled'&&Array.isArray(local.value?.pools))for(const item of local.value.pools)pool.add(new Option(item.label,item.id));
-    const previous=provider.value;
-    providers=new Map((local.value?.sources||[]).map(x=>[x.id,x]));
-    promptError=local.status==='rejected'?'提示词插件不可用，请检查是否已启用及本机权限。':'';
-    provider.replaceChildren(new Option('统一资源库','index'));
-    for(const desc of providers.values())if(desc.id!=='index')provider.add(new Option(desc.label,desc.id));
-    if(providers.has(preferred))provider.value=preferred;
-    else if(providers.has(previous))provider.value=previous;
-    if(shortcuts){
-      shortcuts.replaceChildren();
-      for(const [id,label] of [['native','原生词库'],['wardrobe','Anima 衣橱 V6'],['pool','本地池']]){
-        if(!providers.has(id))continue;
-        shortcuts.appendChild(el('button',{type:'button',value:id,class:'btn',text:label,onclick:()=>{
-          if(provider.disabled||provider.value===id)return;
-          provider.value=id;provider.dispatchEvent(new Event('change',{bubbles:true}));
-        }}));
-      }
-    }
-    if(providers.get('native')?.capabilities.recipes)await native.load();
-    if(current!==session)return;
-    loading=false;sync();
-    loadDrafts();
-    if(!wf.value)msg.textContent='批量跑图需要工作流。原生搭配、本地池和衣橱可单独抽词。';
-  };
-  function showDraw(){
-    const {item,source}=draws.at(-1);
-    reset();
-    if(item.tuning)wardrobe.showTuning(item.tuning,source);
-    msg.textContent=['抽词种子 '+item.seed,item.version&&('V'+item.version),item.summary].filter(Boolean).join(' · ');
-    if(draws.length>1){
-      const previous=draws.at(-2).item;
-      const changes=fieldChanges(previous.tuning,item.tuning);
-      jobs.appendChild(el('div',{class:'mix-diff',text:changes.join('\n')||'可核验字段未变化'}));
-      jobs.appendChild(el('details',{},el('summary',{text:'重抽前 · 种子 '+previous.seed}),el('pre',{text:previous.text})));
-      const restore=original=>{
-        if(drawing||sending)return;
-        if(original)draws.length=1;else draws.pop();
-        $('#mixSeed').value=String(draws.at(-1).item.seed);
-        showDraw();sync();
-      };
-      jobs.appendChild(el('div',{class:'mix-tools'},
-        el('button',{class:'btn',text:'撤销重抽',onclick:()=>restore(false)}),
-        el('button',{class:'btn',text:'恢复首次预览',onclick:()=>restore(true)})));
-    }
-    appendDraft(jobs,item.text);
-  }
-  const draftApi=body=>request('mix/draw-drafts',{body});
-  let draftRequest=0;
-  async function loadDrafts(){
-    const id=++draftRequest, list=$('#mixDrafts'), current=session;
-    const live=()=>id===draftRequest&&current===session;
-    try{
-      const {items}=await draftApi({action:'list'});
-      if(!live())return;
+  let draftRequest = 0;
+  async function loadDrafts() {
+    const id = ++draftRequest, list = $('#mixDrafts');
+    try {
+      const {items} = await draftApi({action:'list'});
+      if (id !== draftRequest) return;
       list.replaceChildren();
-      if(!items.length)list.append(el('p',{class:'hint',text:'暂无已保存的批次。'}));
-      for(const item of items){
-        const label=[new Date(item.created*1000).toLocaleString(),providers.get(item.source)?.label||item.source,
-          item.workflow,item.count+' 条'].join(' · ');
-        async function use(action){
-          if(!live()||sending||drawing||loading)return;
-          if(action==='remove'&&!confirm('删除这份批次草稿？已导入的文稿和历史不会改变。'))return;
-          const previous=submit.disabled;
-          busy(true);submit.disabled=true;
-          try{
-            const data=await draftApi({action,id:item.id});
-            if(current!==session){if(data.preview_id)discard(data.preview_id);return;}
-            if(action==='restore'){
-              forget();showBatch(data,true,true);
-              msg.scrollIntoView({block:'center'});
-            }else{submit.disabled=previous;loadDrafts();}
-          }catch(error){
-            if(current===session){submit.disabled=previous;msg.textContent=error.message;}
-          }finally{if(current===session)busy(false);}
+      if (!items.length) list.append(el('p', {class:'hint', text:'暂无已保存的批次。'}));
+      for (const item of items) {
+        const label = [new Date(item.created * 1000).toLocaleString(), providers.get(item.source)?.label || '编辑稿',
+          item.workflow, item.count + ' 条'].join(' · ');
+        function use(action) {
+          if (id !== draftRequest || (action === 'remove' && !confirm('删除这份批次草稿？'))) return;
+          run(async () => {
+            const data = await draftApi({action,id:item.id});
+            if (action === 'remove') return loadDrafts();
+            view('mixBox'); reset(); showBatch(data, true, true);
+          });
         }
         list.append(el('div',{class:'mix-tools'},el('strong',{text:label}),
-          el('button',{class:'btn',text:'恢复预览',onclick:()=>use('restore')}),
-          el('button',{class:'btn',text:'删除草稿',onclick:()=>use('remove')})));
+          button('恢复预览', () => use('restore')), button('删除草稿', () => use('remove'))));
       }
-    }catch(error){if(live())list.textContent=error.message;}
+    } catch (error) { if (id === draftRequest) list.textContent = error.message; }
   }
-  $('#draftRefresh').onclick=loadDrafts;
-  function showBatch(data,generated,restored=false){
-    clearResults();ticket={id:data.preview_id,generated};submit.disabled=false;
-    const editable=generated&&data.editing;
-    if(restored)jobs.append(el('p',{class:'mix-diff',text:'已恢复 · '+data.workflow+' · '+(providers.get(data.editing.source)?.label||data.editing.source)+
-      '。确认会再次提交这批内容，请先核对历史。左侧设置只用于新预览。'+(data.editing.frozen?' 原锁定凭据未保存，不能重抽正文。':'')}));
-    const checks=[];
-    for(const [i,j] of data.jobs.entries()){
-      const detail=details(j,(i+1)+'. '+labelFor(j),i===0);
-      if(!editable){jobs.appendChild(detail);continue;}
-      const check=el('input',{type:'checkbox','aria-label':'选择第 '+(i+1)+' 项'});
+  $('#draftRefresh').onclick = loadDrafts;
+
+  function showBatch(data, generated, restored=false) {
+    clearResults(); results.hidden = submit.disabled = false;
+    ticket = {id:data.preview_id, generated};
+    const editable = generated && data.editing;
+    const checks = [];
+    for (const [i,job] of data.jobs.entries()) {
+      const detail = details(job, (i + 1) + '. ' + labelFor(job), i === 0, data.workflow);
+      if (!editable) { jobs.append(detail); continue; }
+      const check = el('input', {type:'checkbox', 'aria-label':'选择第 ' + (i + 1) + ' 项'});
       checks.push(check);
-      const loras=Object.values(j.params).filter(Array.isArray).flat().filter(x=>x?.name)
-        .map(x=>x.name+' × '+x.strength);
-      const line=[j.locked&&'已锁定',j.duplicate&&'重复正文','采样种子 '+j.sample_seed,...loras].filter(Boolean).join(' · ');
-      jobs.appendChild(el('section',{class:'mix-item'},el('label',{},check,' '+line),detail));
+      const loras = Object.values(job.params).filter(Array.isArray).flat().filter(x => x?.name)
+        .map(x => x.name + ' × ' + x.strength);
+      const line = [job.locked && '已锁定', job.duplicate && '重复正文', '采样种子 ' + job.sample_seed, ...loras].filter(Boolean).join(' · ');
+      jobs.append(el('section',{class:'mix-item'},el('label',{},check,' ' + line),detail));
     }
-    msg.textContent=data.jobs.length+' 张 · 组合种子 '+data.seed+' · 未提交，预览 15 分钟有效';
-    if(!editable)return;
-    editBar.hidden=false;
-    const count=el('strong');
-    const save=el('button',{class:'btn',onclick:async()=>{
-      if(!ticket||drawing||sending)return;
-      const current=session,id=generation,ref=ticket,indices=selected();
-      busy(true);submit.disabled=true;
-      for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=true;
-      try{
-        await draftApi({action:'save',preview_id:ref.id,indices});
-        if(current!==session||id!==generation)return;
-        loadDrafts();
-        msg.textContent='已保存 '+(indices.length||checks.length)+' 条。可在创作中心 → 资料库 → 素材 → 批次草稿中导入。';
-      }catch(error){if(current===session&&id===generation)msg.textContent=error.message;}
-      finally{
-        if(current===session&&id===generation){
-          for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=false;
-          const note=msg.textContent;
-          update();msg.textContent=note;
-          busy(false);
+    $('#mixSummary').textContent = [restored && '已恢复', data.workflow, data.jobs.length + ' 张', '组合种子 ' + data.seed,
+      '15 分钟内有效', editable?.frozen && '正文固定'].filter(Boolean).join(' · ');
+    results.scrollIntoView({block:'start'});
+    if (!editable) return;
+    editBar.hidden = false;
+    const label = el('strong');
+    const selected = () => checks.flatMap((c,i) => c.checked ? [i] : []);
+    function edit(action) {
+      if (!ticket) return;
+      const indices = selected();
+      run(async () => {
+        const body = {preview_id:ticket.id, action, indices};
+        if (action === 'save') {
+          await draftApi(body);
+          toast('已保存 ' + (indices.length || checks.length) + ' 条到批次草稿');
+        } else {
+          const next = await request('mix/draw-edit', {body});
+          showBatch(next, true, restored);
         }
-      }
-    }});
-    const selected=()=>checks.flatMap((c,i)=>c.checked?[i]:[]);
-    function update(){
-      const n=selected().length;
-      count.textContent='已选 '+n+' / '+checks.length;
-      save.textContent=n?'保存所选为草稿':'保存整批为草稿';
-      submit.disabled=n>0 && n<checks.length;
-      for(const button of editBar.querySelectorAll('[data-action]'))button.disabled=!n;
-      if(submit.disabled)msg.textContent='可直接保存所选草稿。只提交所选项请先点「仅保留所选」。';
-      else msg.textContent=checks.length+' 张 · 组合种子 '+data.seed+' · 确认将提交当前整批';
+      });
     }
-    for(const c of checks)c.onchange=update;
-    function selectAll(){const value=selected().length!==checks.length;for(const c of checks)c.checked=value;update();}
-    editBar.append(count,el('button',{class:'btn',text:'全选 / 清空',onclick:selectAll}),save);
-    const actions={prompt:'重抽正文',style:'只换画风',lock:'锁定',unlock:'解锁',copy:'复制',remove:'删除',keep:'仅保留所选'};
-    for(const [action,text] of Object.entries(actions)){
-      if(action==='style'&&data.editing.no_style)continue;
-      if(action==='copy'&&data.editing.unique)continue;
-      if(action==='prompt'&&data.editing.frozen)continue;
-      const button=el('button',{class:'btn',text,dataset:{action},onclick:async()=>{
-        if(!ticket||drawing||sending)return;
-        const indices=selected();if(!indices.length)return;
-        const current=session,id=generation,ref=ticket;
-        busy(true);submit.disabled=true;msg.textContent='正在更新选中项…';
-        for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=true;
-        try{
-          const next=await request('mix/draw-edit',{body:{preview_id:ref.id,action,indices}});
-          if(current===session&&id===generation)showBatch(next,true,restored);else discard(next.preview_id);
-        }catch(err){
-          if(current===session&&id===generation){
-            for(const c of [...checks,...editBar.querySelectorAll('button')])c.disabled=false;
-            update();msg.textContent=err.message;
-          }
-        }finally{if(current===session)busy(false);}
-      }});
-      editBar.appendChild(button);
+    const save = button('', () => edit('save'));
+    function update() {
+      const n = selected().length;
+      label.textContent = '已选 ' + n + ' / ' + checks.length;
+      save.textContent = n ? '保存所选为草稿' : '保存整批为草稿';
+      submit.disabled = n > 0 && n < checks.length;
+      for (const b of editBar.querySelectorAll('[data-action]')) b.disabled = !n;
+      msg.textContent = submit.disabled ? '只提交所选项请先点「仅保留所选」。' : '确认后将提交当前整批。';
+    }
+    for (const c of checks) c.onchange = update;
+    editBar.append(label, button('全选 / 清空', () => {
+      const value = selected().length !== checks.length;
+      for (const c of checks) c.checked = value;
+      update();
+    }), save);
+    const actions = {prompt:'重抽正文',style:'只换画风',lock:'锁定',unlock:'解锁',copy:'复制',remove:'删除',keep:'仅保留所选'};
+    for (const [action, label] of Object.entries(actions)) {
+      if ((action === 'style' && editable.no_style) || (action === 'copy' && editable.unique) ||
+          (action === 'prompt' && editable.frozen)) continue;
+      const b = button(label, () => edit(action));
+      b.dataset.action = action;
+      editBar.append(b);
     }
     update();
   }
-  async function draw(onlyText,reroll=false,partial=false){
-    if(sending||drawing||loading)return;
-    if(!reroll||ticket)reset();
-    const id=++generation, current=session;
-    const generated=provider.value!=='index', seed=reroll?'':$('#mixSeed').value.trim();
-    if(generated&&seed&&(!/^\d{1,16}$/.test(seed)||!Number.isSafeInteger(Number(seed)))){
-      msg.textContent='种子须为 0 到 9007199254740991 的整数，或留空。';return;
-    }
-    const source={source:provider.value};
-    if(provider.value==='pool')source.pool=pool.value;
-    if(provider.value==='native')Object.assign(source,native.options());
-    if(currentSource()?.capabilities.locks)Object.assign(source,wardrobe.options(onlyText));
-    if(partial){
-      source.reroll=wardrobe.partial();
-      if(!source.reroll.fields.length){msg.textContent='请勾选要重抽的字段或选择整段。';return;}
-    }
-    busy(true);msg.textContent='正在抽取，请稍候…';
-    try{
-      if(onlyText){
-        if(seed)source.seed=Number(seed);
-        const item=await promptApi('preview',source);
-        if(id!==generation)return;
-        if(!reroll||!item.tuning)draws=[];
-        if(reroll){
-          $('#mixSeed').value=String(item.seed);
-          if(draws.length)draws.at(-1).source=source;
+  submit.onclick = () => run(async () => {
+    if (!ticket || submit.disabled) return;
+    editBar.hidden = true;
+    for (const c of jobs.querySelectorAll('.mix-item>label input')) c.disabled = true;
+    const ref = ticket;
+    ticket = null; submit.disabled = true;
+    msg.textContent = '正在预检和提交…';
+    const body = {preview_id:ref.id, confirm:true};
+    const data = await request(ref.generated ? 'mix/draw-submit' : 'mix/submit', {body});
+    const failed = data.items.find(r => r.status === 'failed');
+    msg.textContent = '已排队 ' + data.queued + '/' + data.total + ' 张';
+    if (failed) { msg.className = 'mix-error'; msg.textContent += ' · 第 ' + failed.position + ' 项停止：' + failed.message; }
+    if (data.items.some(r => r.history_error)) msg.textContent += ' · 部分历史写入失败';
+    toast(msg.textContent, 4200);
+  });
+
+  const current = embedded && parent.TestCenter?.workflow();
+  for (const w of S.workflows) wf.add(new Option(w.name || w.id,w.id,false,w.id === (workflow(current)?.id || S.wfId)));
+  stacks(); style.add(new Option('工作流默认', ''));
+  run(async () => {
+    const [index, sources] = await Promise.allSettled([request('mix/sources'), local && promptApi('sources', {})]);
+    indexReady = Array.isArray(index.value?.libraries);
+    for (const item of sources.value?.pools || []) pool.add(new Option(item.label, item.id));
+    for (const item of sources.value?.sources || []) providers.set(item.id, item);
+    if (indexReady) {
+      $('#mixRollStyle').hidden = !local;
+      prompts.add(new Option('全部已入库提示词', ''));
+      style.add(new Option('随机 · 全部画风', ''));
+      for (const lib of index.value.libraries.filter(x => x.enabled !== false)) {
+        if (lib.type === 'style-md') style.add(new Option('随机 · ' + lib.name, lib.id));
+        if (lib.type === 'prompt-json') {
+          prompts.add(new Option(lib.name, lib.id));
+          target.add(new Option(lib.name, lib.id));
         }
-        draws.push({item,source});
-        if(draws.length>12)draws.splice(1,1);
-        showDraw();
-      }else{
-        const body={workflow:wf.value,count:Number($('#mixCount').value),seed,
-          style_library:style.value,style_tag:$('#mixSt').value.trim(),unique:$('#mixUnique').checked,
-          include_style_text:$('#mixText').checked};
-        if(generated){
-          Object.assign(body,source,{no_style:style.selectedIndex===0});
-          if(body.no_style)body.style_tag='';
-        }else Object.assign(body,{prompt_library:$('#mixPrompt').value,prompt_tag:$('#mixPt').value.trim()});
-        const data=await request(generated?'mix/draw-preview':'mix/preview',{body});
-        if(id!==generation){if(generated)discard(data.preview_id);return;}
-        showBatch(data,generated);
       }
-      if(window.innerWidth<=630)msg.scrollIntoView({block:'center'});
-    }catch(e){if(id===generation){msg.className='mix-error';msg.textContent=e.message;}}
-    finally{if(current===session)busy(false);}
-  }
-  single.onclick=()=>draw(true);
-  form.onsubmit=e=>{e.preventDefault();if(!preview.disabled)return draw(false);};
-  submit.onclick=async()=>{
-    if(!ticket||sending||drawing||submit.disabled)return;
-    editBar.hidden=true;
-    for(const c of jobs.querySelectorAll('.mix-item>label input'))c.disabled=true;
-    sending=true;sync();single.disabled=true;submit.disabled=true;preview.disabled=true;const ref=ticket;ticket=null;
-    for(const field of form.querySelectorAll('input,select'))field.disabled=true;
-    msg.textContent='正在预检和提交，请勿重复操作…';
-    try{
-      const data=await request(ref.generated?'mix/draw-submit':'mix/submit',{body:{preview_id:ref.id,confirm:true}});
-      const failed=data.items.find(r=>r.status==='failed');
-      msg.textContent=`已排队 ${data.queued}/${data.total} 张`+(failed?` · 第 ${failed.position} 项停止：${failed.message}`:'');
-      if(failed)msg.className='mix-error';
-      if(data.items.some(r=>r.history_error))msg.textContent+=' · 部分历史写入失败';
-    }catch(e){
-      msg.className='mix-error';msg.textContent=e.message;
-    }finally{
-      for(const field of form.querySelectorAll('input,select'))field.disabled=false;
-      sending=false;sync();loadBatches();
+      if (local) providers.set('library', {label:'提示词库', hint:'按关键词或收藏筛选，组合种子用于批次。'});
+      $('#mixFavorite').hidden = target.hidden = !local || !notes || !target.length;
     }
-  };
+    providers.set('index', {label:'统一资源库', hint:indexReady ? '预览时按库和标签组合提示词与画风。' : '资源索引不可用 · ' + index.reason?.message});
+    for (const id of ['native','library','pool','wardrobe','index']) {
+      if (!providers.has(id)) continue;
+      const b = button(providers.get(id).label, () => choose(id));
+      b.value = id; $('#drawSources').append(b);
+    }
+    choose($('#drawSources').firstChild.value);
+    if (providers.has('native')) await native.load();
+    if (sources.status === 'rejected') msg.textContent = '抽词插件不可用 · ' + sources.reason.message;
+    else if (!wf.value) msg.textContent = '单抽无需工作流。批量预览前请登记映射了正向提示词的工作流。';
+  });
 }
 
 function bind() {
-  bindMix();
   if (bound) return;
+  bindMix();
   bound = true;
   var scanFilter = $('#scanFilter');
   if (scanFilter) scanFilter.addEventListener('input', renderScanFiles);
@@ -560,6 +746,7 @@ function bind() {
   });
 
   document.addEventListener('keydown', function (ev) {
+    if (ev.target.closest?.('dialog[open]')) return;
     if (ev.key === 'Escape' && closeTopLayer()) ev.preventDefault();
     var t = ev.target;
     if (t && t.classList && t.classList.contains('entry') && (ev.key === 'Enter' || ev.key === ' ')) {

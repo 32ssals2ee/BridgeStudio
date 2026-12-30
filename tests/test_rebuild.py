@@ -186,6 +186,67 @@ class Rebuild(unittest.TestCase):
         with patch.object(extractor, '_comfy_cache', {}), patch.object(extractor.ComfyClient, 'probe', return_value=None):
             self.assertFalse(extractor._comfy_up())
 
+    def test_prompt_library_legacy_names_and_mirrors(self):
+        self.save(targets=['prompt'])
+        legacy = self.state / 'libraries/prompts/prompts.json'
+        entries = json.loads(legacy.read_text(encoding='utf-8-sig'))
+        entries.append(dict(i='2', n='Example name', p='a second entry'))
+        legacy.write_text(json.dumps(entries), encoding='utf-8')
+        page = self.call('intake/prompts/cards', {'lib': 'default-prompts'})
+        self.assertEqual(page['total'], 2)
+        item = page['items'][1]
+        self.assertEqual((item['label'], item['n']), ('Example name', ''))
+        self.call('annotations/update', dict(type='prompt', id=item['key'], favorite=True))
+        self.assertEqual(self.call('intake/prompts/cards', {'favorite': True})['items'], [item])
+        legacy.write_text('[', encoding='utf-8')
+        page = self.call('intake/prompts/cards', {})
+        self.assertEqual(page['total'], 1)
+        self.assertTrue(page['warnings'])
+
+    def test_prompt_library_embedded_workflow_keeps_seed_and_rejects_plain_image(self):
+        from io import BytesIO
+        from PIL import Image, PngImagePlugin
+        from agentbridge.output import CliError
+        graph = '{"1":{"class_type":"KSampler","inputs":{"seed":18446744073709551615}}}'
+        info = PngImagePlugin.PngInfo()
+        info.add_text('prompt', graph)
+        buf = BytesIO()
+        Image.new('RGB', (8, 8)).save(buf, format='PNG', pnginfo=info)
+        body = dict(workflow_only=True, data_b64=base64.b64encode(buf.getvalue()).decode())
+        self.assertEqual(self.call('intake/scan', body), dict(text=graph))
+        with self.assertRaises(CliError):
+            self.call('intake/scan', dict(body, data_b64=base64.b64encode(picture()).decode()))
+
+    def test_prompt_library_combines_stars_and_keeps_example_separate(self):
+        from agentbridge.output import CliError
+        self.call('intake/settings', {'legacy_write': False})
+        saved = self.save()['asset']
+        body = dict(targets=['default-prompts'], positive='garden', negative='fog')
+        key = self.call('intake/prompts/save', body)['id']
+        self.assertTrue(self.call('intake/prompts/save', body)['duplicate'])
+        page = self.call('intake/prompts/cards', {})
+        self.assertEqual([item['id'] for item in page['items']], [key, saved['id']])
+        row = page['items'][0]
+        self.call('annotations/update', dict(type='asset', id=row['key'], favorite=True))
+        self.assertEqual(Path(self.call('extractor/v1/data_root')['data_root']), self.home / '.state/extractor/library')
+        store = self.plugins.call_capability
+        lib = store('prompt.libraries', {}, plugin='extractor')['result']['libraries'][0]['id']
+        store('prompt.save', dict(text='garden path', library_id=lib), plugin='extractor')
+        entry = store('prompt.list', dict(library=lib), plugin='extractor')['result']['items'][0]
+        self.call('extractor/v1/favorite', dict(library_id=lib, entry_id=entry['id'], on=True))
+        query = dict(q='garden', favorite=True, limit=1, offset=1)
+        found = store('prompt.library.search', query, plugin='intake')['result']
+        self.assertEqual((found['total'], found['items'][0]['p']), (2, 'garden path'))
+        draw = store('prompt.library.random', dict(q='fog', favorite=True), plugin='intake')['result']
+        self.assertEqual(draw['items'][0]['p'], 'garden')
+        sample = dict(type='asset', key=row['key'], scope=page['scope'], image_b64=base64.b64encode(picture(2)).decode())
+        self.call('intake/prompts/example', sample)
+        self.assertTrue(self.call('intake/prompts/cards', {})['items'][0]['image_url'].startswith('data:image/webp;'))
+        with self.assertRaises(CliError):
+            self.call('intake/prompts/example', dict(sample, scope='other'))
+        with self.plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError):
+            self.call('intake/prompts/cards', {})
+
     def test_ephemeral_scan_and_direct_import(self):
         body = {'data_b64': base64.b64encode(picture(7)).decode(), 'temporary': True}
         before = set(self.state.rglob('*'))

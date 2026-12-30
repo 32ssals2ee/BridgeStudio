@@ -93,9 +93,10 @@ class StoreSearchMixin:
         cursor: int | str | None = None,
         limit: int | None = None,
         favorite: bool | None = None,
+        previews: bool = False,
         query: str | None = None,
     ) -> dict:
-        return self._entries_page([library_id], cursor, limit, favorite, query)
+        return self._entries_page([library_id], cursor, limit, favorite, query, previews)
 
     def list_entries_multi(
         self,
@@ -104,6 +105,7 @@ class StoreSearchMixin:
         cursor: int | str | None = None,
         limit: int | None = None,
         favorite: bool | None = None,
+        previews: bool = False,
         query: str | None = None,
     ) -> dict:
         """多个库按请求顺序合并分页；条目保留自己的 library_id/library_name。"""
@@ -111,9 +113,9 @@ class StoreSearchMixin:
         ids = list(dict.fromkeys(name for name in names if name))
         if not ids:
             raise TerminalCoreError(E_BAD_PARAM, "至少选一个库")
-        return self._entries_page(ids, cursor, limit, favorite, query)
+        return self._entries_page(ids, cursor, limit, favorite, query, previews)
 
-    def _entries_page(self, library_ids, cursor, limit, favorite, query) -> dict:
+    def _entries_page(self, library_ids, cursor, limit, favorite, query, previews=False) -> dict:
         cache = self._ensure_index()
         favs = self._favorites_set()
         try:
@@ -143,6 +145,7 @@ class StoreSearchMixin:
                     "length": row["length"],
                     "added_at": row["added_at"],
                     "favorite": row["id"] in favs,
+                    **({"preview": row["preview"]} if previews else {}),
                 })
             total += len(rows)
         return {

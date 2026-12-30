@@ -15,6 +15,7 @@ body { overflow:hidden; font:14px/1.55 var(--ui-font); }
   --gap:clamp(12px,1vw,18px);
   --canvas:2160px;
   display:grid; width:100%; height:100%; height:100dvh;
+  padding-inline:env(safe-area-inset-left) env(safe-area-inset-right);
   grid-template-columns:var(--rail) minmax(0,1fr);
   grid-template-rows:auto minmax(0,1fr) auto;
   grid-template-areas:'bar bar' 'rail workspace' 'rail actions';
@@ -30,7 +31,17 @@ header {
 }
 .brand b { font-weight:600; color:var(--accent); }
 .brand svg { flex:none; width:1.75em; height:1.75em; }
-.connection { min-width:0; margin:0 auto 0 calc(var(--edge) - 7px); display:flex; gap:10px; align-items:center; }
+/* Keep the session controls together when a narrow window needs a second line. */
+.studioSession {
+  flex:1; min-width:0; display:flex; align-items:center; flex-wrap:wrap; gap:inherit;
+  margin-left:calc(var(--edge) - 7px);
+}
+.connection { margin-right:auto; display:flex; gap:10px; align-items:center; min-width:0; max-width:100%; }
+#titlebarSlots {
+  order:1; flex:1 1 100px; min-width:0; max-width:max-content; flex-wrap:nowrap;
+  overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin;
+}
+#titlebarSlots a:focus-visible { outline-offset:-2px; }
 .dot { display:inline-block; flex:none; width:8px; height:8px; border-radius:50%; background:var(--dim); }
 .dot.on { background:var(--ok); box-shadow:0 0 0 4px color-mix(in srgb, var(--ok) 13%, transparent); }
 .dot.off { background:var(--err); box-shadow:0 0 0 4px color-mix(in srgb,var(--err) 11%,transparent); }
@@ -170,7 +181,7 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
   .card h2, summary { font-size:17px; }
   nav button { font-size:16px; min-height:48px; }
 }
-@media (min-width:761px) and (max-width:1190px) {
+@media (min-width:901px) and (max-width:1190px) {
   #app { --rail:172px; --edge:14px; }
   .brand { font-size:17px; padding-left:12px; gap:6px; }
   nav { padding-inline:8px; }
@@ -179,7 +190,13 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
   header .hbtn { padding-inline:8px; }
   header .hbtn span { display:none; }
 }
-@media (max-width:760px) {
+@media (max-width:1120px) {
+  .themeControl {width:33px; height:34px; justify-content:center}
+  .themeControl .ico {position:static; width:18px; height:18px}
+  .themeControl:focus-within {outline:2px solid var(--focus); border-radius:var(--r-sm)}
+  #toolbarTheme {position:absolute; inset:0; opacity:0; width:100%; height:100%; padding:0; min-height:0}
+}
+@media (max-width:900px) {
   #app {
     --edge:10px; --gap:10px;
     grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr) auto auto;
@@ -187,22 +204,20 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
   }
   header {padding:calc(5px + env(safe-area-inset-top)) var(--edge) 6px; gap:3px; flex-wrap:wrap}
   .brand {width:auto; padding:0; margin-right:auto; font-size:16px; gap:6px}
-  .connection {order:2; flex:1 1 110px; margin:0 0 0 5px}
-  #hdr {font-size:12px}
-  #hdr br {display:none}
-  #openComfyUIBtn, #instanceSel, #titlebarSlots, #comfyAction {order:3}
-  #instanceSel {max-width:36vw}
+  .studioSession {order:1; flex-basis:300px; margin-left:5px}
+  .studioSession:has(#instanceSel:not([hidden]),#titlebarSlots:not([hidden])) {flex-basis:440px}
+  .connection {gap:6px; flex:1 1 120px}
+  #hdr {font-size:12px; line-height:1.35; white-space:normal}
+  #instanceSel {max-width:min(36vw,180px); font-size:12px}
   header .hbtn span {display:none}
   header .hbtn, header #machineTrigger {padding:5px; min-width:33px; min-height:34px}
-  #comfyAction, #openComfyUIBtn {font-size:12px; min-height:30px; padding:4px 7px}
-  .themeControl {width:33px; height:34px; justify-content:center}
-  .themeControl .ico {position:static; width:18px; height:18px}
-  .themeControl:focus-within {outline:2px solid var(--focus); border-radius:var(--r-sm)}
-  #toolbarTheme {position:absolute; inset:0; opacity:0; width:100%; height:100%; padding:0; min-height:0}
+  #comfyAction, #openComfyUIBtn {font-size:12px; min-height:30px; padding:4px 6px}
   nav {display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); padding:4px 5px calc(4px + env(safe-area-inset-bottom)); border:0; border-top:1px solid var(--line); gap:2px; overflow:visible; background:var(--panel)}
   .navGroup, nav button.active::before {display:none}
   nav button {flex-direction:column; justify-content:center; font-size:12px; gap:2px; padding:5px 0; text-align:center}
   main {scrollbar-gutter:auto}
+}
+@media (max-width:760px) {
   .card {padding:12px}
   input, select, textarea {font-size:16px}
   .toast {bottom:calc(180px + env(safe-area-inset-bottom)); width:max-content}
@@ -210,19 +225,17 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
   .loraitem:has(.st input) {flex-wrap:wrap}
   .loraitem:has(.st input) .nm {flex-basis:70%}
 }
-@media (max-width:560px) {
-  .connection {flex-basis:calc(100% - 190px)}
-  header:not(:has(#comfyAction:not([hidden]))) .connection {flex-basis:calc(100% - 100px)}
-}
 @media (max-width:345px) {
   header {gap:1px}
   .brand {font-size:14px}
+  #comfyAction, #openComfyUIBtn {padding-inline:3px}
   header .hbtn, header #machineTrigger, header .themeControl {min-width:31px; padding-inline:4px}
 }
-@media (max-height:540px) and (max-width:760px) {
+@media (max-height:540px) and (max-width:900px) {
   nav button {flex-direction:row; font-size:12px; min-height:34px}
   nav .ico {display:none}
   header {padding-block:2px}
+  .brand span {display:none}
   .toast {bottom:40px}
 }
 
@@ -244,6 +257,23 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
 #pluginManageHint { margin-top: 4px; }
 dialog.plugin-detail-dialog { width: min(640px, 94vw); max-height: 86vh; overflow: auto; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; }
 dialog.plugin-detail-dialog::backdrop { background: rgba(2, 9, 16, .65); }
+#sessionDialog { width:min(850px,95vw); overflow-wrap:anywhere; }
+#sessionDialog .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#sessionTitle { margin-right:auto; }
+#sessionHeader { position:sticky; top:-18px; padding:8px 0; background:var(--card); z-index:1; }
+#sessionFields label { max-height:100px; overflow:auto; }
+#sessionFields textarea { width:100%; }
+#sessionStatus { color:var(--accent); margin:8px 0; }
+.sessionColumns { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); }
+.sessionColumns section { min-width:0; border:1px solid var(--line); border-radius:var(--r); padding:14px; }
+.sessionColumns h3 { margin:0 0 10px; }
+.sessionColumns :is(label,article,pre) { display:block; margin:10px 0; }
+.sessionColumns fieldset { padding:0; margin:0; border:none; min-width:0; }
+.sessionColumns :is(input:not([type=checkbox]),select) { width:100%; margin-top:6px; }
+.sessionColumns input[type=checkbox] { width:auto; margin-right:6px; accent-color:var(--accent); }
+.sessionColumns :is(pre,#sessionScope,#sessionActive) { white-space:pre-wrap; font:inherit; max-height:180px; overflow:auto; }
+.sessionColumns article { padding:8px; background:var(--field); border-radius:var(--r-sm); }
+.sessionColumns img { display:block; width:100%; max-height:170px; object-fit:contain; margin-top:6px; }
 .plugin-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .plugin-detail-head h2 { margin: 0; font-size: 16px; }
 #pluginDetailBody .kv { align-items: flex-start; }

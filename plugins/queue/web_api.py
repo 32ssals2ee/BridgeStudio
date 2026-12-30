@@ -9,7 +9,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from agentbridge import config, pathsafe, plugins
+from agentbridge import config, pathsafe, plugins, style_record
 from agentbridge.output import (
     CliError,
     E_BAD_PARAM,
@@ -220,7 +220,9 @@ def api_job(web, q):
                 if not row.get("url"):
                     row.pop("url", None)
             items.append(row)
-        return web.ok({"status": "done", "images": [i for i in items if i.get("kind") == "image"], "outputs": items})
+        records = style_record.from_history(hist, pid) if is_admin else {}
+        return web.ok({"status": "done", "images": [i for i in items if i.get("kind") == "image"],
+                       "outputs": items, **records})
 
     state = web.job_state(pid)
     if state:

@@ -35,6 +35,7 @@ class El {
     this.src='';
   }
   appendChild(node){node.parentNode=this;this.children.push(node);return node;}
+  append(...nodes){for(const node of nodes)this.appendChild(node);}
   removeChild(node){const i=this.children.indexOf(node);if(i>=0)this.children.splice(i,1);node.parentNode=null;}
   addEventListener(type,fn){(this.listeners[type]||(this.listeners[type]=[])).push(fn);}
   set textContent(value){this._text=String(value);this.children=[];}
@@ -48,6 +49,7 @@ class El {
 const ORIGIN='https://studio.invalid';
 function harness(){
   const calls={toasts:[],previews:[],downloads:[]};
+  const nodes = new Map();
   const el=(tag,className,text)=>{
     const node=new El(tag);
     if(className)node.className=className;
@@ -55,6 +57,11 @@ function harness(){
     return node;
   };
   const context=vm.createContext({
+    window:{BridgeHelp:{field:()=>null},addEventListener(){}},
+    byId(id){
+      if (!nodes.has(id)) nodes.set(id, new El('div'));
+      return nodes.get(id);
+    },
     el,URL,location:{origin:ORIGIN},
     baseName:value=>String(value||'').split('/').pop(),
     withToken:url=>String(url||''),
@@ -74,6 +81,85 @@ function harness(){
   vm.runInContext(source,context);
   return {context,calls};
 }
+
+test('reopening a workflow recipe submits the ordered active rows with independent CLIP',()=>{
+  const {context}=harness();
+  const LOGIC=require('../plugins/intake/static/logic.js');
+  Object.assign(context,{LOGIC,clear(){},genForm:new El('div'),genState:{}});
+  context.renderGenForm({fields:[
+    {key:'lora_stack',type:'loras',default:['ink:-0.75','ink:0.333'],default_items:[
+      {name:'ink',strength:-0.75,clipStrength:0,active:true},
+      {name:'off',strength:1,clipStrength:1,active:false},
+      {name:'ink',strength:0.333,clipStrength:0.3335,active:true}
+    ]},
+    {key:'legacy',type:'loras',default:['ink:1']}
+  ]});
+  const params=context.collectGenParams();
+  assert.equal(params.lora_stack,'<lora:ink:-0.75:0> <lora:ink:0.333:0.3335>');
+  assert.equal(params.legacy,'ink:1');
+});
+
+test('intake keeps stage-only imports separate through scan, archive and generation',async()=>{
+  const {context}=harness();
+  const LOGIC=require('../plugins/intake/static/logic.js');
+  const copied=[],posted=[];
+  Object.assign(context,{LOGIC,IS_STANDALONE:false,stageLabel:g=>g,
+    api:async(path, options)=>{posted.push({path,...options.body});return {};},
+    copyButton:(name,value)=>{
+      const button=context.el('button','',name);
+      button.onclick=()=>copied.push(value);
+      return button;
+    }});
+  for(const script of ['app-ingest','app-styles']) {
+    vm.runInContext(readFileSync(join(__dirname,'../plugins/intake/static/'+script+'.js'),'utf8'),context);
+  }
+  const ink={name:'ink',model_weight:-.3333,clip_weight:0};
+  const groups=[{stage:'moss',loras:[ink,ink]},{stage:'k2',loras:[{...ink,clip_weight:1e-7}]}];
+  const moss=LOGIC.groupText(groups[0]), k2=LOGIC.groupText(groups[1]);
+  const view=context.buildScanView({bridge_style:{moss,k2},ok:true},'synthetic.png');
+  view.buttons('复制 MOSS 画风')[0].onclick();
+  assert.deepEqual(copied,['<lora:ink:-0.3333:0> <lora:ink:-0.3333:0>']);
+  const item={groups,title:'test'};
+  const card=context.styleCard(item);
+  assert.equal(card.buttons('生成配方').length,0);
+  await card.buttons('生成 K2 配方')[0].listeners.click[0]();
+  assert.equal(posted[0].path,'/api/style/from_archive');
+  assert.equal(posted[0].loras.length,1);
+  assert.equal(posted[0].loras[0].clip_weight,1e-7);
+  const single=context.styleCard({title:'single',groups:[groups[0]],all_loras:[ink]});
+  await single.buttons('生成配方')[0].listeners.click[0]();
+  assert.equal(posted[1].loras.length,2);
+  const params=LOGIC.buildRunParams(LOGIC.stageChoices(item)[1],{});
+  assert.deepEqual(params,{lora_stack:'<lora:ink:-0.3333:0.0000001>'});
+  Object.assign(context,{clear(){},genForm:new El('div'),genState:{}});
+  context.renderGenForm({fields:[{key:'lora_stack',type:'loras',default_items:posted[0].loras.map(row=>({
+    name:row.name,strength:row.model_weight,clipStrength:row.clip_weight,active:row.active
+  }))}]});
+  assert.equal(context.collectGenParams().lora_stack,params.lora_stack);
+});
+
+test('prompt rerun retains a lost-receipt warning over reload and gates a second submit',async()=>{
+  const storage=new Map(),calls=[];
+  const run=async (confirm,api)=>{
+    const {context}=harness();
+    Object.assign(context,{IS_STANDALONE:false,confirm,promptsStatus:{},sessionStorage:{
+      setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)
+    },setStatus:(_,message)=>calls.push(message),api});
+    vm.runInContext(readFileSync(join(__dirname,'../plugins/intake/static/app-styles.js'),'utf8'),context);
+    context.byId('prompt-workflow').value='graph';
+    await context.rerunPrompt({p:'text',n:'avoid'},new El('button'));
+  };
+  await run(()=>assert.fail(),async()=>{throw Error('lost');});
+  assert.match(calls.at(-1),/任务中心/);
+  assert.equal(storage.size,1);
+  let count=0;
+  const submit=async(_,opts)=>{count++;assert.equal(opts.body.n,'avoid');return {prompt_id:'queued'};};
+  await run(()=>false,submit);
+  assert.equal(count,0);
+  await run(()=>true,submit);
+  assert.equal(count,1);
+  assert.equal(storage.size,0);
+});
 
 test('imageRelPath keeps legacy /api/image paths and rejects new proxy/temp routes',()=>{
   const {context}=harness();

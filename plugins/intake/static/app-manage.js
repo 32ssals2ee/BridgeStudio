@@ -86,10 +86,11 @@ function tagEditor(item, body, seq) {
 
 function assetFields(item, body) {
   const data = item.prompt || item.style || {};
-  const stack = (data.groups || []).filter(g => g.active !== false).flatMap(g => g.loras || [])
-    .filter(l => l.name && l.active !== false)
-    .map(l => `<lora:${l.name}:${l.model_weight ?? 1}:${l.clip_weight ?? l.model_weight ?? 1}>`).join(' ');
-  for (const [label, text] of [...LOGIC.promptFields(data), ['LoRA', stack]]) {
+  const groups = data.groups || [];
+  const blocks = groups.length && groups.every(g => ['moss', 'k2'].includes(g.stage))
+    ? groups.map(g => [g.stage.toUpperCase(), LOGIC.groupText(g)])
+    : [['LoRA', groups.map(LOGIC.groupText).filter(Boolean).join(' ')]];
+  for (const [label, text] of [...LOGIC.promptFields(data), ...blocks]) {
     body.append(dedupeBlock(label, text, label));
   }
   const params = el('div', 'asset-params');
@@ -114,7 +115,11 @@ async function showAsset(id, trash, scope='') {
   byId('asset-title').textContent = '资源 #' + id;
   clear(body);
   setStatus(feedback, '正在读取…', 'busy');
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    // Shared by the resource grid, archive tab and annotation links.
+    document.body.append(dialog);
+    dialog.showModal();
+  }
   dialog.scrollTop = 0;
   try {
     if (!scope) throw new Error('缺少索引标识，请刷新资源列表。');
@@ -123,6 +128,9 @@ async function showAsset(id, trash, scope='') {
     setStatus(feedback, '');
     if (item.scope !== scope) throw new Error('资源索引已切换，请刷新资源列表。');
     assetActions(item, trash, dialog, body);
+    if (!trash && item.style?.groups?.length && !IS_STANDALONE && window.parent !== window) {
+      body.append(workflowStyleButton(item));
+    }
     if (!trash && item.scope) notes?.mount(body,assetTools(item));
     if (!item.has_original) {
       body.append(el('p', 'hint', item.preview_ready ? '仅保存微型预览，未保存原图。' : '纯文字资源，无原图。'));
@@ -136,7 +144,12 @@ async function showAsset(id, trash, scope='') {
       try {
         change.disabled = true;
         await api('/api/intake/assets',{method:'POST',body:{id,scope:item.scope,action:trash?'restore':'trash'}});
-        if (seq === detailSeq) { dialog.close(); loadAssets(); }
+        if (seq === detailSeq) {
+          dialog.close();
+          stylesLoaded = false;
+          if (byId('tab-styles').getAttribute('aria-selected') === 'true') loadStyles();
+          else loadAssets();
+        }
       } catch (e) {
         change.disabled = false;
         if (seq === detailSeq) setStatus(feedback, errText(e), 'err');
@@ -174,6 +187,11 @@ byId('asset-prev').onclick=()=>{assetPage=Math.max(0,assetPage-1);loadAssets();}
 byId('asset-next').onclick=()=>{assetPage++;loadAssets();};
 byId('asset-trash').onchange=()=>{assetPage=0;loadAssets();};
 function selectTab(name) {
+  const title = {prompts:'提示词库', styles:'画风库', assets:'资源库', ingest:'素材入库'};
+  byId('material-title').textContent = title[name] || '素材';
+  if (parent !== window && (name === 'styles' || name === 'prompts')) {
+    parent.agentBridgePanels?.libraryView?.(document, name);
+  }
   if(name==='assets'){assetPage=0;loadAssets();}
   if (IS_STANDALONE && name === 'gen') name = 'ingest';
   tabButtons.forEach(function (button) {

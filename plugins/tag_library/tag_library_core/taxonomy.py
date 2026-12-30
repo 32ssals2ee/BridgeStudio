@@ -67,6 +67,23 @@ def taxonomy_groups() -> list:
     return copy.deepcopy(_load("taxonomy.json")["groups"])
 
 
+def material_groups(material: str) -> tuple:
+    if material == "custom":
+        return ("other",)
+    if material == "camera":
+        return ("composition",)
+    label = {"coat": "服装配饰", "pose": "姿势动态", "scene": "环境场景"}.get(material)
+    if not label:
+        return ()
+    return (material,) + tuple(item["id"] for group in _load("taxonomy.json")["groups"] if group["group"] == label
+                               for item in group["items"])
+
+
+@lru_cache(maxsize=8)
+def material_terms(groups: tuple) -> tuple:
+    return tuple(entry["query"] for entry in _entries() if entry["itemId"] in groups and entry["query"])
+
+
 def seed_data() -> dict:
     return _load("static_tag_data.seed.json")
 

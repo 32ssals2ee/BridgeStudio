@@ -32,6 +32,7 @@ aside{padding:16px 15px;background:var(--paper);border:none!important;scrollbar-
 #library .assetLine .hint{display:block}
 #library .list{display:flex;flex-direction:column}
 #library .list .line{padding:8px 9px}
+#library .drop.line{padding:14px 6px;justify-content:center;text-align:center;border-color:var(--line);border-style:dashed}
 .counter{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .unified{display:grid;gap:8px}
 .pickerList{max-height:38vh;overflow:auto}.pickerList button.line{white-space:normal;text-align:left}
@@ -55,6 +56,10 @@ main{background:var(--desk)}
 #assistant{height:100%;gap:8px}
 #assistant>textarea{min-height:clamp(68px,12vh,105px)}
 #assistant>.row,#assistant>.effortCard,#assistant .messages>div{flex:none}
+.agent-bindings summary{cursor:pointer;color:var(--accent);padding:6px 0}
+.agent-bindings .row{border-bottom:1px solid var(--line);padding:8px 0}
+.agent-bindings .hint{flex:2 0 130px;margin:5px 0}
+.agent-bindings .grow{flex:1 0 115px}
 @media(max-height:740px){
   #assistant{gap:5px}
   #assistant .row button{padding-block:4px}
@@ -116,9 +121,9 @@ footer{gap:12px;padding-inline:18px}
 #right{padding:14px 11px;scrollbar-gutter:auto;background:color-mix(in srgb,var(--paper) 76%,transparent)}
 #assistant{gap:10px;min-height:310px;position:relative;container-type:inline-size}
 .chatHead,.chatSettings,.chatActions{display:flex;align-items:center;gap:5px;min-width:0}
-.chatHead{padding:0 4px 8px;border-bottom:1px solid color-mix(in srgb,var(--line) 76%,transparent)}
+.chatHead{flex-wrap:wrap;padding:0 4px 8px;border-bottom:1px solid color-mix(in srgb,var(--line) 76%,transparent)}
 .chatHead strong{font-size:14px;white-space:nowrap;flex:none}
-.chatHead select{flex:1;min-width:0}
+.chatHead select{flex:1 1 72px;min-width:0}
 .chatHead button:last-child,.chatActions .chatSend{margin-left:auto}
 #assistant :is(.chatHead select,.chatSettings>select,.chatSettings>button,.chatActions button:not(.chatSend),.chatOptions summary){
   min-height:29px;padding:4px 6px;border:0;background:transparent;color:var(--muted);font-size:12px;

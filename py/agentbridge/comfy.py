@@ -365,7 +365,8 @@ class ComfyClient:
     def history_all(self, limit: int = 20) -> dict:
         return self.get("/history", max_items=limit) or {}
 
-    def submit(self, prompt: dict, extra_data: dict | None = None, *, remember: bool = True) -> str:
+    def submit(self, prompt: dict, extra_data: dict | None = None, *, remember: bool = True,
+               require_receipt: bool = False) -> str:
         extra = dict(extra_data) if isinstance(extra_data, dict) else {}
         if "preview_method" not in extra:
             method = preview_method_setting()
@@ -375,8 +376,8 @@ class ComfyClient:
         if extra:
             payload["extra_data"] = extra
         res = self.post("/prompt", payload) or {}
-        pid = res.get("prompt_id")
-        if not pid:
+        pid = res.get("prompt_id") if isinstance(res, dict) else None
+        if not pid or (require_receipt and (not isinstance(pid, str) or res.get('error') or res.get('node_errors'))):
             raise CliError(E_COMFY_HTTP, "ComfyUI 没有返回 prompt_id", data=res)
         pid = str(pid)
         if remember:
@@ -405,6 +406,7 @@ class ComfyClient:
         overwrite: bool = True,
         filename: str | None = None,
         extra: dict | None = None,
+        require_receipt: bool = False,
     ) -> dict:
         """把本地文件传进 ComfyUI 的 input 目录，返回 {name, subfolder, type, ref}。
 
@@ -435,7 +437,7 @@ class ComfyClient:
                     stream=True,
                     allow_redirects=False,
                 ) as r:
-                    if r.status_code >= 400:
+                    if r.status_code >= 400 or (require_receipt and r.status_code != 200):
                         error_raw = self._bounded_bytes(r, 4096)
                         raise CliError(
                             E_UPLOAD_FAILED,
@@ -459,6 +461,9 @@ class ComfyClient:
             raise CliError(E_UPLOAD_FAILED, "ComfyUI 上传响应不是 JSON") from None
         if not isinstance(body, dict):
             body = {}
+        if require_receipt and (body.get('type') != 'input' or not isinstance(body.get('name'), str)
+                                or not body['name'].strip() or not isinstance(body.get('subfolder', ''), str)):
+            raise CliError(E_UPLOAD_FAILED, 'ComfyUI 上传回执不完整')
         name = str(body.get("name") or send_name)
         sub = str(body.get("subfolder") or "")
         return {

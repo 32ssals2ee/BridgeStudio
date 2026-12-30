@@ -4,7 +4,7 @@
   "description": "离线索引与安装、来源匹配、管理器联动和画风配栈",
   "version": "1.0.0",
   "api": 2,
-  "min_framework_version": "0.12.0",
+  "min_framework_version": "0.32.0",
   "entry": "plugin.py",
   "uses": [
     {"provider": "intake", "capability": "asset.source", "operation": "读取画风并匹配本地 LoRA"}

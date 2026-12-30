@@ -5,7 +5,7 @@
   const MAX_FILE = 4 * 1024 ** 3;
   const CHUNK = 2 * 1024 ** 2;
   const MAX_STACK = 100;
-  const routes = new Set(('status list edit scan job preview begin chunk finish install cancel sync manager search link styles style bind resolve').split(' '));
+  const routes = new Set(('status records list edit scan job preview begin chunk finish install cancel sync manager search link styles style bind resolve').split(' '));
   const slow = new Set(['scan', 'sync', 'finish', 'install', 'search', 'manager', 'link']);
   const sha = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
   const array = value => Array.isArray(value) ? value : [];
@@ -248,7 +248,86 @@
     };
   }
 
-  const logic = {PAGE_SIZE, MAX_FILE, MAX_STACK, CHUNK, sha, array, check, relative, managerUrl, https, searchUrl, previewUrl,
+  const stem=name=>name.split('/').pop().replace(/\.safetensors$/i,'').toLowerCase();
+  function variant(target,loras){
+    const expected=target.map(x=>[x.name.split('/').pop().toLowerCase(),x.strength,x.clipStrength]);
+    const actual=loras.map(x=>[x.name.toLowerCase(),x.model_weight,x.clip_weight]);
+    const ordered=actual.every(([name],i)=>name===expected[i][0]);
+    const weights=rows=>JSON.stringify(rows.map(row=>JSON.stringify(row)).sort());
+    const order=ordered?'同序':'顺序变体';
+    if(actual.some(([,model,clip])=>!Number.isFinite(model)||!Number.isFinite(clip)))return order+' · 权重不全';
+    if(weights(actual)!==weights(expected))return order+' · 权重变体';
+    return ordered&&JSON.stringify(actual)===JSON.stringify(expected)?'同序同权重':'顺序变体 · 同权重';
+  }
+
+  function lensConflicts(rows) {
+    const seen=new Map(), conflicts=new Set();
+    for(const row of rows){
+      const key=stem(row.name), old=seen.get(key);
+      if(old&&(old.name!==row.name||(old.hash&&row.hash&&old.hash!==row.hash)))conflicts.add(key);
+      if(!old||row.hash)seen.set(key,row);
+    }
+    return conflicts;
+  }
+  async function lensFile(file,scan){
+    const rows=[];
+    function add(raw,model,clip,hash,words){
+      if(typeof raw!=='string'||!relative(raw.replaceAll('\\','/')))return;
+      check(rows.length<256,'单文件候选过多');
+      const name=raw.replaceAll('\\','/');
+      const row={name,origin:file.name};
+      if(Number.isFinite(model))row.model=model;
+      if(Number.isFinite(clip))row.clip=clip;
+      if(typeof hash==='string'&&sha(hash.toLowerCase()))row.hash=hash.toLowerCase();
+      if(Array.isArray(words))row.words=words.filter(x=>clean(x,128)).slice(0,20);
+      rows.push(row);
+    }
+    function tags(text){
+      for(const m of text.matchAll(/<lora:([^:<>\r\n]{1,512}):([-+.\d]+)(?::([-+.\d]+))?>/gi))
+        add(m[1],Number(m[2]),Number(m[3]??m[2]));
+    }
+    function read(x,key='',depth=0){
+      check(depth<40,'资料嵌套过深');
+      if(typeof x==='string')return tags(x);
+      if(!x||typeof x!=='object')return;
+      if(Array.isArray(x)){
+        for(const child of x)read(child,key,depth+1);
+        return;
+      }
+      if(x.lora_name)add(x.lora_name,x.strength_model,x.strength_clip);
+      if(/lora/i.test(x.type)&&Array.isArray(x.widgets_values)){
+        const [name,model,clip]=x.widgets_values;
+        add(name,model,clip);
+      }
+      if(x.name&&(['loras','items','__value__','lora_stack'].includes(key)||x.model_weight!=null||x.strength!=null))
+        add(x.name,x.model_weight??x.strength,x.clip_weight??x.clipStrength,x.id);
+      if(key==='files'&&/\.safetensors$/i.test(x.name))add(x.name,null,null,x.hashes?.SHA256);
+      if(x.file_name||x.filename||Array.isArray(x.trainedWords))
+        add(x.file_name||x.filename||x.model?.name||x.name,null,null,x.sha256,x.trainedWords);
+      for(const [field,child] of Object.entries(x))read(child,field,depth+1);
+    }
+    if(/\.(png|jpe?g|webp)$/i.test(file.name)){
+      check(file.size<=11*1024**2,'图片超过 11 MiB');
+      const data_b64=base64(new Uint8Array(await file.arrayBuffer()));
+      const data=await scan({temporary:true,name:file.name,data_b64});
+      read(data.groups?.length?data.groups:data.loras,'loras');
+    }else if(/\.safetensors$/i.test(file.name)){
+      validateFile(file);
+      const length=Number(new DataView(await file.slice(0,8).arrayBuffer()).getBigUint64(0,true));
+      check(length>1&&length<=8*1024**2&&length+8<=file.size,'模型头无效或超过 8 MiB');
+      const header=JSON.parse(await file.slice(8,length+8).text());
+      check(Object.keys(header).some(k=>/lora_(up|down)|lora_[ab]\.|lora\.(up|down)|hada_w|lokr_w/i.test(k)), '未识别 LoRA 张量');
+      const meta=header.__metadata__||{};
+      add(file.name,null,null,null,[meta['modelspec.title'],meta.ss_output_name]);
+    }else{
+      check(file.size<=4*1024**2,'文字资料超过 4 MiB');
+      const text=await file.text();
+      if(/\.(md|txt)$/i.test(file.name))tags(text);
+      else read(JSON.parse(text));
+    }
+    return rows;
+  }
+  const logic = {variant, lensFile, lensConflicts, stem, PAGE_SIZE, MAX_FILE, MAX_STACK, CHUNK, sha, array, check, relative, managerUrl, https, searchUrl, previewUrl,
     listQuery, localItem, fromGroup, stackPayload, resolveResult, exportStack, managerAction, client, validateFile, stageFile, bridge};
   if (typeof module === 'object' && module.exports) module.exports = logic;
   else root.LoRAHubLogic = logic;

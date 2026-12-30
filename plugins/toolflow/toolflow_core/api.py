@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 
 from agentbridge import plugins, registry, workflow_store
 from agentbridge.output import CliError
@@ -54,6 +55,37 @@ def _require_local(ctx):
         raise CliError("forbidden", "该操作只允许本机")
 
 
+def _revision(spec):
+    from . import adapter
+    try:
+        stamp = adapter._stamp(spec, adapter._source(spec))
+    except (CliError, OSError):
+        stamp = None  # A missing graph must still allow snapshot recovery.
+    return importer.graph_fingerprint({'spec': spec, 'files': stamp})
+
+
+@contextmanager
+def _editing(ctx, body):
+    _require_write(ctx)
+    wf = str(body.get('id') or '')
+    with workflow_store.lock():
+        if 'revision' in body:
+            registry.load_all(refresh=True)
+            if body['revision'] != _revision(registry.get(wf)):
+                raise CliError(E_BAD_PARAM, '工作流已修改，请先复制待保存的内容，再刷新核对。')
+        yield wf
+
+
+def _value(body, key):
+    # Editing JSON as text preserves 64-bit seeds through the browser round trip.
+    if 'text' not in body:
+        return body.get(key)
+    try:
+        return json.loads(body['text'])
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise CliError(E_BAD_PARAM, f'{key} 的 JSON 格式错误') from exc
+
+
 def routes(ctx):
     def get(path):
         return lambda fn: ("GET", path, _api(fn(ctx)))
@@ -79,6 +111,9 @@ def routes(ctx):
     def workflow(ctx):
         def h(q, b):
             wf = _first(q, "id")
+            edit = _first(q, 'editor') == '1'
+            if edit:
+                registry.load_all(refresh=True)
             spec = registry.get(wf)
             data = {
                 "id": spec["id"], "name": spec.get("name"),
@@ -91,6 +126,13 @@ def routes(ctx):
                 "defaults": (spec.get("defaults") or {}) if ctx.can_write() else {},
                 "has_defaults": bool(spec.get("defaults")),
             }
+            if edit:
+                data['fields_json'] = json.dumps(data.pop('fields'), ensure_ascii=False, indent=2)
+                defaults = data.pop('defaults')
+                if ctx.can_write():
+                    data.update(defaults_json=json.dumps(defaults, ensure_ascii=False, indent=2),
+                                backups=editor.backups(wf), revision=_revision(spec))
+                return data
             try:
                 data["analysis"] = store.summary(importer.get_analysis(wf))
             except CliError:
@@ -198,25 +240,23 @@ def routes(ctx):
     @post("/api/toolflow/v1/fields")
     def fields(ctx):
         def h(q, b):
-            _require_write(ctx)
-            return editor.update_fields(str(b.get("id") or ""), b.get("fields") or [],
-                                        b["prompt_slot"] if "prompt_slot" in b else ...)
+            with _editing(ctx, b) as wf:
+                return editor.update_fields(wf, _value(b, 'fields'), b.get('prompt_slot', ...))
         return h
 
     @post("/api/toolflow/v1/defaults")
     def defaults(ctx):
         def h(q, b):
-            _require_write(ctx)
-            return editor.update_defaults(str(b.get("id") or ""), b.get("defaults") or {})
+            with _editing(ctx, b) as wf:
+                return editor.update_defaults(wf, _value(b, 'defaults'))
         return h
 
     @post("/api/toolflow/v1/node")
     def node(ctx):
         def h(q, b):
-            _require_write(ctx)
-            return editor.update_node(str(b.get("id") or ""), str(b.get("node") or ""),
-                                      str(b.get("input") or ""), b.get("value"),
-                                      str(b.get("target") or "auto"))
+            with _editing(ctx, b) as wf:
+                return editor.update_node(wf, str(b.get('node') or ''), str(b.get('input') or ''),
+                                          _value(b, 'value'), str(b.get('target') or 'auto'))
         return h
 
     @post("/api/toolflow/v1/meta")
@@ -265,12 +305,20 @@ def routes(ctx):
             return {"items": editor.backups(_first(q, "id"))}
         return h
 
+    @post('/api/toolflow/v1/snapshot')
+    def snapshot(ctx):
+        def h(q, b):
+            _require_local(ctx)
+            with _editing(ctx, b) as wf:
+                registry.get(wf)
+                return {'ts': workflow_store.snapshot(wf, 'manual')['ts']}
+        return h
+
     @post("/api/toolflow/v1/restore")
     def restore(ctx):
         def h(q, b):
-            _require_write(ctx)
-            return editor.restore(str(b.get("id") or ""), str(b.get("ts") or ""),
-                                  str(b.get("target_layer") or "auto"))
+            with _editing(ctx, b) as wf:
+                return editor.restore(wf, str(b.get('ts') or ''), str(b.get('target_layer') or 'auto'))
         return h
 
     @post("/api/toolflow/v1/validate")
@@ -298,7 +346,7 @@ def routes(ctx):
         def h(q, b):
             result = runner.job(_first(q, "id"))
             if isinstance(result, dict) and ctx.current_role() != "admin":
-                result = {k: v for k, v in result.items() if k not in ("failure", "detail")}
+                result = {k: v for k, v in result.items() if k not in ("failure", "detail", "style_records")}
             return result
         return h
 
@@ -365,7 +413,17 @@ def routes(ctx):
 
     for factory in (cap, workflows, workflow, local_workflows, scan, import_wf, analyze,
                     resolve, fields, defaults, node, meta, rename, copy, delete, default,
-                    backups, restore, validate, run, job, prompts, prompt_save, style_save,
+                    backups, snapshot, restore, validate, run, job, prompts, prompt_save, style_save,
                     invoke):
         handlers.append(factory)
+    @_api
+    def adapt(q, body):
+        from . import adapter
+        if not plugins.is_local_admin_context():
+            raise CliError('forbidden', '专属控制台仅供本机管理员使用')
+        return adapter.dispatch(body)
+
+    adapt.local_browser_only = True
+    adapt.no_store = True
+    handlers.append(('POST', '/api/toolflow/v1/adapt', adapt))
     return handlers

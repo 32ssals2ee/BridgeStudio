@@ -81,6 +81,14 @@ def validate_fields(raw) -> list[dict]:
         if not virtual and (typ != "loras" or node or inp) and (not node or not inp):
             raise CliError(E_BAD_PARAM, f"{key} 必须填 node 和 input")
         entry: dict = {"key": key, "type": typ}
+        if "sampler_index" in item:
+            index = item["sampler_index"]
+            if type(index) is not int or index < 1:
+                raise CliError(E_BAD_PARAM, f"{key} 的 sampler_index 必须是正整数")
+            entry["sampler_index"] = index
+        if "default" in item:
+            registry.validate_workflow_value(item["default"])
+            entry["default"] = item["default"]
         if typ == "image" and item.get("image_role") in ("image", "mask"):
             entry["image_role"] = item["image_role"]
         for k in ("label", "hint", "section"):
@@ -94,8 +102,13 @@ def validate_fields(raw) -> list[dict]:
         for k in ("min", "max", "step"):
             if item.get(k) not in (None, ""):
                 try:
-                    entry[k] = float(item[k]) if typ == "float" else int(float(item[k]))
-                except (TypeError, ValueError):
+                    number = item[k]
+                    if typ == "float":
+                        number = float(number)
+                    elif type(number) is not int:
+                        number = int(float(number))
+                    entry[k] = number
+                except (TypeError, ValueError, OverflowError):
                     raise CliError(E_BAD_PARAM, f"{key} 的 {k} 不是数字：{item[k]!r}")
         if isinstance(item.get("options"), list) and item["options"]:
             entry["options"] = [str(x) for x in item["options"]]

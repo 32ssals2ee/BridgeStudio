@@ -335,6 +335,8 @@ class Preview(unittest.TestCase):
             self.assertEqual(first['text'], 'story · a green jacket · painter, silver hair · ink')
             self.assertEqual(first['selection']['fields']['shot'], '')
             self.assertEqual(first['text'], sources.preview(dict(args, seed=9))['text'])
+            fixed = sources.preview(dict(args, picks={'shot': 'o0'}))
+            self.assertEqual(fixed['selection']['fields']['shot'], 'wide shot')
             for picks in ({'coat': 'o1'}, {'subject': 'y'}, {'pose': 'o0'}, {'subject': 'custom text'}):
                 with self.assertRaises(CliError):
                     sources.preview(dict(args, picks=picks))

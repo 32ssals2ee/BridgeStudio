@@ -54,6 +54,11 @@ def _scoped_source(scope=None, **data):
 
 
 def _pool(options, role, scope=None):
+    if role == 'style' and 'style_asset' in options:
+        key, owner = options['style_asset'], options.get('style_scope')
+        if type(key) is not int or key < 1 or not isinstance(owner, str) or not owner or (scope and owner != scope):
+            raise CliError('bad_param', '请从当前索引重新选择画风。')
+        return [key], owner
     source = _scoped_source(scope, kind=role, collection=options.get(role + '_library'),
                             tag=options.get(role + '_tag'))
     ids = source['ids']
@@ -88,12 +93,18 @@ def _random_style(payload):
     options.setdefault('style_tag', payload.get('tag'))
     seed = _seed(options)
     ids, scope = _pool(options, 'style')
+    if 'exclude' in options:
+        ids = [key for key in ids if key != options['exclude']]
+        if not ids:
+            raise CliError('empty_source', '当前画风库没有其他候选。')
     items, cache = [], {}
     for index in _draw(options, random.Random(seed), len(ids), '条画风'):
         key = ids[index]
         if key not in cache:
             data = _scoped_source(scope, id=key)
-            cache[key] = dict(id=key, style_asset=key, style=data['style'],
+            if not data.get('style'):
+                raise CliError('bad_param', '该条目没有画风。')
+            cache[key] = dict(id=key, scope=scope, style_asset=key, style=data['style'],
                               collections=data.get('collections', []), tags=data.get('tags', []))
         items.append(cache[key])
     return dict(seed=seed, available=len(ids), items=items, **(items[0] if len(items) == 1 else {}))
@@ -134,8 +145,9 @@ def _base_field(spec):
     return candidates[0] if candidates else None
 
 
-def _fields(spec, prompt, style, seed, include_style_text=True):
-    fields = {f['key']: f for f in spec.get('fields', [])}
+def _fields(spec, prompt, style, seed, include_style_text=True, lora_slot=None, *, merge_negative=False):
+    variant = registry.variant_id(spec, None)
+    fields = {f['key']: f for f in spec.get('fields', []) if registry.field_active(f, variant)}
     slot = spec.get('prompt_slot')
     if slot not in fields:
         raise CliError('bad_param', '请选择已映射正向提示词的工作流。')
@@ -147,30 +159,42 @@ def _fields(spec, prompt, style, seed, include_style_text=True):
         text += ', ' + extra
     params = {slot: text}
     negative = style.get('negative') or prompt.get('negative')
-    if negative:
+    if merge_negative:
+        negative = ', '.join(dict.fromkeys(filter(None, (prompt.get('negative'), style.get('negative')))))
+    if negative or merge_negative:
         neg = spec.get('negative_slot') or 'negative'
-        if neg not in fields or neg == slot:
+        if neg in fields and neg != slot:
+            params[neg] = negative
+        elif negative:
             raise CliError('bad_param', '工作流没有对应的负向提示词字段。')
-        params[neg] = negative
-    stack = []
+    groups = []
     for group in style.get('groups', []):
+        stack = []
+        groups.append(stack)
         for entry in group.get('loras', []):
-            if entry.get('active') is False:
+            if group.get('active') is False or entry.get('active') is False:
                 continue
             if not str(entry.get('name') or '').strip():
                 raise CliError('bad_param', '画风中启用的 LoRA 缺少名称。')
             weight = entry.get('model_weight', 1.0)
             stack.append({'name': entry['name'], 'strength': weight,
                           'clipStrength': entry.get('clip_weight', weight)})
-    if not include_style_text and not stack:
+    if not include_style_text and not any(groups):
         raise CliError('bad_param', '当前画风没有 LoRA，请勾选合并画风文字。')
     stacks = [k for k, f in fields.items() if f.get('type') == 'loras']
-    if len(stacks) > 1 and stack:
-        raise CliError('bad_param', '工作流有多个 LoRA 输入，请先明确映射为一个栈。')
-    if stack and not stacks:
+    if lora_slot:
+        if lora_slot not in stacks:
+            raise CliError('bad_param', '所选 LoRA 栈不可用。')
+        stacks = [lora_slot]
+    if any(groups) and not stacks:
         raise CliError('bad_param', '画风含有 LoRA，但工作流未映射 LoRA 栈。')
     if len(stacks) == 1:
-        params[stacks[0]] = stack
+        params[stacks[0]] = [entry for group in groups for entry in group]
+    elif any(groups):
+        if (len(stacks) != len(groups) or spec.get('lora_backend') == 'chain' or
+                any(registry.field_target(fields[key], variant)[1] != 'loras' for key in stacks)):
+            raise CliError('bad_param', '画风分组和管理器无法一一对应，请指定要合并到的 LoRA 栈。')
+        params.update(zip(stacks, groups))
     models = _models(style)
     field = _base_field(spec) if models else None
     if field:
@@ -216,41 +240,99 @@ def _body_key(item):
     return _LORA.sub('', item['text']).strip(' ,，\n')
 
 
+def _library_rows(options, attempts):
+    """复用提示词库和收藏。只请求抽中的页，同批按页取一次。"""
+    def page(offset):
+        query = dict(q=options.get('q', ''), lib=options.get('lib', ''), favorite=options.get('favorite', False),
+                     offset=offset, limit=48)
+        return plugins.call_capability('prompt.library.search', query, plugin='intake')['result']
+
+    first = page(0)
+    total = first['total']
+    if not total:
+        raise CliError('empty_source', '筛选范围内没有提示词。' + ' '.join(first['warnings']))
+    rng = random.Random(options['seed'])
+    indices = (rng.sample(range(total), min(total, attempts)) if options.get('unique', True)
+               else rng.choices(range(total), k=attempts))
+    wanted = set(indices)
+    selected = {}
+    for index in indices:
+        if index not in selected:
+            start = index // 48 * 48
+            result = page(start) if start else first
+            if result['scope'] != first['scope'] or result['total'] != total:
+                raise CliError('stale_preview', '提示词库已变化，请重新抽取。')
+            for i, row in enumerate(result['items'], start):
+                if i in wanted:
+                    selected[i] = row
+        if index not in selected:
+            raise CliError('stale_preview', '提示词库已变化，请重新抽取。')
+        row = selected[index]
+        yield dict(source='library', text=row['p'], negative=row['n'], seed=int(options['seed']),
+                   summary=row['label'], selection=dict(type=row['type'], key=row['key']))
+
+
+def _editor_rows(options, count):
+    rows = options.pop('rows', None)
+    if not isinstance(rows, list) or len(rows) not in (1, count):
+        raise CliError('bad_param', '请提供一条正文或与张数相同的正文列表。')
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'positive', 'negative'} or
+                any(not isinstance(v, str) or '\0' in v or len(v) > prompt_sources.MAX_PROMPT_CHARS
+                    for v in row.values())):
+            raise CliError('bad_param', '请检查正反向提示词格式和长度。')
+    size = sum(len(value.encode()) for row in rows for value in row.values())
+    if size * (count // len(rows)) > _MAX_DRAW_BYTES:
+        raise CliError('bad_param', '预览正文过大，请减少张数。')
+    if options.get('unique', True) and len({_body_key({'text': r['positive']}) for r in rows}) != count:
+        raise CliError('bad_param', '正文重复。要固定正文换画风或采样种子，请关闭去重。')
+    options['_frozen'] = True
+    return [dict(source='editor', text=r['positive'], negative=r['negative'], seed=int(options['seed']),
+                 summary='编辑稿') for r in (rows * count if len(rows) == 1 else rows)]
+
+
 def _draw_prompts(options, exclude=()):
     """仅本机预览调用，确认时只读取服务端保存的结果。"""
     count = _count(options)
     source = options.get('source')
-    if not isinstance(source, str) or source not in prompt_sources.SOURCES:
+    allowed = {'library': {'q', 'lib', 'favorite'}, 'editor': {'rows'}}
+    if not isinstance(source, str) or source not in prompt_sources.SOURCES and source not in allowed:
         raise CliError('bad_param', '请选择可用的提示词来源。')
     seed = options['seed']
     if not re.fullmatch(r'[0-9]{1,16}', seed) or int(seed) > prompt_sources.MAX_SEED:
         raise CliError('bad_param', '抽词种子应为 0 到 9007199254740991 的整数。')
-    if source != 'pool' and options.get('pool'):
-        raise CliError('bad_param', '当前来源不使用本地池。')
-    keys = ('character', 'characters', 'scene', 'directory_id', 'weights', 'locks', 'recipe', 'revision', 'picks')
+    keys = ('character', 'characters', 'scene', 'directory_id', 'weights', 'locks', 'recipe', 'revision', 'picks',
+            'pool', 'q', 'lib', 'favorite', 'rows')
     selectors = {k: options[k] for k in keys if k in options}
-    if selectors.keys() - prompt_sources.SOURCES[source][1]:
+    if selectors.keys() - (allowed[source] if source in allowed else prompt_sources.SOURCES[source][1]):
         raise CliError('bad_param', '当前来源不支持这些选项。')
+    if source == 'editor':
+        return _editor_rows(options, count)
     directory_cache = {}
     draws, seen = [], set(exclude)
     remaining = _MAX_DRAW_BYTES
     # 限制重复抽取成本，特别是需要两次 HTTP 请求的衣橱。
     deadline = time.monotonic() + 25
-    for attempt in range(count + min(3 * count, 50)):
+    attempts = count + min(3 * count, 50)
+    cards = _library_rows(options, attempts) if source == 'library' else None
+    for attempt in range(attempts):
         if time.monotonic() > deadline:
             raise CliError('comfy_timeout', '预览时间过长，请减少张数后重试。')
-        request = dict(source=source, seed=(int(seed) + attempt) % (prompt_sources.MAX_SEED + 1))
-        if source == 'pool':
-            request['pool'] = options.get('pool')
-        if selectors:
-            item = prompt_sources.preview({**request, **selectors}, directory_cache=directory_cache)
+        if cards is not None:
+            item = next(cards, None)
+            if item is None:
+                break
         else:
-            item = prompt_sources.preview(request)
+            request = dict(source=source, seed=(int(seed) + attempt) % (prompt_sources.MAX_SEED + 1), **selectors)
+            if selectors and source != 'pool':
+                item = prompt_sources.preview(request, directory_cache=directory_cache)
+            else:
+                item = prompt_sources.preview(request)
         key = _body_key(item)
         if key in exclude or (options.get('unique', True) and key in seen):
             continue
         seen.add(key)
-        remaining -= len(item['text'].encode())
+        remaining -= len(item['text'].encode()) + len(item.get('negative', '').encode())
         if remaining < 0:
             raise CliError('bad_param', '预览正文过大，请减少张数。')
         draws.append(item)
@@ -285,7 +367,7 @@ def _edit_draws(options, draws, action, indices):
     if any(draws[i]['_locked'] for i in selected):
         raise CliError('bad_param', '选中项已锁定，请先解锁。')
     if action == 'style':
-        if options.get('no_style'):
+        if options.get('no_style') or 'style_asset' in options:
             raise CliError('bad_param', '工作流默认画风不可重抽。')
         styles, _ = _pool(options, 'style')
         for i in selected:
@@ -321,8 +403,11 @@ def _compose_draws(options, draws, prepared_jobs=None):
         if sid is not None and sid not in cache:
             cache[sid] = _scoped_source(scope, id=sid)
         data = cache.get(sid, {'style': {}})
-        params = _fields(spec, {'positive': item['text']}, data['style'], item['_sample'],
-                         not styles or options.get('include_style_text', True))
+        if styles and not data.get('style'):
+            raise CliError('bad_param', '该条目没有画风。')
+        params = _fields(spec, {'positive': item['text'], 'negative': item.get('negative')}, data['style'],
+                         item['_sample'], not styles or options.get('include_style_text', True), options.get('lora_slot'),
+                         merge_negative=item['source'] in ('library', 'editor'))
         if not styles:
             # 保留工作流原有栈，避免空画风覆盖默认 LoRA。
             for field in spec['fields']:
@@ -362,8 +447,10 @@ def _compose(options, prepared_jobs=None):
         for key in (pid, sid):
             if key not in cache:
                 cache[key] = _scoped_source(scope, id=key)
+        if not cache[sid].get('style'):
+            raise CliError('bad_param', '该条目没有画风。')
         params = _fields(spec, cache[pid]['prompt'], cache[sid]['style'], rng.randrange(2**32),
-                         options.get('include_style_text', True))
+                         options.get('include_style_text', True), options.get('lora_slot'))
         prepared = _prepare(workflow, params)
         if prepared_jobs is not None:
             prepared_jobs.append(prepared)
@@ -433,7 +520,7 @@ def _preflight(inventory, job, prepared):
         params[field['key']] = inventory.resolve(nid, cls, key, models[0])
 
     # 原生 chain 可能已被本机索引改名；用原始请求在上游重新消歧，不能信本机同名文件。
-    stack = next((params[f['key']] for f in spec['fields'] if f.get('type') == 'loras' and f['key'] in params), [])
+    stack = [entry for f in spec['fields'] if f.get('type') == 'loras' for entry in params.get(f['key'], [])]
     for i, entry in enumerate(stack, 1):
         nid = f'ab_lora_1_{i}'
         if nid in graph:
@@ -494,11 +581,14 @@ def register(ctx):
         if generated:
             allowed = {'workflow', 'source', 'pool', 'count', 'seed', 'style_library', 'style_tag',
                        'unique', 'include_style_text', 'no_style', 'character', 'characters', 'scene', 'directory_id',
-                       'weights', 'locks', 'recipe', 'revision', 'picks'}
+                       'weights', 'locks', 'recipe', 'revision', 'picks', 'q', 'lib', 'favorite', 'rows',
+                       'style_asset', 'style_scope', 'lora_slot'}
             if (options.keys() - allowed or
-                    any(type(options.get(k, False)) is not bool for k in ('unique', 'include_style_text', 'no_style')) or
+                    ('style_asset' in options) != ('style_scope' in options) or
+                    (options.get('no_style') and ('style_asset' in options or options.get('lora_slot'))) or
+                    any(type(options.get(k, False)) is not bool for k in ('unique', 'include_style_text', 'no_style', 'favorite')) or
                     any(not isinstance(options.get(k, ''), str) or len(options.get(k, '')) > 512
-                        for k in ('pool', 'workflow', 'style_library', 'style_tag'))):
+                        for k in ('pool', 'workflow', 'style_library', 'style_tag', 'lora_slot', 'style_scope', 'q', 'lib'))):
                 raise CliError('bad_param', '请检查搭配参数。')
             workflow = options.get('workflow')
             if not isinstance(workflow, str) or not workflow.strip():
@@ -538,7 +628,7 @@ def register(ctx):
             pending[ticket] = _Preview(now + _TTL, options, digest, plugins.current_remote(), draws, target)
         if draws is not None:
             result = dict(result, editing=dict(source=options['source'], unique=options.get('unique', True),
-                                               no_style=options.get('no_style', False),
+                                               no_style=options.get('no_style', False) or 'style_asset' in options,
                                                frozen=options.get('_frozen', False)))
         return dict(result, preview_id=ticket, submitted=False)
 
@@ -715,12 +805,16 @@ def register(ctx):
                                                    items=[row], report=getattr(exc, 'data', None))) from exc
 
         rows = []
+        receipts = set()
         for pos, job in enumerate(jobs, 1):
             row = record(pos, 'submit')
             try:
                 sent = run_api.submit(result['workflow'], job['params'], validate=True,
                                       remote=plugins.current_remote(), expected_target=saved.target,
-                                      expected_graph_hash=job['graph_hash'])
+                                      expected_graph_hash=job['graph_hash'], require_receipt=True)
+                if sent['prompt_id'] in receipts:
+                    raise CliError('receipt_unknown', '批内任务 ID 重复，请先到任务中心核对，勿重复提交。')
+                receipts.add(sent['prompt_id'])
                 row.update(status='queued', prompt_id=sent['prompt_id'])
             except Exception as exc:
                 row.update(status='failed', error=getattr(exc, 'code', 'submit_failed'),
@@ -729,7 +823,7 @@ def register(ctx):
             save(row)
             if row['status'] == 'failed':
                 break
-        return dict(batch=ticket, items=rows, queued=sum(row['status'] == 'queued' for row in rows), total=total)
+        return dict(batch=ticket, items=rows, queued=len(receipts), total=total)
 
     def route(fn):
         def handler(q, body):
@@ -753,6 +847,8 @@ def register(ctx):
     for action, fn in [('draw-preview', preview), ('draw-edit', edit), ('draw-submit', submit),
                        ('draw-drafts', drafts)]:
         ctx.register_route('POST', '/api/extractor/v1/mix/' + action, local_route(fn))
+    ctx.register_route('POST', '/api/extractor/v1/mix/style-preview',
+                       local_route(lambda body, generated: _random_style(dict(body, count=1))))
 
     ctx.register_route('GET', '/api/extractor/v1/mix/sources',
                        lambda: plugins.call_capability('asset.libraries', {}, plugin='intake')['result'])

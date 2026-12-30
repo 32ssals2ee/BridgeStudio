@@ -10,6 +10,7 @@ import re
 import threading
 from itertools import islice
 
+from .. import style_record
 from ..comfy import ComfyClient
 from ..output import CliError, emit_ok
 from . import queue_memory
@@ -210,7 +211,9 @@ def detail(pid: str, *, timeout=8) -> dict:
         if state == 'error' and any(isinstance(m, (tuple, list)) and m and m[0] == 'execution_interrupted'
                                     for m in status.get('messages') or []):
             state = 'cancelled'
-        return _project(pid, state, 'history', graph)
+        result = _project(pid, state, 'history', graph)
+        result.update(style_record.from_history(record, pid))
+        return result
     except Exception as exc:
         # Upstream errors may contain raw node inputs, paths and embedded media.
         raise CliError('job_detail_failed', '任务详情读取失败，请刷新重试') from exc

@@ -54,7 +54,7 @@ def api_upload(web, q, body):
         # 临时文件名随机、目标文件名保留用户原意，避免并发同名互相覆盖
         res = web.upstream(
             lambda: ComfyClient(timeout=web.timeout).upload_image(
-                tmp, filename=name, overwrite=False
+                tmp, filename=name, overwrite=False, require_receipt=True
             )
         )
     except OSError:

@@ -1,11 +1,11 @@
 {
   "id": "tag_library",
-  "name": "画师与图鉴",
+  "name": "素材中心",
   "version": "1.0.0",
   "api": 2,
   "min_framework_version": "0.18.0",
   "entry": "plugin.py",
-  "description": "画师与图鉴：标签库浏览、五类取数、校对状态、本地导入与 Anima 社区标签按需下载，支持抽取器联动",
+  "description": "画师、角色、服装、姿势与场景图鉴，支持按需导入词库、预演参考图和测试中心联动",
   "author": "agent-bridge",
   "uses": [
     {"provider": "extractor", "capability": "prompt.libraries", "operation": "选择提示词库"},

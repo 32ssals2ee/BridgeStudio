@@ -193,6 +193,61 @@ function extractorPage() {
   return {A,el,calls,replies,load,context,...context.page};
 }
 
+test('test center round trip keeps both prompt filters and blocks a removed library', async () => {
+  async function open(libraries, draft) {
+    const {context, el, S} = extractorPage();
+    S.workflows = [{id:'art'}];
+    for (const id of ['mixWf','mixStyle','mixPrompt','mixPool','mixStack','favoriteTarget']) {
+      const node = el('#'+id);
+      node.options = [];
+      node.selectedIndex = -1;
+      node.add = option => {
+        node.options.push(option);
+        if (option.selected || node.options.length === 1) node.selectedIndex = node.options.length - 1;
+      };
+      Object.defineProperties(node, {
+        value:{get:()=>node.options[node.selectedIndex]?.value || '', set:v=>{node.selectedIndex=node.options.findIndex(o=>o.value===v);}},
+        selectedOptions:{get:()=>[node.options[node.selectedIndex]]}
+      });
+    }
+    el('#preview').getAttribute = () => 'true';
+    context.document.createElement = tag => Object.assign(new Node(tag), {prepend(node){this.children.unshift(node);}});
+    for (const id of ['mixStack','mixEdit','mixJobs','mixReferences']) el('#'+id).replaceChildren = () => {};
+    Object.assign(context, {parent:{}, scrollTo(){}, toast:assert.fail,
+      Option:class {constructor(text,value,initial,selected){Object.assign(this,{text,value,selected});}},
+      BridgeSDK:{api:async url=>url.endsWith('mix/sources') ? {libraries} : {sources:[]}},
+      bindNative:()=>({options:()=>({}),restore:()=>true}), bindWardrobe:()=>({clear(){},clearTuning(){}})
+    });
+    context.bindMix();
+    if (draft) context.receivePanelData({draft:structuredClone(draft)});
+    await new Promise(setImmediate);
+    return {el, save:context.testCenterDraft, receive:context.receivePanelData};
+  }
+  const libs = [{id:'flowers', type:'prompt-json'}];
+  const first = await open(libs);
+  first.el('#mixQuery').value = 'rose';
+  first.el('#mixPrompt').value = 'flowers';
+  first.el('#mixStarred').checked = true;
+  first.el('#mixPt').value = 'red';
+  const restored = await open(libs, first.save());
+  assert.equal(restored.el('#mixQuery').value, 'rose');
+  assert.equal(restored.el('#mixStarred').checked, true);
+  assert.equal(restored.el('#mixPrompt').value, 'flowers');
+  assert.equal(restored.el('#mixPt').value, 'red');
+  const removed = await open([], restored.save());
+  assert.ok(removed.el('#mixSingle').disabled && removed.el('#mixPreview').disabled);
+  assert.equal(removed.save().prompt, 'flowers');
+  restored.el('#mixPositive').value = 'first\n\nsecond';
+  restored.el('#mixMode').value = 'split';
+  restored.receive({target:'reference', items:[{reference:{url:'/api/previz/v1/refs/image?item=1'}}]});
+  await new Promise(setImmediate);
+  restored.receive({target:'negative', items:[{text:'noise'}]});
+  await new Promise(setImmediate);
+  assert.equal(restored.save().mode, 'split');
+  assert.equal(restored.save().negative, 'noise');
+  assert.equal(restored.save().references.length, 1);
+});
+
 test('extractor reload, next page and export keep the same search and favorite filters',async()=>{
   const p=extractorPage();
   p.context.Blob=Blob;

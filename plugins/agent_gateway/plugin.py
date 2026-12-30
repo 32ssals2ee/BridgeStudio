@@ -130,7 +130,7 @@ ERRORS = {
     'confirmation_required': '仅在用户明确同意本项后将顶层 confirm 设为 true。',
     'capability_not_exposed': '此 provider 与能力组合未开放。', 'capability_not_found': '本实例未注册此能力。',
     'forbidden': '当前权限或作用域不允许此操作。', 'not_local': '仅允许当前实例的本机上游。',
-    'usage_error': '仅支持无参数、--help、--list、--jsonl。', 'duplicate_id': '批内 id 必须唯一。',
+    'usage_error': '仅支持无参数、--help、--list、--jsonl、--session。', 'duplicate_id': '批内 id 必须唯一。',
     'capability_failed': '调用未正常完成；写操作请先核对结果，勿自动重试。',
     'gateway_unavailable': '网关或宿主不可用。', 'invalid_result': '结果不可安全编码，请先核对执行状态。',
 }
@@ -236,8 +236,10 @@ def describe():
 
 
 def help_data():
-    return dict(version=1, modes=['--help', '--list', '--jsonl', 'stdin: object or array'],
+    return dict(version=1, modes=['--help', '--list', '--jsonl', '--session', 'stdin: object or array'],
                 operations=['help', 'list', 'call'], encoding='UTF-8',
+                session=dict(mode='--session', operations=['status', 'submit', 'image'], required=['id', 'op', 'key'],
+                             rules='从面板签发授权。首轮提交基准，后续每轮仅改一个授权字段。取图 ready 后再继续。'),
                 limits=dict(input_bytes=MAX_INPUT, response_bytes=MAX_OUTPUT, batch=MAX_BATCH,
                             lines=MAX_LINES, id_chars=64, text_chars=MAX_TEXT, depth=MAX_DEPTH,
                             array=MAX_ITEMS, nodes=MAX_NODES),
@@ -366,14 +368,34 @@ def dispatch(req):
                 result=project(result['result'], set(outputs.split()), detail_path=path))
 
 
-def respond(item, seen=None):
+def session_dispatch(req):
+    from agentbridge import config
+    from agentbridge.services import studio_session
+
+    global _destination
+    check_tree(req)
+    config.reset_cache()  # JSONL 进程可能跨越多次实例切换。
+    require(plugins.can_write(), 'forbidden')
+    require(any(p['plugin'] == 'studio' for p in plugins.capability_providers('studio.schema')), 'forbidden')
+    _destination = local_upstream()
+    try:
+        require(_destination, 'not_local')
+        data = studio_session.external(req)
+        if 'fields' in data:
+            data['fields'] = project(data['fields'], {'key', 'label', 'value', 'min', 'max', 'choices'})
+        return data
+    finally:
+        _destination = None
+
+
+def respond(item, seen=None, *, session=False):
     ident = identifier(item.get('id')) if isinstance(item, dict) else None
     try:
         require(ident is not None)
         if seen is not None:
             require(ident not in seen, 'duplicate_id')
             seen.add(ident)
-        data = dispatch(item)
+        data = session_dispatch(item) if session else dispatch(item)
         out = encode(dict(id=ident, ok=True, data=data, error=None))
         require(len(out) <= MAX_OUTPUT, 'output_too_large')
         return out, 0
@@ -392,7 +414,7 @@ def object_pairs(pairs):
     return obj
 
 
-def frame(raw, jsonl=False):
+def frame(raw, jsonl=False, *, session=False):
     if len(raw) > MAX_INPUT:
         return error(None, 'input_too_large'), 1
     try:
@@ -409,7 +431,7 @@ def frame(raw, jsonl=False):
         if len(out) > MAX_OUTPUT:
             return error(None, 'output_too_large'), 1
         return out, max(rc for _, rc in rows)
-    return respond(obj)
+    return respond(obj, session=session)
 
 
 def serve(args, src, dst):
@@ -424,7 +446,7 @@ def serve(args, src, dst):
     if not args:
         raw = src.read(MAX_INPUT + 1)
         return send(frame(raw)) if raw else 0
-    if args != ['--jsonl']:
+    if args not in (['--jsonl'], ['--session']):
         return send((error(None, 'usage_error'), 2))
     status = 0
     for _ in range(MAX_LINES):
@@ -436,7 +458,7 @@ def serve(args, src, dst):
                 line = src.readline(MAX_INPUT + 3)
             pair = error(None, 'input_too_large'), 1
         else:
-            pair = frame(line.removesuffix(b'\n').removesuffix(b'\r'), jsonl=True)
+            pair = frame(line.removesuffix(b'\n').removesuffix(b'\r'), jsonl=True, session=args == ['--session'])
         status = max(status, send(pair))
     return status
 
@@ -453,7 +475,7 @@ if __name__ == '__main__':
     try:
         sys.addaudithook(network_guard)
         args = sys.argv[1:]
-        if args in ([], ['--jsonl'], ['--list']):
+        if args in ([], ['--jsonl'], ['--list'], ['--session']):
             require(any(ctx.plugin_id == 'agent_gateway' and ctx.root.resolve() == Path(__file__).resolve().parent
                         for ctx in plugins.discover()), 'gateway_unavailable')
         exit_code = serve(args, sys.stdin.buffer, wire)

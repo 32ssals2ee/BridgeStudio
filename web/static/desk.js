@@ -9,7 +9,7 @@ function setField(el,value){
 }
 function draft(){
   if(typeof syncActiveLoraDraft==='function') syncActiveLoraDraft();
-  return {positive:$('#positive').value, negative:$('#negative').value,
+  return {positive:$('#positive').value, negative:$('#negative').value, emptyNegative:state.emptyNegative,
     fields:draftFields().map(el=>[el.dataset.k, el.type==='checkbox'?el.checked:el.value]),
     target:state.loraTarget, stack:state.loraDirty ? structuredClone(state.loraStack) : null,
     loraActiveKey:state.loraActiveKey || null,
@@ -22,6 +22,7 @@ function applyDraft(data){
   state.componentChanges={...data.components};
   $('#positive').value=data.positive;
   $('#negative').value=data.negative;
+  setEmptyNegative(data.emptyNegative);
   for(const [key,val] of data.fields){
     const el=fieldFor(key);
     if(el&&(el.dataset.lookup||!el.options||[...el.options].some(o=>o.value===String(val))))setField(el,val);
@@ -48,21 +49,29 @@ function restoreDraft(id){
   if(drafts.has(id)) applyDraft(drafts.get(id));
   $('#undoDraft').disabled=!undoEdits.has(id);
 }
-function saveUndo(){undoEdits.set(state.wf,draft());$('#undoDraft').disabled=false;}
+function saveUndo(data=draft()){undoEdits.set(state.wf,data);$('#undoDraft').disabled=false;}
+function resetDesk(){
+  state.autoTriggers=false;state.componentChanges={};
+  renderParams(state.detail);renderLoraMini(state.detail);
+}
 $('#undoDraft').disabled=true;
 $('#undoDraft').onclick=()=>{
   const old=undoEdits.get(state.wf); if(!old)return;
   renderLoraMini(state.detail);applyDraft(old);undoEdits.delete(state.wf);$('#undoDraft').disabled=true;
 };
-$('#clearDraft').onclick=()=>{ if(!state.detail)return; saveUndo();$('#positive').value='';$('#negative').value='';document.querySelectorAll('#promptParts textarea').forEach(el=>{ if(!el.closest('[hidden]'))el.value=''; }); };
+$('#clearDraft').onclick=()=>{
+  if(!state.detail)return;
+  saveUndo();$('#positive').value='';$('#negative').value='';setEmptyNegative();
+  document.querySelectorAll('#promptParts textarea').forEach(el=>{ if(!el.closest('[hidden]'))el.value=''; });
+};
 $('#resetFields').onclick=()=>{
   if(!state.detail)return;
   saveUndo();
-  const {positive,negative}=undoEdits.get(state.wf);
+  const {positive,negative,emptyNegative}=undoEdits.get(state.wf);
   state.componentChanges={};
   const parts=new Map([...document.querySelectorAll('#promptParts [data-k]')].map(el=>[el.dataset.k,el.value]));
   renderParams(state.detail);renderLoraMini(state.detail);
-  $('#positive').value=positive;$('#negative').value=negative;
+  $('#positive').value=positive;$('#negative').value=negative;setEmptyNegative(emptyNegative);
   document.querySelectorAll('#promptParts [data-k]').forEach(el=>{
     if(parts.has(el.dataset.k)) el.value=parts.get(el.dataset.k);
   });
@@ -90,7 +99,8 @@ function openPanelById(id){
 }
 $('#openQueue').onclick=()=>switchPage('queue');
 $('#showOutputs').onclick=()=>switchPage('gal');
-$('#toolEdit').onclick=()=>sendToPanel('toolflow','wf-select',{type:'bridge.workflow',workflow:state.wf});
+$('#flowAdapt').onclick=()=>sendToPanel('toolflow','ac-select',{type:'bridge.workflow',workflow:state.wf,adapt:true});
+$('#toolEdit').onclick=()=>sendToPanel('toolflow','ac-select',{type:'bridge.workflow',workflow:state.wf});
 function post(path,body={}){return api(path,{method:'POST',body:JSON.stringify(body)});}
 function studio(op,data){return post('/api/studio/'+op,data);}
 async function globalAction(op,question){
@@ -102,6 +112,7 @@ const checkLabels={unknown_node:'节点未安装或已更名',broken_link:'上�
 $('#preflight').onclick=async()=>{
   if(!state.detail)return;
   const wf=state.wf, box=$('#validation');box.hidden=false;box.textContent='正在核对节点与输入…';
+  globalThis.ComposerLayout?.reveal('resultCard');
   $('#preflight').disabled=true;
   try{
     const report=await studio('check',{workflow:wf,params:collectParams(true)});
@@ -152,9 +163,9 @@ function receiveEdit(data){
   if(!panel || panel.id!==ticket.id || panel.generation!==ticket.generation ||
      ticket.selection!==selection || ticket.workflow!==state.wf || ticket.detail!==state.detail ||
      Date.now()>=ticket.expires)return;
-  transferEdit(data);
+  transferEdit(data,ticket.id==='extractor');
 }
-function transferEdit(data){
+function transferEdit(data,fromCenter=false){
   if(!state.detail||state.loading)return toast('先在创作台选择工作流');
   const fields=data.settings||{};
   const allowed=['width','height','steps','seed','cfg','sampler_name','scheduler','denoise'];
@@ -163,10 +174,17 @@ function transferEdit(data){
     const el=fieldFor(k);
     return el && (!el.options || [...el.options].some(o=>o.value===String(v)));
   });
-  const pos=state.detail.prompt_slot && data.positive;
-  const neg=!$('#negative').hidden && data.negative;
+  const slot=state.detail.prompt_slot;
+  const negative=fromCenter&&state.detail.negative_slot||'negative';
+  let prompts;
+  try{prompts=fromCenter?mappedPrompts(data):{[slot]:data.positive||undefined,negative:data.negative||undefined};}
+  catch(e){return toast(e.message);}
+  const negField=negative==='negative'?$('#negative'):fieldFor(negative);
+  const pos=slot&&typeof prompts[slot]==='string';
+  const neg=negField&&!negField.hidden&&typeof prompts[negative]==='string';
   if(!pos&&!neg&&!pairs.length)return toast('与当前工作流没有匹配字段');
-  saveUndo();if(pos)$('#positive').value=pos;if(neg)$('#negative').value=neg;
+  saveUndo();if(pos)$('#positive').value=prompts[slot];
+  if(neg){setField(negField,prompts[negative]);setEmptyNegative(prompts[negative]===''?negative:undefined);}
   for(const [k,v] of pairs){
     setField(fieldFor(k),v);
   }
@@ -179,6 +197,13 @@ function receiveLora(source,data){
   const path='/plugin/lora_hub/';
   if(panels?.current()!=='lora_hub' || $('#panelHost').hidden || frame.dataset.panelUrl!==path ||
      !frame.contentDocument || frame.contentDocument.URL!==location.origin+path) return;
+  if(data.type==='bridge.lora.lab'){
+    const opened=panels.generation();
+    if(data.source)window.LoRASweep.fromGallery(data.source,()=>panels.generation()===opened&&frame.contentDocument?.URL===location.origin+path)
+      .catch(error=>toast(error.message));
+    else window.LoRASweep.review(data.rows, data.instance);
+    return;
+  }
   const generation=panels.generation(), workflow=state.wf;
   const field=draftLoraField(state.detail);
   const variant=typeof currentVariant==='function' ? currentVariant(state.detail) : undefined;
@@ -250,8 +275,27 @@ window.addEventListener('message',e=>{
   }
   if(e.data?.type==='bridge.host')receiveHost(e.data);
   if(e.data?.type==='bridge.edit')receiveEdit(e.data);
-  if(e.data?.type==='bridge.lora.request' || e.data?.type==='bridge.lora') receiveLora(e.source,e.data);
+  if(['bridge.lora.request','bridge.lora','bridge.lora.lab'].includes(e.data?.type)) receiveLora(e.source,e.data);
 });
+// Bind the delayed model resolution to the visible source document. The destination
+// always opens a review dialog and requires an explicit target before saving.
+window.beginWorkflowStyle=doc=>{
+  const panels=window.agentBridgePanels, id=panels?.current(), frame=$('#panelFrame');
+  const generation=panels?.generation(), path='/plugin/'+id+'/';
+  const active=()=>!document.hidden && !$('#panelHost').hidden && !frame.hidden &&
+    frame.contentDocument===doc && frame.dataset.panelUrl===path && doc.URL===location.origin+path &&
+    panels.current()===id && panels.generation()===generation;
+  if(!['lora_hub','intake'].includes(id) || !active())return null;
+  const expires=Date.now()+30000;
+  let delivered=false;
+  return payload=>{
+    if(delivered || Date.now()>=expires || !active())throw Error('来源面板已切换，请重新发送');
+    const data=id==='lora_hub' ? {items:checkedLoraStack(payload.items,true),
+      mode:payload.mode==='append'?'append':'replace',title:'LoRA 组合'} : {archive:payload.archive};
+    delivered=true;
+    sendToPanel('toolflow','ac-select',{type:'bridge.toolflow.style',...data});
+  };
+};
 let panelRequest=0;
 function sendToPanel(id,readyId,message){
   const version=++panelRequest;

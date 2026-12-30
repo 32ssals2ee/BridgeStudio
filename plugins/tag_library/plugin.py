@@ -10,7 +10,7 @@ from .tag_library_core.errors import (
     respond_error,
 )
 from .tag_library_core.service import TagLibraryService
-from .tag_library_core import hf_tags
+from .tag_library_core import hf_tags, taxonomy
 
 
 def _q1(qs: dict, key: str, default: str = "") -> str:
@@ -69,8 +69,12 @@ def setup(ctx):
         term = _q1(q, "query").strip()
         if len(term) > 120:
             raise TagLibraryError("bad_param", "搜索词最多 120 个字符")
+        material = _q1(q, "material")
+        groups = taxonomy.material_groups(material)
+        if material and not groups:
+            raise TagLibraryError("bad_param", "未知素材分类")
         return svc.capability_search({"query": term, "category": _q1(q, "category"),
-                                      "limit": 60, "offset": _q1(q, "offset", "0")})
+                                      "limit": 60, "offset": _q1(q, "offset", "0")}, groups=groups)
 
     def get_structure(q, b):
         return svc.structure()
@@ -130,7 +134,7 @@ def setup(ctx):
         return svc.cancel_job(b.get("id") if isinstance(b.get("id"), str) else "")
 
     ctx.register_static("/plugin/tag_library", "static")
-    ctx.register_panel({"id": "tag_library", "title": "画师与图鉴", "icon": "✦", "order": 21})
+    ctx.register_panel({"id": "tag_library", "title": "素材中心", "icon": "✦", "order": 21})
 
     ctx.register_route("GET", "/api/tag_library/v1/status", route(get_status))
     ctx.register_route("GET", "/api/tag_library/v1/search", route(get_search))

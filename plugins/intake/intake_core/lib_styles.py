@@ -388,7 +388,7 @@ _DIFF_ANCHOR = "- CLIP 权重差异"
 def _fmt_map(value) -> str:
     """`intake-clip-map` 的数值格式：定点小数、去尾零，保留原精度。
 
-    `_fmt_w` 是给渲染用的两位小数格式；回填映射要跟旧档案的 diff 原值一致，
+    回填映射要跟旧档案的 diff 原值一致，
     量化会改变画风指纹。不能用 `%g`：`1e-05` / `1e+06` 这类科学计数法不在
     `_CLIP_MAP_RE` 的字符集里，写进去解析不到，二次回填会重复插行。
     """
@@ -798,6 +798,8 @@ def _md_inactive_loras(text: str) -> list[dict]:
 
 def _stage_of_title(title: str) -> str:
     text = str(title or "").lower()
+    if text.strip() == 'k2 段':
+        return 'k2'
     if "moss" in text:
         return "moss"
     if "krea" in text or "k2" in text:
@@ -1018,7 +1020,7 @@ def read_md(md_path: Path) -> dict:
     text = _read_text(md_path)
     # `_md_groups` 已把 CLIP diff（含 hidden clip map）应用到 groups/all_loras；
     # 这里不能再调用一次，否则只有 active groups 作为 targets 会与全量 map 错位。
-    groups, all_loras = _md_groups(text)
+    groups, inactive, all_loras = _md_groups_detailed(text)
     linked = re.search(r'^<!-- intake-asset-sha256: ([0-9a-f]{64}) -->$',
                        _structure_text(text, header_only=True), re.M)
     return {
@@ -1029,6 +1031,7 @@ def read_md(md_path: Path) -> dict:
         "trigger": _md_trigger(text),
         "note": _md_note(text),
         "groups": groups,
+        "inactive": inactive,
         "all_loras": all_loras,
         "positive": _md_block(text, "正向提示词"),
         "negative": _md_block(text, "负向提示词"),
@@ -1146,6 +1149,8 @@ def _style_item(md_path: Path, lib: dict, lib_dir: Path, vault: Path, *,
         "trigger": info.get("trigger") or "",
         "note": info.get("note") or "",
         "groups": groups,
+        "inactive": [{key: row[key] for key in ('name', 'model_weight', 'clip_weight')}
+                     for row in info.get('inactive', [])],
         "all_loras": [
             {
                 "name": l["name"],

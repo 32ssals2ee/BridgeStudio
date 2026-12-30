@@ -58,7 +58,7 @@ def reference(payload):
     path = gallery._resolve(str(payload.get('file') or ''))
     if not path.is_file() or path.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'):
         raise CliError('bad_param', '请选择 PNG、JPEG 或 WebP 图片')
-    uploaded = ComfyClient(timeout=30).upload_image(path, overwrite=False)
+    uploaded = ComfyClient(timeout=30).upload_image(path, overwrite=False, require_receipt=True)
     return {'ref': uploaded['ref']}
 
 

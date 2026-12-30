@@ -1,6 +1,7 @@
 'use strict';
 const M=CreativeModel,$=id=>document.getElementById(id),modal=$('modal');
 const bridge=new BridgeSDK.BridgeChannel(window.parent);
+const testCenter=window.parent.agentBridgePanels?.list().some(p=>p.id==='extractor')&&window.parent.TestCenter;
 const S={rev:0,doc:null,mode:'写词',selection:new Set(),config:{models:[]},picked:null,inbox:[],drafts:{},pending:{},chat:{},tool:'系列'};
 let dirty=false,saving=null,delay,toastTime,reason='编辑',conflict=false;
 const run=fn=>async(...args)=>{try{return await fn(...args);}catch(e){notify(e.message||String(e));}};
@@ -77,7 +78,7 @@ async function flush(){
 }
 window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue='';}});
 function go(s,p){
-  if(S.s!==s)S.attachment=null;
+  if(S.s!==s){S.attachment=null;S.side=false;S.sideChat=null;}
   S.s=s;S.p=p||s.pages[0];S.picked=null;
   if(!s.pages.some(x=>S.selection.has(x.id)))S.selection.clear();
   render();
@@ -130,6 +131,17 @@ function addText(t,title='补充'){
   if(!t.trim())return;
   S.p.sections.push(M.section(title,t));S.mode='写词';change('添加段落',true);
 }
+function testButton(positive){
+  if(!testCenter)return null;
+  return btn('发到测试中心',async()=>{
+    if(S.task)throw Error('请先结束当前 AI 对话');
+    const page=S.p;
+    await flush();
+    if(page!==S.p)throw Error('页面已变化，请重新选择');
+    const data=positive==null?{positive:M.positive(S.s,page),negative:page.negative}:{positive};
+    if(!testCenter.open(data))throw Error('请检查测试中心是否已启用');
+  });
+}
 function output(){
   if(S.mode==='区域')return JSON.stringify(M.layout(S.s,S.p),null,2);
   if(S.mode==='分镜')return storyboard(S.s,S.p);
@@ -142,8 +154,11 @@ function preview(){
   const generate=S.runAvailable===false
     ?btn('出图 · 缺少 run',()=>send(true),'danger','请在插件管理中启用 run，点击重新检查')
     :btn(count?'选中出图 · '+count:'本页出图',()=>send(true),'primary');
+  const test=S.mode==='写词'&&testButton();
   $('actions').replaceChildren(btn('工作流',()=>workflowPicker()),btn('复制',async()=>{await navigator.clipboard.writeText(output());notify('已复制');}),
     btn('导出',()=>download(S.p.title+(S.mode==='区域'?'.json':'.txt'),output())),
+    ...(test?[test]:[]),
+    ...(workflowEnabled()?[btn('发到工作流',()=>workflowDestination())]:[]),
     btn('写入创作台',()=>send(false)),generate);
 }
 function editor(){
@@ -305,7 +320,11 @@ async function jobsView(offset=0,previous=[]){
         if(e.ctrlKey||e.metaKey||window===parent)return;
         try{if(parent.StudioImages){e.preventDefault();parent.StudioImages.open(a.href,path);}}catch{}
       };
-      line.append(a);}
+      line.append(a);
+      if(workflowEnabled()&&/\.(png|jpe?g|webp)$/i.test(path))line.append(btn('工作流反查',()=>workflowResult(path,j.workflow)));
+    }
+    if(workflowEnabled())line.append(btn('复用到工作流',()=>workflowDestination({workflow:j.workflow,title:j.title,
+      positive:j.text||j.params.positive||'',negative:j.params.negative,params:j.params})));
     line.append(btn('恢复为新页',()=>{modal.close();const p=M.page(j.title+' · 记录');p.sections=[M.section('当时的提示词',j.text||j.params.positive||'')];p.negative=j.params.negative||'';S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');}));
     return line;
   }),!items.length?hint('暂无记录'):div(),row(
@@ -314,6 +333,8 @@ async function jobsView(offset=0,previous=[]){
 }
 function install(r){
   S.doc=r.doc;S.rev=r.rev;S.inbox=r.suggestions||S.inbox;S.selection.clear();
+  if(r.global_skills){S.globalSkills=r.global_skills;S.skillVersion=r.skill_version;}
+  S.preset='通用';
   if(typeof r.runAvailable==='boolean')S.runAvailable=r.runAvailable;
   go(S.doc.series.find(s=>!s.archived)||S.doc.series[0]);status('已保存 · '+S.rev);
 }
@@ -324,8 +345,31 @@ async function boot(){
   $('commands').replaceChildren(btn('资料',()=>document.body.classList.toggle('toggleLeft')),
     btn('历史',revisions),btn('出图记录',()=>jobsView()),btn('AI',()=>document.body.classList.toggle('toggleRight')),
     btn('设置',settingsView));
+  await run(receiveWorkflow)();
 }
 window.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();run(flush)();}
 });
-boot().catch(e=>{status('未连接');$('editor').append(hint(e.message),btn('重试',()=>location.reload()));});
+const ready=boot().catch(e=>{status('未连接');$('editor').append(hint(e.message),btn('重试',()=>location.reload()));});
+window.receivePanelData=run(async({target,items})=>{
+  await ready;
+  if(!S.doc||!['ai','prompt'].includes(target)||!Array.isArray(items)||!items.length||
+     items.some(x=>!M.validPrompt(x?.text)||!x.text.trim()))throw Error('请重新选择有效的素材文字');
+  const rows=items.map(({text,title})=>({text,title:String(title||'素材').slice(0,256)}));
+  const text=rows.map(x=>x.text).join('\n'),page=S.p,chat=conversation();
+  const addToChat=target==='ai';
+  dialog('核对素材 · '+(addToChat?(S.side?'临时副聊':'AI 对话'):page.title),el('pre','',text),
+    btn(addToChat?'追加到 AI 输入框':'追加到正文',()=>{
+      if(S.p!==page||chat!==conversation())throw Error('页面或对话已变化，请重新选择');
+      if(addToChat){
+        const key=chat?.id||S.s.id;
+        const draft=[S.drafts[key],text].filter(Boolean).join('\n');
+        if(draft.length>65536&&[...draft].length>65536)throw Error('消息超过 65536 字，请减少所选素材');
+        S.drafts[key]=draft;showChat();
+      }else{
+        if(conflict)throw Error('请先解决工程版本冲突');
+        M.importPrompts(S.doc,S.s,page,rows,false);
+        S.mode='写词';modal.close();change('导入素材',true);
+      }
+    },'primary'));
+});

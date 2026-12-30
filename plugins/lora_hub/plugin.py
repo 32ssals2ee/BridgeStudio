@@ -19,11 +19,12 @@ from .manager import Manager
 
 _FIELDS = {
     'status': '', 'list': 'q category favorite duplicates missing offset limit mode',
-    'edit': 'id category tags favorite note', 'scan': '', 'job': 'job', 'preview': 'id',
+    'edit': 'id category tags favorite note', 'scan': 'background', 'job': 'job', 'preview': 'id', 'model-preview': 'rel',
     'begin': 'name size', 'chunk': 'upload offset data', 'finish': 'upload',
     'install': 'upload id folder confirm', 'cancel': 'upload', 'sync': '',
     'manager': 'action snapshot id favorite confirm', 'search': 'provider q',
     'link': 'id provider url confirm', 'styles': 'offset limit', 'style': 'asset_id scope',
+    'records': 'q recipe favorite offset', 'record': 'instance record revision',
     'bind': 'asset_id scope name id confirm', 'resolve': 'items',
 }
 _ASYNC = {'scan', 'sync', 'manager', 'link', 'search', 'finish', 'install'}
@@ -43,7 +44,7 @@ def _validate(name, p):
     if name in ('link', 'edit', 'preview', 'install') or 'id' in p:
         if not isinstance(p.get('id'), str) or not re.fullmatch('[a-f0-9]{64}', p['id']):
             raise CliError('bad_param', '请选择有效模型。')
-    for k in ('favorite', 'duplicates', 'missing'):
+    for k in ('favorite', 'duplicates', 'missing', 'background'):
         if k in p and type(p[k]) is not bool:
             raise CliError('bad_param', '请检查勾选状态。')
     for k in ('q', 'category', 'provider', 'action', 'snapshot', 'job', 'upload', 'mode', 'folder', 'name', 'url', 'note', 'scope'):
@@ -51,7 +52,7 @@ def _validate(name, p):
             raise CliError('bad_param', '字段类型错误或内容过长。')
     if name in ('chunk', 'finish', 'install', 'cancel') and not p.get('upload'):
         raise CliError('bad_param', '上传会话不存在。')
-    if name in ('styles', 'list'):
+    if name in ('styles', 'list', 'records'):
         _number(p.get('offset', 0), 0, 10_000_000)
         _number(p.get('limit', 48), 1, 100)
 
@@ -62,10 +63,12 @@ def _roots():
     def path(raw):
         return Path(os.path.expandvars(os.path.expanduser(str(raw).strip()))).absolute()
     state = (path(cfg['data_dir']) if cfg.get('data_dir') else config.data_root()) / '.state' / 'lora_hub'
-    if cfg.get('comfy_lora_dir'):
-        root = path(cfg['comfy_lora_dir'])
-    elif cfg.get('comfy_dir'):
-        root = path(cfg['comfy_dir']) / 'models' / 'loras'
+    lora_dir = str(cfg.get('comfy_lora_dir') or '').strip()
+    comfy_dir = str(cfg.get('comfy_dir') or '').strip()
+    if lora_dir:
+        root = path(lora_dir)
+    elif comfy_dir:
+        root = path(comfy_dir) / 'models' / 'loras'
     else:
         root = state / 'models'
     base = cfg.get('comfy_url', '') if cfg.get('lora_manager') is not False else ''
@@ -81,12 +84,46 @@ class Hub:
     def __init__(self, ctx):
         self.ctx = ctx
         self.capacity = ctx.shared_limiter(2)
+        self.lock = threading.Lock()
+        self.closed = False
+        self.session = None
+
+    def retire(self):
+        with self.lock:
+            self.closed = True
+            if self.session:
+                self.session.retire()
+
+    def dispatch(self, name, p):
+        _validate(name, p)
+        with self.lock:
+            if self.closed:
+                raise CliError('stale', '实例已变化，请重新加载面板。')
+            settings = _roots()
+            if not self.session or self.session.settings != settings:
+                if self.session:
+                    self.session.retire()
+                self.session = _Session(self.ctx, self.capacity, settings)
+            session = self.session
+        return session.dispatch(name, p)
+
+
+class _Session:
+    """Keep all in-flight requests pinned to their original storage and Manager."""
+    def __init__(self, ctx, capacity, settings):
+        self.ctx = ctx
+        self.capacity = capacity
         self.disk = threading.Lock()
-        self.lock = threading.RLock()
+        self.lock = threading.Lock()
         self.jobs = {}
+        self.scan_job = None
         self.closed = threading.Event()
-        self.settings = None
         self.last_search = 0.0
+        self.settings = settings
+        state, root, base = settings
+        self.catalog = Catalog(state, root)
+        self.uploads = Uploads(root)
+        self.manager = Manager(base, root)
 
     def check(self):
         if self.closed.is_set() or self.settings != _roots():
@@ -94,24 +131,7 @@ class Hub:
 
     def retire(self):
         self.closed.set()
-        uploads = getattr(self, 'uploads', None)
-        if uploads:
-            uploads.retire()
-
-    def _init(self):
-        with self.lock:
-            if self.settings is None:
-                state, root, base = _roots()
-                self.catalog = Catalog(state, root)
-                self.uploads = Uploads(root)
-                self.manager = Manager(base, root)
-                self.settings = state, root, base
-            if self.settings != _roots() and not self.closed.is_set():
-                state, root, base = _roots()
-                if self.settings[:2] == (state, root) and not any(j['state'] == 'running' for j in self.jobs.values()):
-                    self.manager = Manager(base, root)
-                    self.settings = state, root, base
-            self.check()
+        self.uploads.retire()
 
     def _submit(self, name, p):
         with self.lock:
@@ -119,6 +139,10 @@ class Hub:
             for key, job in list(self.jobs.items()):
                 if job['state'] != 'running' and (now - job['_at'] > 600 or len(self.jobs) >= 48):
                     self.jobs.pop(key)
+            if name == 'scan' and (job := self.jobs.get(self.scan_job)):
+                if job['state'] == 'running' or (p.get('background') and job['state'] == 'done'
+                                                 and now - job['_at'] < 30):
+                    return {'job': self.scan_job}
             if name in ('link', 'search') and p.get('provider') != 'manual':
                 if now - self.last_search < 1:
                     raise CliError('busy', '站点请求间隔至少一秒。')
@@ -127,6 +151,8 @@ class Hub:
                 raise CliError('busy', '已有两个后台任务，请稍后再试。')
             key = secrets.token_urlsafe(20)
             self.jobs[key] = {'state': 'running'}
+            if name == 'scan':
+                self.scan_job = key
 
         def run():
             try:
@@ -167,7 +193,17 @@ class Hub:
 
     def _work(self, name, p):
         if name == 'scan':
-            return self.catalog.scan(self.check)
+            # Keep lifecycle checks per chunk, but don't copy the full config per file/MiB.
+            next_check = time.monotonic() + .25
+
+            def tick():
+                nonlocal next_check
+                now = time.monotonic()
+                if self.closed.is_set() or now >= next_check:
+                    self.check()
+                    next_check = now + .25
+
+            return self.catalog.scan(self.check, tick=tick)
         if name == 'sync':
             return self.manager.sync(self.check)
         if name == 'finish':
@@ -191,6 +227,9 @@ class Hub:
                 self.catalog.record(info['rel'], info['id'], info['size'])
             except Exception:
                 raise CliError('index_pending', '文件已安装，但索引未更新。请重新扫描，不要重复安装。') from None
+            with self.lock:
+                if self.jobs.get(self.scan_job, {}).get('state') == 'done':
+                    self.scan_job = None
             return {**info, 'duplicate': False}
         if name == 'search':
             return sites.search(p.get('provider'), p.get('q'))
@@ -218,8 +257,6 @@ class Hub:
         return self.manager.write(action, p['snapshot'], self.check, **args)
 
     def dispatch(self, name, p):
-        _validate(name, p)
-        self._init()
         if name == 'status':
             state, root, _ = self.settings
             return {'configured': root != state / 'models', 'manager': self.manager.status()}
@@ -249,6 +286,9 @@ class Hub:
             if mode == 'auto':
                 page['snapshot'] = snapshot
             return page
+        if name in ('record', 'records'):
+            from . import lab
+            return lab.archive(self.catalog, name, p, self.check)
         if name == 'begin':
             return self.uploads.begin(p.get('name'), _number(p.get('size'), 9, 4 * 1024**3))
         if name == 'chunk':
@@ -257,6 +297,8 @@ class Hub:
             return self.uploads.cancel(p['upload'])
         if name == 'preview':
             return self.catalog.preview(p['id'])
+        if name == 'model-preview':
+            return self.catalog.model_preview(p.get('rel', ''))
         if name == 'edit':
             return self.catalog.edit(p['id'], {k: v for k, v in p.items() if k != 'id'})
         if name == 'styles':
@@ -285,6 +327,7 @@ def setup(ctx):
                 raise CliError('bad_param', '请使用面板发送参数。')
             return plugins.safe_public(hub.dispatch(name, body))
         local.local_browser_only = True
+        local.no_store = name in ('record', 'records')
         return local
 
     for name in _FIELDS:

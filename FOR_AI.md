@@ -5,7 +5,9 @@
 ## 可直接使用的任务说明
 
 - **检查可用性**。确认版本和包类型，列出已加载插件。只报告图库、出图参数和画风档案库的能力状态，使用离线查询，避免读取私人图片和正文。
-- **协助创作**。列出工作流供我选定，检查该工作流的字段，给出缺少的输入、目标服务和预计发送内容。只有明确授权提交时才出图。
+- **协助创作**。按指定素材生成提示词草稿。需要改已有文稿时，先读取获准的页面与可编辑段落，提交待审建议，让我在创作中心决定是否采纳。
+- **设计参数对照**。在测试中心固定工作流、种子和其他参数。根据目标给出单个变量的一组候选数值和理由。已有样本时按编号结合我选择的评价提出下一轮建议。把草案交给我预览，只有明确授权提交时才出图。
+- **协助适配工作流**。请用户从专属控制台「AI 适配 → 复制 AI 任务」提供已核对的结构摘要与需求。按本次字段编号返回布局 JSON，交由用户「校验并试用」。本机 Agent 由用户在面板自行绑定，客户端可能联网、计费并记录对话。[工作流适配](docs/workflow-adaptation.md)
 - **排查故障**。在隔离副本用构造数据复现。列出受影响的文件、数据保留方式和恢复步骤。报告实测结果、失败原因及未覆盖的场景。
 
 ## 确认目标实例
@@ -59,13 +61,22 @@ print(sum(row['exposed'] is True for row in rows))
 | 查加载情况 | `meta` 的 `system.plugins` | 从插件 ID 和版本识别实际安装情况。 |
 | 查工作流 | `studio` 的 `studio.overview` 或 `toolflow` 的 `workflow.catalog` | 获准读取项目后再列出目录。 |
 | 查字段 | `studio.schema` 传 `workflow`，`toolflow` 的 `workflow.get` 传 `id` | `workflow.analysis` 分析结构，`workflow.validate` 联系后端预检，`workflow.run` 提交。 |
-| 查图库或库目录 | `gallery` 的 `gallery.list` 用 `limit`、`offset`。`intake` 的 `asset.libraries` 查资源库，`extractor` 的 `prompt.libraries` 查词库 | 临时看图、库内图片和媒体目录统一在图库，网关只按清单开放能力。 |
-| 查提示词 | `intake` 和 `extractor` 都有 `prompt.list` | 前者用 `lib`、`offset`，后者用 `library`、`cursor`。按提供方的 `inputs` 分别组装。 |
+| 图库与资源库 | `gallery` 的 `gallery.list` 用 `limit`、`offset`。`intake` 的 `asset.libraries` 查资源库 | 按用户指定的范围选择图片或画风。 |
+| 提示词与测试中心 | `intake` 和 `extractor` 都有 `prompt.list` | 前者用 `lib`、`offset`，后者从 `prompt.libraries` 选库后用 `library`、`cursor`。用 `extractor` 的 `prompt.get` 查摘要，获准读取正文时再传 `include_text:true`。 |
+| 抽取候选 | `extractor` 的 `style.random` 抽画风，`prompt` 的 `prompt.random` 从指定 `pool` 抽场景 | 可传 `seed` 复现抽取，出图种子另行指定。 |
+| 模型对照 | `lora_hub` 的 `lorahub.list` 与 `lorahub.resolve`，`lora` 的 `lora.stacks.get` | 核对本地索引、目标工作流、完整模型相对名与两套权重。 |
 | 创作中心 | `creative_studio` 的 `creative.catalog` 列页，`creative.page` 按 ID 读稿 | `creative.suggest` 提交待审建议，按当前原文传 `id`、`section`、`original`、`text`。采纳在面板完成。 |
 
-群聊采集器 `qqcollect`、采集箱 `qqinbox` 和画师与图鉴 `tag_library` 未列入网关策略。群聊操作交由本机管理员在面板完成。群号、图片、提示词、过滤列表、下载的群文件、QCE 配置和令牌均属私密数据。画师与图鉴可通过本地面板或对应 CLI 使用。
+「素材 → 素材中心」使用 `tag_library`。授权查询本地标签时可运行 `.\bin\comfyctl.cmd tag_library status` 和 `.\bin\comfyctl.cmd tag_library search coat --limit 8`。素材中心的标签查询通过面板或专用 CLI 提供。群聊采集器 `qqcollect` 和采集箱 `qqinbox` 由本机管理员在面板操作。群号、图片、提示词、过滤列表、下载的群文件、QCE 配置和令牌均属私密数据。
 
 写入、提交、取消与外发各按已获得的授权执行。每条非读取请求顶层使用布尔值 `"confirm":true`，只对已授权的目标设置。预检与提交要按实际请求区分。访问模型密钥、对话和长期偏好超出创作网关的可用范围。
+
+## 从草稿到授权执行
+
+1. 用普通网关 `--list` 核对能力。按用户选定的工作流调用 `studio.schema`，确认正向字段、数值类型和上下界。需要预检且允许访问本机 ComfyUI 时，向 `studio.check` 传 `workflow` 和 `params`，核对 `valid`、`errors`、`warnings` 和 `submitted:false`。
+2. 创作中心的 `creative.suggest` 会写入待审队列。获准后使用 `creative.page` 返回的页面与段落编号、逐字原文和建议正文，附顶层 `confirm:true`。把返回的建议编号和所在页面交给用户，在「AI 对话 → 选项 → 网关建议」审阅。[请求示例](plugins/creative_studio/README.md)
+3. 在测试中心的参数对照窗口可让模型设计一组 X 轴候选值，或用已勾选的样本评价建议下一轮。先核对待发送文字，回填后由用户预览各项参数并确认提交。面板中绑定的 Codex、DeepSeek DSH、ZCode、Antigravity、Claude Code 用于文字建议。绑定客户端可能联网、计费或记录会话。视觉评分需要用户另选支持看图的接口。
+4. 单次出图按实际授权调用 `run.submit`，传 `workflow`、`params` 和顶层 `confirm:true`。需要外部 Agent 自行推进多轮时，由用户在「风格迭代与 Agent」选「外部 Agent · 标准流」并授权字段和额度。启动 `.\bin\agent.cmd --session`，按行读写 `status`、`submit`、`image`。密钥仅通过标准输入交接。首轮运行基准，收到正式输出缩略图后，下一轮只改一项已授权的值。暂停、到期、撤销或回执未知时停止推进。[受限会话](docs/agent-gateway.md)
 
 ## 核对写入和任务结果
 

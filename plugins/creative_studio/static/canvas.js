@@ -76,8 +76,7 @@ function drawCanvas(root,manga){
     if(relations.hidden)return;
     const {regions,summary,limited}=M.spatialNotes(items);
     const current=regions.find(r=>r.box===b);
-    relations.replaceChildren(hint('编号对应图层，列表下方的图层在前。'+
-      (limited?'重叠较多，仅描述最前面的 64 组。':'')),
+    relations.replaceChildren(...(limited?[hint('重叠较多，仅描述最前面的 64 组。')]:[]),
       el('div','',current?current.name+' · '+current.notes.join(', '):'请选择可见区域'),
       el('div','hint',summary.join('. ')));
   }
@@ -106,7 +105,11 @@ function drawCanvas(root,manga){
   }
   tools.append(dimension('width',W),hint('×'),dimension('height',H),btn('PNG',()=>{
     draw(true);cv.toBlob(blob=>download(p.title+'.png',blob));draw();
-  }),btn('AI 排版',()=>ask(manga?'manga':'layout',prompt('画面要求',S.s.notes)||'')));
+  }),btn('AI 排版',()=>ask(manga?'manga':'layout',prompt('画面要求',S.s.notes)||'')),
+    window.BridgeHelp.button(manga
+      ? '点选分镜后拖动位置，拖右下角缩放。用「转区域」把分镜和对白转成当前页区域，或用「逐格转页」按阅读顺序生成新页面。'
+      : '点击画布空白处添加区域，点选后拖动位置，拖右下角缩放。编号对应图层，列表下方的图层显示在前。启用空间描述可查看区域之间的位置关系。',
+    manga?'分镜编辑':'区域编辑'));
   if(manga){
     for(const count of [1,3,4,6])tools.append(btn(count+' 格',()=>{
       const arr=Array.from({length:count},(_,i)=>({...panelGrid(i,count),title:'分镜',pose:'站姿',text:items[i]?.text||'',dialogue:items[i]?.dialogue||''}));

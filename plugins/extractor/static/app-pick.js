@@ -1,4 +1,4 @@
-/* extractor 前端 · 从画师与图鉴选择标签（同源 iframe picker + postMessage 回填） */
+/* extractor 前端 · 从素材中心选择标签（同源 iframe picker + postMessage 回填） */
 'use strict';
 
 var pickerState = { active: false, ticket: '', frame: null };
