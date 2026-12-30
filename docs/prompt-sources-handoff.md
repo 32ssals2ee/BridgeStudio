@@ -1,10 +1,10 @@
 # 维护提示词来源、批次与创作中心联动
 
-入口在「素材 → 提示词工作台 → 智能搭配」和「创作中心 → 资料库 → 素材」。用户操作见[插件与智能搭配](features.md)。实现沿革见 [PR #14](https://github.com/LeafOwO/BridgeStudio/pull/14)。继续维护时以当前分支、实际 API 和合成测试为准，沿用 `extractor` 的 ID、索引、收藏、配置和历史。
+入口在「创作 → 提示词工作台 → 智能搭配」和「创作中心 → 资料库 → 素材」。用户操作见[插件与智能搭配](features.md)。实现沿革见 [PR #14](https://github.com/LeafOwO/BridgeStudio/pull/14)。继续维护时以当前分支、实际 API 和合成测试为准，沿用 `extractor` 的 ID、索引、收藏、配置和历史。
 
 ## 选择入口与来源
 
-- 进入「素材 → 提示词工作台 → 智能搭配」，选择「原生搭配」，开启微调、单抽。创作中心随机搭配也使用同一份单抽来源描述。`.\bin\comfyctl.cmd prompt sources` 和 `POST /api/prompt/v1/sources`（空对象）只读取描述，不访问衣橱。响应保留 `pools` 并增加 `sources[]`，每项含 `id/label/hint/status/capabilities`。只有显式传 `{"check":"wardrobe"}` 才检查 health、contract 和 roll-options；普通目录、缩略图和抽取仍按需访问。目录 `directory_id` 关联本机实例、地址和版本；新面板随选择发送，旧调用可省略。
+- 进入「创作 → 提示词工作台 → 智能搭配」，选择「原生搭配」，开启微调、单抽。创作中心随机搭配也使用同一份单抽来源描述。`.\bin\comfyctl.cmd prompt sources` 和 `POST /api/prompt/v1/sources`（空对象）只读取描述，不访问衣橱。响应保留 `pools` 并增加 `sources[]`，每项含 `id/label/hint/status/capabilities`。只有显式传 `{"check":"wardrobe"}` 才检查 health、contract 和 roll-options；普通目录、缩略图和抽取仍按需访问。目录 `directory_id` 关联本机实例、地址和版本；新面板随选择发送，旧调用可省略。
 - `prompt_native.py` 独立示例词库，9 字段、4 组、按字段种子和出现概率生成英文正向文本，支持基础室内/天气冲突处理。`SOURCES` 负责处理函数与允许字段，`_DESCRIPTORS` 声明展示和能力，索引仍走原接口。尚非运行时第三方插件注册。
 
 - [服务](../py/agentbridge/services/prompt_sources.py) 中的 SOURCES 将来源 ID 映射到抽取函数和允许的附加参数。pool 复用 prompt.random_scene。wardrobe 经 ComfyClient 访问当前实例，只允许回环地址，关闭代理与重定向，抽词 `/roll` 单次响应上限 8 MiB。按上游 [V6 接口](https://github.com/lingdongbudong/Comfyui-Anima-Wardrobe-V6/blob/5b9ada45489056d6d0c971c9ec4228e38b9e17f2/__init__.py) 先查 health，再调用 roll。仅请求 sfw，关闭自动选角和场景，实际分级必须是整数 0。仍须人工审阅。
@@ -13,9 +13,15 @@
 
 旧的统一索引使用原 `mix/preview` 和 `mix/submit`。生成来源 `native`、`pool` 和 `wardrobe` 走 `draw-preview` 与 `draw-submit`。生成接口不接受前端提供的上游地址或替换正文，两类预览凭据分开校验。未启用 `prompt` 时检查已启用的统一索引能否独立工作。
 
+## 提示词库与后续合并
+
+- 「素材 → 提示词库」与「创作 → 提示词工作台 → 智能搭配 → 提示词库」共用本机检索。创作中心「资料库 → 素材 → 随机搭配」支持仅抽收藏。随机词库按钮直达字段、角色、服装、规则和配方编辑器。
+- 其他本机管理员插件可向 `intake` 调用 `prompt.library.search` 和 `prompt.library.random`。传 `q`、`favorite`、`lib`，检索另支持 `offset`、`limit`。返回 `items` 中的 `p` 和 `n` 分别是正、反向正文，旧 JSON 的名称已转为 `label`。仅在用户明确要求排队时用 `prompt.library.rerun` 传 `workflow`、`p`、`n` 和 `confirm: true`。其他参数沿用工作流默认值。
+- 合并随机搭配改动时，先核对 `prompt_sources.py` 来源描述和能力，再同步 `bindMix` 与创作中心 `promptPreview`。实测单抽、锁定局部重抽、批次草稿恢复、重复提交保护和仅收藏抽取。库内现有正文由素材库提供，带种子的批量组合仍走原预览凭据。新实例在用户数据下的 `.state/extractor/library` 建库，已有库或显式指定的目录优先。
+
 ## 原生词库与配方
 
-入口仍为「素材 → 提示词工作台 → 智能搭配 → 原生搭配」。不带 `recipe` 的调用继续使用原有 `prompt_native.py` 的内置词库和种子序列。选择自定义配方后交给 [prompt_library.py](../py/agentbridge/services/prompt_library.py) 处理。词库由本地用户编辑，初始值来自内置示例。没有外部节点、素材、代码或下载依赖。
+入口仍为「创作 → 提示词工作台 → 智能搭配 → 原生搭配」。不带 `recipe` 的调用继续使用原有 `prompt_native.py` 的内置词库和种子序列。选择自定义配方后交给 [prompt_library.py](../py/agentbridge/services/prompt_library.py) 处理。词库由本地用户编辑，初始值来自内置示例。没有外部节点、素材、代码或下载依赖。
 
 - 本机管理员同源 POST `/api/prompt/v1/native-library`，空对象读取 `{book, revision}`，提交修改后的完整对象保存。实例数据目录下的 `prompt/native-library.json` 使用文件锁、版本冲突检查和原子替换。跨窗口旧版本不能覆盖。新路由均不开放网关能力。
 - `fields` 按顺序保存 key、label、group、weight 和 options。主角 subject 与服装 coat 为固定字段，角色库、服装库是对应选项的编辑入口。每个选项有独立 key、显示名、纯文本正文和相对权重。共 2 至 16 个字段，每字段 1 至 256 项，正文最长 160 字，词库 JSON 上限 512 KiB。规则最多 128 条，配方最多 32 个。
@@ -24,12 +30,12 @@
 
 ## 衣橱目录、缩略图与分级
 
-- 在「素材 → 提示词工作台 → 智能搭配」选择衣橱 V6，可按需加载角色、场景和服装。角色按作品分组，场景按主题与季节分组，每页 24 条。确认选择会清空旧预览。服装只能查看名称和全局启用状态，禁止通过任务切换全局服装。
+- 在「创作 → 提示词工作台 → 智能搭配」选择衣橱 V6，可按需加载角色、场景和服装。角色按作品分组，场景按主题与季节分组，每页 24 条。确认选择会清空旧预览。服装可复制名称并查看全局启用状态，禁止通过任务切换全局服装。
 - 本机管理员端点 POST /api/prompt/v1/directory，body 仅允许 kind 为 characters、scenes 或 outfits。每次打开或刷新读取对应目录，限制 4 MiB 和 12000 行，返回 id、label、group 和适用的 active / no_role。目录只返回文字字段，缩略图另行请求。
 - 单抽和批量预览都支持可选字段 character（角色 tag）与 scene（场景 ID）。CLI 示例为 `.\bin\comfyctl.cmd prompt preview --source wardrobe --character TAG --scene ID --seed 42`，替换为本机目录的实际值。二者可单独省略。创作中心的单条快捷入口用于快速追加，指定搭配在工作台完成。
 - 后端只信任服务端读取的目录，同批共用目录解析结果，跨批重新读取。只接受明确标为整数 0 的场景或服装。衣橱部分版本可能按场景升档，需要检查返回 level、report.real_level、state.n_canon 和 report.role_full。预览后不重新调用衣橱，历史可查看角色与场景标签。
 
-- 在「素材 → 提示词工作台 → 智能搭配 → Anima 衣橱 V6」按需打开目录。名称、ID、别名和分组支持空格分词联合检索。图卡默认纯文字，启用「显示本机缩略图」后才观察当前页可见卡片。刷新、检索、翻页、关闭都会丢弃旧图响应。缺图、图片异常或浏览器不支持可见性观察时仍能选文字卡片。服装仅展示启用状态。
+- 在「创作 → 提示词工作台 → 智能搭配 → Anima 衣橱 V6」按需打开目录。名称、ID、别名和分组支持空格分词联合检索。图卡默认纯文字，启用「显示本机缩略图」后才观察当前页可见卡片。刷新、检索、翻页、关闭都会丢弃旧图响应。缺图、图片异常或浏览器不支持可见性观察时仍能选文字卡片。服装卡点击可复制名称。
 - [衣橱界面](../plugins/extractor/static/app-wardrobe.js) 通过同源本机管理员 POST `/api/prompt/v1/thumbnails` 提交 `{"kind":"scenes","ids":["sc_example"]}`，一次 1 至 6 个 ID。服务端重新读取目录，单独校验分级和缩略图标志，使用固定路径和受限文件名。单图最多 1 MiB、最长边 2048、最多 2097152 像素，只接受单帧 JPEG、PNG、WebP，重新编码为不超过 240×180 的 JPEG。无磁盘缓存，无上游图片随包。角色图可能由本机用户自定义，无法从目录判断画面，需人工核对。
 - 原单角色 `character` 仍可用。多选用 `characters` 数组，最多 4 个唯一 tag，和单角色参数互斥。可跨页选择并确认，取消不改变原选择。CLI 可重复传 `--character`。多角色仅传目录 tag，以竖线连接成 selected_roles，禁用自动补位，逐项核对完整 role_full，触发词内部逗号保留。批量确认复用预览结果。
 

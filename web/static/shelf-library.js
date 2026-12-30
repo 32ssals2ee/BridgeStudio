@@ -161,6 +161,7 @@
     el.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files')) e.preventDefault();});
     el.addEventListener('drop',e=>{
       if (e.defaultPrevented || !e.dataTransfer?.files.length || !visible()) return;
+      if (el === tab && window.StudioImageDrop) return;
       e.preventDefault();addFiles(e.dataTransfer.files);
     });
   }

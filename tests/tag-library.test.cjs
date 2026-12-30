@@ -108,6 +108,24 @@ test('pool filter and category badge/count formulas', () => {
   assert.equal(logic.formatPostCount(42), '42');
 });
 
+test('Anima cards toggle by click and keyboard and clear only the selected field', () => {
+  const ctx = {window:{TagLibraryLogic:logic},document:{readyState:'loading',addEventListener(){}}};
+  vm.runInNewContext(read('tag_library/static/app.js'),ctx);
+  ctx.el = (tag, props) => ({...props, appendChild(){}, addEventListener(name,fn){ this[name]=fn; },
+    click() { this.onclick({detail:1}); }});
+  ctx.syncSelectionUI = ctx.toast = () => {};
+  const item = {key:'anima:s:coat:1',field:{lab:'coat'},label:'blue coat',value:'blue'};
+  const card = ctx.buildAnimaCard(item);
+  card.click();
+  assert.equal(ctx.S.selected.get(item.key).value,'blue');
+  card.keydown({target:card,key:'Enter',preventDefault(){}});
+  assert.equal(ctx.S.selected.size,0);
+  card.click();
+  ctx.S.selected.set('anima:s:scene:1',{value:'pond'});
+  ctx.buildAnimaCard({...item,key:'anima:s:coat:0',placeholder:true,value:''}).click();
+  assert.deepEqual([...ctx.S.selected.keys()],['anima:s:scene:1']);
+});
+
 test('anima filter, placeholder skip and selection values', () => {
   const section = { id: 's', title: '段标题', fields: [{ key: 'f', lab: '字段标签' }] };
   const field = section.fields[0];

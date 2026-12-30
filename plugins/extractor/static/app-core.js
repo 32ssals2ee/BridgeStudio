@@ -322,7 +322,6 @@ async function boot() {
     bind();
     if (typeof initTagPicker === 'function') initTagPicker();
     if (notes && S.mode==='plugin' && S.canWrite) {
-      notes.indexLink($('#scope').parentNode,'extractor');
       if(jump?.type==='extractor') jumpEntry(jump.parts).catch(e=>toast(e.message));
     }
     if (S.mode !== 'offline' && !S.canWrite) setStatus('只读账号：可以浏览、复制、导出');

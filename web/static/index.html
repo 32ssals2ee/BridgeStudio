@@ -291,7 +291,7 @@ try{
             <button id="galRefresh" type="button" aria-label="刷新" title="刷新"><svg class="ico" aria-hidden="true"><use href="#st-refresh-cw"/></svg><span>刷新</span></button>
           </div>
           <div class="ms-commands ms-only">
-            <button id="shelfToolsToggle" type="button" aria-expanded="false" aria-controls="shelfTools"><svg class="ico" aria-hidden="true"><use href="#st-sliders-horizontal"/></svg>筛选</button>
+            <button id="shelfToolsToggle" type="button" aria-expanded="false" aria-controls="shelfTools"><svg class="ico" aria-hidden="true"><use href="#bi-share"/></svg>分享</button>
             <button id="shelfSelectMode" type="button" aria-pressed="false">选择</button>
             <button id="shelfCompare" type="button">双图对比</button>
             <select id="shelfExport" class="ms-export" aria-label="图库拖出方式" title="按住 Alt 拖动，或长按图片再拖出">
@@ -323,20 +323,35 @@ try{
         <div class="ms-only" id="shelfNotice" role="status"></div>
         <div class="hint ms-only" id="shelfExportInfo" hidden>BridgeShare · 正向词或完整 JSON 公开，配方使用仓库共享密钥。来源不明确时只标注加密配方。</div>
         <div id="shelfFolders" class="ms-line ms-only" aria-label="文件夹"></div>
-        <div id="shelfTools">
-          <fieldset id="shelfFilters" aria-label="作品筛选">
-            <form class="ms-line ms-only" id="shelfFolderForm" hidden autocomplete="off">
-              <input id="shelfPath" required placeholder="输入本机媒体文件夹完整路径" aria-label="媒体文件夹完整路径">
-              <button class="primary" type="submit">确认添加</button>
-            </form>
-            <div class="ms-line" id="shelfSearch">
-              <input type="search" id="shelfTag" class="ms-only" placeholder="按标签筛选" aria-label="标签筛选">
-              <select id="galKind" aria-label="媒体类型"><option value="">全部媒体</option><option value="image">图片</option><option value="video">视频</option><option value="json">工作流 JSON</option></select>
-              <button id="shelfMeta" class="ms-only" aria-pressed="false">带元数据</button>
+        <fieldset id="shelfFilters" aria-label="作品筛选">
+          <form class="ms-line ms-only" id="shelfFolderForm" hidden autocomplete="off">
+            <input id="shelfPath" required placeholder="输入本机媒体文件夹完整路径" aria-label="媒体文件夹完整路径">
+            <button class="primary" type="submit">确认添加</button>
+          </form>
+          <div class="ms-line" id="shelfSearch">
+            <button id="onlyFavorites" aria-pressed="false">☆ 收藏</button>
+            <button id="shelfMarked" class="ms-only" aria-pressed="false">● 已标记</button>
+            <button id="shelfTagged" class="ms-only" aria-pressed="false">＃ 有标签</button>
+            <button id="shelfClassify" class="ms-only" aria-expanded="false" aria-controls="shelfCriteria">分类与筛选 ▾</button>
+            <select id="galKind" aria-label="媒体类型"><option value="">全部媒体</option><option value="image">图片</option><option value="video">视频</option><option value="json">工作流 JSON</option></select>
+          </div>
+          <div id="shelfCriteria" class="ms-only" hidden>
+            <div class="ms-line">
+              <label>排序<select id="shelfSort"><option value="recent">最新优先</option><option value="oldest">最早优先</option><option value="name">文件名 A → Z</option><option value="reverse">文件名 Z → A</option><option value="large">大文件优先</option><option value="small">小文件优先</option><option value="folder">按来源和路径</option></select></label>
+              <label>颜色<select id="shelfColor"><option value="">全部颜色</option><option value="red">红色</option><option value="orange">橙色</option><option value="green">绿色</option><option value="blue">蓝色</option><option value="purple">紫色</option></select></label>
               <select id="shelfFamily" class="ms-only" aria-label="模型家族"><option value="">全部模型</option><option>MOSS</option><option>K2</option><option>Anima</option><option>NAI</option><option>NAI 4.5</option><option>NAI 5</option></select>
-              <button id="onlyFavorites" aria-pressed="false">☆ 收藏</button>
+              <button id="shelfMeta" class="ms-only" aria-pressed="false">带元数据</button>
+              <button id="shelfNoted" aria-pressed="false">有备注</button>
             </div>
-          </fieldset>
+            <div class="ms-line">
+              <input type="search" id="shelfTag" class="ms-only" placeholder="多个标签用逗号隔开" aria-label="标签筛选">
+              <select id="shelfMatch" aria-label="标签匹配方式"><option value="all">包含全部标签</option><option value="any">包含任一标签</option></select>
+              <button id="shelfReset">清空条件</button>
+              <button id="shelfNotes">跨库标记与翻译设置</button>
+            </div>
+          </div>
+        </fieldset>
+        <div id="shelfTools">
           <div class="ms-line ms-only" id="shareBar">
             <label><input type="checkbox" role="switch" id="cleanShare"> 分享无数据原图</label>
             <label><input type="checkbox" role="switch" id="encryptedShare"> BridgeShare 加密配方</label>
@@ -348,8 +363,8 @@ try{
             <div class="ms-line"><strong id="shareTotal"></strong><button id="sharePath" type="button">复制目录路径</button></div>
             <div id="shareGrid"></div><button id="moreShares" hidden>更多副本</button>
           </div>
-          <button class="ms-only link" id="shelfPendingBuild" hidden>继续构建索引</button>
         </div>
+        <button class="ms-only link" id="shelfPendingBuild" hidden>继续构建索引</button>
         <fieldset id="shelfBulkBar" class="ms-line ms-only" aria-label="批量操作" hidden>
           <div id="shelfNormalActions" class="ms-line">
             <button id="shelfBatchFavorite">收藏</button><button id="shelfBatchUnfavorite">取消收藏</button>

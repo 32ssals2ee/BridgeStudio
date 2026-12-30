@@ -53,8 +53,12 @@
       busy=false;$('#flowImport').disabled=false;$('#flowBar').scrollIntoView({block:'nearest'});
     }
   }
+  window.importStudioWorkflow = file => {
+    if (!window.agentBridgePanels.openTab('gen')) return toast('无法打开出图参数');
+    return loadFile(file);
+  };
   $('#flowImport').onclick=()=>picker.click();
-  picker.onchange=()=>{loadFile(picker.files[0]);picker.value='';};
+  picker.onchange=()=>{if(picker.files.length)window.importStudioWorkflow(picker.files[0]);picker.value='';};
   const files=e=>e.dataTransfer?.types.includes('Files') && !window.StudioImageDrop?.hasImage(e.dataTransfer)
     && tab.classList.contains('active') && !document.querySelector('dialog[open]');
   const main=tab.closest('main');

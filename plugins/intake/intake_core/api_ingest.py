@@ -189,6 +189,15 @@ def scan(body: dict, token: str = "") -> dict:
         raw = decode_b64(data_b64)
         from . import inspect_media
         clean = inspect_media.validate_image_bytes(raw)
+        if body.get('workflow_only') is True:
+            fields = metadata.parse_png_text(clean) or {}
+            for key in ('prompt', 'workflow'):
+                graph = metadata._load_json(fields.get(key, ''))
+                if isinstance(graph, dict) and (isinstance(graph.get('nodes'), list) or
+                        any(isinstance(v, dict) and v.get('class_type') for v in graph.values())):
+                    # 不在浏览器中往返 JSON 数字，保留 64 位种子。
+                    return {'text': fields[key]}
+            raise CliError('bad_param', '图片中没有可导入的 ComfyUI 工作流。')
         if body.get('temporary') is True:
             _upload_ext(raw)
             meta = _scan_meta(inspect_media.parse_checked(clean))

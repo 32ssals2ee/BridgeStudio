@@ -276,7 +276,7 @@
     const btn = e.target.closest('button');
     if (!btn) return;
     menu.hidePopover?.();
-    if (btn.id === 'shelfSourceAdd' || btn.id === 'shelfTrash') showTools(true);
+    if (btn.id === 'shelfTrash') showTools(false);
   }, true);
   win.addEventListener('resize', () => { if (menuOpen()) anchorMenu(); });
   el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
@@ -542,7 +542,7 @@
     grid.classList.toggle('ms-trash', trash);
     el('shelfTrash').setAttribute('aria-pressed', String(trash));
     el('shelfTrash').textContent = trash ? '返回作品' : '回收站';
-    el('shelfSearch').hidden = el('galQuery').hidden = trash;
+    el('shelfFilters').hidden = el('galQuery').hidden = trash;
     el('shelfSourceAdd').hidden = trash;
     el('shelfSourceRemove').hidden = trash;
     if (trash) el('shelfFolderForm').hidden = true;
@@ -603,10 +603,37 @@
     try { await post(base+'source',{action:'rename',scope,label}); await load(true,scope); }
     catch(e) { status(message(e),true); }
   };
-  el('shelfMeta').onclick = e => {
-    const b = e.currentTarget;
-    b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed') !== 'true')); load(true);
+  const markSwitches = {marked:'shelfMarked', tagged:'shelfTagged', noted:'shelfNoted'};
+  const choices = {color:'shelfColor', match:'shelfMatch', sort:'shelfSort'};
+  const pressed = id => el(id).getAttribute('aria-pressed') === 'true';
+  for (const id of ['shelfMeta', ...Object.values(markSwitches)]) {
+    el(id).onclick = () => {
+      el(id).setAttribute('aria-pressed', String(!pressed(id)));
+      return load(true);
+    };
+  }
+  for (const id of Object.values(choices)) el(id).onchange = () => load(true);
+  el('shelfClassify').onclick = () => {
+    const panel = el('shelfCriteria');
+    panel.hidden = !panel.hidden;
+    el('shelfClassify').setAttribute('aria-expanded', String(!panel.hidden));
   };
+  el('shelfNotes').onclick = () => win.agentBridgePanels.open('annotations');
+  el('shelfReset').onclick = () => {
+    for (const id of ['onlyFavorites', 'shelfMeta', ...Object.values(markSwitches)]) el(id).setAttribute('aria-pressed','false');
+    for (const id of ['galKind', 'shelfFamily', ...Object.values(choices)]) el(id).selectedIndex = 0;
+    el('shelfTag').value = el('galQuery').value = '';
+    return load(true);
+  };
+  function classification() {
+    const active = {};
+    for (const [name,id] of Object.entries(markSwitches)) if (pressed(id)) active[name] = '1';
+    for (const [name,id] of Object.entries(choices)) {
+      const value = el(id).value;
+      if (value && value !== 'all' && value !== 'recent') active[name] = value;
+    }
+    return active;
+  }
   el('shelfFamily').onchange = () => load(true);
   function filters() {
     const chosen = el('shelfSource').value;
@@ -614,8 +641,10 @@
     if (trash) return {scope};
     return {scope, ...(scope ? {folder} : {}),
       ...(el('shelfMeta').getAttribute('aria-pressed') === 'true' ? {meta:'1'} : {}),
-      ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}), q:el('galQuery').value.trim(), kind:el('galKind').value,
-      fav:el('onlyFavorites').getAttribute('aria-pressed') === 'true' ? '1' : '0', tag:el('shelfTag').value.trim()};
+      ...classification(),
+      ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}),
+      q:el('galQuery').value.trim(), kind:el('galKind').value,
+      fav:pressed('onlyFavorites') ? '1' : '0', tag:el('shelfTag').value.trim()};
   }
   function endPage() {
     snapshot = ''; more = false; el('more').hidden = true;
@@ -678,6 +707,12 @@
         snapshot = !trash && !target && typeof data.snapshot === 'string' ? data.snapshot : '';
       }
       annotations = !trash && data.annotations !== false;
+      const criteria = ['tag','meta','noted','color','sort','family'].filter(key => filter[key]);
+      el('shelfClassify').textContent = '分类与筛选' + (criteria.length ? ' · ' + criteria.length : '') + ' ▾';
+      el('shelfNotes').hidden = !annotations;
+      for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch']) {
+        el(id).disabled = !annotations;
+      }
       for (const item of incoming) addCard(item);
       count = data.count ?? rows.length;
       offset = Number(data.offset ?? args.offset ?? 0) + incoming.length;
@@ -735,7 +770,7 @@
       item.tags = mode === 'add' ? [...new Set([...old, ...tags])] : mode === 'remove' ? old.filter(t => !tags.includes(t)) : tags.slice();
       if (item.annotation) item.annotation.tags = item.tags;
       if (card) paintTags(card);
-      if (filters().tag && !item.tags.includes(filters().tag)) removeCard(item);
+      refreshMarkFilters();
     }
   }
   async function runBatch(action, items, options = {}) {
@@ -1539,6 +1574,12 @@
   win.addEventListener('pagehide', close);
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
+  function refreshMarkFilters() {
+    const {marked, tagged, noted, tag, color} = filters();
+    if (!(marked || tagged || noted || tag || color)) return;
+    clearTimeout(tagTimer);
+    tagTimer = setTimeout(() => { if (active()) load(true); }, 180);
+  }
   win.addEventListener('bridge:annotations-changed', ({detail}) => {
     if (detail?.type !== 'gallery') return;
     const apply = item => {
@@ -1555,6 +1596,7 @@
     };
     apply(current);
     for (const card of cards.values()) apply(card.item);
+    refreshMarkFilters();
   });
   win.addEventListener('blur', stopPreview);
   const observer = new win.MutationObserver(() => { if (!active()) leave(); });

@@ -139,6 +139,25 @@ class GalleryShelfTests(unittest.TestCase):
             path.write_text(json.dumps(graph))
             self.assertFalse(self.first()['workflow_match'])
 
+    def test_mark_filter_intersection_and_sorted_pages(self):
+        first = self.first()
+        key = json.dumps([first['scope'],first['relative']], separators=(',', ':'))
+        self.post('batch', action='favorite', enabled=True, items=[ref(first)])
+        plugins.call_capability('annotations.update', dict(type='gallery', id=key, color='blue',
+                                tags=['day','cool']), plugin='annotations')
+        picture(self.output / 'b.png', 'test')
+        mixed = dict(fav=1, color='blue', marked=1, tagged=1, tag='Day，cool')
+        self.assertEqual(self.get('list', **mixed)['count'], 1)
+        self.assertEqual(self.get('list', **dict(mixed, noted=1))['count'], 0)
+        self.assertEqual(self.get('list', tag='day,other')['count'], 0)
+        self.assertEqual(self.get('list', tag='day,other', match='any')['count'], 1)
+        result = self.get('list', kind='image', sort='reverse', limit=1)
+        self.assertEqual(result['items'][0]['name'], 'b.png')
+        page = self.get('list', kind='image', sort='reverse', limit=1, snapshot=result['snapshot'], offset=1)
+        self.assertEqual(page['items'][0]['name'], 'a.png')
+        with self.assertRaises(CliError):
+            self.get('list', sort='unknown')
+
     def test_active_model_chain_switch_and_filters(self):
         graph = {}
         def add(key, kind, **inputs):

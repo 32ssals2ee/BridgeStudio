@@ -137,7 +137,7 @@
       const id = items.find(x => x.id === wanted)?.id || items[0]?.id || '';
       $('select').value = state.id = id;
       syncWorkflow();
-      if (!items.length) throw Error('请先在「导入与资产」添加工作流');
+      if (!items.length) throw Error('请点击「导入工作流」或拖入工作流 JSON');
       const data = await call('open', {id, refresh});
       if (gen !== state.generation) return;
       state.current = data;

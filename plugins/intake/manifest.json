@@ -8,6 +8,7 @@
   "author": "",
   "entry": "plugin.py",
   "uses": [
+    {"provider": "extractor", "capability": "prompt.favorites", "operation": "浏览提示词工作台收藏"},
     {"provider": "workflow", "operation": "选择工作流和读取字段"},
     {"provider": "run", "operation": "提交画风出图任务"},
     {"provider": "queue", "operation": "查看任务进度和预览"},

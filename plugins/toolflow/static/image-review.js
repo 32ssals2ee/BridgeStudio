@@ -119,7 +119,7 @@
       const text = fields.filter(f => ['text','textarea','string'].includes(f.type));
       const positiveKeys = mimi ? ['76.value'] : [current.prompt_slot, 'positive', 'prompt'];
       const main = positiveKeys.map(key => text.find(f => f.key === key)).find(Boolean);
-      if (positive && !main) throw Error('请先在「提示词与参数」指定主提示词字段');
+      if (positive && !main) throw Error('当前工作流缺少主提示词字段，请先配置字段映射');
       if (positive) {
         edits[main.key] = positive;
         if (mimi) {
@@ -223,7 +223,7 @@
       async function activate() {
         if (state.busy || state.loading) throw Error('工作流繁忙，请稍后重试');
         if (!inDesk()) {
-          const id = document.getElementById('wf-select').value || state.id;
+          const id = document.getElementById('ac-select').value || state.id;
           if (!id) throw Error('请先在专属控制台选择工作流');
           await window.ToolflowAdapter.open(id);
           if (!inDesk() || state.id !== id) throw Error('目标工作流已切换，请重新选择');

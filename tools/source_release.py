@@ -52,7 +52,7 @@ GROUPS = {
     'plugins/qqinbox': 'inbox.py receiver.py README.md',
     'plugins/qqinbox/static': 'index.html app.css app.js',
     'companions/astrbot_plugin_studio_inbox': 'main.py bridge.py _conf_schema.json metadata.yaml README.md',
-    'plugins/intake': 'capabilities.py standalone.py README.md',
+    'plugins/intake': 'prompt_cards.py capabilities.py standalone.py README.md',
     'plugins/intake/intake_core': '__init__.py api.py api_ingest.py api_catalog.py api_export.py assets.py contribution.py inspect_media.py availability.py errors.py importer.py libraries.py lib_io.py lib_md.py lib_dedupe.py lib_registry.py lib_styles.py style_render.py lib_prompts.py metadata.py node_push.py resources.py thumbs.py',
     'plugins/extractor': 'mix.py mix_drafts.py',
     'plugins/extractor/terminal_core': '__init__.py errors.py importers.py jsonio.py normalize.py render.py scan.py store.py store_core.py store_volumes.py store_search.py store_settings.py store_migrate.py',

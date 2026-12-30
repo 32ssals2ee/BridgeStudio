@@ -107,6 +107,20 @@ class MixTests(unittest.TestCase):
             return dict(deepcopy(self.records[data['id']]), scope=scope)
         return {'scope': scope, 'ids': [1] if data['kind'] == 'prompt' else [2, 3]}
 
+    def test_prompt_library_rerun_uses_workflow_slots_and_preflight(self):
+        self.graph['1']['inputs'].update(steps=12, seed=1)
+        self.graph['2']['inputs']['loras'] = []
+        self.graph['3']['inputs']['ckpt_name'] = self.models[0]
+        request = dict(workflow='art', p='orchard', n='fog', confirm=True)
+        with self.assertRaises(self.error):
+            self.call('intake/prompts/rerun', dict(request, confirm=False))
+        self.client.submit.assert_not_called()
+        result = self.plugins.call_capability('prompt.library.rerun', request, plugin='intake')['result']
+        self.assertEqual(result['prompt_id'], 'first')
+        self.client.submit.assert_called_once()
+        inputs = self.client.submit.call_args.args[0]['1']['inputs']
+        self.assertEqual((inputs['positive'], inputs['negative']), ('orchard', 'fog'))
+
     def test_jsonl_string_import_decodes_once_and_keeps_plain_lines(self):
         raw = r'"paper\n\u821f"' + '\r\n' + r'"\\n"' + '\r\nplain\r\n"quoted" text'
         for suffix in ('jsonl', 'ndjson'):

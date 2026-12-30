@@ -10,7 +10,12 @@ function bindMix() {
   if (!open || !dialog || S.mode!=='plugin' || !S.canWrite) return;
   open.hidden=false;
   const library=$('#drawLibrary'), shortcuts=$('#drawSources');
-  if(library){library.hidden=false;library.onclick=()=>openMix('native');}
+  library.hidden = false;
+  library.onclick = async () => {
+    library.disabled = open.disabled = true;
+    try { await native.manage(); }
+    finally { library.disabled = open.disabled = false; }
+  };
   const msg=$('#mixStatus'), jobs=$('#mixJobs'), submit=$('#mixSubmit'), preview=$('#mixPreview');
   let ticket=null, generation=0, sending=false;
   const history=$('#mixHistory'), historyStatus=$('#mixHistoryStatus'), refresh=$('#mixRefresh');
@@ -141,6 +146,9 @@ function bindMix() {
       b.setAttribute('aria-pressed',String(b.value===provider.value));
     }
     const generated=provider.value!=='index', local=provider.value==='pool';
+    const cards = provider.value === 'library';
+    $('#mixLibrary').hidden = !cards;
+    $('#mixBatch').hidden = $('#mixSeedRow').hidden = cards;
     if(generated&&!defaultStyle.parentNode){style.prepend(defaultStyle);style.selectedIndex=0;}
     if(!generated&&defaultStyle.parentNode)defaultStyle.remove();
     $('#mixIndex').hidden=generated;
@@ -152,14 +160,18 @@ function bindMix() {
     $('#mixPoolRow').hidden=!local;
     $('#mixStyleFields').hidden=generated&&style.selectedIndex===0;
     $('#mixUniqueLabel').textContent=generated?'抽取正文不重复':'本批组合不重复';
-    single.hidden=!caps.single;
+    single.hidden = !cards && !caps.single;
     const missing=local&&!pool.value;
     const busyNow=loading||drawing||sending;
-    single.disabled=busyNow||missing||!caps.single;
+    single.disabled=busyNow||missing||single.hidden;
     preview.disabled=busyNow||missing||!wf.value||(generated?!caps.batch:!indexReady);
     $('#mixSeed').disabled=busyNow||(generated&&!caps.seed);
     const hints={missing:'未安装或未加载',disabled:'当前实例不可用',ready:'可用',timeout:'连接超时',
       unchecked:'尚未检查',offline:'连接失败',incompatible:'版本或接口不兼容',empty:'没有可用的池'};
+    if (cards) {
+      $('#mixHelp').textContent = '按条件随机抽取一条，预览后可以追加到草稿。';
+      return;
+    }
     $('#mixHelp').textContent=generated
       ?[hints[desc?.status],desc?.version,desc?.detail,desc?.hint].filter(Boolean).join(' · ')
       :[indexReady?'从统一资源库选择提示词和画风。':'统一资源库不可用。',promptError].filter(Boolean).join(' ');
@@ -197,10 +209,10 @@ function bindMix() {
   };
 
   open.onclick=()=>openMix();
-  async function openMix(preferred){
+  async function openMix(){
     if(sending){dialog.showModal();return;}
     const current=++session;
-    $('#mixTitle').textContent=preferred?'随机词库':'智能搭配';
+    $('#mixForm').scrollTop = 0;
     forget();dialog.showModal();loadBatches();
     wf.replaceChildren();style.replaceChildren();pool.replaceChildren();$('#mixPrompt').replaceChildren();
     for(const w of S.workflows)wf.add(new Option(w.name||w.id,w.id,false,w.id===S.wfId));
@@ -222,21 +234,21 @@ function bindMix() {
     promptError=local.status==='rejected'?'提示词插件不可用，请检查是否已启用及本机权限。':'';
     provider.replaceChildren(new Option('统一资源库','index'));
     for(const desc of providers.values())if(desc.id!=='index')provider.add(new Option(desc.label,desc.id));
-    if(providers.has(preferred))provider.value=preferred;
-    else if(providers.has(previous))provider.value=previous;
+    if (indexReady) provider.add(new Option('提示词库','library'));
+    if (providers.has(previous) || (indexReady && previous === 'library')) provider.value=previous;
     if(shortcuts){
       shortcuts.replaceChildren();
-      for(const [id,label] of [['native','原生词库'],['wardrobe','Anima 衣橱 V6'],['pool','本地池']]){
-        if(!providers.has(id))continue;
+      const labels = new Map([['index','统一资源库'],['native','原生搭配'],['wardrobe','Anima 衣橱'],['pool','本地池']]);
+      for(const {value:id, text} of provider.options){
+        const label = labels.get(id) || text;
         shortcuts.appendChild(el('button',{type:'button',value:id,class:'btn',text:label,onclick:()=>{
           if(provider.disabled||provider.value===id)return;
           provider.value=id;provider.dispatchEvent(new Event('change',{bubbles:true}));
         }}));
       }
     }
-    if(providers.get('native')?.capabilities.recipes)await native.load();
-    if(current!==session)return;
     loading=false;sync();
+    if(providers.get('native')?.capabilities.recipes) void native.load();
     loadDrafts();
     if(!wf.value)msg.textContent='批量跑图需要工作流。原生搭配、本地池和衣橱可单独抽词。';
   };
@@ -378,10 +390,12 @@ function bindMix() {
   }
   async function draw(onlyText,reroll=false,partial=false){
     if(sending||drawing||loading)return;
+    const cards = provider.value === 'library';
+    if (cards && !onlyText) return;
     if(!reroll||ticket)reset();
     const id=++generation, current=session;
     const generated=provider.value!=='index', seed=reroll?'':$('#mixSeed').value.trim();
-    if(generated&&seed&&(!/^\d{1,16}$/.test(seed)||!Number.isSafeInteger(Number(seed)))){
+    if(!cards&&generated&&seed&&(!/^\d{1,16}$/.test(seed)||!Number.isSafeInteger(Number(seed)))){
       msg.textContent='种子须为 0 到 9007199254740991 的整数，或留空。';return;
     }
     const source={source:provider.value};
@@ -394,7 +408,17 @@ function bindMix() {
     }
     busy(true);msg.textContent='正在抽取，请稍候…';
     try{
-      if(onlyText){
+      if (cards) {
+        const query = {random:true, q:$('#mixQuery').value.trim(), favorite:$('#mixStarred').checked};
+        const data = await window.BridgeSDK.api('/api/intake/prompts/cards', {
+          method:'POST', body:JSON.stringify(query)
+        });
+        if (id !== generation) return;
+        const item = data.items[0];
+        msg.textContent = [item.label, ...data.warnings].join(' · ');
+        appendDraft(jobs,item.p);
+        if (item.n) jobs.appendChild(el('p',{class:'hint',text:'反向提示词 · '+item.n}));
+      } else if(onlyText){
         if(seed)source.seed=Number(seed);
         const item=await promptApi('preview',source);
         if(id!==generation)return;
@@ -423,7 +447,11 @@ function bindMix() {
     finally{if(current===session)busy(false);}
   }
   single.onclick=()=>draw(true);
-  form.onsubmit=e=>{e.preventDefault();if(!preview.disabled)return draw(false);};
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (provider.value === 'library') return draw(true);
+    if (!preview.disabled) return draw(false);
+  };
   submit.onclick=async()=>{
     if(!ticket||sending||drawing||submit.disabled)return;
     editBar.hidden=true;
@@ -447,8 +475,8 @@ function bindMix() {
 }
 
 function bind() {
-  bindMix();
   if (bound) return;
+  bindMix();
   bound = true;
   var scanFilter = $('#scanFilter');
   if (scanFilter) scanFilter.addEventListener('input', renderScanFiles);
@@ -560,6 +588,7 @@ function bind() {
   });
 
   document.addEventListener('keydown', function (ev) {
+    if (ev.target.closest?.('dialog[open]')) return;
     if (ev.key === 'Escape' && closeTopLayer()) ev.preventDefault();
     var t = ev.target;
     if (t && t.classList && t.classList.contains('entry') && (ev.key === 'Enter' || ev.key === ' ')) {

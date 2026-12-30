@@ -121,7 +121,9 @@ a { color: #8fc0ff; }
 }
 .card:hover { border-color: #3d5b8c; }
 .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(76, 141, 255, .4) inset; }
-.card.placeholder { opacity: .5; cursor: default; }
+.card.placeholder { opacity: .8; }
+.card[role=button] { cursor:pointer; }
+.card[role=button]:focus-visible { outline:2px solid var(--accent); }
 .card-top { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 .cat-badge {
   font-size: 10px; padding: 1px 6px; border-radius: 999px;

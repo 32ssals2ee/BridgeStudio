@@ -225,6 +225,8 @@
 
   function openPanel(id, opts) {
     opts = opts || {};
+    var view = id;
+    if (view === 'prompts') id = 'intake';
     var panel = null;
     for (var i = 0; i < state.panels.length; i++) {
       if (state.panels[i].id === id) { panel = state.panels[i]; break; }
@@ -239,13 +241,17 @@
     state.id = panel.id;
     var base = PANEL_PREFIX + panel.id + '/';
     var src = panel.url || base;
+    state.frame.dataset.libraryView = view;
+    if (id === 'intake' && state.frame.dataset.panelUrl === src) {
+      state.frame.contentWindow.postMessage({type:'bridge.library',view:view}, location.origin);
+    }
     // 仅外层路由写历史，否则后退时 iframe 已切换但地址仍是旧面板。
     if (state.frame.dataset.panelUrl !== src) {
       preparePanel(src);
       state.frame.dataset.panelUrl = src;
       state.frame.contentWindow.location.replace(src);
     }
-    state.frame.setAttribute('title', panel.title);
+    state.frame.setAttribute('title', view === 'prompts' ? '提示词库' : panel.title);
     // Reopening a cached panel causes no load event.
     window.BridgeTheme?.applyFrame(state.frame);
     host.hidden = false;
@@ -253,9 +259,9 @@
     if (state.genbar) state.genbar.style.display = 'none';
     document.body.classList.add('panel-open');
     markPanelButton(panel.id);
-    window.BridgeDirectory?.(state.panels, panel.id, state.localAdmin);
+    window.BridgeDirectory?.(state.panels, view, state.localAdmin);
 
-    var hash = '#panel=' + encodeURIComponent(panel.id);
+    var hash = '#panel=' + encodeURIComponent(view);
     if (opts.history === 'push') {
       if (location.hash !== hash) history.pushState({ panel: panel.id }, '', hash);
     } else if (opts.history === 'replace') {
@@ -336,7 +342,9 @@
     var nav = document.querySelector('nav');
     if (!nav) return;
     nav.querySelectorAll('button[data-panel]').forEach(function (b) { b.remove(); });
-    var listed = state.panels;
+    var listed = state.panels.filter(p => p.id !== 'annotations' &&
+      (p.id !== 'style' || !state.panels.some(item => item.id === 'intake')));
+    if (listed.some(p => p.id === 'intake')) listed.push({id:'prompts', title:'提示词库'});
     listed.forEach(function (p) { nav.appendChild(makeNavButton(p)); });
     var mobile = byId('mobilePanels');
     mobile.replaceChildren();
@@ -347,7 +355,8 @@
       mobile.appendChild(btn);
     });
     byId('panelGroup').hidden = !listed.length;
-    window.BridgeDirectory?.(state.panels, state.id || currentTab(), state.localAdmin);
+    const selected = state.id === 'intake' ? state.frame.dataset.libraryView : state.id;
+    window.BridgeDirectory?.(state.panels, selected || currentTab(), state.localAdmin);
   }
 
   function renderStatusCard() {
@@ -495,6 +504,15 @@
   window.agentBridgePanels = {
     list: function () { return state.panels.map(function (p) { return { id: p.id, title: p.title, order: p.order }; }); },
     open: handleOpenById,
+    libraryView: function (doc, name) {
+      if (state.id !== 'intake' || doc !== state.frame?.contentDocument) return;
+      const view = name === 'prompts' ? 'prompts' : 'intake';
+      if (state.frame.dataset.libraryView === view) return;
+      state.frame.dataset.libraryView = view;
+      state.frame.setAttribute('title', view === 'prompts' ? '提示词库' : '画风库');
+      history.replaceState({panel:view}, '', '#panel=' + view);
+      window.BridgeDirectory?.(state.panels, view, state.localAdmin);
+    },
     openTab: openTab,
     close: function () { closePanel({ history: 'replace' }); },
     generation: function () { return generation; },

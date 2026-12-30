@@ -62,6 +62,7 @@ function bindNative(api, changed) {
   async function load() {
     const id = ++serial;
     current = null;
+    const previous = recipe.value;
     recipe.replaceChildren(new Option('内置搭配 · 9 个字段',''));
     picks.replaceChildren();
     status.textContent = '正在读取本机词库…';
@@ -70,7 +71,7 @@ function bindNative(api, changed) {
       const data = await api('native-library', {});
       if (id !== serial) return;
       current = data;
-      fill('');
+      fill(previous === '_all' || data.book.recipes.some(r => r.key === previous) ? previous : '');
       status.textContent = '';
     } catch (err) {
       if (id === serial) status.textContent = err.message + ' · 可继续用内置搭配';
@@ -183,12 +184,14 @@ function bindNative(api, changed) {
     else if (tab==='搭配规则') editRules();
     else editField();
   }
-  open.onclick = () => {
-    if (!current) return load();
+  async function manage() {
+    if (!current || !$('#mixBox').open) await load();
+    if (!current) { toast(status.textContent); return; }
     draft=structuredClone(current.book); active=draft.fields[0].key; tab='字段';
     selectedRecipe=recipe.value;
     render(); editor.showModal(); body.scrollTop=0;
-  };
+  }
+  open.onclick = manage;
   cancel.onclick = () => editor.close();
   editor.oncancel = e => { if (saving) e.preventDefault(); };
   save.onclick = async () => {
@@ -201,5 +204,5 @@ function bindNative(api, changed) {
     } catch (err) { message.textContent=err.message; }
     finally { saving=save.disabled=cancel.disabled=body.inert=$('#nativeTabs').inert=false; }
   };
-  return {load, options, sync};
+  return {load, options, sync, manage};
 }

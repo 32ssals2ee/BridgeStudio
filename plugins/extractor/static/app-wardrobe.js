@@ -117,7 +117,7 @@ function bindWardrobe(api, reset, reroll, onTune) {
     list.replaceChildren();
     for (const x of matches.slice(page * pageSize, (page + 1) * pageSize)) {
       const readOnly = category === 'outfits';
-      const card = el(readOnly ? 'div' : 'button', {class:'ward-card', title:x.id});
+      const card = el('button', {type:'button', class:'ward-card', title:x.id});
       if (thumbs.checked) {
         const tile = el('div', {class:'ward-photo', 'aria-hidden':'true', text:Array.from(x.label)[0]});
         if (x.thumb) tile.dataset.thumb = x.id;
@@ -126,8 +126,15 @@ function bindWardrobe(api, reset, reroll, onTune) {
       card.append(el('strong', {text:(x.active ? '当前启用 · ' : '') + x.label}),
         el('span', {text:[x.group, x.no_role && '不保留角色'].filter(Boolean).join(' · ') || x.alias || x.id}));
       if (x.label !== x.id && x.group) card.appendChild(el('small', {text:x.id}));
-      if (!readOnly) {
-        card.type = 'button';
+      if (readOnly) {
+        card.append(el('small', {text:'复制名称'}));
+        card.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(x.label);
+            count.textContent = '已复制 · ' + x.label;
+          } catch (error) { count.textContent = '复制失败 · ' + error.message; }
+        };
+      } else {
         card.onclick = () => {
           if (category === 'characters' && multi.checked) return toggleRole(x);
           if (category === 'characters') roles = [x];
@@ -179,7 +186,10 @@ function bindWardrobe(api, reset, reroll, onTune) {
       render();
       search.focus();
     } catch (err) {
-      if (id === revision) count.textContent = err.message;
+      if (id !== revision) return;
+      count.textContent = '目录读取失败';
+      list.append(el('p', {class:'hint', text:err.message}),
+        el('button', {type:'button', class:'btn', text:'重新加载', onclick:()=>load(kind)}));
     }
   }
   directory.onclose = () => {

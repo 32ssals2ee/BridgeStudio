@@ -292,6 +292,33 @@ def _sources():
     return {entry['scope']: entry for entry in folders.sources()}
 
 
+def _mark_filter(q):
+    color = q.get('color', '')
+    require(color in ('', 'red', 'orange', 'green', 'blue', 'purple'))
+    mode = q.get('match', 'all')
+    require(mode in ('any', 'all'))
+    marked = q.get('marked') == '1'
+    tagged = q.get('tagged') == '1'
+    noted = q.get('noted') == '1'
+    tags = {text(t.strip(), 40).casefold() for t in re.split('[,，]', text(q.get('tag', ''), 656)) if t.strip()}
+    require(len(tags) <= 16, '最多筛选 16 个标签。')
+    if not (marked or tagged or noted or color or tags):
+        return None
+
+    def matches(note):
+        labels = note.get('tags', ())
+        if marked and not (note.get('color') or labels or note.get('note')):
+            return False
+        if (color and note.get('color') != color) or (noted and not note.get('note')):
+            return False
+        if not tags:
+            return bool(labels) or not tagged
+        actual = {t.casefold() for t in labels}
+        return bool(tags & actual) if mode == 'any' else tags <= actual
+
+    return matches
+
+
 def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     keys = identity(row)
     scope, rel, version = keys
@@ -321,6 +348,15 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
 # Cache identity includes the file generation. A manual-only row is not parsed.
 _PENDING = "(m.parser IS NOT :parser OR m.auto IS NULL OR m.auto = '')"
 _ORDER = ' ORDER BY i.mtime DESC, i.scope, i.relative'
+_SORTS = {
+    'recent': _ORDER,
+    'oldest': ' ORDER BY i.mtime, i.scope, i.relative',
+    'large': ' ORDER BY i.size DESC, i.scope, i.relative',
+    'small': ' ORDER BY i.size, i.scope, i.relative',
+    'name': ' ORDER BY filename(i.relative) COLLATE NOCASE, i.scope, i.relative',
+    'reverse': ' ORDER BY filename(i.relative) COLLATE NOCASE DESC, i.scope, i.relative',
+    'folder': ' ORDER BY i.scope, i.relative COLLATE NOCASE, i.relative',
+}
 _PAGE = ' LIMIT :limit OFFSET :offset'
 
 
@@ -333,7 +369,7 @@ def _enrich(db, candidates, args, sources):
         keys = 'SELECT i.scope, i.relative, i.version, m.auto '
         wanted = {}
         if args['offset'] and not args['term']:
-            visible = keys + ', ' + _PENDING + ' AS pending ' + candidates + _ORDER + _PAGE
+            visible = keys + ', ' + _PENDING + ' AS pending ' + candidates + _SORTS[args['sort']] + _PAGE
             for row in db.execute(visible, args):
                 if row['pending']:
                     wanted[row[:3]] = row['auto']
@@ -386,7 +422,7 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
                                 candidates, args).fetchone()
     if condition:
         candidates += ' AND ' + condition
-    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _ORDER
+    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _SORTS[args['sort']]
     if term:
         count = 0
     else:
@@ -425,7 +461,9 @@ def listing(q):
     limit = number(q.get('limit', '48'), 1, 200)
     offset = number(q.get('offset', '0'), 0, 1000000)
     term = text(q.get('q', ''), 256).strip().casefold()
-    tag = text(q.get('tag', ''), 40).strip().casefold()
+    tag = _mark_filter(q)
+    sort = q.get('sort', 'recent')
+    require(sort in _SORTS)
     exact = q.get('file', '')
     require(isinstance(exact, str))
     favorite_only = q.get('fav') == '1'
@@ -469,11 +507,11 @@ def listing(q):
         if favorite_only:
             candidates += ' AND ' + star
         if tag:
-            def tagged(src, rel):
-                note = marks.get(note_key(src, rel), {})
-                return any(tag == t.casefold() for t in note.get('tags', ()))
-            db.create_function('tagged', 2, tagged)
-            candidates += ' AND tagged(i.scope,i.relative)'
+            db.create_function('marked', 2, lambda src, rel: tag(marks.get(note_key(src, rel), {})))
+            candidates += ' AND marked(i.scope,i.relative)'
+        args['sort'] = sort
+        if sort in ('name', 'reverse'):
+            db.create_function('filename', 1, lambda rel: rel.rsplit('/', 1)[-1])
 
         _enrich(db, candidates, args, sources)
         with sqlite_util.read_tx(db):

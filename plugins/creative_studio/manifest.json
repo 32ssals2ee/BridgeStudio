@@ -17,7 +17,7 @@
     {"provider": "tag_library", "operation": "从图鉴选取标签"},
     {"provider": "prompt", "operation": "预览随机池和衣橱提示词"},
     {"provider": "extractor", "operation": "从提示词工作台读取素材"},
-    {"provider": "intake", "operation": "从画风档案读取素材"},
+    {"provider": "intake", "operation": "读取画风素材、从提示词库和收藏抽取正文"},
     {"provider": "preset", "operation": "读取提示词和 LoRA 预设"}
   ]
 }

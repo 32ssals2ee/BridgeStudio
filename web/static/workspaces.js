@@ -2,9 +2,9 @@
 (function(root){
   'use strict';
   const sets=[
-    ['创作','gen',['creative_studio','gen','previz']],
-    ['工作流','toolflow',['workflow','toolflow','style']],
-    ['素材','gal',['gal','intake','extractor','tag_library','annotations']],
+    ['创作','gen',['creative_studio','extractor','gen','previz']],
+    ['工作流','toolflow',['workflow','toolflow']],
+    ['素材','gal',['gal','intake','prompts','tag_library','style']],
     ['模型','lora',['lora_hub','lora','civitai_hub']],
     ['采集','qqinbox',['qqcollect','qqinbox']],
     ['运行','stat',['queue','stat']],
@@ -12,16 +12,17 @@
   ];
   const names=new Map(Object.entries({
     gen:'出图参数',creative_studio:'创作中心',previz:'构图预演',workflow:'工作流列表',toolflow:'工作流工具台',
-    style:'参数配方',gal:'本地图库',tag_library:'画师与图鉴',extractor:'提示词工作台',intake:'画风档案',
+    style:'参数配方',gal:'本地图库',tag_library:'画师与图鉴',extractor:'提示词工作台',intake:'画风库',prompts:'提示词库',
     annotations:'收藏与标记',lora:'工作流默认 LoRA',lora_hub:'LoRA 模型库',civitai_hub:'Civitai',
     qqcollect:'群聊采集器',qqinbox:'AstrBot 收件箱',queue:'任务中心',stat:'运行状态'
   }));
-  const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',gal:'图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',qqcollect:'独立采集 QCE QQ',extractor:'抽取器 提示词提取 智能搭配 随机跑图 衣橱',lora:'默认 LoRA 与预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
+  const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',intake:'画风档案 参数配方 导入',prompts:'收藏提示词 例图 随机 重跑',gal:'收藏与标记 标签 筛选 排序 图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',qqcollect:'独立采集 QCE QQ',extractor:'抽取器 提示词提取 智能搭配 随机跑图 衣橱',lora:'默认 LoRA 与预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
   function directory(records,query=''){
     const ids=new Set(records.map(x=>x.key));
     const search=query.trim().toLowerCase();
     return sets.map(([title,icon,keys])=>{
       const list=records.filter(x=>{
+        if(x.key==='annotations'||(x.key==='style'&&ids.has('intake')))return false;
         if(!search && (x.button?.hidden || (x.key==='previz' && ids.has('creative_studio'))))return false;
         const belongs=keys.length?keys.includes(x.key):!sets.some(group=>group[2].includes(x.key));
         return belongs&&[title,x.title,names.get(x.key),x.key,words[x.key]].join(' ').toLowerCase().includes(search);
@@ -179,8 +180,11 @@
     for(const p of panels){
       if(p.id==='creative_studio'&&!local)continue;
       options.push({key:p.id,title:p.title});
+      if(p.id==='intake')options.push({key:'prompts',title:'提示词库'});
     }
     current=active==='previz'&&options.some(x=>x.key==='creative_studio')?'creative_studio':active;
+    if(current==='style'&&panels.some(p=>p.id==='intake'))current='intake';
+    if(current==='annotations')current='gal';
     expanded=directory(options).find(g=>g.list.some(x=>x.key===current))?.title||'创作';
     search.value='';close();paint();dock();
     if(restoreFocus){

@@ -338,6 +338,12 @@ async function doImport(kind) {
       const status = LOGIC.archiveStatus(data);
       setStatus(ingestStatus, status.message, status.kind);
       invalidateLibraries();
+      promptsLoaded = stylesLoaded = false;
+      if (kind === 'prompt' || kind === 'style') {
+        const library = el('button', 'btn primary', kind === 'prompt' ? '查看提示词库' : '查看画风库');
+        library.onclick = () => selectTab(kind === 'prompt' ? 'prompts' : 'styles');
+        importResults.appendChild(library);
+      }
       return;
     }
     var okCount = results.filter(function (result) { return result && result.ok; }).length;

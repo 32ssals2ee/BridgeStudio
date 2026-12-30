@@ -544,104 +544,199 @@ async function saveEdit() {
 
 /* ---------------- 提示词 ---------------- */
 
-function promptRow(entry) {
-  var index = entry && entry.i !== null && entry.i !== undefined ? String(entry.i) : '';
-  var positive = entry && entry.p !== null && entry.p !== undefined ? String(entry.p) : '';
-  var negative = entry && entry.n !== null && entry.n !== undefined ? String(entry.n) : '';
-  var imageUrl = entry && entry.image_url ? String(entry.image_url) : '';
+const promptStar = byId('prompt-star'), promptMore = byId('prompt-more');
+const promptFlow = byId('prompt-workflow'), promptEditor = byId('prompt-editor');
+const promptApi = (name, body) => api('/api/intake/prompts/' + name, {method:'POST', body});
+const favoritesOnly = () => promptStar.getAttribute('aria-pressed') === 'true';
+let promptOffset = 0, rerunning = false;
 
-  var row = el('article', 'prompt-row');
-  row.appendChild(el('div', 'prompt-index', index ? '#' + index : '#'));
+function promptAction(label, run, cls='btn') {
+  const button = el('button', cls, label);
+  button.type = 'button';
+  button.onclick = run;
+  return button;
+}
 
-  var main = el('div', 'prompt-main');
-  if (imageUrl) {
-    var thumb = el('img', 'prompt-thumb');
-    thumb.src = withToken(imageUrl);
-    thumb.alt = '样图';
-    thumb.loading = 'lazy';
-    thumb.addEventListener('click', function () {
-      var target = withToken(imageUrl);
-      if (window.BridgeSDK && window.BridgeSDK.safeOpen) window.BridgeSDK.safeOpen(target);
-      else window.open(target, '_blank', 'noopener,noreferrer');
-    });
-    main.appendChild(thumb);
+async function exampleData(file) {
+  if (file.size > MAX_BYTES) throw Error('例图最大 8 MiB');
+  return arrayBufferToBase64(await file.arrayBuffer());
+}
+
+function exampleButton(entry, scope) {
+  const input = el('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/webp';
+  const button = promptAction('', () => input.click(), 'prompt-cover');
+  function paint() {
+    button.title = entry.image_url ? '更换例图' : '添加例图';
+    button.setAttribute('aria-label', button.title);
+    button.replaceChildren(el('span','',entry.image_url ? '更换例图' : '＋ 添加例图'));
+    if (!entry.image_url) return;
+    const img = el('img');
+    img.alt = '例图'; img.loading = 'lazy';
+    img.src = withToken(entry.image_url);
+    img.onerror = () => { img.remove(); button.textContent = '例图不可用 · 重新添加'; };
+    button.prepend(img);
   }
-  var body = el('div', 'prompt-body');
-  var text = el('div', 'prompt-text', positive || '（空）');
-  if (positive.length > 240) {
-    text.classList.add('clamp');
-    body.appendChild(text);
-    var toggle = el('button', 'link-btn', '展开');
-    toggle.type = 'button';
-    toggle.addEventListener('click', function () {
-      var clamped = text.classList.toggle('clamp');
-      toggle.textContent = clamped ? '展开' : '收起';
-    });
-    body.appendChild(toggle);
+  input.onchange = async () => {
+    if (!input.files.length || button.disabled) return;
+    button.disabled = true;
+    try {
+      const image_b64 = await exampleData(input.files[0]);
+      const saved = await promptApi('example', {type:entry.type, key:entry.key, scope, image_b64});
+      entry.image_url = 'data:image/webp;base64,' + saved.preview;
+      paint();
+    } catch (error) { toast(errText(error),'err'); }
+    finally { input.value=''; button.disabled=false; }
+  };
+  paint();
+  return button;
+}
+
+function promptDetail(entry) {
+  const reader = byId('prompt-reader'), content = byId('prompt-detail');
+  const actions = el('div','row');
+  content.replaceChildren(el('pre','',entry.p));
+  if (entry.image_url) {
+    const image = el('img'); image.src=withToken(entry.image_url); image.alt='例图'; content.prepend(image);
+  }
+  actions.append(copyButton('复制正向',entry.p,'正向提示词','btn primary'));
+  if (entry.n) {
+    content.append(el('strong','','反向提示词'), el('pre','',entry.n));
+    actions.append(copyButton('复制反向',entry.n,'反向提示词'));
+  }
+  actions.append(studioButton(entry.p, entry.n), pushNodeButton({title:entry.label,positive:entry.p,negative:entry.n}));
+  content.append(actions);
+  byId('prompt-reader-status').textContent = '';
+  reader.showModal();
+}
+
+async function rerunPrompt(entry, button) {
+  if (rerunning) return;
+  if (!promptFlow.value) return toast('请先选择重跑工作流','err');
+  rerunning = button.disabled = true;
+  button.textContent = '提交中…';
+  try {
+    const data = await promptApi('rerun', {workflow:promptFlow.value,p:entry.p,n:entry.n,confirm:true});
+    setStatus(promptsStatus, '已排队 · ' + data.prompt_id,'ok');
+  } catch (error) { setStatus(promptsStatus,errText(error),'err'); }
+  finally { rerunning = button.disabled = false; button.textContent = '一键重跑'; }
+}
+
+function promptRow(entry, scope) {
+  const row = el('article', 'prompt-row');
+  const text = promptAction(entry.p, () => promptDetail(entry), 'prompt-summary');
+  text.title = '查看完整提示词';
+  const actions = el('div','prompt-actions');
+  actions.append(copyButton('复制提示词',entry.p,'提示词','btn primary'));
+  const tools = el('div','prompt-tools');
+  if (!IS_STANDALONE && entry.key) {
+    row.append(exampleButton(entry, scope));
+    const opts = {type:entry.type,id:entry.key,title:entry.label,getText:()=>words({positive:entry.p,negative:entry.n})};
+    if (entry.type === 'extractor') {
+      opts.getFavorite = () => true;
+      opts.onFavorite = async on => {
+        const [library_id,entry_id] = JSON.parse(entry.key);
+        const data = await api('/api/extractor/v1/favorite', {method:'POST',body:{library_id,entry_id,on}});
+        return data.favorite;
+      };
+    }
+    notes?.mount(tools,opts);
+    actions.append(promptAction('一键重跑', e => {
+      if (e.detail < 2) rerunPrompt(entry,e.currentTarget);
+    }));
   } else {
-    body.appendChild(text);
+    if (entry.image_url) {
+      const img=el('img','prompt-static'); img.src=withToken(entry.image_url); img.alt='例图'; row.append(img);
+    }
+    actions.append(studioButton(entry.p,entry.n));
   }
-  if (negative) body.appendChild(el('div', 'prompt-neg', '反向：' + negative));
-  main.appendChild(body);
-  row.appendChild(main);
-
-  var actions = el('div', 'prompt-actions');
-  actions.appendChild(copyButton('复制', positive, '提示词', 'btn primary'));
-  actions.appendChild(studioButton(positive, negative));
-  if (negative) actions.appendChild(copyButton('复制反向', negative, '反向提示词', 'btn'));
-  actions.appendChild(pushNodeButton({
-    title: index ? '#' + index : '提示词',
-    positive: positive,
-    negative: negative
-  }, 'btn'));
-  if (entry?.annotation_key && entry.library_id) notes?.mount(actions,{type:'prompt',
-    id:notes.key(entry.library_id,entry.annotation_key),title:'提示词 #'+index,
-    getText:()=>words({positive,negative})});
-  row.appendChild(actions);
+  row.append(el('small','',entry.label || '#' + entry.i),text,tools,actions);
   return row;
 }
 
-function renderPrompts(items) {
-  clear(promptList);
-  promptsEmpty.hidden = items.length > 0;
-  var fragment = document.createDocumentFragment();
-  items.forEach(function (entry) {
-    fragment.appendChild(promptRow(entry));
-  });
-  promptList.appendChild(fragment);
+function renderPrompts(items, scope, append=false) {
+  if (!append) clear(promptList);
+  for (const entry of items) {
+    // Legacy JSON stores a name in n. Only catalog cards have a negative prompt.
+    const card = entry.type ? entry : {...entry, label:entry.n, n:''};
+    promptList.append(promptRow(card,scope));
+  }
+  promptsEmpty.hidden = promptList.childElementCount > 0;
 }
 
-async function loadPrompts() {
-  var seq = ++promptsSeq;
+async function loadPrompts({append=false, random=false}={}) {
+  const seq = ++promptsSeq;
+  promptMore.hidden = true;
   setStatus(promptsStatus, '加载提示词…', 'busy');
-  var query = promptSearch.value.trim();
-  var lib = promptLibSelect ? String(promptLibSelect.value || '') : '';
-  var url = '/api/intake/prompts?limit=200' +
-    (lib ? '&lib=' + encodeURIComponent(lib) : '') +
-    (query ? '&q=' + encodeURIComponent(query) : '');
+  const request = {q:promptSearch.value.trim(),lib:promptLibSelect.value,offset:append ? promptOffset : 0,limit:24};
   try {
-    var data = await api(url);
+    const data = IS_STANDALONE ? await api('/api/intake/prompts?' + new URLSearchParams(request)) :
+      await promptApi('cards',{...request, favorite:favoritesOnly(), random});
     if (seq !== promptsSeq) return;
-    var items = data && Array.isArray(data.items) ? data.items : [];
-    var total = data && typeof data.total === 'number' ? data.total : items.length;
-    renderPrompts(items);
+    renderPrompts(data.items,data.scope,append);
+    promptOffset = request.offset + data.items.length;
+    promptMore.hidden = random || promptOffset >= data.total;
     promptsLoaded = true;
-    if (!total) {
-      setStatus(promptsStatus, '没有匹配的提示词', 'warn');
-    } else {
-      var more = items.length < total ? '（显示前 ' + items.length + ' 条）' : '';
-      var libName = '';
-      if (lib && promptLibs.length) {
-        var hit = promptLibs.filter(function (x) { return String(x.id) === lib; })[0];
-        if (hit) libName = ' · ' + String(hit.name || hit.id);
-      }
-      setStatus(promptsStatus, '共 ' + total + ' 条' + more + libName, 'ok');
-    }
+    const message = random ? '随机抽取 1 条 · 刷新返回全部' : '已显示 ' + promptOffset + ' / ' + data.total + ' 条';
+    setStatus(promptsStatus, [message, ...(data.warnings || [])].join(' · '), data.warnings?.length ? 'warn' : 'ok');
   } catch (error) {
     if (seq !== promptsSeq) return;
     promptsLoaded = false;
-    clear(promptList);
-    promptsEmpty.hidden = false;
-    setStatus(promptsStatus, '提示词加载失败：' + errText(error), 'err');
+    if (!append) clear(promptList);
+    setStatus(promptsStatus,errText(error),'err');
   }
 }
+
+async function preparePromptTools() {
+  promptStar.hidden = IS_STANDALONE || !notes;
+  if (IS_STANDALONE) return;
+  byId('prompt-tools').hidden = false;
+  const destination = byId('prompt-destination');
+  promptStar.onclick = () => {
+    promptStar.setAttribute('aria-pressed',String(!favoritesOnly()));
+    promptStar.textContent = favoritesOnly() ? '★ 收藏' : '☆ 收藏';
+    loadPrompts();
+  };
+  window.addEventListener('bridge:annotations-changed', ({detail}) => {
+    if (!detail || detail.favorite !== false || !['extractor','asset','preset','prompt'].includes(detail.type)) return;
+    if (favoritesOnly() || ['preset','extractor'].includes(detail.type)) loadPrompts();
+  });
+  byId('prompt-draw').onclick = () => loadPrompts({random:true});
+  byId('prompt-ingest').onclick = () => { selectTab('ingest'); byId('dropzone').click(); };
+  byId('prompt-new').onclick = () => {
+    fillLibSelect(destination, promptLibs, 'prompt-json', '', '');
+    if (!promptLibs.length) return toast('请先在设置里启用提示词库','err');
+    destination.value = promptLibSelect.value || targetPromptLib.value || promptLibs[0].id;
+    byId('prompt-feedback').textContent = '';
+    promptEditor.showModal();
+  };
+  byId('prompt-cancel').onclick = () => promptEditor.close();
+  byId('prompt-create').onsubmit = async e => {
+    e.preventDefault();
+    const save = byId('prompt-save');
+    if (save.disabled) return;
+    save.disabled = true;
+    const body = {targets:[destination.value], positive:byId('prompt-positive').value,
+      negative:byId('prompt-negative').value,tags:byId('prompt-labels').value.split(/[,，]/).map(t=>t.trim()).filter(Boolean)};
+    try {
+      const file = byId('prompt-image').files[0];
+      if (file) body.image_b64 = await exampleData(file);
+      const result = await promptApi('save',body);
+      promptEditor.close();
+      byId('prompt-create').reset();
+      promptSearch.value = '';
+      promptLibSelect.value = promptLibSelect.dataset.manual = body.targets[0];
+      promptStar.setAttribute('aria-pressed','false'); promptStar.textContent='☆ 收藏';
+      toast(result.duplicate ? '已在提示词库中' : '已存入提示词库','ok');
+      await loadPrompts();
+    } catch (error) { byId('prompt-feedback').textContent = errText(error); }
+    finally { save.disabled = false; }
+  };
+  try {
+    const data = await api('/api/workflows');
+    for (const wf of data.workflows) promptFlow.add(new Option(wf.name || wf.id, wf.id, false, wf.id===data.default));
+  } catch (error) { toast('重跑工作流读取失败 · ' + errText(error),'err'); }
+}
+
+promptMore.onclick = () => loadPrompts({append:true});

@@ -5,6 +5,9 @@ function library(){
     btn('导出',()=>download('Bridge-创作工程.json',JSON.stringify(S.doc,null,2)))),
     el('div','subtabs',...['系列','角色','技能','素材'].map(t=>btn(t,()=>{S.tool=t;library();},t===S.tool?'active':''))));
   if(S.tool==='素材'){
+    if(parent!==window && parent.agentBridgePanels?.list().some(p=>p.id==='extractor')){
+      box.append(btn('提示词工作台',()=>parent.agentBridgePanels.open('extractor'),'line'));
+    }
     box.append(btn('随机搭配',promptPreview,'line'),btn('批次草稿',promptDrafts,'line'),btn('画师与图鉴',tagsView,'line'),btn('图库选图',galleryView,'line'),
       unifiedAssets(),
       btn('导入创作台正文',async()=>{
@@ -132,13 +135,19 @@ async function promptDrafts(){
 async function promptPreview(){
   const page=S.p;
   const request=(op,data)=>BridgeSDK.api('/api/prompt/v1/'+op,{method:'POST',body:JSON.stringify(data)});
+  const hasLibrary = window.parent?.agentBridgePanels?.list().some(p => p.id === 'intake');
   let catalog;
-  try{catalog=await request('sources',{});}catch(e){throw Error('提示词插件不可用，请检查启用状态：'+e.message);}
+  try { catalog = await request('sources',{}); }
+  catch (error) {
+    if (!hasLibrary) throw Error('提示词插件不可用，请检查启用状态：' + error.message);
+    catalog = {pools:[],sources:[],warning:error.message};
+  }
   const {pools,sources=[{id:'wardrobe',label:'Anima 衣橱 V6',capabilities:{single:true}}]}=catalog;
   if(S.p!==page||modal.open)return;
   const quick=sources.filter(x=>x.id!=='pool'&&x.capabilities.single);
   const options=[...pools.map((p,i)=>[String(i),'本地池 · '+p.label]),...quick.map(x=>[x.id,x.label])];
-  if(!options.length)throw Error('暂无可用的单抽来源');
+  if (hasLibrary) options.push(['library','提示词库'],['favorites','提示词库 · 仅收藏']);
+  if (!options.length) throw Error('暂无可用的单抽来源');
   const source=select(options,options[0][0],reset,'提示词来源');
   const seed=field('','抽词种子，留空随机',reset);
   seed.inputMode='numeric';
@@ -148,6 +157,12 @@ async function promptPreview(){
   let result=null;
   function reset(){
     result=null;insert.disabled=true;text.value='';status.textContent='';
+    seed.hidden=['library','favorites'].includes(source.value);
+    if (seed.hidden) {
+      info.dataset.help = '从现有提示词库随机抽取一条正向提示词。';
+      if (catalog.warning) status.textContent = '其他来源加载失败 · ' + catalog.warning;
+      return;
+    }
     const note=quick.find(x=>x.id===source.value)?.hint||'从本地提示词池抽取，保留原有占位符。';
     info.dataset.help=note+'\n\n种子留空会随机抽取，也可以填入整数复用一次搭配。先抽取预览，再点「追加到本页」插入新段落。';
   }
@@ -157,12 +172,13 @@ async function promptPreview(){
     if(page.sections.length>=250)throw Error('本页段落已满');
     const item=result;
     result=null;modal.close();
-    addText(item.text,quick.find(x=>x.id===item.source)?.label||'随机池');
+    addText(item.text,item.source==='library'?'提示词库':quick.find(x=>x.id===item.source)?.label||'随机池');
   },'primary');
   const draw=btn('抽取预览',async()=>{
     reset();
-    const data=quick.some(x=>x.id===source.value)?{source:source.value}:{source:'pool',pool:pools[Number(source.value)].id};
-    if(seed.value.trim()){
+    const library = ['library','favorites'].includes(source.value);
+    const data=library ? {random:true, favorite:source.value==='favorites'} : quick.some(x=>x.id===source.value)?{source:source.value}:{source:'pool',pool:pools[Number(source.value)].id};
+    if(!library && seed.value.trim()){
       if(!/^\d+$/.test(seed.value.trim())||!Number.isSafeInteger(Number(seed.value))){
         status.textContent='请填写非负安全整数，或留空随机抽取';return;
       }
@@ -171,8 +187,14 @@ async function promptPreview(){
     draw.disabled=seed.disabled=source.disabled=true;
     status.textContent='正在抽取…';
     try{
-      const item=await request('preview',data);
+      const item = library ? (await BridgeSDK.api('/api/intake/prompts/cards', {
+        method:'POST',body:JSON.stringify(data)
+      })).items[0] : await request('preview',data);
       if(!modal.open||!draw.isConnected||S.p!==page)return;
+      if(library){
+        result={text:item.p,source:'library'};text.value=item.p;
+        status.textContent=item.label;insert.disabled=false;return;
+      }
       result=item;text.value=item.text;
       status.textContent=[item.version&&('V'+item.version),'抽词种子 '+item.seed,item.summary].filter(Boolean).join(' · ');
       insert.disabled=false;

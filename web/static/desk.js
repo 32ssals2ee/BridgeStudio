@@ -90,8 +90,8 @@ function openPanelById(id){
 }
 $('#openQueue').onclick=()=>switchPage('queue');
 $('#showOutputs').onclick=()=>switchPage('gal');
-$('#flowAdapt').onclick=()=>sendToPanel('toolflow','wf-select',{type:'bridge.workflow',workflow:state.wf,adapt:true});
-$('#toolEdit').onclick=()=>sendToPanel('toolflow','wf-select',{type:'bridge.workflow',workflow:state.wf});
+$('#flowAdapt').onclick=()=>sendToPanel('toolflow','ac-select',{type:'bridge.workflow',workflow:state.wf,adapt:true});
+$('#toolEdit').onclick=()=>sendToPanel('toolflow','ac-select',{type:'bridge.workflow',workflow:state.wf});
 function post(path,body={}){return api(path,{method:'POST',body:JSON.stringify(body)});}
 function studio(op,data){return post('/api/studio/'+op,data);}
 async function globalAction(op,question){

@@ -677,17 +677,23 @@ function buildAnimaCard(item) {
   }
   children.push(el('div', { class: 'card-foot' },
     el('span', { text: item.optionIndex + 1 }),
-    placeholder ? el('span', { class: 'muted', text: '不可发送' }) : checkbox
+    placeholder ? el('span', { class: 'muted', text: '清除此字段' }) : checkbox
   ));
   var card = el('div', {
     class: 'card' + (placeholder ? ' placeholder' : '') + (selected && !placeholder ? ' selected' : ''),
     dataset: { key: item.key },
+    role: 'button', tabindex: '0',
+    'aria-pressed': placeholder ? null : String(selected),
     onclick: function (ev) {
-      if (placeholder) return;
-      if (ev.ctrlKey || ev.metaKey) {
-        ev.preventDefault();
-        toggleAnimaSelection(item, !S.selected.has(item.key));
+      if (ev.detail > 1) return;
+      if (placeholder) {
+        const field = item.key.slice(0, item.key.lastIndexOf(':') + 1);
+        for (const key of S.selected.keys()) if (key.startsWith(field)) S.selected.delete(key);
+        syncSelectionUI();
+        toast('已清除该字段的选择');
+        return;
       }
+      toggleAnimaSelection(item, !S.selected.has(item.key));
     },
     ondblclick: function () {
       if (placeholder) return;
@@ -695,6 +701,12 @@ function buildAnimaCard(item) {
       copyText(item.value).then(function () { toast('已复制：' + item.value); }, function () { toast('复制失败'); });
     }
   }, children);
+  card.addEventListener('keydown', function (event) {
+    if (event.target === card && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      card.click();
+    }
+  });
   return card;
 }
 
@@ -723,6 +735,7 @@ function syncSelectionUI() {
       var key = card.dataset.key;
       var selected = S.selected.has(key);
       card.classList.toggle('selected', selected && !card.classList.contains('placeholder'));
+      if (card.hasAttribute('aria-pressed')) card.setAttribute('aria-pressed',String(selected));
       var check = card.querySelector('.card-check');
       if (check && !check.disabled) check.checked = selected;
     });

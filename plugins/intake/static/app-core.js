@@ -280,6 +280,10 @@ function targetLabel(target) {
 }
 
 function toast(message, kind) {
+  if (byId('prompt-reader')?.open) {
+    setStatus(byId('prompt-reader-status'), message, kind);
+    return;
+  }
   if (byId('asset-info').open) {
     setStatus(byId('asset-feedback'), message, kind);
     return;

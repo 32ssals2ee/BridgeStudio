@@ -627,6 +627,7 @@ class StoreCoreMixin:
                 "library_id": lib["id"],
                 "seq": seq,
                 "length": len(body),
+                "preview": body[:80],
                 "added_at": int(added_at or 0),
                 "loc": loc,
             }

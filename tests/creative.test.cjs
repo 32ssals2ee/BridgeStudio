@@ -508,6 +508,21 @@ test('preview is opt-in and appends only the confirmed draw',async()=>{
   assert.deepEqual(added,['forest']);
 });
 
+test('creative preview draws starred prompts without submitting or using a stale seed',async()=>{
+  const {ctx,buttons,calls,added}=previewHarness();
+  ctx.window.parent={agentBridgePanels:{list:()=>[{id:'intake'}]}};
+  await ctx.promptPreview();
+  ctx.seed.value='42';
+  ctx.source.value='favorites';ctx.source.change();
+  assert.equal(ctx.seed.hidden,true);
+  ctx.reply=()=>({items:[{p:'lake',n:'mist',label:'sample'}]});
+  await buttons['抽取预览'].click();
+  assert.deepEqual(calls[1],['/api/intake/prompts/cards',{random:true,favorite:true}]);
+  assert.deepEqual(added,[]);
+  buttons['追加到本页'].click();
+  assert.deepEqual(added,['lake']);
+});
+
 test('preview rejects unsafe seeds, recovers on error and ignores late replies',async()=>{
   const {ctx,buttons,calls,added}=previewHarness();
   await ctx.promptPreview();

@@ -10,7 +10,7 @@
   "uses": [
     {"provider": "intake", "capability": "asset.libraries", "operation": "列出可用于搭配的资源库"},
     {"provider": "intake", "capability": "asset.source", "operation": "抽取画风和提示词进行搭配"},
-    {"provider": "intake", "operation": "查看搭配素材原始档案"},
+    {"provider": "intake", "operation": "查看搭配档案、搜索和随机抽取收藏提示词"},
     {"provider": "prompt", "operation": "预览随机池和衣橱提示词"},
     {"provider": "annotations", "operation": "标记提示词和查看译文"},
     {"provider": "tag_library", "operation": "从图鉴选取标签"}

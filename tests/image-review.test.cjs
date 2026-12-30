@@ -114,7 +114,8 @@ test('host routes actual image files from the shell or a same-origin panel, afte
   window.agentBridgePanels = {current:() => panel, openTab(id) { events.push(id); return true; }};
   window.openGalleryFiles = files => events.push(files[0]);
   const code = fs.readFileSync(path.join(__dirname, '../web/static/image-drop.js'), 'utf8');
-  vm.runInNewContext(code, {document, window, location, URL, toast:text => events.push(text)});
+  const sendToPanel = (id, ready, message) => events.push([id,ready,message.target,message.file]);
+  vm.runInNewContext(code, {document, window, location, URL, sendToPanel, toast:text => events.push(text)});
   window.StudioImageDrop.installPanel(frame);
   const file = {name:'test.png', type:'image/png'};
   const drop = {target:{}, preventDefault(){}, dataTransfer:{files:[file]}};
@@ -131,4 +132,21 @@ test('host routes actual image files from the shell or a same-origin panel, afte
   frame.contentDocument = makeDoc('toolflow');
   window.drop(drop);
   assert.deepEqual(events.at(-1), ['bridge.workflow.images', file, location.origin]);
+
+  window.agentBridgePanels.localAdmin = () => true;
+  window.agentBridgePanels.list = () => [{id:'intake'}];
+  window.importStudioWorkflow = json => events.push(json);
+  const json = {name:'test.JSON'};
+  nested.defaultView.drop({...drop, dataTransfer:{files:[json]}});
+  assert.equal(events.at(-1), json);
+  const buttons = new Map();
+  document.body = {append() {}};
+  document.createElement = () => ({setAttribute(){}, close(){}, showModal(){},
+    append(node){ buttons.set(node.textContent,node); }});
+  for (const [label,kind] of [['导入提示词库','prompt'], ['导入画风库','style']]) {
+    window.drop(drop);
+    assert.ok(buttons.has('导入图片内的工作流'));
+    buttons.get(label).onclick();
+    assert.deepEqual(events.at(-1), ['intake','dropzone',kind,file]);
+  }
 });

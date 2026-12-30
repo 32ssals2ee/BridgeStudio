@@ -762,6 +762,8 @@ def _local_route(handler):
 
 
 def _register_routes(ctx) -> None:
+    from . import prompt_cards
+    prompt_cards.register(ctx, _local_route, _in_instance)
     api.resources.routes(ctx, local_route=_local_route, scoped=_in_instance)
     ctx.register_route("GET", "/api/intake/libraries", _local_route(_api_libraries))
     ctx.register_route("POST", "/api/intake/libraries", _local_route(_api_libraries))
