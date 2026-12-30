@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -19,7 +20,7 @@ for _key in list(os.environ):
 os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT))
 (HOME / "config.json").write_text("{}", encoding="utf-8")
 
-from agentbridge import config, gitmirror  # noqa: E402
+from agentbridge import config, gitmirror, tasks  # noqa: E402
 from agentbridge.output import CliError  # noqa: E402
 
 
@@ -28,6 +29,26 @@ class GitMirrorTests(unittest.TestCase):
         config.reset_cache()
         (HOME / "config.json").write_text("{}", encoding="utf-8")
         config.reset_cache()
+
+    def test_cancel_after_parent_exits_while_helper_owns_pipes(self):
+        ready = threading.Event()
+        script = ("import subprocess, sys; "
+                  "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])")
+
+        def run(handle):
+            register = handle.bind_process
+
+            def bind(proc):
+                register(proc)
+                proc.wait(timeout=3)
+                ready.set()
+            handle.bind_process = bind
+            return gitmirror._run([sys.executable, '-I', '-c', script], handle=handle)
+
+        task = tasks.start('check', run)
+        self.assertTrue(ready.wait(4))
+        tasks.cancel(task['id'])
+        self.assertEqual(tasks.wait(task['id'], 2)['status'], 'cancelled')
 
     def test_disabled_returns_upstream(self):
         res = gitmirror.resolve_git_url("https://github.com/org/repo.git")

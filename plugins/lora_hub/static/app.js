@@ -624,10 +624,10 @@
     const box = $('groups');
     box.replaceChildren();
     if (!chosen) return;
-    const asset_id = chosen.id;
+    const {id: asset_id, scope} = chosen;
     box.append(hint('核对本地模型中…'));
     try {
-      const data = await api.call('style', {asset_id});
+      const data = await api.call('style', {asset_id, scope});
       if (!current()) return;
       const groups = array(data.groups);
       box.replaceChildren();
@@ -644,7 +644,7 @@
           row.append(main, button('手工映射', () => pick('映射 · ' + item.name, '', async target => {
             check(current(), '画风已切换，请重新选择');
             if (!confirm(`为画风「${chosen.title || asset_id}」保存映射？\n${item.name} → ${target.rel}\nSHA-256: ${target.id}`)) return;
-            await api.call('bind', {asset_id, name: item.name, id: target.id, confirm: true});
+            await api.call('bind', {asset_id, scope, name: item.name, id: target.id, confirm: true});
             if (current()) await loadGroup();
             toast('已保存映射');
           })));

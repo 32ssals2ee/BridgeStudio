@@ -23,8 +23,8 @@ _FIELDS = {
     'begin': 'name size', 'chunk': 'upload offset data', 'finish': 'upload',
     'install': 'upload id folder confirm', 'cancel': 'upload', 'sync': '',
     'manager': 'action snapshot id favorite confirm', 'search': 'provider q',
-    'link': 'id provider url confirm', 'styles': 'offset limit', 'style': 'asset_id',
-    'bind': 'asset_id name id confirm', 'resolve': 'items',
+    'link': 'id provider url confirm', 'styles': 'offset limit', 'style': 'asset_id scope',
+    'bind': 'asset_id scope name id confirm', 'resolve': 'items',
 }
 _ASYNC = {'scan', 'sync', 'manager', 'link', 'search', 'finish', 'install'}
 
@@ -46,7 +46,7 @@ def _validate(name, p):
     for k in ('favorite', 'duplicates', 'missing'):
         if k in p and type(p[k]) is not bool:
             raise CliError('bad_param', '请检查勾选状态。')
-    for k in ('q', 'category', 'provider', 'action', 'snapshot', 'job', 'upload', 'mode', 'folder', 'name', 'url', 'note'):
+    for k in ('q', 'category', 'provider', 'action', 'snapshot', 'job', 'upload', 'mode', 'folder', 'name', 'url', 'note', 'scope'):
         if k in p and (not isinstance(p[k], str) or len(p[k]) > (2048 if k == 'note' else 512)):
             raise CliError('bad_param', '字段类型错误或内容过长。')
     if name in ('chunk', 'finish', 'install', 'cancel') and not p.get('upload'):
@@ -262,9 +262,10 @@ class Hub:
         if name == 'styles':
             return styles.choices(p.get('offset', 0), p.get('limit', 20))
         if name == 'style':
-            return styles.detail(self.catalog, self.ctx.store, p.get('asset_id'))
+            return styles.detail(self.catalog, self.ctx.store, p.get('asset_id'), p.get('scope'))
         if name == 'bind':
-            return styles.bind(self.catalog, self.ctx.store, p.get('asset_id'), p.get('name'), p.get('id'))
+            return styles.bind(self.catalog, self.ctx.store, p.get('asset_id'), p.get('name'), p.get('id'),
+                               p.get('scope'))
         if name == 'resolve':
             return styles.resolve(self.catalog, p.get('items'))
         raise CliError('bad_param', '不支持此操作。')

@@ -234,7 +234,11 @@ class Host(unittest.TestCase):
             self.assertLessEqual(max(thumb.size), 160)
         before = self.request('style', {'asset_id': key})['groups'][0]['items'][0]
         self.assertEqual(before['error'], 'missing')
-        self.request('bind', dict(asset_id=key, name='alternate', id=SHA, confirm=True))
+        stale = dict(asset_id=key, scope='other-library')
+        self.assertEqual(self.request('style', stale, expected=404), 'not_found')
+        binding = dict(name='alternate', id=SHA, confirm=True)
+        self.assertEqual(self.request('bind', dict(stale, **binding), expected=404), 'not_found')
+        self.request('bind', dict(binding, asset_id=key, scope=style['scope']))
         item = self.request('style', {'asset_id': key})['groups'][0]['items'][0]
         self.assertTrue(item['bound'])
         resolved = self.request('resolve', dict(items=[dict(id=item['id'], active=False, strength=item['model_weight'],

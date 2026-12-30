@@ -290,22 +290,30 @@ def _run(argv: list[str], cwd: str | Path | None = None, *, timeout: float = 120
     proc = _GitProcess([str(x) for x in argv], **kwargs)
     if handle is not None and hasattr(handle, "bind_process"):
         handle.bind_process(proc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        proc.terminate()
-        proc.wait(timeout=2)
-        out = error.output
-        return {"rc": -1, "stdout": (out or b"").decode("utf-8", "replace")[-20000:],
-                "stderr": "timeout", "timeout": True}
-    finally:
-        if handle is not None and hasattr(handle, "check_cancel"):
-            try:
-                handle.check_cancel()
-            except Exception:
-                if proc.poll() is None:
-                    proc.terminate()
-                raise
+    # A helper may keep both pipes open after the Git process has already exited.
+    check_cancel = getattr(handle, "check_cancel", None)
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        try:
+            out, err = proc.communicate(timeout=min(remaining, 0.25) if check_cancel else remaining)
+            break
+        except subprocess.TimeoutExpired as error:
+            if check_cancel:
+                try:
+                    check_cancel()
+                except Exception:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    raise
+            if time.monotonic() < deadline:
+                continue
+            proc.terminate()
+            proc.wait(timeout=2)
+            return {"rc": -1, "stdout": (error.output or b"").decode("utf-8", "replace")[-20000:],
+                    "stderr": "timeout", "timeout": True}
+    if check_cancel:
+        check_cancel()
     return {"rc": proc.returncode,
             "stdout": (out or b"").decode("utf-8", "replace")[-20000:],
             "stderr": (err or b"").decode("utf-8", "replace")[-20000:]}

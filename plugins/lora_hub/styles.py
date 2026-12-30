@@ -19,10 +19,10 @@ def _source(**payload):
         raise
 
 
-def _style_asset(asset_id, **query):
+def _style_asset(asset_id, scope):
     if type(asset_id) is not int or asset_id < 1:
         raise CliError('bad_param', '画风 ID 无效。')
-    item = _source(id=asset_id, **query)
+    item = _source(id=asset_id, scope=scope) if scope is not None else _source(id=asset_id)
     style = item.get('style')
     if not isinstance(style, dict):
         raise CliError('missing', '该资源已不再是可用画风。')
@@ -68,8 +68,8 @@ def _binding(asset_id, style, name):
     return 'style_' + hashlib.sha256(key.encode()).hexdigest()
 
 
-def bind(catalog, store, asset_id, name, sha):
-    style = _style_asset(asset_id)['style']
+def bind(catalog, store, asset_id, name, sha, scope=None):
+    style = _style_asset(asset_id, scope)['style']
     if not isinstance(name, str) or not name or not any(
             entry.get('name') == name for group in style.get('groups') or [] for entry in group.get('loras') or []):
         raise CliError('stale', '画风名称已变化，请重新载入。')
@@ -79,8 +79,8 @@ def bind(catalog, store, asset_id, name, sha):
     return {'bound': bool(sha)}
 
 
-def detail(catalog, store, asset_id):
-    style = _style_asset(asset_id)['style']
+def detail(catalog, store, asset_id, scope=None):
+    style = _style_asset(asset_id, scope)['style']
     bindings = store.all()
     groups = []
     for group in style.get('groups') or []:
