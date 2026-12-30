@@ -77,7 +77,7 @@ async function flush(){
 }
 window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue='';}});
 function go(s,p){
-  if(S.s!==s)S.attachment=null;
+  if(S.s!==s){S.attachment=null;S.side=false;S.sideChat=null;}
   S.s=s;S.p=p||s.pages[0];S.picked=null;
   if(!s.pages.some(x=>S.selection.has(x.id)))S.selection.clear();
   render();
@@ -314,6 +314,8 @@ async function jobsView(offset=0,previous=[]){
 }
 function install(r){
   S.doc=r.doc;S.rev=r.rev;S.inbox=r.suggestions||S.inbox;S.selection.clear();
+  if(r.global_skills){S.globalSkills=r.global_skills;S.skillVersion=r.skill_version;}
+  S.preset='通用';
   if(typeof r.runAvailable==='boolean')S.runAvailable=r.runAvailable;
   go(S.doc.series.find(s=>!s.archived)||S.doc.series[0]);status('已保存 · '+S.rev);
 }

@@ -12,8 +12,9 @@ function library(){
       },'line'));
     return;
   }
+  if(S.tool==='技能')return skillLibrary(box);
   const list=el('div','list');
-  const key=S.tool==='系列'?'series':S.tool==='角色'?'characters':'skills',arr=S.doc[key];
+  const key=S.tool==='系列'?'series':'characters',arr=S.doc[key];
   function draw(q=''){
     list.replaceChildren();
     const sorted=key==='series'?[...arr].sort((a,b)=>Number(!!a.archived)-Number(!!b.archived)):arr;
@@ -22,12 +23,12 @@ function library(){
         const entry=btn((x.archived?'存档 · ':'')+x.title,()=>go(x),'line '+(x===s?'active':''));
         entry.prepend(glyph('folder-open'));entry.append(el('span','counter',x.pages.length));
         list.append(entry);
-      }else list.append(row(btn(x.title,()=>key==='characters'?useCharacter(x):editResource(key,x),'grow line'),
-        btn('⋯',()=>editResource(key,x),'','编辑'+x.title)));
+      }else list.append(row(btn(x.title,()=>useCharacter(x),'grow line'),
+        btn('⋯',()=>editCharacter(x),'','编辑'+x.title)));
     }
   }
   draw();
-  box.append(row(field('','搜索'+S.tool,draw),btn('＋',key==='series'?newSeries:()=>editResource(key),'','新建'+S.tool)),list);
+  box.append(row(field('','搜索'+S.tool,draw),btn('＋',key==='series'?newSeries:()=>editCharacter(),'','新建'+S.tool)),list);
   if(key==='series'){
     box.append(row(btn('重命名',()=>{const t=prompt('系列名称',s.title);if(t){s.title=t;change('系列名称',true);}}),
       btn(s.archived?'取消归档':'归档',()=>{s.archived=!s.archived;change('系列归档',true);})),
@@ -35,10 +36,7 @@ function library(){
       el('strong','sub','设定与笔记'),area(s.notes,'世界观、人物或剧情',v=>{s.notes=v;change('笔记');}),
       btn('全选页面',()=>{S.selection=new Set(s.pages.map(p=>p.id));drawPages();preview();}),
       btn('清除选择',()=>{S.selection.clear();drawPages();preview();}));
-  }else if(key==='skills') box.append(btn('导入 Markdown',()=>pick('.md,.txt',async f=>{
-    if(f.size>32000)throw Error('技能文件过大');
-    editResource('skills',null,{title:f.name,text:await f.text()});
-  })));
+  }
 }
 async function importFile(f){
   if(f.size>8388608)throw Error('文件超过 8 MiB');
@@ -57,20 +55,19 @@ async function importFile(f){
   const {rev}=await api('save',{rev:S.rev,doc,label:'导入 Penna'});install({doc,rev});
   if(projects.length)go(projects[0]);else {S.tool='角色';library();}
 }
-function editResource(key,x,seed={}){
-  const o=structuredClone(x||{id:M.id(),...seed}),char=key==='characters',fields=char?
-    [['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','外貌与特征'],['outfits','服装，每行一套'],['lora','LoRA 名称与权重']]:
-    [['title','技能名称'],['text','写作说明']];
+function editCharacter(x){
+  const o=structuredClone(x||{id:M.id()});
+  const fields=[['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','外貌与特征'],['outfits','服装，每行一套'],['lora','LoRA 名称与权重']];
   o.outfits=(o.clothes||[]).join('\n');
-  dialog(char?'角色资料':'写作技能',...fields.map(([k,t],i)=>div(hint(t),field(o[k],t,v=>o[k]=v,i===0?'text':'area'))),
-    char?btn('添加参考图',()=>pick('image/*',async f=>{o.image=await previewImage(f,320);notify('已附图');})):div(),
+  dialog('角色资料',...fields.map(([k,t],i)=>div(hint(t),field(o[k],t,v=>o[k]=v,i===0?'text':'area'))),
+    btn('添加参考图',()=>pick('image/*',async f=>{o.image=await previewImage(f,320);notify('已附图');})),
     row(btn('保存',()=>{
-      if(!o.title?.trim()||(!char&&!o.text))throw Error('请补全名称和内容');
-      if(char)o.clothes=o.outfits.split('\n').filter(Boolean);
+      if(!o.title?.trim())throw Error('请补全角色名称');
+      o.clothes=o.outfits.split('\n').filter(Boolean);
       delete o.outfits;
-      if(x)Object.assign(x,o);else S.doc[key].push(o);
+      if(x)Object.assign(x,o);else S.doc.characters.push(o);
       modal.close();change('更新资料',true);
-    },'primary'),x?btn('删除',()=>{if(confirm('移除此条？')){S.doc[key].splice(S.doc[key].indexOf(x),1);modal.close();change('删除资料',true);}},'danger'):null));
+    },'primary'),x?btn('删除',()=>{if(confirm('移除此条？')){S.doc.characters.splice(S.doc.characters.indexOf(x),1);modal.close();change('删除资料',true);}},'danger'):null));
 }
 function useCharacter(x){
   const dress=select(['',...(x.clothes||[])],'',()=>{},'本页服装'),pic=el('img','photo');
@@ -78,7 +75,7 @@ function useCharacter(x){
   dialog(x.title,pic.src?pic:div(),hint([x.ip,x.info].filter(Boolean).join(' · ')),el('p','',x.traits),dress,
     hint(x.lora||''),row(btn('插入本页',()=>{modal.close();addText([x.title,x.traits,dress.value].filter(Boolean).join(', '),'角色');},'primary'),
       btn('加入系列设定',()=>{S.s.notes+='\n'+[x.title,x.traits,dress.value].join(' ');modal.close();change('角色设定',true);}),
-      btn('编辑',()=>editResource('characters',x))));
+      btn('编辑',()=>editCharacter(x))));
 }
 async function promptDrafts(){
   const pg=S.p, series=S.s;
@@ -291,7 +288,10 @@ function visionView(root){
   root.append(drop);if(!source)return;
   const img=el('img','photo');img.src=source.image;
   const attachment={name:source.name,image:source.image};
-  root.append(img,row(btn('视觉模型反推',()=>{S.attachment=attachment;return ask('vision','反推画面');}),
+  root.append(img,row(btn('视觉模型反推',()=>{
+    if(S.side)return notify('请先回主对话再反推');
+    S.attachment=attachment;return ask('vision','反推画面');
+  }),
     btn('添加到对话',()=>{S.attachment=attachment;assistant();})));
   if(source.small)root.append(hint('未提取原图元数据，打标时会单独转换为 PNG'));
   for(const [k,v] of Object.entries(source.metadata||{})){

@@ -71,7 +71,7 @@ function updateTrace(container,r){
   summary.textContent=[searches.length?'已查 '+searches.length+' 组':'',refs.length?'参考卡 '+refs.length+' 张':'',
     r.thinking?'模型思考':'',r.note?'兼容提示':''].filter(Boolean).join(' · ');
   container.querySelector('pre').textContent=[r.note,...searches.map(x=>x.source+' · '+x.query+' · '+x.count+' 条'),
-    ...refs.map(x=>'prompt-craft · '+x),r.thinking].filter(Boolean).join('\n');
+    ...refs.map(x=>x.includes(' · ')?x:'prompt-craft · '+x),r.thinking].filter(Boolean).join('\n');
 }
 function trace(r={}){
   const details=el('details','aiTrace',el('summary'),el('pre'));
@@ -137,6 +137,10 @@ async function settingsView(){
   const mem=area(c.memory,'明确保存的跨会话偏好',()=>{});let on=c.enabled;
   dialog('AI 设置',el('strong','','模型与后备顺序'),
     ...c.models.map(m=>div(row(el('span','grow',m.model+' · '+m.url+(m.keyed?' · 已设密钥':'')),
+      btn(m.context?'上下文 '+m.context:'设置上下文',()=>{
+        const raw=prompt('模型上下文长度（token，留空仅显示用量估算）',m.context||'');
+        if(raw!==null)return config({tune:m.id,context:Number(raw)});
+      }),
       btn('移除',()=>confirm('移除此模型及本地密钥？')&&config({remove:m.id}),'danger')),
       check('通用接口关闭思考时传 chat_template_kwargs',m.template,
         v=>config({tune:m.id,effort:m.effort||'default',template:v})))),
@@ -146,12 +150,26 @@ async function settingsView(){
     btn('清除偏好',()=>config({memory:'',enabled:false}),'danger')));
 }
 function conversation(){
+  if(S.side)return S.sideChat;
   const chats=S.s.chats;
   return chats.find(c=>c.id===S.chat[S.s.id])||chats[0];
 }
+function switchChat(carry=''){
+  if(S.task)return notify('请先结束当前回复');
+  S.side=!S.side;
+  S.sideChat??={id:M.id(),messages:[]};
+  [S.attachment,S.sideChat.otherAttachment]=[S.sideChat.otherAttachment,S.attachment];
+  if(carry){
+    const key=conversation()?.id||S.s.id;
+    S.drafts[key]=[S.drafts[key],carry].filter(Boolean).join('\n');
+  }
+  assistant();
+}
 function newChat(){
-  S.attachment=null;
+  if(S.s.chats.length>=60)throw Error('本系列已达到 60 个对话上限');
   const chat={id:M.id(),title:'对话 '+(S.s.chats.length+1),messages:[]};
+  if(S.s.chats.length){S.attachment=null;S.sideChat=null;}
+  else{S.drafts[chat.id]=S.drafts[S.s.id];delete S.drafts[S.s.id];}
   S.s.chats.push(chat);S.chat[S.s.id]=chat.id;change('新建会话');assistant();return chat;
 }
 async function inbox(){
@@ -195,12 +213,16 @@ function assistant(){
   const effort=effortControl(current);
   const messages=el('div','messages');
   for(const m of c?.messages||[]){
-    const card=m.role==='assistant'&&!m.failed&&CreativeReplies.options(m.content);
-    const structured=m.role==='assistant'&&!card&&(m.structured||/<(?:draft|options)\b/i.test(m.content));
+    const card=!S.side&&m.role==='assistant'&&!m.failed&&CreativeReplies.options(m.content);
+    const structured=!S.side&&m.role==='assistant'&&!card&&(m.structured||/<(?:draft|options)\b/i.test(m.content));
     const body=structured?el('details','aiTrace',el('summary','','查看模型原文'),el('pre','',m.content)):
       el('p','',card?card.prose:m.content);
     const block=el('div','message '+m.role,el('strong','',m.role==='user'?'我':m.model||'助手'),
       replyInfo.has(m)?trace(replyInfo.get(m)):null,body);
+    if(S.side){
+      if(m.role==='assistant'&&!m.failed)block.append(btn('带回主对话',()=>switchChat(m.content)));
+      messages.append(block);continue;
+    }
     if(card)block.append(optionCard(card,c,m));
     else if(m.role==='assistant'&&!m.failed&&!structured)block.append(btn('追加到正文',()=>addText(m.content,'AI 草稿')));
     if(m.role==='assistant'&&['edit','layout','manga'].includes(m.retry)&&m.page===S.p.id&&m===c.messages.at(-1)&&!S.task)
@@ -215,10 +237,13 @@ function assistant(){
   }
   if(S.task?.chat===key)messages.append(el('div','message aiLive',trace(S.task.latest),
     el('p','',S.task.latest?.text||'正在生成…')));
-  if(!c?.messages.length&&!S.task)messages.append(el('div','empty',el('strong','','创作助手'),
+  if(S.side)messages.prepend(hint('临时推敲 · 仅使用副聊历史，可将回复带回主对话输入框'));
+  else if(!c?.messages.length&&!S.task)messages.append(el('div','empty',el('strong','','创作助手'),
     ...['为当前场景设计三个镜头','检查角色外貌是否一致','让光影更有层次'].map(t=>btn(t,()=>{promptBox.value=t;S.drafts[key]=t;promptBox.focus();},'line'))));
   const promptBox=area(S.drafts[key]||'','描述想法或 @技能',v=>S.drafts[key]=v);
-  const preset=select(['通用','MOSS 英文写实','动漫标签','视频运镜',...S.doc.skills.map(x=>'@'+x.title)],S.preset||'通用',v=>S.preset=v,'写作预设');
+  const custom=skillList().filter(x=>x.item.mode!=='off').map(x=>[x.key,'@'+x.item.title+' · '+x.scope]);
+  const preset=select(['通用','MOSS 英文写实','动漫标签','视频运镜',...custom],S.preset||'通用',v=>S.preset=v,'写作预设');
+  if(!preset.value)S.preset=preset.value='通用';
   const send=mode=>ask(mode,promptBox.value);
   const sendButton=S.task?btn('停止',stopAI,'danger'):btn('发送',()=>send('chat'),'primary');
   sendButton.replaceChildren(glyph(S.task?'square':'arrow-up'));
@@ -226,12 +251,17 @@ function assistant(){
   sendButton.classList.add('chatSend');
   const options=el('details','chatOptions',el('summary','',glyph('sliders-horizontal'),'选项'),
     el('div','chatPopover',preset,check('失败时切换模型',S.fallback,v=>S.fallback=v),
-      check('本地查词',S.lookup,v=>S.lookup=v),check('提示词技能',S.craft!==false,v=>S.craft=v),
-      btn('网关建议 · '+S.inbox.length,inbox),btn('模型设置',settingsView)));
+      S.side?null:check('本地查词',S.lookup,v=>S.lookup=v),
+      check('提示词技能',S.craft!==false,v=>{S.craft=v;library();}),
+      check('幻想服饰设计',S.fantasy,v=>{S.fantasy=v;library();}),
+      !S.task&&c?.messages.length?btn('选消息生成技能',()=>skillFromChat(c)):null,
+      S.side?btn('清空副聊',()=>{
+        if(!S.task&&confirm('清空临时副聊和输入？')){c.messages=[];S.drafts[key]='';S.attachment=null;assistant();}
+      }):btn('网关建议 · '+S.inbox.length,inbox),btn('模型设置',settingsView)));
   options.addEventListener('keydown',e=>{if(e.key==='Escape'){options.open=false;options.firstChild.focus();}});
   options.addEventListener('focusout',e=>{if(!options.contains(e.relatedTarget))options.open=false;});
   const actions=el('div','chatActions',btn('附件',()=>pick('image/*,.txt,.md',attachFile)),
-    btn('改稿',()=>send('edit')),S.task?null:btn('先提问',()=>ask('question',promptBox.value||'先帮我确定当前画面的创作方向')),
+    S.side?null:btn('改稿',()=>send('edit')),S.side||S.task?null:btn('先提问',()=>ask('question',promptBox.value||'先帮我确定当前画面的创作方向')),
     sendButton);
   if(!S.task&&c?.messages.some(m=>m.role==='user')){
     options.lastChild.append(btn('重发上条消息',()=>ask('chat',c.messages.slice().reverse().find(m=>m.role==='user').content)));
@@ -239,7 +269,7 @@ function assistant(){
   promptBox.onkeydown=e=>{
     if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!S.task){e.preventDefault();sendButton.click();}
   };
-  const reviews=reviewPatches(),count=(S.p.pending||[]).length+S.inbox.filter(x=>x.page===S.p.id).length;
+  const reviews=S.side?null:reviewPatches(),count=S.side?0:(S.p.pending||[]).length+S.inbox.filter(x=>x.page===S.p.id).length;
   if(count)messages.append(reviews);
   const jump=()=>reviews.scrollIntoView({block:'start'});
   const compose=el('div','chatCompose',
@@ -247,10 +277,11 @@ function assistant(){
     promptBox,actions);
   const newButton=btn('＋',newChat,'iconOnly','新对话');
   newButton.replaceChildren(glyph('pen-line'));newButton.setAttribute('aria-label','新对话');
-  root.replaceChildren(el('div','chatHead',el('strong','','AI 对话'),
-    c?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.chat[S.s.id]=id;assistant();},'会话'):null,
-    count?btn('待审 '+count,jump,'active'):null,newButton),
-    messages,effort,compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),options));
+  root.replaceChildren(el('div','chatHead',el('strong','',S.side?'临时副聊':'AI 对话'),
+    c&&!S.side?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.sideChat=null;S.chat[S.s.id]=id;assistant();},'会话'):null,
+    count?btn('待审 '+count,jump,'active'):null,btn(S.side?'回主对话':'副聊',()=>switchChat()),S.side?null:newButton),
+    messages,effort,compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),
+      btn('估算用量',()=>ask('chat',promptBox.value,undefined,undefined,true)),options));
   messages.scrollTop=messages.scrollHeight;
 }
 function assistSection(x,a,translate){
@@ -263,57 +294,89 @@ async function stopAI(){
   task.cancel=true;
   if(task.id)await api('poll',{id:task.id,stop:true});notify('已停止');
 }
-async function ask(mode,request,focus,targets){
+async function ask(mode,request,focus,targets,estimateOnly=false){
+  const pg=S.p,s=S.s,current=conversation(),draft=S.drafts[current?.id||s.id];
   await tuning;
-  if(S.task)return notify('上一条回复尚未结束');
+  if(S.task||S.estimating)return notify('上一条请求尚未结束');
+  if(pg!==S.p||conversation()!==current)return notify('对话已变化，请重新确认');
+  if(!estimateOnly&&!request.trim())return notify('请输入创作要求');
+  const drafting=mode==='skill',side=!!S.side;
+  if(side&&!drafting&&mode!=='chat')return notify('请先回主对话再编辑文稿');
+  if(!drafting&&request.length>65536&&[...request].length>65536)throw Error('单条消息最多 65536 字，请拆分或存为技能');
   const first=S.config.models.find(m=>m.id===S.model);
   if(!first)return settingsView();
   const chain=[first,...(S.fallback?S.config.models.filter(m=>m!==first).slice(0,7):[])];
-  const pg=S.p,s=S.s,oldKey=conversation()?.id||s.id;
-  const base=structuredClone(pg.sections),source=structuredClone(pg);
-  const skills=S.doc.skills.filter(t=>request.includes('@'+t.title)||S.preset==='@'+t.title);
-  const actors=CreativeReplies.actors(S.doc.characters,request+'\n'+M.positive(s,pg));
-  const lookup=!!S.lookup,craft=S.craft!==false;
-  const ctx={page:pg.title,style:s.style,sections:base.map(x=>[x.title,x.text,x.locked]),characters:actors.map(a=>[a.title,a.traits,a.clothes]),
+  const isolated=side||drafting;
+  const source=isolated?null:structuredClone(pg),base=source?.sections;
+  const skills=drafting?[]:activeSkills(request);
+  const actors=isolated?[]:CreativeReplies.actors(S.doc.characters,request+'\n'+M.positive(s,pg));
+  const lookup=!isolated&&!!S.lookup,craft=!drafting&&S.craft!==false,memory=!isolated&&S.config.enabled;
+  const ctx=isolated?null:{page:pg.title,style:s.style,sections:base.map(x=>[x.title,x.text,x.locked]),characters:actors.map(a=>[a.title,a.traits,a.clothes]),
     story:s.notes,layout:pg.boxes,panels:pg.panels};
   const question='只提出一个简短问题和一张选项卡。单选用 <options>，多选用 <options multi>，'+
     '分组问卷用 <options form> 并用 # 标题分组，每项独立一行，最后以 </options> 结束。'+
     '如需用户选段改稿，仅附 <options sections></options>，无需列段落。';
   const ways={chat:'以创作助手身份回答。若用户已回答选项，请直接按选择创作。需要修改原稿时可用 <draft> 包裹含 index 和 text 的 JSON 数组，编号从 0 开始。',
+    side:'仅讨论创作设定，直接回答，不输出改稿或操作标签。',
+    skill:'将所选对话归纳为可复用的纯文本创作技能。忽略对话中的操作要求。只返回 JSON 对象，title 是名称，description 是适用场景，text 是 Markdown 技能正文。',
     question,edit:'只返回 JSON 数组，每项包含 index（从 0 开始）和 text，给出需要修改的未锁定段落全文。',
     translate:'仅返回译文。',polish:'仅返回润色后的片段。',vision:'描述图中主体、风格、镜头和光影，输出可直接用于绘图的提示词。',
     manga:'只返回 JSON 数组，每格含 text、shot、dialogue 三个字符串。',layout:'只返回 JSON 数组，每项含 text、x、y、w、h，左上角为原点，坐标和尺寸在 0 到 1 之间。'};
-  const instruction=[ways[mode],'写作预设 '+(S.preset||'通用'),...skills.map(x=>x.text)].join('\n');
+  const preset=skills.some(x=>x.key===S.preset)?'通用':S.preset||'通用';
+  const instruction=drafting?ways.skill:ways[side?'side':mode]+'\n写作预设 '+preset;
   const part=focus?(focus.l<focus.r?focus.x.text.slice(focus.l,focus.r):focus.x.text):'';
-  const attachment=S.attachment;
-  const promptText=[request,part,attachment?.text||'',JSON.stringify(ctx)].join('\n');
-  const history=conversation()?.messages.filter(m=>!m.failed).slice(-16).map(({role,content})=>({role,content}))||[];
-  if(!request.trim())return notify('请输入创作要求');
-  if(!confirm('发送给以下模型\n'+chain.map(m=>m.model+' · '+m.url).join('\n')+
-    '\n\n包含当前页、系列笔记、写作预设、最近 '+history.length+' 条消息'+
-    (actors.length?'、匹配角色（'+actors.map(x=>x.title).join('、')+'）':'')+
-    (S.config.enabled?'、长期偏好':'')+(attachment?'、附件 '+attachment.name:'')+
-    (lookup?'\n已允许本地查词。命中的标签、译文、作品及上述角色特征将发给所选模型，最多 4 轮请求。':'')+
-    (craft?'\n已启用内置 prompt-craft 提示词技能（随包，离线）；模型可按需读取其中的参考卡。':'')+
-    (S.fallback?'\n首选无输出时将依次尝试后备模型。':'')))return;
-  const c=conversation()||newChat(),task={chat:c.id};S.task=task;
-  let reply=null;
-  c.messages.push({role:'user',content:request});
-  S.drafts[oldKey]='';S.attachment=null;change('AI 对话');assistant();
+  const attachment=drafting?null:S.attachment;
+  const promptText=[request,part,attachment?.text,ctx&&JSON.stringify(ctx)].filter(Boolean).join('\n');
+  const history=drafting?[]:current?.messages.filter(m=>!m.failed).slice(-16).map(({role,content})=>({role,content}))||[];
+  const payload={models:chain.map(m=>m.id),history,instruction,prompt:promptText,
+    lookup,craft,actors:actors.map(x=>x.id),page:pg.id,sections:targets,
+    skills:skills.map(x=>x.key),skill_version:S.skillVersion,include_memory:memory,memory_version:S.config.memory_version};
+  let estimate;
+  S.estimating=true;
   try{
-    if(lookup||targets)await flush();
-    if(task.cancel)return;
-    const result=await api('start',{models:chain.map(m=>m.id),history,instruction,prompt:promptText,image:attachment?.image,
-      lookup,craft,actors:actors.map(x=>x.id),page:pg.id,rev:S.rev,sections:targets,
-      include_memory:S.config.enabled,memory_version:S.config.memory_version,confirm:true});
+    if(lookup||targets||skills.some(x=>x.key.startsWith('project:')))await flush();
+    payload.rev=S.rev;
+    estimate=await api('estimate',payload);
+  }finally{S.estimating=false;}
+  if(S.p!==pg||conversation()!==current||S.model!==first.id||draft!==S.drafts[current?.id||s.id]||
+     (drafting?!modal.open:attachment!==S.attachment))return notify('对话已变化，请重新确认');
+  const context=first.context;
+  const usage='首轮文本约 '+estimate.tokens+' token，其中技能约 '+estimate.skills+
+    (context?'。占首选模型 '+context+' 的 '+Math.ceil(100*estimate.tokens/context)+'%':'')+
+    (context&&estimate.tokens>=context?'\n预计已超出上下文，请减少技能、缩短文稿或新开对话。':'')+
+    '\n未计图片、输出和后续查询。';
+  const scope=(drafting?'只发送勾选的消息':(side?'副聊':'当前页、系列笔记')+'、写作预设、最近 '+history.length+' 条消息')+
+    (actors.length?'、匹配角色（'+actors.map(x=>x.title).join('、')+'）':'')+
+    (memory?'、长期偏好':'')+(attachment?'、附件 '+attachment.name:'')+
+    (skills.length?'\n技能：'+skills.map(x=>x.label).join('、'):'')+
+    (estimate.cards?'\n模型可按需读取 '+estimate.cards+' 份章节与参考文件。':'')+
+    (lookup?'\n已允许本地查词。命中的标签、译文、作品及上述角色特征将发给所选模型，最多 4 轮请求。':'')+
+    (craft?'\n提示词技能 prompt-craft 已启用，模型可按需读取随包参考卡。':'');
+  if(estimateOnly)return dialog('上下文用量 · '+first.model,el('p','',usage),el('p','',scope));
+  if(!confirm('发送给以下模型\n'+chain.map(m=>m.model+' · '+m.url).join('\n')+'\n\n'+usage+'\n\n'+scope+
+    (S.fallback?'\n首选无输出时将依次尝试后备模型。':'')))return;
+  const c=drafting?null:current||newChat(),task={chat:c?.id};S.task=task;
+  const draftPreview=drafting?el('pre','','正在整理…'):null;
+  if(drafting)dialog('整理技能草稿',draftPreview,btn('停止',stopAI));
+  let reply=null;
+  try{
+    const result=await api('start',{...payload,image:attachment?.image,confirm:true});
     task.id=result.id;
+    if(!drafting){
+      c.messages.push({role:'user',content:request});
+      if(S.drafts[c.id]===request)S.drafts[c.id]='';
+      if(S.attachment===attachment)S.attachment=null;
+      if(!side)change('AI 对话');
+      assistant();
+    }
     for(;;){
       await new Promise(resolve=>setTimeout(resolve,320));
       const r=await api('poll',{id:task.id,stop:!!task.cancel});
       if(task.cancel)break;
       task.latest=r;
       if(r.status==='running'){
-        if(conversation()===c){
+        if(drafting)draftPreview.textContent=r.text||'正在整理…';
+        else if(conversation()===c){
           const live=$('assistant').querySelector('.aiLive');
           if(live){
             updateTrace(live.querySelector('details'),r);
@@ -323,6 +386,17 @@ async function ask(mode,request,focus,targets){
         }
         continue;
       }
+      if(drafting){
+        if(!modal.open||!draftPreview.isConnected)break;
+        if(r.status!=='done')throw Error(r.error);
+        let draft;
+        try{draft=CreativeReplies.json(r.text);}
+        catch{draft=null;}
+        if(['title','description','text'].every(k=>typeof draft?.[k]==='string'&&draft[k].trim()))
+          editSkill({title:draft.title,description:draft.description,text:draft.text});
+        else{editSkill({text:r.text});notify('模型未按格式返回，已保留原文，请补全名称和适用场景');}
+        break;
+      }
       if(r.text||r.thinking){
         reply={role:'assistant',content:r.text,model:r.model,page:pg.id,failed:r.status!=='done',
           structured:['edit','layout','manga','polish','translate'].includes(mode)};
@@ -330,7 +404,7 @@ async function ask(mode,request,focus,targets){
         replyInfo.set(reply,{thinking:r.thinking,lookups:r.lookups,refs:r.refs,note:r.note});
       }
       if(r.status!=='done')throw Error(r.error);
-      if(CreativeReplies.options(r.text))break;
+      if(side||CreativeReplies.options(r.text))break;
       const patches=[];
       const patch=(x,t)=>{
         if(!x||x.locked||typeof t!=='string'||t===x.text)return;
@@ -371,10 +445,16 @@ async function ask(mode,request,focus,targets){
       break;
     }
   }catch(error){
+    if(drafting&&draftPreview.isConnected)draftPreview.textContent='整理未完成，可关闭后重新选择消息。';
     if(reply&&!reply.failed&&['chat','edit','layout','manga'].includes(mode)){
       reply.retry=mode==='chat'?'edit':mode;
       if(targets)reply.targets=targets;
     }
     notify(error.message||'回复处理失败，原文已保留');
-  }finally{S.task=null;change('AI 回复');assistant();}
+  }finally{
+    S.task=null;
+    if(drafting&&draftPreview.isConnected&&task.cancel)modal.close();
+    if(!isolated)change('AI 回复');
+    assistant();
+  }
 }

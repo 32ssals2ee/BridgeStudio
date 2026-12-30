@@ -65,8 +65,8 @@ test('grouped navigation keeps plugins independent',()=>{
 async function studioHarness(state={}){
   const fs=require('node:fs'),vm=require('node:vm'),nodes=new Map();
   const node=tag=>({
-    tag,children:[],classList:{contains(){return false;},toggle(){}},
-    setAttribute(){},before(){},after(){},showModal(){this.open=true;},
+    tag,children:[],isConnected:true,classList:{contains(){return false;},toggle(){}},
+    setAttribute(){},before(){},after(){},showModal(){this.open=true;},close(){this.open=false;},
     append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;}
   });
   const get=id=>{
@@ -324,6 +324,84 @@ test('tagging resizes large images as PNG and keeps the chat preview separate',a
   assert.equal(closed,2);
 });
 const replies=require('../plugins/creative_studio/static/replies.js');
+async function skillHarness(){
+  const fs=require('node:fs'),vm=require('node:vm');
+  const h=await studioHarness({global_skills:[{id:'g',title:'指南',text:'global'}],skill_version:2});
+  const {ctx,S}=h;
+  for(const file of ['skills.js','assistant.js'])
+    vm.runInContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/'+file),'utf8'),ctx);
+  ctx.assistant=()=>{};ctx.CreativeReplies=replies;
+  ctx.setTimeout=(fn,delay)=>{if(delay===320)fn();};
+  S.doc.characters=[];S.doc.skills=[{id:'p',title:'指南',text:'A'.repeat(13176)}];
+  S.model='local';S.config={models:[{id:S.model}],enabled:true};S.lookup=true;S.craft=false;
+  ctx.BridgeSDK.api=async(path,opts)=>{
+    const op=path.split('/').at(-1),p=JSON.parse(opts.body);
+    if(op==='estimate')return {tokens:123,skills:55,cards:3};
+    if(op==='start'){h.payloads.push(p);return {id:'task'};}
+    if(op==='poll')return {status:'done',text:h.reply};
+    throw Error('unexpected call '+op);
+  };
+  return h;
+}
+test('side chat keeps history, drafts, attachments and edits separate until explicit carry',async()=>{
+  const h=await skillHarness(),{S,ctx}=h;
+  S.s.chats.push({id:'main',messages:[{role:'user',content:'private'}]});
+  S.attachment={name:'main',text:'private'};S.drafts.main='原稿';
+  S.doc.skills.push({id:'a',title:'照明',mode:'auto',triggers:'夜景，sky',text:'lighting'},
+    {id:'b',title:'停用',mode:'off',text:'off'});
+  const original=JSON.stringify(S.doc);
+  h.reply='<draft>[{"index":0,"text":"edit"}]</draft>';
+  ctx.switchChat();await ctx.ask('chat','@指南 SKY @停用');
+  const req=h.payloads[0];
+  assert.deepEqual(req.skills,['project:p','project:a']);assert.deepEqual(req.history,[]);
+  assert.equal(req.prompt,'@指南 SKY @停用');assert.ok(req.instruction.length<12000);
+  assert.equal(req.lookup,false);assert.equal(req.include_memory,false);
+  assert.equal(S.drafts.main,'原稿');assert.equal(S.sideChat.messages.length,2);
+  ctx.switchChat(h.reply);
+  assert.equal(S.drafts.main,'原稿\n'+h.reply);assert.equal(S.attachment.name,'main');
+  assert.equal(JSON.stringify(S.doc),original);assert.equal(h.payloads.length,1);
+});
+test('skill draft uses only checked messages, previews before saving, and preserves unexpected output',async()=>{
+  const h=await skillHarness(),{S,ctx,get}=h;
+  S.fantasy=S.craft=true;S.attachment={name:'ignored',text:'private'};
+  const messages=['ignored','private','selected'].map(content=>({content,role:'user'}));
+  ctx.skillFromChat({messages});
+  const [rows,buttons]=get('body').children;
+  const toggle=rows.children[1].children[0].children[0];
+  toggle.checked=false;await toggle.onchange();
+  const draft={title:'名称',description:'适用',text:'正文'};
+  h.reply=JSON.stringify({...draft,mode:'auto'});ctx.editSkill=item=>h.draft=JSON.parse(JSON.stringify(item));
+  await buttons.children[1].onclick();
+  const req=h.payloads[0];
+  assert.equal(req.prompt,'我：selected');assert.deepEqual(req.history,[]);assert.deepEqual(req.skills,[]);
+  assert.equal(req.include_memory,false);assert.equal(req.craft,false);assert.equal(req.lookup,false);
+  assert.deepEqual(h.draft,draft);assert.equal(S.doc.skills.length,1);
+  h.reply='plain text';await ctx.ask('skill','selected');assert.deepEqual(h.draft,{text:h.reply});
+});
+test('failed skill replacement preserves the original and allows retry or save as',async()=>{
+  const {S,ctx,get}=await skillHarness();
+  ctx.editSkill({title:'指南',text:'new'});
+  const save=get('body').children.at(-1).children[0];
+  await save.onclick();assert.equal(S.doc.skills[0].text.length,13176);assert.equal(save.disabled,false);
+  ctx.BridgeSDK.api=async()=>({rev:S.rev+1});await save.onclick();
+  assert.equal(S.doc.skills[0].id,'p');assert.equal(S.doc.skills[0].text,'new');
+  ctx.confirm=()=>false;ctx.prompt=()=>'another';ctx.editSkill({title:'指南',text:'copy'});
+  await get('body').children.at(-1).children[0].onclick();
+  assert.equal(S.doc.skills.length,2);assert.equal(S.doc.skills[1].title,'another');
+});
+test('failed first send retains the main draft, its attachment and the temporary conversation',async()=>{
+  const {S,ctx}=await skillHarness();
+  S.lookup=false;S.drafts[S.s.id]='idea';S.attachment={name:'draft',text:'notes'};
+  ctx.switchChat();S.sideChat.messages.push({role:'assistant',content:'carry'});ctx.switchChat('carry');
+  const api=ctx.BridgeSDK.api;
+  ctx.BridgeSDK.api=async(path,opts)=>{
+    if(path.endsWith('/start'))throw Error('offline');
+    return api(path,opts);
+  };
+  await ctx.ask('chat',S.drafts[S.s.id]);
+  assert.equal(S.drafts[ctx.conversation().id],'idea\ncarry');assert.equal(S.attachment.name,'draft');
+  ctx.switchChat();assert.equal(ctx.conversation().messages[0].content,'carry');
+});
 test('JSON draft parser respects quotes, escaped strings and markdown wrappers',()=>{
   const rows=[{index:0,text:'sky "}" [rain]'}];
   const raw='以下是改稿\n\x60\x60\x60json\n'+JSON.stringify(rows)+'\n\x60\x60\x60\n结束';

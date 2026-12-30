@@ -13,8 +13,8 @@ PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello 
            'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
            'console webui node_manager model_hub env_manager').split()
 GROUPS = {
-    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py',
-    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js',
+    'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
+    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js',
     '.github/workflows': 'offline.yml',
     '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md AGENTS.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
     'bin': 'agent.cmd comfyctl.cmd comfyctl-web.cmd galleryctl.cmd promptctl.cmd upgrade.cmd 允许手机访问.cmd',
@@ -98,6 +98,8 @@ GROUPS['py/agentbridge'] += ' bridge_share.py'
 GROUPS['companions/ComfyUI-Image-Meta-Inspector'] += ' bridge_share.py'
 GROUPS['tests'] += ' test_bridge_share.py'
 GROUPS['plugins/creative_studio/skills/prompt-craft'] = 'SKILL.md LICENSE'
+GROUPS['plugins/creative_studio/skills/fantasy-design'] = 'SKILL.md'
+GROUPS['plugins/creative_studio/skills/fantasy-design/references'] = 'design.md terms.md examples.md'
 GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'aesthetic-craft.md anime-ip-pack.md bridge-previz.md cinematic-lighting.md critique-and-rules.md '
     'directing-tensions.md director-core.md east-asian-poster.md genre-playbooks.md '
