@@ -19,7 +19,7 @@ from .manager import Manager
 
 _FIELDS = {
     'status': '', 'list': 'q category favorite duplicates missing offset limit mode',
-    'edit': 'id category tags favorite note', 'scan': '', 'job': 'job', 'preview': 'id',
+    'edit': 'id category tags favorite note', 'scan': '', 'job': 'job', 'preview': 'id', 'model-preview': 'rel',
     'begin': 'name size', 'chunk': 'upload offset data', 'finish': 'upload',
     'install': 'upload id folder confirm', 'cancel': 'upload', 'sync': '',
     'manager': 'action snapshot id favorite confirm', 'search': 'provider q',
@@ -257,6 +257,8 @@ class Hub:
             return self.uploads.cancel(p['upload'])
         if name == 'preview':
             return self.catalog.preview(p['id'])
+        if name == 'model-preview':
+            return self.catalog.model_preview(p.get('rel', ''))
         if name == 'edit':
             return self.catalog.edit(p['id'], {k: v for k, v in p.items() if k != 'id'})
         if name == 'styles':

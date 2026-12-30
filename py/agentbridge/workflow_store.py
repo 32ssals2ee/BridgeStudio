@@ -825,6 +825,7 @@ def mutate(wf_id: str, reason: str, *, mutate_spec: Callable | None = None,
                 mutate_spec(spec_data)
             if mutate_graph:
                 mutate_graph(graph_data)
+                registry.normalize_manager_inputs(graph_data)
             if not isinstance(spec_data, dict):
                 raise CliError(E_BAD_PARAM, "spec 必须是对象")
             registry.validate_workflow_value(spec_data.get("defaults"))
@@ -843,6 +844,7 @@ def mutate(wf_id: str, reason: str, *, mutate_spec: Callable | None = None,
                         continue
                     vdata = _read_json(vp)
                     fn(vdata)
+                    registry.normalize_manager_inputs(vdata)
                     _validate_graph_shape(vdata)
                     variant_writes[vp] = vdata
             _write_json(graph_path, graph_data)

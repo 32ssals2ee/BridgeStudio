@@ -1018,7 +1018,7 @@ def read_md(md_path: Path) -> dict:
     text = _read_text(md_path)
     # `_md_groups` 已把 CLIP diff（含 hidden clip map）应用到 groups/all_loras；
     # 这里不能再调用一次，否则只有 active groups 作为 targets 会与全量 map 错位。
-    groups, all_loras = _md_groups(text)
+    groups, inactive, all_loras = _md_groups_detailed(text)
     linked = re.search(r'^<!-- intake-asset-sha256: ([0-9a-f]{64}) -->$',
                        _structure_text(text, header_only=True), re.M)
     return {
@@ -1029,6 +1029,7 @@ def read_md(md_path: Path) -> dict:
         "trigger": _md_trigger(text),
         "note": _md_note(text),
         "groups": groups,
+        "inactive": inactive,
         "all_loras": all_loras,
         "positive": _md_block(text, "正向提示词"),
         "negative": _md_block(text, "负向提示词"),
@@ -1146,6 +1147,8 @@ def _style_item(md_path: Path, lib: dict, lib_dir: Path, vault: Path, *,
         "trigger": info.get("trigger") or "",
         "note": info.get("note") or "",
         "groups": groups,
+        "inactive": [{key: row[key] for key in ('name', 'model_weight', 'clip_weight')}
+                     for row in info.get('inactive', [])],
         "all_loras": [
             {
                 "name": l["name"],

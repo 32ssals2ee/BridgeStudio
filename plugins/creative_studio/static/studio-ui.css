@@ -55,6 +55,10 @@ main{background:var(--desk)}
 #assistant{height:100%;gap:8px}
 #assistant>textarea{min-height:clamp(68px,12vh,105px)}
 #assistant>.row,#assistant>.effortCard,#assistant .messages>div{flex:none}
+.agent-bindings summary{cursor:pointer;color:var(--accent);padding:6px 0}
+.agent-bindings .row{border-bottom:1px solid var(--line);padding:8px 0}
+.agent-bindings .hint{flex:2 0 130px;margin:5px 0}
+.agent-bindings .grow{flex:1 0 115px}
 @media(max-height:740px){
   #assistant{gap:5px}
   #assistant .row button{padding-block:4px}

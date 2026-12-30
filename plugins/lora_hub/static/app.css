@@ -114,6 +114,8 @@ nav button[aria-current=page] { color: var(--mint); border-bottom-color: var(--m
 .stack-row:first-child { padding-top: 0 }
 .stack-row:last-child { border: 0 }
 .stack-row .row { gap: 4px }
+.stack-row .cover, .style-item .cover { flex: none; width: 44px; height: 44px; border-radius: 6px }
+#bridgeControls { flex-wrap: wrap }
 .stack-row .name { color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .stack-row .quiet { padding: 4px 7px }
 .stack-row .weights { margin-top: 7px; gap: 10px }

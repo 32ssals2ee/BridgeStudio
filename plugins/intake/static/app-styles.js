@@ -35,7 +35,44 @@ async function jumpToNote() {
   } catch (e) { toast(errText(e),'err'); }
 }
 
+function workflowStyleButton(item) {
+  const send = el('button', 'btn', '发送到工作流总控');
+  send.type = 'button';
+  send.onclick = () => {
+    try {
+      const deliver = window.parent.beginWorkflowStyle?.(document);
+      if (!deliver) throw Error('请在工作台中打开画风档案库');
+      const archive = item.scope ? {id:item.id, scope:item.scope} : {
+        title:item.title, groups:item.groups, inactive:item.inactive, all_loras:item.all_loras
+      };
+      deliver({archive});
+    } catch (error) { toast(errText(error), 'err'); }
+  };
+  return send;
+}
+function indexedStyleCard(item) {
+  const card = el('article', 'style-card');
+  const main = el('div', 'style-main');
+  const title = el('div', 'style-head');
+  title.append(el('h2', 'style-title', item.slug || item.caption || '画风 #' + item.id),
+    el('span', 'badge', '统一资源 · #' + item.id));
+  const actions = el('div', 'style-actions');
+  const view = el('button', 'btn', '查看画风');
+  view.type = 'button';
+  view.onclick = () => showAsset(item.id, false, item.scope);
+  actions.append(view);
+  if (window.parent !== window) actions.append(workflowStyleButton(item));
+  if (item.preview_ready) {
+    const thumb = el('div', 'style-thumb');
+    thumb.append(mini(item.id, item.scope));
+    main.append(thumb);
+  }
+  main.append(title, el('div', 'style-meta', item.caption), actions);
+  card.append(main);
+  return card;
+}
 function styleCard(item) {
+  if (item.scope) return indexedStyleCard(item);
   var card = el('details', 'style-card');
   var summary = el('summary', '');
 
@@ -136,6 +173,7 @@ function styleCard(item) {
     recipeBtn.title = '把这条画风档案存为当前默认工作流的工作流配方（参数快照）';
     recipeBtn.addEventListener('click', function () { styleToRecipe(item, recipeBtn); });
     actions.appendChild(recipeBtn);
+    if (window.parent !== window) actions.append(workflowStyleButton(item));
   }
   if (item?.library_id && item.file) notes?.mount(actions,{type:'intake-style',
     id:notes.key(item.library_id,item.file),title:item.title||item.file,getText:()=>words(item)});
@@ -208,14 +246,19 @@ async function loadStyles() {
   var query = styleSearch.value.trim();
   var url = '/api/intake/styles?limit=200' + (query ? '&q=' + encodeURIComponent(query) : '');
   try {
-    var data = await api(url);
+    const indexed = '/api/intake/assets?' + new URLSearchParams({kind:'style', limit:200, q:query});
+    const [legacy, assets] = await Promise.allSettled([api(url), IS_STANDALONE ? null : api(indexed)]);
     if (seq !== stylesSeq) return;
-    var items = data && Array.isArray(data.items) ? data.items : [];
+    if (legacy.status === 'rejected' && !assets.value?.items?.length) throw legacy.reason;
+    const data = legacy.value;
+    var items = [...(assets.value?.items || []), ...(data?.items || [])];
     stylesItems = items;
     stylesLoaded = true;
     if (styleMode === 'dedupe') return;
     renderStyles(items);
-    if (data && data.hint === 'vault_not_found') {
+    if (assets.status === 'rejected') {
+      setStatus(stylesStatus, '统一资源读取失败 · ' + errText(assets.reason), 'warn');
+    } else if (!items.length && data && data.hint === 'vault_not_found') {
       setStatus(stylesStatus, '未找到 vault：先配置图库目录。', 'warn');
     } else {
       setStatus(stylesStatus, items.length ? '共 ' + items.length + ' 个画风档案' : '没有匹配的画风档案', items.length ? 'ok' : 'warn');

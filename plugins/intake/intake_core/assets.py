@@ -358,10 +358,13 @@ class AssetIndex:
             roles = {v['role']: v['sha256'] for v in item['variants']}
             return _describe(item, roles.get('original'), roles.get('preview'))
 
-    def search(self, q='', *, collection=None, tag=None, include_deleted=False, deleted_only=False, limit=50, offset=0) -> list[dict]:
+    def search(self, q='', *, collection=None, tag=None, include_deleted=False, deleted_only=False,
+               styles_only=False, limit=50, offset=0) -> list[dict]:
         """返回摘要，检索文本按字面匹配，不将 % 和 _ 解释为通配符。"""
         clauses = ['a.deleted_at IS NOT NULL' if deleted_only else ('1' if include_deleted else 'a.deleted_at IS NULL')]
         args = []
+        if styles_only:
+            clauses.append('s.asset_id IS NOT NULL')
         if collection is not None:
             clauses.append('''a.id IN (SELECT m.asset_id FROM collection_assets m
                            JOIN collections c ON c.id=m.collection_id WHERE c.name=?)''')

@@ -6,15 +6,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>工作流工具台</title>
 <link rel="stylesheet" href="/plugin/toolflow/app.css">
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/plugin/toolflow/adapter.css">
+<link rel="stylesheet" href="/plugin/toolflow/styles.css">
+<link rel="stylesheet" href="/plugin/toolflow/image-review.css">
+<link rel="stylesheet" href="/plugin/toolflow/chat.css">
 </head>
 <body>
 <header>
   <h1>工作流工具台</h1>
-  <div class="hint" id="status">加载中…</div>
+  <div class="hint" id="status"></div>
   <div class="role-badge" id="role-badge" hidden></div>
+  <button id="ac-meta" title="拖入或选择 PNG、JPEG、WebP 图片">图片反查</button>
+  <input type="file" id="ac-file" accept="image/png,image/jpeg,image/webp" hidden>
   <button id="refresh">刷新</button>
 </header>
 <nav class="tabs">
+  <button data-tab="adapt" id="adapt-tab" hidden>专属控制台</button>
   <button data-tab="lib" class="active">工作流库</button>
   <button data-tab="imp">导入与资产</button>
   <button data-tab="edit">提示词与参数</button>
@@ -23,14 +31,49 @@
 </nav>
 <main>
   <div id="ro-banner" class="banner" hidden>只读会话（viewer）：写操作已禁用，仅可查看与浏览。</div>
+  <details id="ac-review" hidden>
+    <summary>图片反查</summary>
+    <div id="ac-inspect"></div>
+  </details>
+  <section id="tab-adapt" class="tab">
+    <div class="ac-toolbar">
+      <select id="ac-select" aria-label="控制台工作流"></select>
+      <button id="ac-refresh" title="重新加载工作流及本机模型列表">重载</button>
+      <button id="ac-library">画风管理</button>
+      <button id="ac-create">＋新增画风</button>
+      <button id="ac-import">从画风库导入</button>
+      <button id="ac-collect">存入画风库</button>
+      <button id="ac-ai">✦ AI 适配</button>
+      <button id="ac-chat">AI 对话</button>
+    </div>
+    <div id="ac-status" role="status"></div>
+    <div class="ac-desk">
+      <div><div id="ac-main"></div><div id="ac-more"></div></div>
+      <aside class="ac-side">
+        <div class="ac-actions"><button id="ac-preview">预检</button><button id="ac-submit">生成图像</button></div>
+        <div id="ac-run" aria-live="polite"></div>
+        <div id="ac-results"></div>
+        <div id="ac-recipe"></div>
+        <div class="ac-tools">
+          <button id="ac-layout">构图预演</button>
+          <button id="ac-reset">恢复参数</button>
+        </div>
+      </aside>
+    </div>
+    <dialog id="ac-chat-dialog" aria-label="AI 对话"></dialog>
+    <dialog id="ac-modal"><div class="ac-head"><h2 id="ac-title"></h2><button id="ac-close" aria-label="关闭">×</button></div>
+      <div id="ac-message" role="status"></div><div id="ac-body"></div>
+    </dialog>
+  </section>
   <section id="tab-lib" class="tab active">
     <div class="row">
       <select id="wf-select"></select>
+      <button id="wf-adapt" hidden>专属控制台 · AI 适配</button>
       <button id="wf-detail">详情</button>
       <button id="wf-default">设为默认</button>
       <button id="wf-backups">备份</button>
     </div>
-    <pre id="wf-info" class="box"></pre>
+    <div id="wf-info" class="row"></div>
     <div id="wf-list" class="list"></div>
     <div class="card" id="wf-backups-card">
       <h2>备份与还原</h2>
@@ -66,10 +109,13 @@
         <input id="imp-path" placeholder="本机 .json 路径（仅 loopback）" style="flex:1">
         <button id="imp-scan">扫描本机</button>
       </div>
-      <textarea id="imp-text" placeholder="或粘贴 UI/API JSON 文本（≤20MB）；也可以把 .json 拖到这里或导入卡片"></textarea>
+      <details id="imp-editor"><summary>粘贴或编辑工作流 JSON</summary>
+        <textarea id="imp-text" placeholder="UI/API JSON 文本（≤20MB）"></textarea>
+      </details>
       <div class="row">
         <label><input type="checkbox" id="imp-force"> 覆盖同名 id</label>
         <button id="imp-preview" type="button">预览（不写入）</button>
+        <button id="imp-adapt" hidden>打开专属控制台 · AI 适配</button>
         <button id="imp-go" class="primary" type="button">导入并写入</button>
       </div>
       <div id="imp-result"></div>
@@ -144,7 +190,7 @@
         <button id="run-validate">预检</button>
         <button id="run-go" class="primary">提交</button>
       </div>
-      <pre id="run-result" class="box"></pre>
+      <div id="run-result" class="row" role="status"></div>
     </div>
   </section>
 
@@ -184,6 +230,12 @@
   </section>
 </main>
 <script src="/static/bridge-sdk.js"></script>
+<script src="/plugin/toolflow/loras.js"></script>
+<script src="/plugin/toolflow/styles.js"></script>
+<script src="/plugin/toolflow/image-review.js"></script>
+<script src="/static/agent-bindings.js"></script>
+<script src="/plugin/toolflow/chat.js"></script>
+<script src="/plugin/toolflow/adapter.js"></script>
 <script src="/plugin/toolflow/app.js"></script>
 </body>
 </html>

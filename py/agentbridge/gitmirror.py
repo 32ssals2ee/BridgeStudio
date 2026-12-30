@@ -8,9 +8,7 @@
 from __future__ import annotations
 
 import copy
-import os
 import re
-import signal
 import subprocess
 import time
 import urllib.parse
@@ -19,6 +17,7 @@ from pathlib import Path
 
 from . import config
 from .output import CliError
+from .process_tree import ProcessTree
 
 _RULE_KINDS = ("exact", "prefix")
 _MAX_RULES = 64
@@ -253,27 +252,6 @@ def test_connectivity(url: str, *, timeout: float = 5.0) -> dict:
                 "error": type(exc).__name__}
 
 
-class _GitProcess(subprocess.Popen):
-    def terminate(self):
-        # Git helpers inherit both pipes. Killing only git leaves communicate() waiting for EOF.
-        if self.poll() is not None:
-            return
-        if os.name == "nt":
-            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
-            try:
-                subprocess.run([str(taskkill), "/T", "/F", "/PID", str(self.pid)], timeout=2,
-                               creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True)
-            except (OSError, subprocess.TimeoutExpired):
-                return super().terminate()
-            if self.poll() is None:
-                super().terminate()
-        else:
-            try:
-                os.killpg(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                self.poll()
-
-
 def _run(argv: list[str], cwd: str | Path | None = None, *, timeout: float = 120.0,
          handle=None, env=None) -> dict:
     kwargs = {
@@ -283,11 +261,7 @@ def _run(argv: list[str], cwd: str | Path | None = None, *, timeout: float = 120
         "cwd": str(cwd) if cwd else None,
         "env": env,
     }
-    if hasattr(subprocess, "CREATE_NO_WINDOW"):
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    else:
-        kwargs["start_new_session"] = True
-    proc = _GitProcess([str(x) for x in argv], **kwargs)
+    proc = ProcessTree([str(x) for x in argv], **kwargs)
     if handle is not None and hasattr(handle, "bind_process"):
         handle.bind_process(proc)
     # A helper may keep both pipes open after the Git process has already exited.

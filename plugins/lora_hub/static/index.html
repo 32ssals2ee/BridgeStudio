@@ -124,8 +124,9 @@
         <div class="row"><button id="copy" class="grow" disabled>复制 JSON</button><button id="export" class="grow" disabled>导出组合</button></div>
         <textarea id="copyText" readonly hidden aria-label="手动复制 JSON"></textarea>
         <div class="row" id="bridgeControls"><select id="sendMode" aria-label="回填方式"><option value="append">追加</option><option value="replace">替换</option></select>
-          <button class="primary grow" id="send" disabled>发送到草稿<svg><use href="#arrow"/></svg></button></div>
-        <p id="sendHint" class="hint">只填入创作台草稿，可撤回。不改默认值，不排队。</p>
+          <button class="grow" id="send" disabled>发送到草稿</button>
+          <button class="primary grow" id="sendWorkflow" disabled>发送到总控<svg><use href="#arrow"/></svg></button></div>
+        <p id="sendHint" class="hint">发送到总控后，可选择工作流和管理器并保存。</p>
       </div>
     </aside>
   </div>

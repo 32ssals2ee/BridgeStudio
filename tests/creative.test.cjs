@@ -455,3 +455,81 @@ test('effort saves are serialized across models and failed writes retain the las
   assert.deepEqual(S.config.models.map(m=>m.effort),['default','xhigh']);
   assert.match(notices[0],/未保存/);
 });
+
+test('workflow chat locks changes while binding and drops a closed turn before its reply',async()=>{
+  const vm=require('node:vm'),fs=require('node:fs');
+  const nodes=[];
+  function el(tag,cls='',text=''){
+    const n={tag,className:cls,textContent:text,value:'',isConnected:true,children:[],
+      append(...children){this.children.push(...children);},
+      replaceChildren(...children){this.children=children;if(tag==='select')this.value=children[0]?.value||'';},
+      add(option){this.children.push(option);},focus(){},setAttribute(){},classList:{toggle(){}},
+      showModal(){this.open=true;},close(){this.open=false;this.onclose?.();}};
+    nodes.push(n);
+    return n;
+  }
+  const modal=el('dialog'),open=el('button');
+  const document={createElement:el,getElementById:id=>id==='ac-chat'?open:modal};
+  const starts=[],apiModel={id:'api',model:'configured',url:'http://localhost:1234/v1'};
+  const bound={id:'bound',model:'Codex',agent:'codex'};
+  let models=[apiModel],finishBinding,finishPoll;
+  const api=async(path,options)=>{
+    const data=JSON.parse(options.body);
+    switch(path.split('/').at(-1)){
+      case 'settings':return {models};
+      case 'agents':return {agents:[{agent:'codex',name:'Codex',stamp:'ok',paths:['codex'],id:models.find(m=>m.agent)?.id}]};
+      case 'configure':
+        await new Promise(resolve=>finishBinding=resolve);
+        models=data.remove?[apiModel]:[apiModel,bound];
+        return {models};
+      case 'start':starts.push(data);return {id:String(starts.length)};
+      case 'poll':
+        if(data.stop)return {status:'stopped'};
+        return new Promise(resolve=>finishPoll=()=>resolve({status:'done',text:'late reply'}));
+      default:throw Error('unexpected '+path);
+    }
+  };
+  const window={BridgeSDK:{api}};
+  const ctx=vm.createContext({window,document,URL,confirm:()=>true,Option:class {
+    constructor(label,value){this.value=value;this.label=label;}
+  }});
+  for(const file of ['../web/static/agent-bindings.js','../plugins/toolflow/static/chat.js']){
+    vm.runInContext(fs.readFileSync(require.resolve(file),'utf8'),ctx);
+  }
+  const button=(name,fn)=>Object.assign(el('button','',name),{onclick:fn});
+  const state={id:'a',current:{version:'1'}};
+  window.ToolflowChat.connect({state,el,line:()=>el('div'),button,select:()=>el('select'),fold:()=>el('details')});
+  const next=()=>new Promise(setImmediate);
+  const last=(tag,text)=>nodes.filter(n=>n.tag===tag&&(!text||n.textContent===text)).at(-1);
+  open.onclick();await next();
+  const panel=nodes.find(n=>n.className.includes('agent-bindings'));
+  panel.open=true;panel.ontoggle();await next();
+  for(const name of ['绑定','解绑']){
+    const pending=last('button',name).onclick();
+    const send=last('button','发送');
+    assert.ok(send.disabled);
+    assert.ok(last('select').disabled);
+    last('textarea').value='premature';
+    await send.onclick();
+    assert.equal(starts.length,0);
+    finishBinding();await pending;
+    assert.equal(send.disabled,false);
+    assert.equal(last('select').value,name==='绑定'?'bound':'api');
+  }
+  const ask=async text=>{
+    last('textarea').value=text;
+    const result=last('button','发送').onclick();
+    await next();
+    return {result};
+  };
+  const first=await ask('discard');
+  const late=finishPoll;
+  modal.close();open.onclick();await next();
+  last('button','新对话').onclick();
+  late();await first.result;
+  const second=await ask('new chat');
+  assert.equal(starts.at(-1).history.length,0);
+  state.current={version:'2'};
+  finishPoll();await second.result;
+  assert.equal(last('textarea').value,'new chat');
+});

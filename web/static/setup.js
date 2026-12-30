@@ -322,6 +322,11 @@ function bindSetupExtras(){
       e.preventDefault(); e.stopPropagation(); clearDrop();
     });
     drop.addEventListener('drop', e => {
+      if(window.StudioImageDrop?.hasImage(e.dataTransfer) &&
+          !Array.from(e.dataTransfer.files).some(file => /\.json$/i.test(file.name))){
+        clearDrop();
+        return;
+      }
       e.preventDefault(); e.stopPropagation(); clearDrop();
       if(setupState.importingFiles){
         $('#setupMsg').textContent = '正在导入文件，请稍候…';

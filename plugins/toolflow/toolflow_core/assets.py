@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agentbridge import config
+from agentbridge.services.lora import lora_stem
 
 FOLDERS = {
     "checkpoint": ("checkpoints",),
@@ -85,7 +86,7 @@ def _candidates_lora() -> list[dict]:
             rows.append({
                 "name": item.get("name") or rel,
                 "rel": rel,
-                "stem": str(item.get("name") or rel).rsplit("\\", 1)[-1].rsplit(".", 1)[0],
+                "stem": lora_stem(item.get("name") or rel),
                 "source": "lora",
             })
         return rows
@@ -114,7 +115,7 @@ def match(kind: str, value: str, inv: dict | None = None) -> dict:
     if not value:
         return {"status": "missing", "local_name": "", "candidates": []}
     vbase = value.rsplit("/", 1)[-1]
-    vstem = vbase.rsplit(".", 1)[0]
+    vstem = lora_stem(vbase) if kind == "lora" else vbase.rsplit(".", 1)[0]
     tiers: list[tuple[str, list[dict]]] = [
         ("exact_rel", [r for r in rows if _norm(r["rel"]).casefold() == value.casefold()]),
         ("exact_base", [r for r in rows if _norm(r["name"]).casefold() == vbase.casefold()]),

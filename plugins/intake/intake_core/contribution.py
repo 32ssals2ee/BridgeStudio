@@ -26,20 +26,21 @@ def _number(value):
     return value
 
 
-def _groups(groups):
-    _require(isinstance(groups, list) and len(groups) <= 128, 'LoRA 分组无效。')
+def _groups(groups, workflow):
+    limit = 1000 if workflow else 128
+    _require(isinstance(groups, list) and len(groups) <= limit, 'LoRA 分组无效。')
     result = []
     count = 0
     for group in groups:
         _require(isinstance(group, dict) and group.keys() == {'loras'}
                  and isinstance(group['loras'], list), '每个分组仅接受 LoRA 列表。')
         count += len(group['loras'])
-        _require(count <= 128, 'LoRA 数量不能超过 128。')
+        _require(count <= limit, f'LoRA 数量不能超过 {limit}。')
         rows = []
         for row in group['loras']:
             _require(isinstance(row, dict) and row.keys() <= {'name', 'model_weight', 'clip_weight', 'active'},
                      'LoRA 字段无效。')
-            name = _string(row.get('name'), 256)
+            name = _string(row.get('name'), 1024 if workflow else 256)
             active = row.get('active', True)
             _require(name and isinstance(active, bool), '请填写 LoRA 名称并检查启用状态。')
             model = _number(row.get('model_weight', 1))
@@ -77,14 +78,14 @@ def _sampler(raw):
     return result
 
 
-def _content(payload):
+def _content(payload, workflow=False):
     size = payload.get('size', [])
     _require(isinstance(size, list) and (not size or len(size) == 2 and
              all(type(v) is int and 0 <= v <= 65535 for v in size) and bool(size[0]) == bool(size[1])),
              '尺寸需要有效的宽、高。')
     return dict(positive=_string(payload.get('positive', '')),
                 negative=_string(payload.get('negative', '')),
-                groups=_groups(payload.get('groups', [])), model=_string(payload.get('model', ''), 256),
+                groups=_groups(payload.get('groups', []), workflow), model=_string(payload.get('model', ''), 256),
                 sampler=_sampler(payload.get('sampler', {})), size=size if size != [0, 0] else [])
 
 
@@ -117,12 +118,15 @@ def _media(encoded, keep):
     return original, thumb, checked.get('source') if checked.get('has_metadata') else 'text'
 
 
-def contribute(payload):
+def contribute(payload, *, workflow_scope=None):
     """只保存最终复核字段；图片检查结果不能覆盖用户编辑。"""
     _require(isinstance(payload, dict) and payload.keys() <= _KEYS, '只接受复核字段、图片数据和目标库 ID。')
     keep = payload.get('keep_original', False)
     _require(isinstance(keep, bool), '保留原图必须是布尔值。')
-    data = _content(payload)
+    workflow = workflow_scope is not None
+    if workflow:
+        _require(not keep, '工作流画风仅保存图片预览。')
+    data = _content(payload, workflow)
     slug = _string(payload.get('slug', ''), 256)
     tags = payload.get('tags', [])
     resources._validate_tags(tags)
@@ -148,13 +152,17 @@ def contribute(payload):
     positive = _LORA.sub('', data['positive']).strip(' ,，\n').strip()
     if 'prompt-json' in kinds:
         _require(positive, '提示词库需要去除 LoRA 标签后仍有正文的正向提示词。纯 LoRA 请只选画风库。')
-    if 'style-md' in kinds and not positive:
+    if workflow:
+        _require(kinds == {'style-md'} and slug and data['groups'], '请填写画风名称、添加 LoRA 并选择画风库。')
+    elif 'style-md' in kinds and not positive:
         _require(any(row['active'] for group in data['groups'] for row in group['loras']),
                  '画风库需要正向正文或至少一个已启用的 LoRA。')
     fields = dict(collections=targets, tags=tags, preview=preview,
                   prompt=data if 'prompt-json' in kinds else None,
                   style=dict(data, slug=slug) if 'style-md' in kinds else None)
     index = resources.open_index(state, settings)
+    if workflow:
+        resources._check_scope(index, {'scope': workflow_scope})
     if original is not None:
         saved = index.import_image(original, check_edit=_check_edit, **fields)
     else:

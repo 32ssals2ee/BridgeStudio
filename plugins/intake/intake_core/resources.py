@@ -155,7 +155,7 @@ def list_items(payload):
     index = open_index()
     trash = truthy(payload.get('trash'))
     rows = index.search(str(payload.get('q') or ''), collection=payload.get('collection') or None,
-                        tag=payload.get('tag') or None, deleted_only=trash,
+                        tag=payload.get('tag') or None, deleted_only=trash, styles_only=payload.get('kind') == 'style',
                         limit=_number(payload.get('limit', 40)), offset=_number(payload.get('offset', 0)))
     scope = index_scope(index.database)
     return {'scope': scope, 'items': [dict(row, scope=scope) for row in rows]}
@@ -269,6 +269,13 @@ def _contribute(payload):
     return contribute(payload)
 
 
+def save_workflow_style(query, body):
+    from .contribution import contribute
+    if not isinstance(body, dict) or not body.get('scope'):
+        raise CliError('bad_param', '请先选择画风库。')
+    return contribute({k: v for k, v in body.items() if k != 'scope'}, workflow_scope=body['scope'])
+
+
 def _local_admin_route(fn):
     import functools
 
@@ -296,6 +303,7 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     ctx.register_route('GET', '/api/intake/assets/facets', local_route(lambda: open_index().facets()))
     ctx.register_route('GET', '/api/intake/assets/lookup', local_route(lookup))
     ctx.register_route('POST', '/api/intake/assets', local_route(lambda q, b: change(b)))
+    ctx.register_route('POST', '/api/intake/assets/style', local_route(save_workflow_style))
     from . import api
     ctx.register_capability('asset.libraries', scoped(lambda p: {'libraries': api.library_options()}),
                             kind='source', title='资源来源库', admin_only=True)

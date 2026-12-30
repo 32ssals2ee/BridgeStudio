@@ -481,6 +481,22 @@ class Catalog:
         with self._db() as db:
             rows = db.execute('''SELECT rel,stamp FROM locations WHERE root=? AND sha=? AND present=1
                                  ORDER BY rel LIMIT 8''', (self._key, sha)).fetchall() if db else []
+        return self._preview(rows, sha)
+
+    def model_preview(self, rel):
+        """A local model need not have been hashed to show its adjacent thumbnail."""
+        model = safe_path(self.root, rel)
+        if model.suffix.lower() not in ('.safetensors', '.pt', '.ckpt', '.bin'):
+            raise CliError('bad_param', '请指定 LoRA 模型。')
+        try:
+            info = model.lstat()
+            if stat.S_ISREG(info.st_mode) and not _reparse(info):
+                return self._preview([(rel, _stamp(info))], '')
+        except OSError:
+            pass
+        return {'image': ''}
+
+    def _preview(self, rows, sha):
         for rel, stamp in rows:
             try:
                 model = safe_path(self.root, rel)
@@ -489,7 +505,7 @@ class Catalog:
                 for prefix in ('.preview', ''):
                     for ext in ('.webp', '.png', '.jpg', '.jpeg'):
                         try:
-                            candidate = safe_path(self.root, rel[:-len(_EXT)] + prefix + ext)
+                            candidate = safe_path(self.root, rel[:-len(model.suffix)] + prefix + ext)
                             info = candidate.lstat()
                             if _reparse(info) or not stat.S_ISREG(info.st_mode):
                                 continue

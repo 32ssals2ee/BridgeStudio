@@ -135,6 +135,10 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(self.cat.preview(self.sha)['image'])
         with Image.new('RGB', (400, 200), 'blue') as im:
             im.save(path.with_suffix('.png'))
+        self.assertEqual(self.cat.model_preview(path.name), self.cat.preview(self.sha))
+        for bad in ('../item.safetensors', 'item.png'):
+            with self.assertRaises(CliError):
+                self.cat.model_preview(bad)
         prefix, encoded = self.cat.preview(self.sha)['image'].split(',')
         self.assertEqual(prefix, 'data:image/webp;base64')
         with Image.open(io.BytesIO(base64.b64decode(encoded))) as thumb:

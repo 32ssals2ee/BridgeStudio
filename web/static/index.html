@@ -141,6 +141,7 @@ try{
         </div>
         <button type="button" id="wfFavToggle" aria-label="收藏工作流" title="收藏工作流" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#st-star"/></svg></button>
         <input id="flowOpenFile" type="file" hidden accept=".json,application/json">
+        <button type="button" id="flowAdapt" hidden title="打开当前工作流的专属控制台"><svg class="ico" aria-hidden="true"><use href="#st-sparkles"/></svg> AI 适配</button>
         <button type="button" id="flowImport" title="打开或拖入工作流 JSON"><svg class="ico" aria-hidden="true"><use href="#st-upload"/></svg> 导入工作流</button>
         <details id="flowManage">
           <summary title="管理工作流" aria-label="管理工作流"><svg class="ico" aria-hidden="true"><use href="#st-settings-2"/></svg><span>管理</span><svg class="ico" aria-hidden="true"><use href="#st-chevron-down"/></svg></summary>
@@ -840,11 +841,8 @@ try{
         <div id="shelfRerollPreviewBox" hidden>
           <h3>参数预览</h3>
           <div id="shelfRerollDiff"></div>
-          <details>
-            <summary>完整发送参数</summary>
-            <pre id="shelfRerollPayload" tabindex="0" aria-label="本次参数 JSON"></pre>
-            <button type="button" id="shelfRerollCopy">复制全部参数</button>
-          </details>
+          <span id="shelfRerollPayload" hidden></span>
+          <button type="button" id="shelfRerollCopy">复制全部参数</button>
         </div>
         <label id="shelfRerollConsent" hidden><input type="checkbox" id="shelfRerollAccept">我已核对差异，接受此工作流的映射和未沿用项</label>
         <div id="shelfRerollReceipt"></div>
@@ -901,6 +899,7 @@ try{
 <script src="/static/media-shelf.js" defer></script>
 <script src="/static/shelf-drag.js" defer></script>
 <script src="/static/shelf-library.js" defer></script>
+<script src="/static/image-drop.js" defer></script>
 <script src="/static/shelf-reroll.js" defer></script>
 <script src="/static/presets-lora.js" defer></script>
 <script src="/static/setup.js" defer></script>

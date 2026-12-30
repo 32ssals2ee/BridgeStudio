@@ -159,6 +159,7 @@
   let loading = 0;
   const observer = new IntersectionObserver(entries => {
     for (const {target, isIntersecting} of entries) {
+      if (!target.isConnected) observer.unobserve(target);
       if (isIntersecting && target.isConnected) pending.add(target);
       else pending.delete(target);
     }
@@ -169,6 +170,7 @@
       const box = pending.values().next().value;
       pending.delete(box);
       observer.unobserve(box);
+      if (!box.isConnected) continue;
       loading++;
       loadPreview(box);
     }
@@ -254,8 +256,10 @@
   }
   async function list(offset = 0) {
     const current = next('list');
-    observer.disconnect();
-    pending.clear();
+    for (const cover of $('results').querySelectorAll('[data-preview]')) {
+      observer.unobserve(cover);
+      pending.delete(cover);
+    }
     state.offset = offset;
     const query = L.listQuery(filters(), offset);
     paintModes();
@@ -465,6 +469,15 @@
     }
     if (items.length) append(items); else toast('所选模型已在组合栈中');
   }
+  function stackCover(row) {
+    const cover = button('暂无预览', () => showDetail({...row, rel:row.rel || row.name}, true), 'cover');
+    cover.title = '查看模型详情';
+    if (L.sha(row.id)) {
+      cover.dataset.preview = row.id;
+      observer.observe(cover);
+    }
+    return cover;
+  }
   function drawStack() {
     const box = $('stackRows'), rows = state.stack;
     $('stackCount').textContent = rows.length;
@@ -473,7 +486,7 @@
     $('bridgeControls').hidden = !embedded;
     if (!embedded) $('sendHint').textContent = '独立页面可复制或导出组合。在工作台内打开即可发送草稿。';
     const locked = !!state.sending;
-    for (const key of ['clear', 'send', 'copy', 'export']) $(key).disabled = !rows.length || locked;
+    for (const key of ['clear', 'send', 'sendWorkflow', 'copy', 'export']) $(key).disabled = !rows.length || locked;
     $('sendMode').disabled = locked;
     box.replaceChildren();
     if (!rows.length) box.append(empty('组合栈还是空的', '在模型库点加号，或多选后一次加入。'));
@@ -486,7 +499,7 @@
       title.title = row.name;
       title.append(active, row.name);
       on(active, 'change', () => { row.active = active.checked; $('copyText').hidden = true; });
-      top.append(title);
+      top.append(stackCover(row), title);
       for (const [delta, symbol, name] of [[-1, '↑', '上移'], [1, '↓', '下移'], [0, '×', '移除']]) {
         const b = button(symbol, () => {
           rows.splice(i, 1);
@@ -528,6 +541,20 @@
     a.href = URL.createObjectURL(new Blob([L.exportStack(state.stack)], {type: 'application/json'}));
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+  click('sendWorkflow', async () => {
+    if (!embedded || state.sending) return;
+    const send = parent.beginWorkflowStyle?.(document);
+    check(send, '请在工作台中重新打开 LoRA 中心');
+    const sent = L.stackPayload(state.stack);
+    state.sending = new AbortController();
+    drawStack();
+    $('sendHint').textContent = '正在核对本地模型…';
+    try {
+      const result = await api.call('resolve', {items:sent});
+      if (!state.sending.signal.aborted) send({items:L.resolveResult(result, sent), mode:$('sendMode').value});
+    } catch (e) { $('sendHint').textContent = e.message; throw e; }
+    finally { state.sending = null; drawStack(); }
   });
   const handoff = L.bridge(window);
   click('send', async () => {
@@ -641,7 +668,7 @@
           main.append(node('strong', '', item.name), hint(`Model ${item.model_weight ?? 1} · CLIP ${item.clip_weight ?? item.model_weight ?? 1} · ${item.active === false ? '停用' : '启用'}`));
           if (item.error || !L.sha(item.id) || !L.relative(item.rel)) main.append(node('p', 'warn', item.error?.message || item.error || '需要手动匹配'));
           else main.append(node('span', 'path', item.rel));
-          row.append(main, button('手工映射', () => pick('映射 · ' + item.name, '', async target => {
+          row.append(stackCover(item), main, button('手工映射', () => pick('映射 · ' + item.name, '', async target => {
             check(current(), '画风已切换，请重新选择');
             if (!confirm(`为画风「${chosen.title || asset_id}」保存映射？\n${item.name} → ${target.rel}\nSHA-256: ${target.id}`)) return;
             await api.call('bind', {asset_id, scope, name: item.name, id: target.id, confirm: true});

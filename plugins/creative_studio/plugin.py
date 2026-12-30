@@ -45,7 +45,7 @@ def setup(ctx):
     for name, fn in {
         'state':state, 'availability':availability,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
-        'settings':ai.settings, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
+        'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
         'submit':jobs.submit, 'jobs':jobs.list, 'refresh':jobs.refresh,
         'models':lambda p:vision.models(store.base), 'inspect':lambda p:vision.inspect(store.base,p)
     }.items():

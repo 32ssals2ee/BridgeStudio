@@ -183,6 +183,7 @@ def _prepare_preview_data(path: str | None = None, text: str | None = None,
             k: v for k, v in data.items()
             if isinstance(v, dict) and k not in fmt.META_KEYS and not str(k).startswith("_")
         }
+        registry.normalize_manager_inputs(graph)
         analysis = _analyze_graph(graph, None, None, _object_info(_graph_classes(graph)))
     prep["graph"] = graph
     prep["analysis"] = analysis
@@ -258,7 +259,7 @@ def _apply_remaps(graph: dict, analysis: dict) -> None:
         if isinstance(ins.get("loras"), (dict, list)):
             raw = ins["loras"]
             entries = raw.get("__value__") if isinstance(raw, dict) else raw
-            if not isinstance(entries, list):
+            if not isinstance(entries, list) or fmt._valid_link(entries):
                 continue
             by_name = {str(it.get("name")): it.get("local_name") for it in items
                        if it.get("status") == "remapped" and it.get("local_name")}
@@ -295,7 +296,7 @@ def filter_missing_lora_graph(graph: dict, analysis: dict) -> None:
         ins = node.get("inputs") or {}
         raw = ins.get("loras")
         entries = raw.get("__value__") if isinstance(raw, dict) else raw
-        if not isinstance(entries, list):
+        if not isinstance(entries, list) or fmt._valid_link(entries):
             continue
         keep = []
         for idx, e in enumerate(entries):
@@ -450,7 +451,7 @@ def import_workflow(*, path: str | None = None, text: str | None = None,
         "prompt_slot": prompts.get("prompt_slot"),
         "fields": prompts.get("fields") or [],
         "defaults": {},
-        "_toolflow": {"source_format": prep["source_format"]},
+        "_toolflow": {"source_format": prep["source_format"], "source_fingerprint": prep["source_fingerprint"]},
     }
 
     def mutate_spec(d):

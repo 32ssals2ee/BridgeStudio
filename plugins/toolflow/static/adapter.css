@@ -1,0 +1,89 @@
+body { --txt:var(--fg); font-family:Inter,"Microsoft YaHei UI",system-ui,sans-serif }
+body>header { background:var(--bg); padding:10px 20px }
+body>header h1 {font-size:16px;letter-spacing:.4px}
+.tabs {padding:0 16px;gap:18px;overflow:auto;flex-wrap:nowrap}
+.tabs button {border:0;border-radius:0;padding:12px 2px;background:transparent;white-space:nowrap;border-bottom:2px solid transparent}
+.tabs button.active {color:var(--accent);border-color:var(--accent);font-weight:600}
+main {max-width:1320px;padding:18px 26px 70px}
+#tab-adapt {--radius:12px;color:var(--fg)}
+#tab-adapt :is(button,input,select,textarea) {border-radius:8px;padding:8px 11px;line-height:1.5;max-width:100%;font-size:14px}
+#tab-adapt :is(input,select,textarea) {background:var(--field);color:var(--fg)}
+#tab-adapt :is(input[type=checkbox],input[type=range]) {accent-color:var(--accent)}
+#tab-adapt input[type=checkbox] {width:17px;height:17px;margin:0;flex:none}
+#tab-adapt button {background:var(--card);color:var(--fg);white-space:nowrap}
+#tab-adapt button:hover:not(:disabled) {border-color:var(--accent);color:var(--accent)}
+#tab-adapt :focus-visible {outline:2px solid var(--focus);outline-offset:1px}
+#tab-adapt :is(.ac-primary,#ac-submit):not(:disabled) {background:var(--accent);color:var(--on-accent);font-weight:650;border-color:var(--accent)}
+#tab-adapt #ac-ai {color:var(--accent);background:var(--accent-soft)}
+#tab-adapt .bad {color:var(--err)}
+.ac-toolbar,.ac-line,.ac-tools,.ac-head,.ac-actions {display:flex;align-items:center;gap:8px;min-width:0}
+.ac-toolbar {margin-bottom:16px;flex-wrap:wrap}
+#ac-select {flex:1;font-weight:600;min-width:200px}
+.ac-desk {display:grid;grid-template-columns:minmax(0,1fr) minmax(265px,30%);align-items:start;gap:18px}
+.ac-side,.ac-group,.ac-fold {border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);min-width:0}
+.ac-group,.ac-side {padding:16px 18px;margin-bottom:12px}
+.ac-group h2 {font-size:15px;letter-spacing:.3px;margin-bottom:10px}
+.ac-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:12px;align-items:end}
+.ac-item {display:grid;min-width:0;gap:6px}
+.ac-wide {grid-column:1/-1}
+@media(min-width:960px){
+  .ac-item:has(>select[data-key="m"]) + .ac-bank,
+  .ac-item:has(>select[data-key="k"]) + .ac-bank {grid-column:2/-1}
+}
+.ac-item:only-child.ac-wide>label {display:none}
+.ac-item label,#tab-adapt small {font-size:12px;color:var(--dim);word-break:break-word}
+.ac-item :is(input,select,textarea) {width:100%}
+.ac-item textarea {min-height:134px;line-height:1.65}
+.ac-line>:is(select,input:not([type=checkbox]),.ac-grow) {flex:1;min-width:0;overflow-wrap:anywhere}
+.ac-check {display:flex;align-items:center;gap:8px;height:39px}
+.ac-check label {cursor:pointer;color:var(--fg);font-size:14px}
+.ac-side {position:sticky;top:72px;max-height:calc(100dvh - 88px);overflow:auto}
+.ac-actions button {flex:1}
+#ac-submit {flex:2}
+.ac-tools {flex-wrap:wrap;padding-top:12px}
+#tab-adapt .ac-tools button,.ac-summary button {font-size:12px;padding:6px 9px}
+.ac-summary {display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;border-bottom:1px solid var(--line);padding:16px 0}
+.ac-summary span {color:var(--dim);grid-column:1/-1;overflow-wrap:anywhere;font-size:13px}
+.ac-summary button {justify-self:start;margin-top:4px}
+#ac-run:not(:empty),#ac-status:not(:empty),#ac-message:not(:empty) {white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;padding:10px 0}
+#ac-status:not(:empty) {margin-bottom:12px;background:var(--panel);padding:10px 14px;border-left:3px solid var(--accent)}
+#ac-run button {margin-left:8px}
+.ac-fold {margin-bottom:8px}
+.ac-fold>summary {cursor:pointer;padding:12px 16px;color:var(--dim)}
+.ac-fold[open]>summary {color:var(--accent)}
+.ac-fold>.ac-grid,.ac-fold>div {padding:4px 16px 16px}
+#ac-modal {border:1px solid var(--line);background:var(--panel);color:var(--fg);width:min(860px,96vw);max-height:90dvh;border-radius:16px;padding:0 20px 16px;overscroll-behavior:contain}
+#ac-modal::backdrop {background:rgba(2,6,11,.7)}
+.ac-head {position:sticky;top:0;background:var(--panel);padding:14px 0;justify-content:space-between;z-index:1}
+.ac-head h2 {margin:0;font-size:16px}
+#tab-adapt #ac-close {font-size:20px;padding:2px 10px}
+#ac-body>input,.ac-fold input[type=search],#ac-results>:is(input,select),#ac-body img {width:100%}
+#ac-body>* {margin:0 0 10px}
+#ac-body>.ac-line {flex-wrap:wrap}
+#ac-body>.ac-line:last-child {position:sticky;bottom:-16px;background:var(--panel);padding:12px 0;margin:0}
+.ac-code,.ac-json {padding:14px;background:var(--field);font:13px/1.6 "Cascadia Code",monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto}
+.ac-json {min-height:240px}
+.ac-list,.ac-matches {max-height:48vh;overflow:auto}
+.ac-list>.ac-line,.ac-stack>.ac-line {border-bottom:1px solid var(--line);padding:8px 0}
+.ac-list small {min-width:36px}
+.ac-matches button {margin:3px;overflow:hidden;text-overflow:ellipsis}
+#tab-adapt .ac-stack input[type=number] {flex:0 0 84px}
+#tab-adapt .ac-stack button {padding:6px 9px}
+.ac-viewer {position:relative;margin-top:12px}
+.ac-viewer img {width:100%;display:block;object-fit:contain}
+.ac-viewer .ac-before {position:absolute;inset:0;height:100%}
+@media(max-width:800px){
+  main {padding:12px}
+  .ac-desk {display:flex;flex-direction:column;gap:0}
+  .ac-desk>div,.ac-side {width:100%}
+  .ac-side {position:static;max-height:none}
+  .ac-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #ac-select {flex-basis:100%}
+  .ac-toolbar button {flex:1}
+  #ac-modal {padding-inline:10px}
+  .ac-stack>.ac-line {flex-wrap:wrap}
+  .ac-stack>.ac-line input[type=text] {flex-basis:80%}
+  .ac-group {padding:12px}
+  .ac-list>.ac-line {gap:4px}
+  #tab-adapt .ac-list :is(select,input,button) {padding:7px 5px}
+}

@@ -201,9 +201,12 @@ def _apply_hook_result(
 
 
 def prepare_submission(workflow: str, params: dict, *, dry_run: bool = False,
-                       remote: str | None = None, client: ComfyClient | None = None) -> dict:
+                       remote: str | None = None, client: ComfyClient | None = None,
+                       extra_fields: tuple[dict, ...] = ()) -> dict:
     """构建 graph 并跑 before_run；不提交。"""
     spec = registry.get(workflow)
+    if extra_fields:
+        spec = dict(spec, fields=[*spec['fields'], *extra_fields])
     if not isinstance(params, dict):
         raise CliError(E_BAD_PARAM, "params 必须是 JSON 对象")
     from . import lora, studio_edits
@@ -236,8 +239,16 @@ def prepare_submission(workflow: str, params: dict, *, dry_run: bool = False,
     # 对外只报用户真正传的参数，不把整份 defaults 回显
     user_params = {k: v for k, v in staged.items() if k in params}
 
+    return prepare_graph(spec, graph, user_params)
+
+
+def prepare_graph(spec: dict, graph: dict, user_params: dict, *, rebuild: Callable | None = None) -> dict:
+    """已由服务端适配器构建的图与注册图共享提交钩子。"""
     payload = {"workflow": spec["id"], "params": user_params, "graph": graph}
     result = plugins.run_hooks("before_run", payload)
+    if rebuild and isinstance(result, dict) and isinstance(result.get('params'), dict) and not isinstance(result.get('graph'), dict):
+        updated = {**user_params, **result['params']}
+        result = dict(result, graph=rebuild(updated), params=updated)
     graph, user_params = _apply_hook_result(spec, graph, user_params, result)
     return {
         "spec": spec,
@@ -305,20 +316,27 @@ def submit(workflow: str, params: dict, *, dry_run: bool = False, validate: bool
             "submitted": False,
             "status": "dry_run",
         }
+    return submit_prepared(prepared, validate=validate, expected_graph_hash=expected_graph_hash,
+                           expected_target=expected_target, client=bound)
+
+
+def submit_prepared(prepared: dict, *, validate: bool, expected_target: tuple[str, str] | None,
+                    client: ComfyClient | None, expected_graph_hash: str | None = None) -> dict:
+    """只接收服务端 prepare 结果，调用方固定同一实例客户端。"""
+    graph = prepared['graph']
     if validate:
-        _preflight(graph, **client_args)
+        _preflight(graph, **({'client': client} if client else {}))
     if expected_graph_hash is not None:
         graph = _checked_graph_snapshot(graph, expected_graph_hash)
 
     if expected_target is not None and expected_target != submission_target():
         raise CliError("stale_preview", "当前实例已切换，请重新预览。")
-    client = bound or ComfyClient()
-    pid = client.submit(graph)
+    pid = (client or ComfyClient()).submit(graph)
     return {
         "prompt_id": pid,
-        "workflow": spec["id"],
+        "workflow": prepared['spec']['id'],
         "status": "queued",
-        "params": user_params,
+        "params": prepared['params'],
     }
 
 

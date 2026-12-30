@@ -368,4 +368,14 @@ def routes(ctx):
                     backups, restore, validate, run, job, prompts, prompt_save, style_save,
                     invoke):
         handlers.append(factory)
+    @_api
+    def adapt(q, body):
+        from . import adapter
+        if not plugins.is_local_admin_context():
+            raise CliError('forbidden', '专属控制台仅供本机管理员使用')
+        return adapter.dispatch(body)
+
+    adapt.local_browser_only = True
+    adapt.no_store = True
+    handlers.append(('POST', '/api/toolflow/v1/adapt', adapt))
     return handlers

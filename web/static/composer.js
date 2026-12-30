@@ -55,7 +55,8 @@
   }
   $('#flowImport').onclick=()=>picker.click();
   picker.onchange=()=>{loadFile(picker.files[0]);picker.value='';};
-  const files=e=>e.dataTransfer?.types.includes('Files') && tab.classList.contains('active') && !document.querySelector('dialog[open]');
+  const files=e=>e.dataTransfer?.types.includes('Files') && !window.StudioImageDrop?.hasImage(e.dataTransfer)
+    && tab.classList.contains('active') && !document.querySelector('dialog[open]');
   const main=tab.closest('main');
   main.addEventListener('dragenter',e=>{if(files(e)){e.preventDefault();depth++;overlay.hidden=false;}});
   main.addEventListener('dragover',e=>{if(files(e)){e.preventDefault();e.dataTransfer.dropEffect='copy';}});

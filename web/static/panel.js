@@ -208,6 +208,7 @@
     if (state.frame) state.frame.addEventListener('load', function () {
       generation++;
       window.BridgeTheme?.applyFrame(state.frame);
+      window.StudioImageDrop?.installPanel(state.frame);
       revealPanel();
     });
     var retry = byId('panelRetry');
@@ -395,6 +396,8 @@
     var prevId = state.id;
     state.panels = result.panels || [];
     state.localAdmin = result.localAdmin === true;
+    const adapt = byId('flowAdapt');
+    if (adapt) adapt.hidden = !state.localAdmin || !state.panels.some(panel => panel.id === 'toolflow');
     state.ready = true;
     renderNav();
     renderStatusCard();

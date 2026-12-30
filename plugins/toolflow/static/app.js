@@ -100,6 +100,7 @@
     }
     if (!j || j.ok !== true || !j.data || typeof j.data !== "object") return null;
     const role = j.data.role;
+    state.localAdmin = role === 'admin' && j.data.local_admin === true;
     if (role === "admin" || role === "viewer") return role;
     return null; // 未登录 / 未知角色
   }
@@ -126,6 +127,28 @@
   function showBox(id, obj) {
     const node = $(id);
     node.textContent = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);
+  }
+
+  function copyResult(result, label = "复制 JSON") {
+    const button = el("button", "", label);
+    button.onclick = async () => {
+      try {
+        await window.ToolflowImages.copy(result);
+        setStatus("已复制");
+      } catch (err) { setStatus(err.message, true); }
+    };
+    return button;
+  }
+
+  function showRun(result) {
+    const summary = result.prompt_id ? "已提交 · " + result.prompt_id :
+      result.valid ? "预检通过" : "预检失败 · " + (result.error_count || 0) + " 处错误";
+    const host = $("run-result");
+    host.replaceChildren(el("strong", result.valid === false ? "bad" : "ok", summary), copyResult(result));
+    if (result.total_nodes != null) host.append(el("span", "hint", "已检查 " + result.checked_nodes + "/" + result.total_nodes + " 个节点"));
+    for (const err of [...(result.errors || []), ...(result.warnings || [])]) {
+      host.append(el("div", "bad", err.message ? "节点 " + err.node + " · " + err.message : humanValue(err)));
+    }
   }
 
   function renderPromptTable(a) {
@@ -287,7 +310,7 @@
     rec.innerHTML = "";
     (a.recipes || []).forEach((r) => {
       const row = el("div", "item");
-      row.appendChild(el("div", "grow", r.family + " · " + JSON.stringify(r.suggest)));
+      row.appendChild(el("div", "grow", r.family + " · " + humanValue(r.suggest)));
       rec.appendChild(row);
     });
   }
@@ -458,16 +481,45 @@
     });
   }
 
-  let requestedWorkflow = '', detailVersion = 0;
-  window.addEventListener('message', e => {
-    if (e.origin !== location.origin || e.source !== parent || e.data?.type !== 'bridge.workflow') return;
-    requestedWorkflow = e.data.workflow;
+  let requestedWorkflow = '', detailVersion = 0, pendingRequest;
+  let libraryReady = false, capsReady = false;
+  function loadTools(tab) {
+    if (tab === 'adapt' || tab === 'imp') return;
+    if (!capsReady) {
+      capsReady = true;
+      loadCaps().catch(e => { capsReady = false; setStatus(e.message, true); });
+    }
+    if (!libraryReady) {
+      libraryReady = true;
+      loadWorkflows().catch(e => { libraryReady = false; setStatus(e.message, true); });
+    }
+  }
+  function openWorkflow(data) {
+    if (data.adapt && state.localAdmin) return window.ToolflowAdapter.open(data.workflow);
+    requestedWorkflow = data.workflow;
+    document.querySelector('[data-tab="lib"]').click();
     const sel = $('wf-select');
-    if (sel && [...sel.options].some(o => o.value === requestedWorkflow)) {
+    if ([...sel.options].some(o => o.value === requestedWorkflow)) {
       sel.value = requestedWorkflow;
       requestedWorkflow = '';
       loadDetail(sel.value);
     }
+  }
+  let pendingImages;
+  function receiveImages(files) {
+    if (!state.ready) pendingImages = files;
+    else window.ToolflowImages.inspect(files, state.localAdmin);
+  }
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || e.source !== parent) return;
+    if (e.data?.type === 'bridge.workflow.images' && Array.isArray(e.data.files)) {
+      const files = e.data.files.filter(file => file instanceof File && window.ToolflowImages.isImage(file));
+      if (files.length) receiveImages(files);
+      return;
+    }
+    if (e.data?.type !== 'bridge.workflow') return;
+    if (!state.ready) pendingRequest = e.data;
+    else openWorkflow(e.data);
   });
   let workflowsVersion = 0;
   async function loadWorkflows() {
@@ -501,6 +553,8 @@
 
   async function loadDetail(id) {
     const version = ++detailVersion;
+    $("wf-info").replaceChildren();
+    $("run-result").replaceChildren();
     const target = id || $("wf-select").value;
     if (!target) { state.wf = ""; state.detailFor = ""; return; }
     state.wf = target;
@@ -509,7 +563,8 @@
       const d = await api("/workflow?id=" + encodeURIComponent(target));
       if (version !== detailVersion || state.wf !== target) return;
       state.detailFor = target;
-      showBox("wf-info", d);
+      const summary = [d.name || target, d.source_format, (d.fields || []).length + " 个参数"].filter(Boolean);
+      $("wf-info").replaceChildren(el("span", "hint", summary.join(" · ")), copyResult(d, "复制详情 JSON"));
       $("edit-fields").value = JSON.stringify(d.fields || [], null, 2);
       $("edit-defaults").value = JSON.stringify(d.defaults || {}, null, 2);
       $("prompt-slot").value = d.prompt_slot || "";
@@ -557,8 +612,8 @@
 
   function humanValue(v) {
     if (v === null || v === undefined) return "";
-    if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("、");
-    if (typeof v === "object") return JSON.stringify(v);
+    if (Array.isArray(v)) return v.map(humanValue).join("、");
+    if (typeof v === "object") return Object.entries(v).map(([k, value]) => k + " " + humanValue(value)).join(" · ");
     return String(v);
   }
 
@@ -624,16 +679,10 @@
       addRow("不支持项", humanValue(res.unsupported), "bad");
     }
     if (res && res.convert && typeof res.convert === "object" && Object.keys(res.convert).length) {
-      addRow("转换统计", JSON.stringify(res.convert));
+      addRow("转换统计", humanValue(res.convert));
     }
     host.appendChild(wrap);
-    const details = el("details");
-    details.style.marginTop = "8px";
-    details.appendChild(el("summary", "", "原始 JSON"));
-    const pre = el("pre", "box");
-    pre.textContent = JSON.stringify(res, null, 2);
-    details.appendChild(pre);
-    host.appendChild(details);
+    host.appendChild(copyResult(res));
   }
 
   function renderImportError(err) {
@@ -677,6 +726,7 @@
     if (file.size > 20 * 1024 * 1024) { setStatus("文件超过 20MB，已拒绝", true); return; }
     setStatus("读取文件…");
     readImportFileText(file).then((text) => {
+      $("imp-editor").open = false;
       $("imp-text").value = text;
       $("imp-path").value = "";
       state.impFilename = name;
@@ -726,9 +776,10 @@
       if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
     });
     document.addEventListener("drop", e => {
-      if (!e.dataTransfer?.files.length) return;
+      if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
       e.preventDefault();
       const files = Array.from(e.dataTransfer.files);
+      if (files.some(window.ToolflowImages.isImage)) return receiveImages(files);
       if (files.length !== 1 || !/\.json$/i.test(files[0].name)) {
         setStatus("一次请拖入一份工作流 JSON", true);
         return;
@@ -750,6 +801,7 @@
       e.preventDefault(); e.stopPropagation(); clearDrag();
       const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
       const file = files.find((f) => /\.json$/i.test((f && f.name) || ""));
+      if (!file && files.some(window.ToolflowImages.isImage)) return receiveImages(files);
       if (!file) { setStatus("请拖入 .json 工作流文件", true); return; }
       loadImportFile(file);
     });
@@ -811,13 +863,15 @@
       if (res.applied) {
         notifyWorkflows();
         state.wf = res.id || id;
+        $('imp-adapt').hidden = !state.localAdmin;
+        $('imp-adapt').dataset.id = state.wf;
         if (res.id) $("imp-id").value = res.id;
         setStatus("已导入并写入：" + (state.wf || "?"));
-        try {
-          await loadWorkflows();
-        } catch (e) {
-          setStatus("已导入，但刷新列表失败：" + e.message, true);
-        }
+        libraryReady = false;
+        workflowsVersion++;
+        detailVersion++;
+        state.detailFor = '';
+        $('wf-select').replaceChildren();
         return;
       }
       if (res.suggested_id) {
@@ -914,7 +968,7 @@
       if (!workflowReady()) return;
       const params = JSON.parse($("run-params").value || "{}");
       const res = await api("/validate", { id: state.wf, params });
-      showBox("run-result", res);
+      showRun(res);
       setStatus(res.valid ? "预检通过" : "预检失败");
     } catch (e) { setStatus(e.message, true); }
   }
@@ -924,7 +978,7 @@
       if (!workflowReady()) return;
       const params = JSON.parse($("run-params").value || "{}");
       const res = await api("/run", { id: state.wf, params, validate: true });
-      showBox("run-result", res);
+      showRun(res);
       setStatus("已提交 " + (res.prompt_id || ""));
     } catch (e) { setStatus(e.message, true); }
   }
@@ -1004,6 +1058,12 @@
         document.querySelectorAll(".tabs button").forEach((x) => x.classList.remove("active"));
         document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
         b.classList.add("active");
+        const adapt = b.dataset.tab === 'adapt';
+        $('refresh').hidden = adapt;
+        $('status').hidden = adapt;
+        window.ToolflowImages.position(adapt);
+        if (adapt) window.ToolflowAdapter.activate();
+        else if (state.ready) loadTools(b.dataset.tab);
         $("tab-" + b.dataset.tab).classList.add("active");
       };
     });
@@ -1011,7 +1071,12 @@
 
   function bind() {
     bindTabs();
-    $("refresh").onclick = () => { loadCaps(); loadWorkflows(); };
+    $('wf-adapt').onclick = () => window.ToolflowAdapter.open($('wf-select').value);
+    $('imp-adapt').onclick = () => window.ToolflowAdapter.open($('imp-adapt').dataset.id, true);
+    $("refresh").onclick = () => {
+      capsReady = libraryReady = false;
+      loadTools('lib');
+    };
     // 下拉切换必须同步 state.wf：还原按 state.wf 发请求，不能停留在上一个工作流。
     $("wf-select").onchange = () => loadDetail($("wf-select").value);
     $("wf-detail").onclick = () => loadDetail($("wf-select").value);
@@ -1026,6 +1091,12 @@
     $("imp-scan").onclick = scanLocal;
     $("fill-fields").onclick = fillFieldsFromAnalysis;
     bindImportFileUi();
+    $('ac-meta').onclick = () => $('ac-file').click();
+    $('ac-file').onchange = () => {
+      const files = Array.from($('ac-file').files);
+      $('ac-file').value = '';
+      if (files.length) receiveImages(files);
+    };
     $("edit-save-fields").onclick = saveFields;
     $("edit-save-defaults").onclick = saveDefaults;
     $("node-save").onclick = saveNode;
@@ -1044,6 +1115,8 @@
     applyReadOnly();
     bind();
     state.role = await detectRole();
+    state.ready = true;
+    $('adapt-tab').hidden = $('wf-adapt').hidden = !state.localAdmin;
     // fail-closed：只有明确的 admin 才解锁写操作；viewer 与「角色未知」都按只读处理。
     state.readOnly = state.role !== "admin";
     applyReadOnly();
@@ -1054,8 +1127,14 @@
       else badge.textContent = "角色未知";
       badge.hidden = false;
     }
-    loadCaps().catch((e) => setStatus(e.message, true));
-    loadWorkflows().catch((e) => setStatus(e.message, true));
+    $('ac-meta').disabled = !state.localAdmin;
+    if (pendingRequest) openWorkflow(pendingRequest);
+    else if (state.localAdmin && $('tab-lib').classList.contains('active')) $('adapt-tab').click();
+    else loadTools(document.querySelector('.tabs button.active').dataset.tab);
+    if (pendingImages) {
+      receiveImages(pendingImages);
+      pendingImages = null;
+    }
   }
 
   boot();

@@ -88,7 +88,9 @@ function renderStack(){
     el.ondragover = e => { e.preventDefault(); el.style.borderColor='var(--accent)'; };
     el.ondragleave = () => { el.style.borderColor='transparent'; };
     el.ondrop = e => {
-      e.preventDefault(); el.style.borderColor='transparent';
+      el.style.borderColor='transparent';
+      if(e.dataTransfer.files?.length) return;
+      e.preventDefault();
       const from = +e.dataTransfer.getData('text/plain');
       if(isNaN(from) || from===i) return;
       const moved = state.stack.splice(from,1)[0];

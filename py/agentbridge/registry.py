@@ -257,6 +257,22 @@ def api_path(spec: dict, variant: str | None = None) -> Path:
     return rp
 
 
+def normalize_manager_inputs(graph: dict) -> None:
+    """兼容 API 导出的行数组与旧注册图。自动补全元数据只用于画布编辑器。"""
+    if not isinstance(graph, dict):
+        return
+    for node in graph.values():
+        if not isinstance(node, dict) or node.get('class_type') != 'Lora Loader (LoraManager)':
+            continue
+        inputs = node.get('inputs')
+        if not isinstance(inputs, dict):
+            continue
+        inputs.pop('__lm_autocomplete_meta_text', None)
+        rows = inputs.get('loras')
+        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            inputs['loras'] = {'__value__': rows}
+
+
 def load_graph(spec: dict, values: dict | None = None) -> dict:
     variant = variant_id(spec, values) if values is not None or variants(spec) else None
     p = api_path(spec, variant)
@@ -270,6 +286,7 @@ def load_graph(spec: dict, values: dict | None = None) -> dict:
             f"{p.name} 顶层不是对象（应该是 {{\"节点id\": 节点}}）",
             hint="这多半是导出成了 UI 格式；用 `comfyctl wf import <ui.json> --id x` 重新转。",
         )
+    normalize_manager_inputs(data)
     return data
 
 
@@ -554,8 +571,10 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
             if node is None:
                 raise CliError(E_WF_INVALID, f"图形里没有节点 {node_id}（字段 {key}）")
             inputs = node.setdefault("inputs", {})
+            if _is_lora_link(inputs.get(inp_name)):
+                raise CliError(E_BAD_PARAM, f"#{node_id}.{inp_name} 已连线，不能覆盖")
             inputs[inp_name] = {"__value__": entries}
-            if "text" in inputs and node_id not in mapped_text:
+            if isinstance(inputs.get("text"), str) and node_id not in mapped_text:
                 inputs["text"] = _loras_text(entries)
             continue
 

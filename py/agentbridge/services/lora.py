@@ -131,6 +131,12 @@ def manager_available() -> bool:
         return False
 
 
+def lora_stem(name: str) -> str:
+    """Manager 的 file_name 常常已去扩展名，保留版本号中的点。"""
+    base = name.replace('\\', '/').rsplit('/', 1)[-1]
+    return base.rsplit('.', 1)[0] if base.lower().endswith(tuple(LORA_EXT)) else base
+
+
 def manager_loras(page: int = 1, size: int = 500, search: str | None = None) -> dict:
     """翻页拉全 LoraManager 的列表（它的 page_size 上限是 100）。"""
     from ..comfy import ComfyClient
@@ -156,7 +162,7 @@ def manager_loras(page: int = 1, size: int = 500, search: str | None = None) -> 
     for it in raw_items:
         folder = str(it.get("folder") or "").replace("/", "\\")
         fname = it.get("file_name") or ""
-        stem = Path(fname).stem if fname else ""
+        stem = lora_stem(fname)
         items.append(
             {
                 # name 统一成 stem（不带扩展名），和文件扫描后端保持一致

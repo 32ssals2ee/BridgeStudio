@@ -135,8 +135,15 @@ async function settingsView(){
     S.config=await api('configure',data);key.value='';assistant();settingsView();
   }
   const mem=area(c.memory,'明确保存的跨会话偏好',()=>{});let on=c.enabled;
-  dialog('AI 设置',el('strong','','模型与后备顺序'),
-    ...c.models.map(m=>div(row(el('span','grow',m.model+' · '+m.url+(m.keyed?' · 已设密钥':'')),
+  const bindings=window.BridgeAgentBindings.panel(api,(models,id)=>{
+    S.config.models=models;
+    if(id&&bindings.isConnected&&modal.open)S.model=id;
+  },pending=>{
+    S.binding=pending;
+    assistant();
+  });
+  dialog('AI 设置',bindings,el('strong','','兼容接口与后备顺序'),
+    ...c.models.filter(m=>!m.agent).map(m=>div(row(el('span','grow',m.model+' · '+m.url+(m.keyed?' · 已设密钥':'')),
       btn('移除',()=>confirm('移除此模型及本地密钥？')&&config({remove:m.id}),'danger')),
       check('通用接口关闭思考时传 chat_template_kwargs',m.template,
         v=>config({tune:m.id,effort:m.effort||'default',template:v})))),
@@ -188,11 +195,11 @@ function reviewPatches(){
 }
 function assistant(){
   const c=conversation(),key=c?.id||S.s.id,conf=S.config,root=$('assistant');
-  const model=select(conf.models.map(m=>[m.id,m.model]),S.model||conf.models[0]?.id,v=>{S.model=v;assistant();},'对话模型');
+  const model=select(conf.models.map(m=>[m.id,m.agent?m.model+' · 本机 Agent':m.model]),S.model||conf.models[0]?.id,v=>{S.model=v;assistant();},'对话模型');
   if(!model.value&&conf.models.length)model.selectedIndex=0;
   S.model=model.value;
   const current=conf.models.find(m=>m.id===S.model);
-  const effort=effortControl(current);
+  const effort=current?.agent?null:effortControl(current);
   const messages=el('div','messages');
   for(const m of c?.messages||[]){
     const card=m.role==='assistant'&&!m.failed&&CreativeReplies.options(m.content);
@@ -221,11 +228,13 @@ function assistant(){
   const preset=select(['通用','MOSS 英文写实','动漫标签','视频运镜',...S.doc.skills.map(x=>'@'+x.title)],S.preset||'通用',v=>S.preset=v,'写作预设');
   const send=mode=>ask(mode,promptBox.value);
   const sendButton=S.task?btn('停止',stopAI,'danger'):btn('发送',()=>send('chat'),'primary');
+  sendButton.disabled=!!S.binding&&!S.task;
+  model.disabled=!!S.binding;
   sendButton.replaceChildren(glyph(S.task?'square':'arrow-up'));
   sendButton.setAttribute('aria-label',S.task?'停止':'发送');
   sendButton.classList.add('chatSend');
   const options=el('details','chatOptions',el('summary','',glyph('sliders-horizontal'),'选项'),
-    el('div','chatPopover',preset,check('失败时切换模型',S.fallback,v=>S.fallback=v),
+    el('div','chatPopover',preset,current?.agent?null:check('失败时切换接口模型',S.fallback,v=>S.fallback=v),
       check('本地查词',S.lookup,v=>S.lookup=v),check('提示词技能',S.craft!==false,v=>S.craft=v),
       btn('网关建议 · '+S.inbox.length,inbox),btn('模型设置',settingsView)));
   options.addEventListener('keydown',e=>{if(e.key==='Escape'){options.open=false;options.firstChild.focus();}});
@@ -250,7 +259,7 @@ function assistant(){
   root.replaceChildren(el('div','chatHead',el('strong','','AI 对话'),
     c?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.chat[S.s.id]=id;assistant();},'会话'):null,
     count?btn('待审 '+count,jump,'active'):null,newButton),
-    messages,effort,compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),options));
+    messages,...(effort?[effort]:[]),compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),options));
   messages.scrollTop=messages.scrollHeight;
 }
 function assistSection(x,a,translate){
@@ -265,10 +274,12 @@ async function stopAI(){
 }
 async function ask(mode,request,focus,targets){
   await tuning;
+  if(S.binding)return notify('正在更新本机 Agent 绑定，请稍候');
   if(S.task)return notify('上一条回复尚未结束');
   const first=S.config.models.find(m=>m.id===S.model);
   if(!first)return settingsView();
-  const chain=[first,...(S.fallback?S.config.models.filter(m=>m!==first).slice(0,7):[])];
+  if(first.agent&&S.attachment?.image)return notify('本机 Agent 只支持文字，请移除图片或选择看图模型');
+  const chain=[first,...(S.fallback&&!first.agent?S.config.models.filter(m=>m!==first&&!m.agent).slice(0,7):[])];
   const pg=S.p,s=S.s,oldKey=conversation()?.id||s.id;
   const base=structuredClone(pg.sections),source=structuredClone(pg);
   const skills=S.doc.skills.filter(t=>request.includes('@'+t.title)||S.preset==='@'+t.title);
@@ -289,13 +300,13 @@ async function ask(mode,request,focus,targets){
   const promptText=[request,part,attachment?.text||'',JSON.stringify(ctx)].join('\n');
   const history=conversation()?.messages.filter(m=>!m.failed).slice(-16).map(({role,content})=>({role,content}))||[];
   if(!request.trim())return notify('请输入创作要求');
-  if(!confirm('发送给以下模型\n'+chain.map(m=>m.model+' · '+m.url).join('\n')+
+  if(!confirm('发送给以下模型\n'+chain.map(m=>m.model+' · '+(m.agent?'本机 Agent，可能联网并保存会话':m.url)).join('\n')+
     '\n\n包含当前页、系列笔记、写作预设、最近 '+history.length+' 条消息'+
     (actors.length?'、匹配角色（'+actors.map(x=>x.title).join('、')+'）':'')+
     (S.config.enabled?'、长期偏好':'')+(attachment?'、附件 '+attachment.name:'')+
     (lookup?'\n已允许本地查词。命中的标签、译文、作品及上述角色特征将发给所选模型，最多 4 轮请求。':'')+
     (craft?'\n已启用内置 prompt-craft 提示词技能（随包，离线）；模型可按需读取其中的参考卡。':'')+
-    (S.fallback?'\n首选无输出时将依次尝试后备模型。':'')))return;
+    (chain.length>1?'\n首选无输出时将依次尝试后备模型。':'')))return;
   const c=conversation()||newChat(),task={chat:c.id};S.task=task;
   let reply=null;
   c.messages.push({role:'user',content:request});

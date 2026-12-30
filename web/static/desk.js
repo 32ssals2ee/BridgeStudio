@@ -90,6 +90,7 @@ function openPanelById(id){
 }
 $('#openQueue').onclick=()=>switchPage('queue');
 $('#showOutputs').onclick=()=>switchPage('gal');
+$('#flowAdapt').onclick=()=>sendToPanel('toolflow','wf-select',{type:'bridge.workflow',workflow:state.wf,adapt:true});
 $('#toolEdit').onclick=()=>sendToPanel('toolflow','wf-select',{type:'bridge.workflow',workflow:state.wf});
 function post(path,body={}){return api(path,{method:'POST',body:JSON.stringify(body)});}
 function studio(op,data){return post('/api/studio/'+op,data);}
@@ -252,6 +253,25 @@ window.addEventListener('message',e=>{
   if(e.data?.type==='bridge.edit')receiveEdit(e.data);
   if(e.data?.type==='bridge.lora.request' || e.data?.type==='bridge.lora') receiveLora(e.source,e.data);
 });
+// Bind the delayed model resolution to the visible source document. The destination
+// always opens a review dialog and requires an explicit target before saving.
+window.beginWorkflowStyle=doc=>{
+  const panels=window.agentBridgePanels, id=panels?.current(), frame=$('#panelFrame');
+  const generation=panels?.generation(), path='/plugin/'+id+'/';
+  const active=()=>!document.hidden && !$('#panelHost').hidden && !frame.hidden &&
+    frame.contentDocument===doc && frame.dataset.panelUrl===path && doc.URL===location.origin+path &&
+    panels.current()===id && panels.generation()===generation;
+  if(!['lora_hub','intake'].includes(id) || !active())return null;
+  const expires=Date.now()+30000;
+  let delivered=false;
+  return payload=>{
+    if(delivered || Date.now()>=expires || !active())throw Error('来源面板已切换，请重新发送');
+    const data=id==='lora_hub' ? {items:checkedLoraStack(payload.items,true),
+      mode:payload.mode==='append'?'append':'replace',title:'LoRA 组合'} : {archive:payload.archive};
+    delivered=true;
+    sendToPanel('toolflow','ac-select',{type:'bridge.toolflow.style',...data});
+  };
+};
 let panelRequest=0;
 function sendToPanel(id,readyId,message){
   const version=++panelRequest;
