@@ -122,6 +122,7 @@ var S = {
   libIds: Array.isArray(prefs.libs) ? prefs.libs.slice() : [],
   multi: !!prefs.multi,
   entries: [],
+  loadedEntriesUrl: null,
   nextCursor: null,
   cursorStack: [],
   total: 0,
@@ -467,19 +468,30 @@ function syncFavorites(items) {
 
 var entriesSeq = 0;
 
-async function loadEntries(reset, opts) {
-  opts = opts || {};
-  if (S.mode === 'offline') { rebuildFreeEntries(); renderEntries(); return; }
-  if (!S.libIds.length) { S.entries = []; S.nextCursor = null; renderEntries(); return; }
-  var seq = ++entriesSeq;
+// 不含游标的 URL 同时标识一次查询；只能续取同一查询的下一页。
+function entriesUrl(opts) {
+  opts = opts || entriesQuery();
   var q = 'entries?library=' + encodeURIComponent(S.libIds.join(','));
   if (opts.query) q += '&q=' + encodeURIComponent(opts.query);
   if (opts.favorite) q += '&favorite=1';
-  if (!reset && S.nextCursor) q += '&cursor=' + encodeURIComponent(S.nextCursor);
+  return q;
+}
+
+function requestEntriesPage(url, cursor) {
+  return request(cursor ? url + '&cursor=' + encodeURIComponent(cursor) : url);
+}
+
+async function loadEntries(reset, opts) {
+  var seq = ++entriesSeq;
+  if (S.mode === 'offline') { rebuildFreeEntries(); renderEntries(); return; }
+  if (!S.libIds.length) { S.entries = []; S.nextCursor = null; S.loadedEntriesUrl = null; renderEntries(); return; }
+  var url = entriesUrl(opts);
+  if (url !== S.loadedEntriesUrl) reset = true;
   setStatus('加载条目…');
   try {
-    var data = await request(q);
+    var data = await requestEntriesPage(url, reset ? null : S.nextCursor);
     if (seq !== entriesSeq) return;
+    S.loadedEntriesUrl = url;
     var items = (data && data.items) || [];
     if (reset) {
       S.entries = items.slice();
