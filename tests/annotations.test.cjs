@@ -193,6 +193,37 @@ function extractorPage() {
   return {A,el,calls,replies,load,context,...context.page};
 }
 
+test('extractor reload, next page and export keep the same search and favorite filters',async()=>{
+  const p=extractorPage();
+  p.context.Blob=Blob;
+  Object.assign(p.S,{query:'sea & sky',scope:'favorites',textCache:{a:'first',b:'second'}});
+  await p.load([{id:'a',library_id:'A',favorite:true}]);
+  const next={items:[{id:'b',library_id:'A',favorite:true}],total:2,next_cursor:null};
+  p.replies.push(next,next);
+  const exported=await p.context.exportCollect();
+  await p.loadEntries(false);
+  const queries=p.calls.map(c=>Object.fromEntries(new URL(c.url,'http://localhost').searchParams));
+  const first={library:'A',q:'sea & sky',favorite:'1'};
+  const page={...first,cursor:'1'};
+  assert.deepEqual(queries,[first,page,page]);
+  assert.deepEqual(Array.from(exported,e=>e.text),['first','second']);
+  assert.deepEqual(Array.from(p.S.entries,e=>e.id),['a','b']);
+});
+
+test('extractor never exports or appends an old page after the search changes',async()=>{
+  const p=extractorPage();
+  await p.load([{id:'a',library_id:'A'}]);
+  p.S.query='new';
+  let message;
+  p.context.toast=text=>{message=text;};
+  await p.context.exportLibrary();
+  assert.match(message,/筛选条件/);
+  assert.equal(p.S.busy,false);
+  await p.load([{id:'b',library_id:'A'}],false);
+  assert.doesNotMatch(p.calls.at(-1).url,/cursor=/);
+  assert.deepEqual(Array.from(p.S.entries,e=>e.id),['b']);
+});
+
 test('extractor duplicate save keeps existing favorite flag and refetches filtered view when needed',async()=>{
   const p=extractorPage();
   p.context.toast=()=>{};

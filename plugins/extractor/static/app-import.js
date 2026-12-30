@@ -186,18 +186,20 @@ async function exportLibrary() {
   S.busy = true;
   setStatus('导出中…');
   try {
+    // 异步续页期间可能切库，先固定本次导出的库名和 ID。
+    var libs = S.libIds.map(function (id) {
+      var hit = S.libraries.filter(function (l) { return String(l.id) === String(id); })[0] || {};
+      return { id: String(id), name: String(hit.name || id) };
+    });
     var entries;
     if (S.mode === 'offline') {
       entries = (S.demoEnabled ? S.demoEntries : []).map(function (e) {
         return { id: e.id, name: e.name, tag: e.tag, text: S.textCache[e.id] || '' };
       });
     } else {
+      if (entriesUrl() !== S.loadedEntriesUrl) throw new Error('筛选条件已变化，请重新加载列表后导出');
       entries = await exportCollect();
     }
-    var libs = S.libIds.map(function (id) {
-      var hit = S.libraries.filter(function (l) { return String(l.id) === String(id); })[0] || {};
-      return { id: String(id), name: String(hit.name || id) };
-    });
     var doc = {
       schema_version: 1,
       exported_at: new Date().toISOString(),
@@ -222,12 +224,13 @@ async function exportLibrary() {
 }
 
 async function exportCollect() {
+  var url = S.loadedEntriesUrl;
   var all = S.entries.slice();
   var cursor = S.nextCursor;
   var guard = 0;
   while (cursor && guard < 40) {
     guard++;
-    var page = await request('entries?library=' + encodeURIComponent(S.libIds.join(',')) + '&cursor=' + encodeURIComponent(cursor));
+    var page = await requestEntriesPage(url, cursor);
     all = C.mergeEntries(all, (page && page.items) || []);
     cursor = page && page.next_cursor;
     setStatus('导出中：已收集 ' + all.length + ' 条');
