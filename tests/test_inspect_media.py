@@ -335,6 +335,63 @@ class ImageTests(unittest.TestCase):
         with self.assertRaises(CliError):
             inspect_media(drawing(graph))
 
+    def test_constant_links_and_custom_sampler(self):
+        def node(kind, **inputs):
+            return dict(class_type=kind, inputs=inputs)
+
+        graph = {'0': node('KSamplerSelect', sampler_name='heun'),
+                 '1': node('PrimitiveFloat', value=.35), '2': node('PrimitiveFloat', value=0),
+                 '3': node('PrimitiveInt', value=23), '4': node('LoraLoader', lora_name='ink'),
+                 '5': node('KSampler', positive=['6', 0], negative=['7', 0], model=['4', 0], seed=['3', 0]),
+                 '6': node('CLIPTextEncode', text='boat'), '7': node('CLIPTextEncode', text='fog')}
+        for model in (.35, ['1', 0]):
+            for clip in (0, ['2', 0]):
+                graph['4']['inputs'].update(strength_model=model, strength_clip=clip)
+                with self.subTest(model=model, clip=clip):
+                    result = inspect_media(drawing(graph))
+                    row = result['groups'][0]['loras'][0]
+                    self.assertEqual((row['model_weight'], row['clip_weight']), (.35, 0))
+                    self.assertEqual((result['positive'], result['sampler']['seed']), ('boat', 23))
+        graph.update({'5': node('SamplerCustomAdvanced', sampler=['0', 0], noise=['8', 0],
+                                sigmas=['9', 0], guider=['10', 0]),
+                      '8': node('RandomNoise', noise_seed=['3', 0]),
+                      '9': node('BasicScheduler', scheduler='simple', steps=17),
+                      '10': node('CFGGuider', positive=['6', 0], negative=['7', 0], model=['4', 0], cfg=4.5)})
+        result = inspect_media(drawing(graph))
+        self.assertEqual((result['positive'], result['negative']), ('boat', 'fog'))
+        self.assertEqual(result['sampler'], dict(seed=23, seed_text='23', steps=17, cfg=4.5,
+                                                sampler='heun', scheduler='simple'))
+        for unknown in (['2', 1], ['99', 0], ['5', 0]):
+            graph['4']['inputs']['strength_clip'] = unknown
+            self.assertFalse(inspect_media(drawing(graph))['groups'])
+        del graph['4']['inputs']['strength_clip']
+        graph['6']['inputs']['text'] = '<lora:ink:1>'
+        self.assertFalse(inspect_media(drawing(graph))['groups'])
+        graph['4']['class_type'] = 'LoraLoaderModelOnly'
+        row = inspect_media(drawing(graph))['groups'][0]['loras'][0]
+        self.assertEqual((row['model_weight'], row['clip_weight']), (.35, 0))
+
+    def test_multichannel_text_and_linked_delimiter(self):
+        graph = {'1': dict(class_type='KSampler', inputs=dict(positive=['2', 0], negative=['3', 0])),
+                 '4': dict(class_type='PrimitiveString', inputs=dict(value='、')),
+                 '5': dict(class_type='StringConcatenate', inputs=dict(string_a='山', string_b='海', delimiter=['4', 0])),
+                 '6': dict(class_type='JoinStringMulti', inputs=dict(string_1=['5', 0], string_2='月', delimiter=['4', 0]))}
+        for kind, keys in [('SDXL', 'text_g text_l'), ('SD3', 'clip_l clip_g t5xxl'),
+                           ('Flux', 'clip_l t5xxl'), ('HunyuanDiT', 'bert mt5xl')]:
+            for nid, ref in [('2', '6'), ('3', '5')]:
+                graph[nid] = dict(class_type='CLIPTextEncode' + kind, inputs=dict.fromkeys(keys.split(), [ref, 0]))
+            for payload in (drawing(graph), image_payload(self.shared(graph))):
+                with self.subTest(kind=kind):
+                    result = inspect_media(payload)
+                    self.assertEqual((result['positive'], result['negative']), ('山、海、月', '山、海'))
+
+    def test_a1111_mixed_tag_spacing(self):
+        tags = ['<lora:blue: 0.7 : 0.2 >', '<lora:ink:0.35:0>']
+        for pair in (tags, tags[::-1]):
+            body = ' '.join(pair)
+            raw = png(chunk(b'tEXt', b'parameters\0' + body.encode() + b'\nSteps: 12, Seed: 0'))
+            self.assertEqual(inspect_media(image_payload(raw))['groups'], inspect_media({'text': body})['groups'])
+
     def test_comfy_graph_and_lora_only(self):
         graph = {'1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': 'base.safetensors'}},
                  '2': {'class_type': 'LoraLoader', 'inputs': {'model': ['1', 0], 'lora_name': 'ink',
@@ -360,7 +417,9 @@ class ImageTests(unittest.TestCase):
 
     def _exif_image(self, fmt, comment, tag=0x9286):
         extra = self.Image.Exif()
-        extra[tag] = b'ASCII\0\0\0' + comment.encode() if tag == 0x9286 else comment
+        if tag == 0x9286 and isinstance(comment, str):
+            comment = b'ASCII\0\0\0' + comment.encode()
+        extra[tag] = comment
         extra[0x013B] = 'synthetic-private'
         out = io.BytesIO()
         self.Image.new('RGB', (45, 360), 'red').save(out, fmt, exif=extra,
@@ -369,6 +428,10 @@ class ImageTests(unittest.TestCase):
 
     def test_jpeg_webp_exif_and_stripped_preview(self):
         for fmt in ('JPEG', 'WEBP'):
+            for bom, codec in [(b'', 'utf-16-be'), (b'\xfe\xff', 'utf-16-be'), (b'\xff\xfe', 'utf-16-le')]:
+                with self.subTest(fmt=fmt, bom=bom):
+                    raw = b'UNICODE\0' + bom + PARAMS.encode(codec)
+                    self.assertEqual(inspect_media(self._exif_image(fmt, raw))['positive'], PARAMS.splitlines()[0])
             for comment in ('synthetic-private', PARAMS):
                 result = inspect_media(self._exif_image(fmt, comment))
                 self.assertEqual(result['has_metadata'], comment == PARAMS)
@@ -452,6 +515,14 @@ class ImageTests(unittest.TestCase):
             graph[str(i)] = {'class_type': 'JoinStringMulti', 'inputs': {
                 'string_1': [str(i - 1), 0], 'string_2': [str(i - 1), 0]}}
         with patch.object(media.metadata, 'parse_bytes') as parse:
+            delimiter = 'x' * 4096
+            join = {'string_' + str(i): 'a' for i in range(40)}
+            for value in (delimiter, ['sep', 0]):
+                expanded = {'sep': {'class_type': 'PrimitiveString', 'inputs': {'value': delimiter}},
+                            '16': {'class_type': 'JoinStringMulti', 'inputs': dict(join, delimiter=value)},
+                            'sampler': graph['sampler']}
+                with self.assertRaises(CliError):
+                    inspect_media(drawing(expanded))
             for data in (drawing(graph), image_payload(raw[:-1]), image_payload(raw[:-1] + b'\0'),
                          image_payload(png(data=b'bad')), image_payload(b'GIF89a!'), image_payload(b'RIFF1234WEBP')):
                 with self.assertRaises(CliError):
@@ -589,6 +660,12 @@ class NovelAITests(unittest.TestCase):
         self.assertEqual(media.metadata.parse_bytes(raw)['positive'], 'x' * 20000)
         with self.assertRaisesRegex(CliError, '16384'):
             inspect_media(image_payload(raw))
+
+    def test_nai_negative_characters(self):
+        cap = dict(base_caption='fog', char_captions=[dict(char_caption='blue hat')])
+        data = self.meta(v4_negative_prompt=dict(caption=cap), uc='fog\nblue hat')
+        result = inspect_media(image_payload(png(chunk(b'tEXt', b'Comment\0' + json.dumps(data).encode()))))
+        self.assertEqual(result['negative'], 'fog\nblue hat')
 
     def test_nai_empty_v4_negative_falls_back_to_uc(self):
         meta = self.meta(v4_negative_prompt={"caption": {"base_caption": "   ", "char_captions": []}},

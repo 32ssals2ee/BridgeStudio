@@ -18,7 +18,7 @@ from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 6
+PARSER_VERSION = 7
 
 def _json_object(raw, fallback):
     if not raw:

@@ -6,18 +6,13 @@ import json
 import math
 import os
 import re
-import struct
-import zlib
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
 
 
 from agentbridge import media_meta as _shared_media_meta
-from agentbridge.media_meta import _FIELDS, _MAX_LINKS, _MAX_NODES, _MAX_TAG, _MAX_TEXT, _check
-
-_IMAGES = {'.png', '.jpg', '.jpeg', '.webp'}
-_VIDEO = {'.mp4', '.mov', '.webm', '.mkv'}
+from agentbridge.media_meta import _MAX_LINKS, _MAX_NODES, _MAX_TAG, _MAX_TEXT, _check
 
 
 def _text(value, limit=_MAX_TEXT):
@@ -110,6 +105,24 @@ def _basename(value):
     return _text(value, 512).replace('\\', '/').rsplit('/', 1)[-1]
 
 
+_PATH = re.compile('^(?:[a-z]:|/|~/|[a-z][a-z0-9+.-]*://|file:|data:)|(?:^|/)[.][.](?:$|/)', re.I)
+
+
+def _path(value):
+    return _PATH.search(value.strip().replace(chr(92), '/'))
+
+
+def _resource(name):
+    return (isinstance(name, str) and 0 < len(name) <= 512 and name.strip() == name and name.isprintable()
+            and not _path(name) and not re.search('[:<>"|?*]', name)
+            and all(x not in ('', '.', '..') for x in name.replace(chr(92), '/').split('/')))
+
+
+def _resource_key(value):
+    # 私有重抽证据只保留合法的相对资源键，常规图库仍使用文件名。
+    return value if _resource(value) else _basename(value)
+
+
 def _a1111(text, *, details=False):
     text = _text(text, 65536).replace('\r\n', '\n').replace('\r', '\n')
     match = None
@@ -142,7 +155,8 @@ def _a1111(text, *, details=False):
     if 'steps' not in settings or not {'seed', 'cfg', 'sampler_name'} & settings.keys():
         return None
     parts = re.split(r'(?im)^[ \t]*Negative prompt[ \t]*:', text[:match.start()], maxsplit=1)
-    result = _result('a1111', parts[0], parts[1] if len(parts) == 2 else '', settings, _basename(values.get('model')))
+    model = (_resource_key if details else _basename)(values.get('model'))
+    result = _result('a1111', parts[0], parts[1] if len(parts) == 2 else '', settings, model)
     if details:
         _a1111_details(values, result)
         if len(parts) == 2 and _explicit_blank(parts[1]):
@@ -153,9 +167,11 @@ def _a1111(text, *, details=False):
 # API 图与 UI 图共用遍历。UI 只映射已知控件位置，不从任意文本/备注猜提示词。
 _WIDGETS = {
     'ksampler': 'seed steps cfg sampler_name scheduler denoise',
-    'ksampleradvanced': 'add_noise noise_seed steps cfg sampler_name scheduler start end leftover',
+    'ksampleradvanced': 'add_noise noise_seed steps cfg sampler_name scheduler start_at_step end_at_step return_with_leftover_noise',
     'cliptextencode': 'text', 'cliptextencodesdxl': 'w h x y tw th text_g text_l',
     'cliptextencodeflux': 'clip_l t5xxl', 'cliptextencodesd3': 'clip_l clip_g t5xxl',
+    'cliptextencodehunyuandit': 'bert mt5xl', 'joinstringmulti': 'inputcount delimiter return_list',
+    'stringconcatenate': 'string_a string_b delimiter', 'primitiveint': 'value', 'primitivefloat': 'value',
     'checkpointloadersimple': 'ckpt_name', 'checkpointloader': 'config ckpt_name',
     'unetloader': 'unet_name', 'loraloader': 'lora_name strength_model strength_clip',
     'loraloadermodelonly': 'lora_name strength_model', 'emptylatentimage': 'width height',
@@ -215,8 +231,8 @@ def _nodes(obj):
                 for port in inputs:
                     if isinstance(port, dict):
                         name, edge = _text(port.get('name'), 128), _id(port.get('link'))
-                        if name and edge and edge in links:
-                            values[name] = links[edge]
+                        if name and edge:
+                            values[name] = links.get(edge)
             inputs = values
         if not isinstance(inputs, dict) or len(inputs) > 256:
             return {}
@@ -240,8 +256,8 @@ def _selected(nodes, value, depth=0):
     if kind == 'any switch (rgthree)':
         connected = [v for k, v in inputs.items() if k.startswith('any_') and v is not None]
         return _selected(nodes, connected[0], depth + 1) if len(connected) == 1 else None
-    if kind in ('impactint', 'primitiveint', 'primitiveboolean', 'primitivefloat'):
-        return inputs.get('value')
+    if kind in ('impactint', 'primitiveint', 'primitiveboolean', 'primitivefloat', 'primitivenode'):
+        return inputs.get('value') if value[1] == 0 else None
     return value
 
 
@@ -282,52 +298,70 @@ def _explicit_blank(value):
 
 
 def _conditioning(nodes, ref, role):
-    # 单次遍历每个节点最多一次。JoinString 多次引用、环和超深链均不会指数展开。
-    seen = set()
+    # 每个节点只求值一次；拼接按输入边计长度。先记为未解析，环不会继续递归。
+    memo = {}
 
     def visit(value, depth):
         if depth > 32:
             return None
         nid = _link(value)
         if not nid:
-            return '' if _explicit_blank(value) else (_text(value) or None)
-        if nid in seen or nid not in nodes:
+            return value if _explicit_blank(value) or _text(value) else None
+        if nid not in nodes:
             return None
-        seen.add(nid)
-        kind, inputs = nodes[nid]
-        if 'conditioningzeroout' in kind:
-            return None
-        for key in ('layout_json', 'prompt_json', 'json_prompt', 'bbox_prompt', 'bbox_json', 'layout', 'moss_prompt', role, 'text', 'prompt', 'value', 'string'):
-            raw = inputs.get(key)
-            if isinstance(raw, dict):
-                raw = json.dumps(raw, ensure_ascii=False)
-            if isinstance(raw, str) and raw.lstrip().startswith(('{', '[')):
-                return _text(raw) or None
-        keys = [role, 'text', 'prompt', 'caption', 'value', 'string', 'text_g', 'text_l',
-                'clip_l', 'clip_g', 't5xxl', 'conditioning', 'conditioning_1', 'conditioning_2']
-        sep = ' '
+        if nid not in memo:
+            memo[nid] = None
+            memo[nid] = render(*nodes[nid], depth)
+        return memo[nid]
+
+    def render(kind, inputs, depth):
         active = inputs.get('active')
-        if active is False or (isinstance(active, str) and active.strip().lower() in ('false', '0', 'no')):
+        if 'conditioningzeroout' in kind or active is False or (
+                isinstance(active, str) and active.strip().lower() in ('false', '0', 'no')):
             return None
-        if ('join' in kind and 'string' in kind) or 'promptcomposer' in kind:
-            indexed = [(int(m[1]), k) for k in inputs if (m := re.fullmatch(r'(?:string|text)_?([0-9]{1,4})', k))]
-            keys = [k for _, k in sorted(indexed)]
-            delim = inputs.get('delimiter')
-            if isinstance(delim, str) and len(delim) <= 64:
-                sep = delim
-        parts, count, blank = [], 0, False
+        native = kind == 'stringconcatenate'
+        join = native or ('join' in kind and 'string' in kind)
+        if join or 'promptcomposer' in kind:
+            if native:
+                keys = ['string_a', 'string_b']
+            else:
+                indexed = [(int(m[1]), k) for k in inputs if (m := re.fullmatch(r'(?:string|text)_?([0-9]{1,4})', k))]
+                keys = [k for _, k in sorted(indexed)]
+            sep = visit(inputs.get('delimiter', '' if native else ' '), depth + 1)
+            if sep is None:
+                return None
+        else:
+            for key in ('layout_json', 'prompt_json', 'json_prompt', 'bbox_prompt', 'bbox_json', 'layout',
+                        'moss_prompt', role, 'text', 'prompt', 'value', 'string'):
+                raw = inputs.get(key)
+                if isinstance(raw, dict):
+                    raw = json.dumps(raw, ensure_ascii=False)
+                if isinstance(raw, str) and raw.lstrip().startswith(('{', '[')):
+                    return raw if _text(raw) else None
+            keys = [role, 'text', 'prompt', 'caption', 'value', 'string', 'text_g', 'text_l', 'clip_l',
+                    'clip_g', 't5xxl', 'bert', 'mt5xl', 'conditioning', 'conditioning_1', 'conditioning_2']
+            sep = ' '
+        parts, count = [], 0
         for key in keys:
-            if key in inputs:
-                part = visit(inputs[key], depth + 1)
-                if part == '':
-                    blank = True
-                if part:
-                    count += len(part) + (len(sep) if parts else 0)
-                    if count > _MAX_TEXT:
-                        return None
-                    parts.append(part)
-        return sep.join(dict.fromkeys(parts)) if parts or blank else None
-    return visit(ref, 0)
+            if not join and key not in inputs:
+                continue
+            part = visit(inputs.get(key), depth + 1)
+            if part is None:
+                if join:
+                    return None
+                continue
+            count += len(part) + (len(sep) if parts else 0)
+            if count > _MAX_TEXT:
+                return None
+            parts.append(part)
+        if not parts:
+            return None
+        if join or len(parts) == 1:
+            return sep.join(parts)
+        return sep.join(dict.fromkeys(p.strip() for p in parts if p.strip()))
+
+    text = visit(ref, 0)
+    return text.strip() if text is not None else None
 
 
 def _stack_entries(inputs):
@@ -381,35 +415,36 @@ def _stack_entries(inputs):
             yield name.strip(), mw if mw is not None else 1.0, cw, "lora_manager" if key == "loras" else key
 
 
-def _stack(inputs):
+def _stack(inputs, name_of=_basename):
     for name, mw, cw, origin in _stack_entries(inputs):
         weight = _number(mw)
         clip = weight if cw is None else _number(cw)
-        if _basename(name) and weight is not None and clip is not None:
-            yield dict(name=_basename(name), model_weight=weight, clip_weight=clip, origin=origin)
+        name = name_of(name)
+        if name and weight is not None and clip is not None:
+            yield dict(name=name, model_weight=weight, clip_weight=clip, origin=origin)
 
 
-def _model(nodes, ref):
+def _model(nodes, ref, name_of=_basename):
     model, loras, seen = '', [], set()
     nid = _link(_selected(nodes, ref))
     while nid in nodes and nid not in seen and len(seen) < 64:
         seen.add(nid)
         kind, inputs = nodes[nid]
         if 'loader' in kind:
-            model = _basename(_selected(nodes, inputs.get('ckpt_name') or inputs.get('unet_name')
+            model = name_of(_selected(nodes, inputs.get('ckpt_name') or inputs.get('unet_name')
                                         or inputs.get('model_name') or inputs.get('diffusion_model'))) or model
-            name = _basename(inputs.get('lora_name') or inputs.get('lora_名称'))
+            name = name_of(inputs.get('lora_name') or inputs.get('lora_名称'))
             if name and 'lora' in kind and len(loras) < 32:
                 item = {'name': name}
                 for key, src in (('model_weight', 'strength_model'), ('clip_weight', 'strength_clip')):
                     raw_w = inputs.get(src)
                     if raw_w is None and (src == 'strength_model' or 'lora_名称' in inputs):
                         raw_w = inputs.get('模型_强度')
-                    weight = _number(raw_w)
+                    weight = _number(_selected(nodes, raw_w))
                     if weight is not None:
                         item[key] = weight
                 loras.append(item)
-        loras.extend(reversed(list(_stack(inputs))[:max(0, 32 - len(loras))]))
+        loras.extend(reversed(list(_stack(inputs, name_of))[:max(0, 32 - len(loras))]))
         nid = _link(_selected(nodes, inputs.get('model') or inputs.get('模型')))
     return model, loras[::-1]
 
@@ -511,7 +546,7 @@ def _comfy(obj, *, details=False):
     settings = _settings({k: resolve(v, k) for k, v in raw.items()})
     pos = _conditioning(nodes, positive, 'positive')
     neg = _conditioning(nodes, negative, 'negative')
-    model, loras = _model(nodes, sampler.get('model', guider.get('model')))
+    model, loras = _model(nodes, sampler.get('model', guider.get('model')), _resource_key if details else _basename)
     if pos or neg or settings or loras:
         result = _result('comfyui', pos, neg, settings, model, loras)
         if not details:
@@ -595,8 +630,12 @@ def _parse(fields, png, *, details=False):
         p = obj.get("sui_image_params")
         if isinstance(p, dict):
             settings = _settings({**p, "cfg": p.get("cfgscale", p.get("cfg")), "sampler_name": p.get("sampler")})
-            return _result("swarmui", p.get("prompt"), p.get("negativeprompt") or p.get("negative_prompt"),
-                           settings, _basename(p.get("model")), _swarmui_loras(p.get("loras"))[:32])
+            negative = p.get('negativeprompt', p.get('negative_prompt'))
+            model = (_resource_key if details else _basename)(p.get('model'))
+            result = _result('swarmui', p.get('prompt'), negative, settings, model, _swarmui_loras(p.get('loras'))[:32])
+            if details and _explicit_blank(negative):
+                result['empty_negative'] = True
+            return result
         nested = _object(obj.get('workflow'))
         for graph in (obj, _object(obj.get('prompt')), nested):
             if graph:
@@ -700,7 +739,7 @@ def _extra_comfy(nodes, parsed):
         elif value in ('enable', 'disable'):
             parsed['settings'][port] = value == 'enable'
     for port, key in (('vae_name', 'vae'), ('clip_name', 'clip')):
-        choices = {_basename(inputs.get(port)) for _, inputs in nodes.values() if _basename(inputs.get(port))}
+        choices = {_resource_key(inputs.get(port)) for _, inputs in nodes.values() if _basename(inputs.get(port))}
         if len(choices) == 1:
             parsed[key] = choices.pop()
     # Preserve application order across native and Manager loaders.
@@ -714,7 +753,7 @@ def _extra_comfy(nodes, parsed):
         if 'lora' in kind:
             items = []
             if 'lora_loader_data' in inputs or any(k in inputs for k in ('lora_stack', 'lora_list', 'lora_data')) or 'power lora' in kind:
-                items.extend(_stack(inputs))
+                items.extend(_stack(inputs, _resource_key))
             elif 'loras' in inputs:
                 raw = inputs['loras']
                 if isinstance(raw, dict):
@@ -724,15 +763,15 @@ def _extra_comfy(nodes, parsed):
                     _check(isinstance(item, dict))
                     if item.get('active', True) is False:
                         continue
-                    name = _basename(item.get('name'))
+                    name = _resource_key(item.get('name'))
                     model = _number(item.get('strength', 1.0))
                     clip = _number(item.get('clipStrength', model))
                     _check(name and model is not None and clip is not None)
                     items.append(dict(name=name, model_weight=model, clip_weight=clip))
             elif 'lora_name' in inputs:
-                name = _basename(inputs['lora_name'])
-                model = _number(inputs.get('strength_model', 1.0))
-                clip = _number(inputs.get('strength_clip', model))
+                name = _resource_key(inputs['lora_name'])
+                model = _number(_selected(nodes, inputs.get('strength_model')))
+                clip = 0.0 if kind == 'loraloadermodelonly' else _number(_selected(nodes, inputs.get('strength_clip')))
                 _check(name and model is not None and clip is not None)
                 items.append(dict(name=name, model_weight=model, clip_weight=clip))
             groups.append(items)
@@ -774,12 +813,6 @@ def inspect_evidence(path: Path, *, verify) -> dict:
                 else:
                     continue
                 break
-        elif parsed['source'] == 'a1111':
-            for key in ('parameters', 'comment', 'description'):
-                full = _a1111(fields.get(key), details=True)
-                if full:
-                    parsed = full
-                    break
         elif parsed['source'] == 'novelai':
             if fields.get('comment'):
                 info = _strict_object(fields['comment'])

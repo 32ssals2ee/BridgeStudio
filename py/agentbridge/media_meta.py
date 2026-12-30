@@ -135,7 +135,7 @@ def _png(reader):
     raise ValueError('Missing IEND')
 
 
-def _exif(reader, blob):
+def _exif_values(blob):
     """TIFF 主 IFD 与 Exif 子 IFD。只收 UserComment、绘图描述和 ComfyUI 前缀字段。"""
     data = blob.removeprefix(b'Exif\0\0')
     if data[:2] not in (b'II', b'MM'):
@@ -155,24 +155,35 @@ def _exif(reader, blob):
             if tag not in (0x9286, 0x010E, 0x010F, 0x0110) or typ not in (1, 2, 7):
                 continue
             start = pos + 8 if size <= 4 else pointer
-            _check(start + size <= len(data) and size <= reader.text_left)
-            value = data[start:start + size].removeprefix(b'ASCII\0\0\0')
-            if value.startswith(b'UNICODE\0'):
-                body = value[8:]
-                encoding = 'utf-16' if body[:2] in (b'\xfe\xff', b'\xff\xfe') else 'utf-16-le'
-                for codec in (encoding, 'utf-16-be'):
-                    text = body.decode(codec, 'replace').rstrip('\0')
-                    if 'Steps:' in text or text.lstrip().startswith('{'):
-                        break
-                value = text.encode('utf-8')
-            if value[:7].lower() == b'prompt:':
-                reader.tag('prompt', value[7:])
-            elif value[:9].lower() == b'workflow:':
-                reader.tag('workflow', value[9:])
-            elif tag in (0x9286, 0x010E):
-                reader.tag('comment' if tag == 0x9286 else 'description', value)
-            else:
-                reader.text_left -= size
+            _check(start + size <= len(data))
+            yield tag, memoryview(data)[start:start + size]
+
+
+def _exif_bytes(value):
+    if not value.startswith(b'UNICODE\0'):
+        return value.removeprefix(b'ASCII\0\0\0')
+    body = value[8:]
+    if body.startswith((b'\xfe\xff', b'\xff\xfe')):
+        return body.decode('utf-16', 'replace').rstrip('\0').encode('utf-8')
+    for codec in ('utf-16-le', 'utf-16-be'):
+        text = body.decode(codec, 'replace').rstrip('\0')
+        if 'Steps:' in text or text.lstrip().startswith(('{', 'prompt:', 'workflow:')):
+            return text.encode('utf-8')
+    return body.decode('utf-16-le', 'replace').rstrip('\0').encode('utf-8')
+
+
+def _exif(reader, blob):
+    for tag, raw in _exif_values(blob):
+        _check(len(raw) <= reader.text_left)
+        value = _exif_bytes(bytes(raw))
+        if value[:7].lower() == b'prompt:':
+            reader.tag('prompt', value[7:])
+        elif value[:9].lower() == b'workflow:':
+            reader.tag('workflow', value[9:])
+        elif tag in (0x9286, 0x010E):
+            reader.tag('comment' if tag == 0x9286 else 'description', value)
+        else:
+            reader.text_left -= len(raw)
 
 
 def _jpeg(reader):
@@ -425,63 +436,18 @@ def image_size(data) -> list[int]:
 
 def tiff_user_comment(tiff: bytes) -> str:
     """TIFF 主 IFD + Exif 子 IFD（0x8769）中的 UserComment / ImageDescription。"""
-    if len(tiff) < 8:
-        return ""
-    order = tiff[:2]
-    if order == b"II":
-        endian = "<"
-    elif order == b"MM":
-        endian = ">"
-    else:
-        return ""
     try:
-        (magic,) = struct.unpack(endian + "H", tiff[2:4])
-        if magic != 42:
-            return ""
-        (ifd_offset,) = struct.unpack(endian + "I", tiff[4:8])
-        if ifd_offset + 2 > len(tiff):
-            return ""
-        offsets = [ifd_offset]
-        seen_offsets: set[int] = set()
-        while offsets:
-            offset = offsets.pop(0)
-            if offset in seen_offsets or len(seen_offsets) >= 2 or offset + 2 > len(tiff):
-                continue
-            seen_offsets.add(offset)
-            (count,) = struct.unpack(endian + "H", tiff[offset:offset + 2])
-            for index in range(min(count, 512)):
-                entry = offset + 2 + index * 12
-                if entry + 12 > len(tiff):
-                    return ""
-                tag, dtype, amount = struct.unpack(endian + "HHI", tiff[entry:entry + 8])
-                value_field = tiff[entry + 8:entry + 12]
-                if tag == 0x8769:
-                    if dtype in (3, 4, 13) and amount == 1:
-                        (sub_offset,) = struct.unpack(endian + "I", value_field)
-                        if sub_offset not in seen_offsets and sub_offset != offset:
-                            offsets.append(sub_offset)
-                    continue
-                if tag not in (0x9286, 0x010E):
-                    continue
-                if amount <= 4:
-                    payload = value_field[:amount]
-                else:
-                    (value_offset,) = struct.unpack(endian + "I", value_field)
-                    if value_offset + amount > len(tiff):
-                        continue
-                    payload = tiff[value_offset:value_offset + amount]
-                if tag == 0x9286 and payload[:8] in (b"UNICODE\x00", b"ASCII\x00\x00\x00"):
-                    prefix, payload = payload[:8], payload[8:]
-                    if prefix.startswith(b"UNICODE"):
-                        try:
-                            return payload.decode("utf-16-le", "replace").strip("\x00").strip()
-                        except (UnicodeDecodeError, ValueError):
-                            return ""
-                    return payload.decode("latin-1", "replace").strip("\x00").strip()
-                if tag == 0x010E:
-                    text = payload.decode("latin-1", "replace").strip("\x00").strip()
-                    if "Steps:" in text:
-                        return text
+        for tag, raw in _exif_values(tiff):
+            if tag == 0x9286 and raw[:8] in (b'UNICODE\0', b'ASCII\0\0\0'):
+                value = _exif_bytes(bytes(raw))
+                try:
+                    return value.decode('utf-8-sig').strip('\0').strip()
+                except UnicodeDecodeError:
+                    return value.decode('latin1').strip('\0').strip()
+            if tag == 0x010E:
+                text = bytes(raw).decode('latin1').strip('\0').strip()
+                if 'Steps:' in text:
+                    return text
     except (struct.error, ValueError):
-        return ""
-    return ""
+        return ''
+    return ''

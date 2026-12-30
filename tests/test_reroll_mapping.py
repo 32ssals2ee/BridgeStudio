@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from test_gallery_metadata import graph, png, tag, workflow, SEED
+from test_gallery_metadata import graph, node, png, tag, workflow, SEED
 
 
 def encoded(value):
@@ -288,6 +288,62 @@ class Mapping(unittest.TestCase):
         self.media()
         self.blocked('art')
 
+    def test_mapped_native_loader_keeps_subfolder_and_model_only(self):
+        self.origin['2'] = node('LoraLoaderModelOnly', model=['1', 0], lora_name=r'ink\demo.safetensors',
+                                strength_model=.6)
+        self.media()
+        _, result, _ = self.roundtrip('mapped', 'art')
+        inputs = result['2']['inputs']
+        self.assertEqual(inputs['strength_clip'], 0)
+        self.assertEqual(inputs['lora_name'], r'ink\demo.safetensors')
+        self.g['2'] = self.origin['2']
+        self.store()
+        self.assertNotIn('strength_clip', self.roundtrip('exact')[1]['2']['inputs'])
+        self.origin['8']['inputs']['filename_prefix'] = 'Different'
+        self.media()
+        self.assertNotIn('strength_clip', self.roundtrip('mapped', 'art')[1]['2']['inputs'])
+
+    def test_full_key_precedes_basename_and_fallback_names_both_folders(self):
+        field = next(f for f in self.spec['fields'] if f['key'] == 'unet')
+        field['options'] = ['one/checkpoint.safetensors', 'base/checkpoint.safetensors']
+        self.origin['1']['inputs']['ckpt_name'] = r'one\checkpoint.safetensors'
+        self.origin['8']['inputs']['filename_prefix'] = 'Different'
+        self.store()
+        self.media()
+        self.assertEqual(self.roundtrip('mapped', 'art')[1]['1']['inputs']['ckpt_name'], field['options'][0])
+        field['options'].pop(0)
+        self.store()
+        view, _, _ = self.roundtrip('mapped', 'art')
+        self.assertTrue(any('one' in w and 'base/' in w for w in view['warnings']))
+
+    def test_mapped_join_retains_each_edge_and_whitespace(self):
+        self.origin['3']['inputs']['text'] = ['join', 0]
+        self.origin['literal'] = node('PrimitiveString', value='cat')
+        ref = ['literal', 0]
+        for join, expected in [
+            (node('JoinStringMulti', string_1='red', string_2='blue', string_3='red', delimiter=', '), 'red, blue, red'),
+            (node('JoinStringMulti', string_1=ref, string_2=ref, delimiter='+'), 'cat+cat'),
+            (node('JoinStringMulti', string_1='{"x":"paper ', string_2='boat"}', delimiter=''), '{"x":"paper boat"}'),
+            (node('StringConcatenate', string_a='paper', string_b='boat', delimiter=' '), 'paper boat'),
+        ]:
+            with self.subTest(expected=expected):
+                self.origin['join'] = join
+                self.media()
+                self.assertEqual(self.roundtrip('mapped', 'art')[1]['3']['inputs']['text'], expected)
+
+    def test_combined_sampler_and_scheduler_aliases(self):
+        for f in self.spec['fields']:
+            if f['key'] == 'sampler':
+                f['options'] = ['euler_ancestral', 'dpmpp_2m']
+            if f['key'] == 'scheduler':
+                f['options'] = ['simple', 'karras', 'sgm_uniform']
+        self.store()
+        for label, expected in [('DPM++ 2M Karras', 'karras'), ('DPM++ 2M, Schedule type: SGM Uniform', 'sgm_uniform')]:
+            with self.subTest(label=label):
+                self.media(tag('parameters', 'sky\nSteps: 21, Seed: 0, Sampler: ' + label))
+                params = self.roundtrip('mapped', 'art')[0]['params']
+                self.assertEqual((params['sampler'], params['scheduler']), ('dpmpp_2m', expected))
+
     def test_model_ambiguity_and_metadata_paths(self):
         field = next(f for f in self.spec['fields'] if f['key'] == 'unet')
         field['options'] = ['one/checkpoint.safetensors', 'base/checkpoint.safetensors']
@@ -352,7 +408,15 @@ class Mapping(unittest.TestCase):
             if neg is not None:
                 nai['uc'] = neg
             line = '' if neg is None else 'Negative prompt: ' + neg + chr(10)
+            swarm = dict(prompt='mountain', seed=0, steps=13)
+            if neg is not None:
+                swarm['negativeprompt'] = neg
+            alternate = dict(swarm)
+            if 'negativeprompt' in alternate:
+                alternate['negative_prompt'] = alternate.pop('negativeprompt') or '  '
             for tags in [(tag('prompt', self.origin),),
+                         (tag('parameters', dict(sui_image_params=swarm)),),
+                         (tag('parameters', dict(sui_image_params=alternate)),),
                          (tag('Software', 'NovelAI'), tag('Comment', nai)),
                          (tag('parameters', 'mountain' + chr(10) + line + 'Steps: 21, Seed: 0'),)]:
                 with self.subTest(negative=neg, media=tags[0][:20]):

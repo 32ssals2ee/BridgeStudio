@@ -19,6 +19,7 @@ from decimal import Decimal
 from agentbridge import registry
 from agentbridge.output import CliError
 from . import metadata
+from .metadata import _path, _resource
 
 
 _MAX_SEED = (1 << 64) - 1
@@ -39,7 +40,6 @@ _TYPES = {'positive': 'text', 'negative': 'text', 'seed': 'seed', 'steps': 'int'
 _LIMITS = {'steps': (1, 10000), 'width': (1, 32768), 'height': (1, 32768), 'batch_size': (1, 50),
            'cfg': (0, 1000), 'guidance': (0, 1000), 'denoise': (0, 1), 'seed': (0, _MAX_SEED)}
 _FILE = re.compile('(^|_)(?:image|mask|audio|video|file|filename|filepath|path|dir|directory|url|uri|folder)(?:$|_)', re.I)
-_PATH = re.compile('^(?:[a-z]:|/|~/|[a-z][a-z0-9+.-]*://|file:|data:)|(?:^|/)[.][.](?:$|/)', re.I)
 
 
 class _Blocked(ValueError):
@@ -63,16 +63,6 @@ def _digest(spec, template):
 def _link(value):
     return (isinstance(value, list) and len(value) == 2 and type(value[0]) in (str, int)
             and type(value[1]) is int and value[1] >= 0)
-
-
-def _path(value):
-    return _PATH.search(value.strip().replace(chr(92), '/'))
-
-
-def _resource(name):
-    return (isinstance(name, str) and 0 < len(name) <= 512 and name.strip() == name and name.isprintable()
-            and not _path(name) and not re.search('[:<>"|?*]', name)
-            and all(x not in ('', '.', '..') for x in name.replace(chr(92), '/').split('/')))
 
 
 def _check_graph(graph):
@@ -270,7 +260,7 @@ def _read(graph, binding):
         return str(value)
     if port == 'lora_name':
         weight = inputs['strength_model']
-        return [dict(name=value, strength=weight, clipStrength=inputs.get('strength_clip', weight))]
+        return [dict(name=value, strength=weight, clipStrength=inputs.get('strength_clip', 0.0))]
     if port == 'loras':
         return _stack(value)
     return value
@@ -287,7 +277,7 @@ def _write(graph, binding, v):
         if 'strength_clip' in inputs:
             inputs['strength_clip'] = entry['clipStrength']
         else:
-            _require(entry['strength'] == entry['clipStrength'], '仅 Model 节点无法承载独立 CLIP 权重。')
+            _require(entry['clipStrength'] in (0, entry['strength']), '仅 Model 节点无法承载独立 CLIP 权重。')
     elif port == 'loras':
         # Preserve the template's representation and its private widget flags. Never
         # import flags, arbitrary keys or disabled rows from the media evidence.
@@ -365,16 +355,23 @@ def _mapped_value(role, f, value):
         return _value(f, value)
     alias = {'euler a': 'euler_ancestral', 'k_euler_ancestral': 'euler_ancestral', 'k_euler': 'euler',
              'dpm++ 2m': 'dpmpp_2m', 'dpm++ 2m sde': 'dpmpp_2m_sde', 'k_dpmpp_2m': 'dpmpp_2m'}
-    key = value.casefold()
-    if role == 'sampler_name' and value not in f['options']:
+    options = f['options']
+    if value in options:
+        return value
+    key = value.replace('\\', '/').casefold()
+    normalized = [(item, item.replace('\\', '/').casefold()) for item in options]
+    matches = [item for item, name in normalized if name == key]
+    if not matches and role in ('model', 'vae', 'clip'):
+        matches = [item for item, name in normalized if name.removesuffix('.safetensors') == key]
+        if not matches:
+            base = key.rsplit('/', 1)[-1]
+            matches = [item for item, name in normalized
+                       if base in (name.rsplit('/', 1)[-1], name.rsplit('/', 1)[-1].removesuffix('.safetensors'))]
+    elif not matches and role == 'sampler_name':
         key = alias.get(key, key)
-    def match(item):
-        item = item.replace(chr(92), '/').casefold()
-        if role in ('model', 'vae', 'clip'):
-            item = item.rsplit('/', 1)[-1]
-            return item == key or item.removesuffix('.safetensors') == key
-        return item == key
-    matches = [item for item in f['options'] if match(item)]
+        matches = [item for item, name in normalized if name == key]
+    elif not matches and role == 'scheduler':
+        matches = [item for item, name in normalized if name == key.replace(' ', '_')]
     _require(len(matches) <= 1, '候选项重名，请先消除歧义。')
     return matches[0] if matches else None
 
@@ -393,6 +390,12 @@ def _plan(view, spec, template, bindings, exact, params, evidence):
                 if side in unused:
                     unused['media_' + side] = unused.pop(side)
         parsed = evidence['parsed']
+        if parsed['source'] == 'a1111' and 'sampler_name' in bindings:
+            label = unused.get('sampler_name', '')
+            combined = re.fullmatch(r'(.+?)\s+(Karras|SGM Uniform)', label, re.I)
+            if combined and _mapped_value('sampler_name', bindings['sampler_name'][0], label) is None:
+                unused['sampler_name'] = combined[1]
+                unused.setdefault('scheduler', combined[2])
         # Only a mapped, already eligible source may explicitly clear the template text.
         if parsed.get('empty_negative'):
             unused['negative'] = ''
