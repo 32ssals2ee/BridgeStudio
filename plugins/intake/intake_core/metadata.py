@@ -865,12 +865,22 @@ def _is_sampler(node: dict) -> bool:
     return all(key in inputs for key in ("model", "positive", "negative", "steps"))
 
 
+# 二次采样只沿图像内容的上游查找，不跟随 VAE、模型或尺寸等辅助输入。
+_STAGE_INPUT = {
+    'latentupscale': 'samples', 'latentupscaleby': 'samples',
+    'vaedecode': 'samples', 'vaedecodetiled': 'samples',
+    'imagescale': 'image', 'imagescaleby': 'image',
+    'vaeencode': 'pixels', 'vaeencodetiled': 'pixels',
+}
+
+
 def _latent_parent(nodes: dict, node_id: str, sampler_set: set):
     current = node_id
     seen = {node_id}
     for _ in range(MAX_DEPTH):
         node = nodes.get(current) or {}
-        nxt = _link((node.get("inputs") or {}).get("latent_image"), nodes)
+        key = _STAGE_INPUT.get(str(node.get('class_type', '')).lower(), 'latent_image')
+        nxt = _link((node.get("inputs") or {}).get(key), nodes)
         if nxt is None or nxt in seen:
             return None
         if nxt in sampler_set:
