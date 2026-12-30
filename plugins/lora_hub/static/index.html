@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-src http:; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src http:; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>LoRA 中心 · Bridge Studio</title>
   <link rel="stylesheet" href="app.css">
   <script defer src="/static/bridge-sdk.js"></script>
@@ -68,7 +68,7 @@
           <button id="unselect" class="quiet">取消选择</button>
           <button id="addSelected" class="accent" disabled>加入组合栈</button>
         </div>
-        <div id="results" class="results" aria-live="polite"></div>
+        <div id="results" class="results tiles" aria-live="polite"></div>
         <div id="pager" class="pager"></div>
       </section>
       <section id="styles" class="page" hidden>
@@ -76,6 +76,7 @@
         <p class="hint">读取图片入库中的画风。选择一组，核对映射后整组加入，不改画风原文。</p>
         <div class="row"><select class="grow" id="styleId" aria-label="选择画风"></select><div id="stylePager" class="pager"></div></div>
         <div id="groups" class="flow"></div>
+        <div id="styleCards" class="tiles" aria-label="画风预览"></div>
       </section>
       <section id="sites" class="page" hidden>
         <div class="row heading"><h2>网站检索</h2></div>

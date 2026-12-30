@@ -102,6 +102,32 @@
   function bindInstanceForm() {
     var form = el('instanceAddForm');
     if (!form) return;
+    var scan = el('instScan'), choices = el('instCandidates'), hint = el('instScanHint');
+    scan.onclick = async function () {
+      scan.disabled = true;
+      choices.hidden = true;
+      choices.replaceChildren(new Option('选择目录，填入下方表单', ''));
+      hint.textContent = '正在浅扫常用目录…';
+      try {
+        var result = await post('/api/instances', { action: 'scan' });
+        for (var item of result.candidates) {
+          var option = new Option(item.path, item.path);
+          option.dataset.python = item.python;
+          choices.append(option);
+        }
+        var count = result.candidates.length;
+        choices.hidden = !count;
+        hint.textContent = count ? '找到 ' + count + ' 个本地安装目录' : '未找到 ComfyUI，请手动填写含 main.py 和 comfy 的目录。';
+      } catch (e) { hint.textContent = '扫描失败：' + e.message; }
+      finally { scan.disabled = false; }
+    };
+    choices.onchange = function () {
+      if (!choices.value) return;
+      el('instDir').value = choices.value;
+      el('instPython').value = choices.selectedOptions[0].dataset.python;
+      el('instRemote').checked = false;
+      el('instId').focus();
+    };
     form.onsubmit = async function (ev) {
       ev.preventDefault();
       var payload = {

@@ -22,6 +22,6 @@
 
 ## 开发与发行
 
-- [插件开发与回归](plugin-dev.md) · [API 1 示例](../plugins/hello/README.md) · [独立进程](workers.md) · [Kano 功能对照 K-01 至 K-23](kano-absorption.md)
+- [插件开发与回归](plugin-dev.md) · [API 1 示例](../plugins/hello/README.md) · [独立进程](workers.md) · [平台功能与测试 K-01 至 K-23](platform-features.md)
 - [版本同步](ai-upgrade.md) · [构建、测试与发行](release.md) · [变更记录](../CHANGELOG.md)
 - [项目许可](../LICENSE) · [第三方组件与再分发](../THIRD_PARTY.md)

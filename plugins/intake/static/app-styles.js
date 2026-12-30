@@ -36,7 +36,8 @@ async function jumpToNote() {
 }
 
 function styleCard(item) {
-  var card = el('article', 'style-card');
+  var card = el('details', 'style-card');
+  var summary = el('summary', '');
 
   var thumb = el('div', 'style-thumb');
   var thumbUrl = item && item.thumb_url ? String(item.thumb_url) : '';
@@ -54,19 +55,21 @@ function styleCard(item) {
   } else {
     thumb.appendChild(el('span', 'thumb-fallback', '无样图'));
   }
-  card.appendChild(thumb);
+  summary.appendChild(thumb);
 
   var main = el('div', 'style-main');
   var head = el('div', 'style-head');
   head.appendChild(el('h2', 'style-title', item && (item.title || item.file) ? (item.title || item.file) : '未命名画风'));
   if (item && item.library_name) head.appendChild(el('span', 'badge', String(item.library_name)));
   if (item && item.pinned) head.appendChild(el('span', 'badge pin', '置顶'));
-  main.appendChild(head);
+  summary.appendChild(head);
 
   var metaRow = el('div', 'style-meta');
   metaRow.appendChild(el('span', 'meta-key', '底模'));
   metaRow.appendChild(el('span', 'meta-val', item && item.model ? item.model : '未标注'));
-  main.appendChild(metaRow);
+  summary.appendChild(metaRow);
+  summary.appendChild(el('span', 'style-toggle', '分组与操作'));
+  card.appendChild(summary);
 
   if (item && item.trigger) {
     var triggerRow = el('div', 'style-meta');

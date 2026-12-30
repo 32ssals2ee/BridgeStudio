@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
+import signal
 import subprocess
 import time
 import urllib.parse
@@ -251,6 +253,27 @@ def test_connectivity(url: str, *, timeout: float = 5.0) -> dict:
                 "error": type(exc).__name__}
 
 
+class _GitProcess(subprocess.Popen):
+    def terminate(self):
+        # Git helpers inherit both pipes. Killing only git leaves communicate() waiting for EOF.
+        if self.poll() is not None:
+            return
+        if os.name == "nt":
+            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+            try:
+                subprocess.run([str(taskkill), "/T", "/F", "/PID", str(self.pid)], timeout=2,
+                               creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True)
+            except (OSError, subprocess.TimeoutExpired):
+                return super().terminate()
+            if self.poll() is None:
+                super().terminate()
+        else:
+            try:
+                os.killpg(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                self.poll()
+
+
 def _run(argv: list[str], cwd: str | Path | None = None, *, timeout: float = 120.0,
          handle=None, env=None) -> dict:
     kwargs = {
@@ -262,14 +285,17 @@ def _run(argv: list[str], cwd: str | Path | None = None, *, timeout: float = 120
     }
     if hasattr(subprocess, "CREATE_NO_WINDOW"):
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    proc = subprocess.Popen([str(x) for x in argv], **kwargs)
+    else:
+        kwargs["start_new_session"] = True
+    proc = _GitProcess([str(x) for x in argv], **kwargs)
     if handle is not None and hasattr(handle, "bind_process"):
         handle.bind_process(proc)
     try:
         out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, err = proc.communicate()
+    except subprocess.TimeoutExpired as error:
+        proc.terminate()
+        proc.wait(timeout=2)
+        out = error.output
         return {"rc": -1, "stdout": (out or b"").decode("utf-8", "replace")[-20000:],
                 "stderr": "timeout", "timeout": True}
     finally:
@@ -278,7 +304,7 @@ def _run(argv: list[str], cwd: str | Path | None = None, *, timeout: float = 120
                 handle.check_cancel()
             except Exception:
                 if proc.poll() is None:
-                    proc.kill()
+                    proc.terminate()
                 raise
     return {"rc": proc.returncode,
             "stdout": (out or b"").decode("utf-8", "replace")[-20000:],

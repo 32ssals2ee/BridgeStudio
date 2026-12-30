@@ -238,6 +238,45 @@ function maintenancePage(plugin, respond) {
 
 const settleUi = () => new Promise(resolve => setImmediate(resolve));
 
+test('node update cancellation releases the UI and allows another check', async () => {
+  let task, poll, checks = 0, cancels = 0;
+  const {get, context} = maintenancePage('node_manager', (url, body) => {
+    if (url.endsWith('/updates')) {
+      task = {id: String(++checks), status: 'running', cancellable: true, meta: {action: 'check_updates'}};
+      return task;
+    }
+    if (url === '/api/tasks') {
+      assert.deepEqual(body, {action: 'cancel', id: task.id});
+      cancels++;
+      task.cancel_requested = true;
+      return task;
+    }
+    if (url.startsWith('/api/tasks?')) {
+      assert.equal(new URL(url, 'http://localhost').searchParams.get('id'), task.id);
+      return {tasks: [task]};
+    }
+    return {};
+  });
+  context.AbortSignal = AbortSignal;
+  context.setTimeout = fn => { poll = fn; return 1; };
+  await settleUi();
+  const check = get('updatesBtn'), cancel = get('taskCancel');
+  for (let i = 1; i <= 2; i++) {
+    await Promise.all([check.handlers.click(), check.handlers.click()]);
+    assert.equal(checks, i);
+    assert.equal(cancel.hidden, false);
+    await Promise.all([cancel.handlers.click(), cancel.handlers.click()]);
+    await settleUi();
+    assert.equal(cancels, i);
+    assert.equal(cancel.hidden, true);
+    assert.equal(get('taskStatus').textContent, '正在取消');
+    task.status = 'cancelled';
+    await poll();
+    assert.equal(get('taskStatus').textContent, '已取消');
+    assert.equal(check.disabled, false);
+  }
+});
+
 test('workflow to exact source, explicit install confirmation and fresh recheck', async () => {
   const calls = [];
   const {get} = maintenancePage('node_manager', (url, body) => {

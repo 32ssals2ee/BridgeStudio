@@ -1,7 +1,5 @@
 # 第三方组件与再分发
 
-创作中心的流程设计参考 [Penna](https://github.com/storyAura/Penna)，在现有 Python 与 Web 插件架构中实现。未分发其模型、字库、角色数据或应用程序。
-
 创作中心的 `static/icons.js` 是 `lucide-static` 0.468.0 中选用的图标路径数据，保留 [Lucide 与 Feather 许可](plugins/creative_studio/LUCIDE-LICENSE.txt)。
 
 ## 内置提示词技能 prompt-craft
@@ -36,13 +34,3 @@ Python 包的许可路径相对 `runtime/packages` 下各包的 `.dist-info` 目
 [运行时锁](tools/runtime-win64.json)和[桌面构建器](companions/desktop/build.py)固定具体文件摘要，不替代来源认证。Node.js、构建工具、可选二维码库、ComfyUI、模型、AstrBot、第三方服务及作品不随包分发，分别适用各自的许可或使用条款。
 
 源码的 `requirements.txt` 固定了主要运行依赖的版本。Python 3.10 源码安装使用 pycparser 2.23；Python 3.11 及以上使用 3.12。可选二维码组件不在这份锁定清单中；跨平台的二进制文件不保证相同。
-
-## 创作中心与出图参数功能设计参考
-
-多采样器参数切换与图库双图查看的交互参考了 [L.Y_Comfyui_Launcher 工作台](https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/presentation/screens/comfyui_workbench) 的操作方式。
-
-创作助手的本地图鉴检索、思考强度选择与问答卡参考了 [L.Y_Comfyui_Launcher 中的 Penna](https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/penna) 的交互思路。Bridge Studio 独立实现，未复制上游提示词模板或标签数据。
-
-LoRA 触发词联动、工作流草稿和模型组件选择参考了 [L.Y_Comfyui_Launcher 的工作台交互](https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/presentation/screens/comfyui_workbench)，由 Bridge Studio 独立实现。
-
-区域空间关系与本地打标参考了 luoye240 的 [L.Y_Comfyui_Launcher](https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/penna/core/harness) 中的 Penna 功能，感谢 [Penna](https://github.com/storyAura/Penna) 和 L.Y 项目贡献者。Bridge Studio 使用原生 JavaScript 和 Python 独立实现，未引入上游应用代码、词库、提示词预设或模型权重。

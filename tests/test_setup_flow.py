@@ -137,6 +137,23 @@ class SetupFlowTests(unittest.TestCase):
             self.assertEqual(setup.import_upload(data, 'big.json', overwrite=True)['id'], first['id'])
             self.assertEqual(run.call_count, 2)
 
+    def test_instance_scan_only_opens_roots_and_named_containers(self):
+        drive = self.base / 'drive'
+        direct = drive / 'ComfyUI-main'
+        portable = drive / 'AI' / 'ComfyUI_windows_portable' / 'ComfyUI'
+        extracted = drive / 'ComfyUI_windows_portable_nvidia' / 'ComfyUI_windows_portable' / 'ComfyUI'
+        for target in (direct, portable, extracted, drive / 'photos' / 'ComfyUI', drive / 'AI' / 'other' / 'ComfyUI'):
+            (target / 'comfy').mkdir(parents=True)
+            (target / 'main.py').touch()
+        (drive / 'ComfyUI-models').mkdir()
+        (direct / 'models').mkdir()
+        with patch.object(setup, '_drive_roots', return_value=[drive]), \
+                patch.object(setup, '_user_scan_roots', return_value=[]), \
+                patch.object(os, 'scandir', wraps=os.scandir) as scan:
+            found = setup.detect_comfy(shallow=True)
+        self.assertEqual({Path(row['path']) for row in found}, {direct.resolve(), portable.resolve(), extracted.resolve()})
+        self.assertEqual([call.args[0] for call in scan.call_args_list], [drive, drive / 'AI'])
+
     def test_detect_comfy_finds_nested_downloads_and_onedrive(self):
         target = (self.home / 'Downloads' / 'ComfyUI_windows_portable_nvidia'
                   / 'ComfyUI_windows_portable' / 'ComfyUI')

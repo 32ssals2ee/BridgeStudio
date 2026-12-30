@@ -210,45 +210,71 @@ def _scan_user_comfy_dirs(add, deadline: float) -> None:
                 stack.append((child, depth + 1))
 
 
-def _scan_drive_comfy_dirs(add, deadline: float) -> None:
-    if os.name != "nt":
-        return
-    for drive in "CDEFGH":
+def _drive_roots():
+    if os.name == "nt":
+        import ctypes
+        drives = ctypes.windll.kernel32.GetLogicalDrives()
+        for index, drive in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+            if not (drives & (1 << index)):
+                continue
+            root = Path(f"{drive}:/")
+            if ctypes.windll.kernel32.GetDriveTypeW(str(root)) == 3:  # DRIVE_FIXED
+                yield root
+
+
+def _scan_drive_comfy_dirs(add, deadline: float, *, shallow=False) -> None:
+    # Only open top-level containers with familiar names. Probe portable packages by exact path.
+    roots = [root for root in _drive_roots() if shallow or "C:" <= root.drive <= "H:"]
+    if shallow:
+        roots.extend(_user_scan_roots())
+    containers = {"ai", "aigc", "sd", "stable-diffusion", "ai绘画", "整合包", "软件"}
+    bases = deque((root, shallow) for root in roots)
+    for _ in range(64):
+        if not bases:
+            break
+        root, expand = bases.popleft()
         if time.time() >= deadline:
             break
-        root = Path(f"{drive}:/")
         try:
-            if not root.exists():
+            if root.drive.startswith("\\\\") or pathsafe.is_reparse_info(root.lstat()):
                 continue
-            children = list(root.iterdir())
-        except (PermissionError, OSError):
+            with os.scandir(root) as entries:
+                for i, entry in enumerate(entries):
+                    if i >= 512 or time.time() >= deadline:
+                        break
+                    name = entry.name.casefold()
+                    package = "comfy" in name
+                    if not package and not (expand and name in containers):
+                        continue
+                    if _entry_is_link_or_reparse(entry) or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    child = Path(entry.path)
+                    if package:
+                        add(child, "磁盘扫描")
+                        add(child / "ComfyUI", "磁盘扫描")
+                        if shallow and name.startswith("comfyui_windows_portable_"):
+                            inner = child / "ComfyUI_windows_portable"
+                            if inner.is_dir() and not pathsafe.is_reparse_info(inner.lstat()):
+                                add(inner / "ComfyUI", "磁盘扫描")
+                    else:
+                        bases.append((child, False))
+        except OSError:
             continue
-        for child in children:
-            if time.time() >= deadline:
-                break
-            try:
-                if not child.is_dir() or child.is_symlink():
-                    continue
-            except OSError:
-                continue
-            if "comfy" in child.name.lower():
-                add(child, "磁盘扫描")
-                inner = child / "ComfyUI"
-                try:
-                    if inner.is_dir():
-                        add(inner, "磁盘扫描")
-                except OSError:
-                    pass
 
 
-def detect_comfy() -> list[dict]:
+def detect_comfy(*, shallow=False) -> list[dict]:
     """在常见位置找 ComfyUI（含 main.py + comfy/ 的目录）。整体限时约 6 秒。"""
+    start = time.time()
+    overall_deadline = start + COMFY_SCAN_TOTAL_SECONDS
     found: list[dict] = []
     seen: set[str] = set()
 
     def add(p: Path, source: str) -> None:
         try:
-            rp = Path(p).expanduser().resolve()
+            p = Path(p).expanduser()
+            if shallow and (len(found) >= 32 or p.drive.startswith("\\\\") or pathsafe.is_reparse_info(p.lstat())):
+                return
+            rp = p.resolve()
         except (OSError, RuntimeError):
             return
         if not _looks_like_comfy(rp):
@@ -272,16 +298,9 @@ def detect_comfy() -> list[dict]:
     for raw in COMMON_ROOTS:
         add(Path(os.path.expanduser(raw)), "常见目录")
 
-    start = time.time()
-    overall_deadline = start + COMFY_SCAN_TOTAL_SECONDS
-    try:
+    if not shallow:
         _scan_user_comfy_dirs(add, min(start + COMFY_USER_SCAN_SECONDS, overall_deadline))
-    except Exception:
-        pass
-    try:
-        _scan_drive_comfy_dirs(add, overall_deadline)
-    except Exception:
-        pass
+    _scan_drive_comfy_dirs(add, overall_deadline, shallow=shallow)
     return found
 
 

@@ -1,3 +1,4 @@
+#instCandidates{max-width:100%;text-overflow:ellipsis}
 .slot-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .slot-btn{display:inline-flex;align-items:center;gap:4px}
 .update-notes{background:var(--field);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;margin:8px 0}

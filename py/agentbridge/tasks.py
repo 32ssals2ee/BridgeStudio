@@ -115,7 +115,8 @@ def _remove_done_locked(plugin_id: str | None = None, *, keep: int = 0) -> int:
 
 def _public(task: dict) -> dict:
     out = {k: v for k, v in task.items() if not k.startswith("_")}
-    out["cancel_requested"] = bool(out.get("cancel_requested"))
+    if out["cancel_requested"]:
+        out["detail"] = "任务已取消" if out["status"] == "cancelled" else "正在取消…"
     return out
 
 
@@ -203,10 +204,13 @@ def get(task_id: str) -> dict | None:
         return _public(task) if task else None
 
 
-def list_tasks(*, plugin: str | None = None, include_done: bool = True, limit: int = 50) -> list[dict]:
+def list_tasks(*, plugin: str | None = None, include_done: bool = True, limit: int = 50,
+               task_id: str | None = None) -> list[dict]:
     with _lock:
         rows = []
         for task in reversed(_tasks.values()):
+            if task_id and task["id"] != task_id:
+                continue
             if plugin and task.get("plugin") != plugin:
                 continue
             if not include_done and task["status"] in ("done", "failed", "cancelled"):
@@ -229,7 +233,6 @@ def cancel(task_id: str) -> dict:
             raise PermissionError("该任务不支持取消")
         task["cancel_requested"] = True
         task["updated_at"] = time.time()
-        task["detail"] = (task.get("detail") or "") + "（正在取消…）"
         handle = task["_handle"]
         handle._event.set()
     handle._fire_cancel()

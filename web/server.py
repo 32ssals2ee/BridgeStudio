@@ -160,7 +160,7 @@ BASE_PAGE_CSP = (
 )
 PLUGIN_CSP = {
     "lora_hub": ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                 "img-src data:; frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; base-uri 'none'; form-action 'none'; object-src 'none'"),
+                 "img-src 'self' data:; frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; base-uri 'none'; form-action 'none'; object-src 'none'"),
     "civitai_hub": ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
                     "connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"),
 }
@@ -1064,6 +1064,18 @@ def api_instances_post(q, body):
     if not isinstance(body, dict):
         raise CliError("bad_param", "请求体必须是 JSON 对象")
     action = body.get("action")
+    if action == "scan":
+        if set(body) != {"action"}:
+            raise CliError("bad_param", "scan 不接受额外字段")
+        from agentbridge import env_ops
+        from agentbridge.services import setup
+        candidates = []
+        for item in setup.detect_comfy(shallow=True):
+            path = item["path"]
+            choices = env_ops.python_candidates({"comfy_dir": path}, include_path=False)
+            python = next((x["path"] for x in choices if x["exists"]), "")
+            candidates.append({"path": path, "python": python})
+        return ok({"candidates": candidates})
     if action == "switch":
         if set(body) != {"action", "id"}:
             raise CliError("bad_param", "switch 只接受 action/id")
@@ -1102,7 +1114,7 @@ def api_tasks(q):
     include_done = _first(q, "include_done") not in ("0", "false")
     plugin = _first(q, "plugin") or None
     limit = _int_param(q, "limit", 50, 1, 200)
-    rows = tasks.list_tasks(plugin=plugin, include_done=include_done, limit=limit)
+    rows = tasks.list_tasks(plugin=plugin, include_done=include_done, limit=limit, task_id=_first(q, "id"))
     active = sum(1 for t in tasks.list_tasks(include_done=False, limit=200))
     return ok({"tasks": rows, "active": active})
 

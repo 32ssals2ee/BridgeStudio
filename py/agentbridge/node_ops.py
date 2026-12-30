@@ -248,9 +248,11 @@ def _git(repo_dir, args, *, facade=None, timeout: float = 60.0, handle=None) -> 
 
 def _git_text(repo_dir, args, *, facade=None, handle=None):
     """返回 (rc, stdout.strip(), stderr.strip())，异常转为 rc=-1 与错误文本。"""
+    _check_cancel(handle)
     try:
         res = _git(repo_dir, args, facade=facade, handle=handle)
-    except Exception as exc:  # noqa: BLE001 - Kano #19 不抛裸异常
+    except Exception as exc:  # 本地 Git 诊断允许单条命令失败，取消则中断扫描。
+        _check_cancel(handle)
         return -1, "", f"{type(exc).__name__}: {str(exc)[:300]}"
     if not isinstance(res, dict):
         return -1, "", "git 返回格式异常"
@@ -471,7 +473,7 @@ def _inspect_node(path: Path, name: str, enabled: bool, facade=None, handle=None
     return node
 
 
-def scan_nodes(comfy_dir=None, *, facade=None) -> dict:
+def scan_nodes(comfy_dir=None, *, facade=None, handle=None) -> dict:
     """扫描 custom_nodes 直接子目录；对非 git / 无 remote / 浅克隆 / 权限错误不抛异常。"""
     base = None
     try:
@@ -511,6 +513,7 @@ def scan_nodes(comfy_dir=None, *, facade=None) -> dict:
     real_custom = Path(os.path.realpath(str(custom)))
     nodes = []
     for entry in entries:
+        _check_cancel(handle)
         entry_name = entry.name
         if not entry_name or entry_name.startswith("."):
             continue
@@ -537,7 +540,7 @@ def scan_nodes(comfy_dir=None, *, facade=None) -> dict:
                 continue
         except Exception:
             continue
-        nodes.append(_inspect_node(path, base_name, enabled, facade=facade))
+        nodes.append(_inspect_node(path, base_name, enabled, facade=facade, handle=handle))
     nodes.sort(key=lambda n: n.get("name", "").casefold())
     out["nodes"] = nodes
     return out
@@ -1232,7 +1235,9 @@ def _find_scan_node(scan: dict, name: str):
 def check_updates(names=None, *, facade=None, comfy_dir=None, handle=None) -> dict:
     """fetch 后比较 HEAD..@{u}；单节点失败记录 error 不影响其他节点。"""
     _require_git(facade)
-    scan = scan_nodes(comfy_dir, facade=facade)
+    _progress(handle, detail="正在读取本地节点…")
+    scan = scan_nodes(comfy_dir, facade=facade, handle=handle)
+    _check_cancel(handle)
     items = []
     if not scan.get("exists"):
         reason = scan.get("reason") or "custom_nodes 不存在"
@@ -1330,6 +1335,7 @@ def check_updates(names=None, *, facade=None, comfy_dir=None, handle=None) -> di
         except Exception as exc:  # noqa: BLE001 - 单节点失败不影响其他节点
             item["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
             items.append(item)
+    _check_cancel(handle)
     return {"items": items, "count": len(items)}
 
 

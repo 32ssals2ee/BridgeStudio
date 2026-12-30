@@ -13,7 +13,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 @media(max-width:850px){body{display:flex;flex-direction:column}nav{position:static;max-height:none;order:2;columns:2}main{padding:10px}.cards{grid-template-columns:1fr}header a[href="#contents"]{display:inline-block}}
 @media print{body{display:block;background:white;color:black}nav,.cards,.back,.toc{display:none}section,header{border:none;break-before:page;background:white!important;color:black!important;padding:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}p,a,code,header p,header small,h3,pre,.lang{color:black!important;background:white!important}}
 </style></head>
-<body id="home"><nav id="contents" aria-label="章节目录"><a href="#home"><strong>Bridge Studio</strong> · 首页</a><b>使用</b><a href="#start">安装与首次登录</a><a href="#use">图库、参数与生成</a><a href="#features">插件速查与智能搭配</a><a href="#creative-studio">创作中心与分镜</a><a href="#previz-guide">构图预演（试验版）</a><b>维护</b><a href="#desktop">Windows 桌面与后台</a><a href="#care">停机、备份与迁移</a><a href="#fix">按症状排障</a><a href="#restore">更新、卸载与恢复</a><a href="#plugin-manage">插件管理与恢复</a><a href="#security">隐私与登录安全</a><b>AI 助手</b><a href="#ai">交给 AI 的操作指南</a><a href="#workflow-adapt">工作流适配与优化</a><a href="#protocol">标准流协议与错误</a><b>扩展</b><a href="#intake">画风档案库与去重</a><a href="#style">工作流配方</a><a href="#workflow">工作流工具台</a><a href="#lora">LoRA 中心</a><a href="#tag-library">画师与图鉴</a><a href="#previz">构图预演插件</a><a href="#civitai">Civitai 中心</a><a href="#qqcollect">群聊采集器（独立版，试验版）</a><a href="#inbox">群聊采集箱（AstrBot 版）</a><a href="#inspector">ComfyUI 保存与读图</a><a href="#bridge-share">BridgeShare 分享与接收</a><a href="#bot">AstrBot 适配器</a><b>开发</b><a href="#plugins">插件开发</a><a href="#hello">API 1 兼容示例</a><a href="#kano">Kano 功能对照</a><a href="#workers">独立进程</a><a href="#ai-upgrade">给 AI 的版本升级</a><a href="#build">构建与回归</a><a href="#licenses">许可与再分发</a><a href="#changes">版本变更</a></nav><main>
+<body id="home"><nav id="contents" aria-label="章节目录"><a href="#home"><strong>Bridge Studio</strong> · 首页</a><b>使用</b><a href="#start">安装与首次登录</a><a href="#use">图库、参数与生成</a><a href="#features">插件速查与智能搭配</a><a href="#creative-studio">创作中心与分镜</a><a href="#previz-guide">构图预演（试验版）</a><b>维护</b><a href="#desktop">Windows 桌面与后台</a><a href="#care">停机、备份与迁移</a><a href="#fix">按症状排障</a><a href="#restore">更新、卸载与恢复</a><a href="#plugin-manage">插件管理与恢复</a><a href="#security">隐私与登录安全</a><b>AI 助手</b><a href="#ai">交给 AI 的操作指南</a><a href="#workflow-adapt">工作流适配与优化</a><a href="#protocol">标准流协议与错误</a><b>扩展</b><a href="#intake">画风档案库与去重</a><a href="#style">工作流配方</a><a href="#workflow">工作流工具台</a><a href="#lora">LoRA 中心</a><a href="#tag-library">画师与图鉴</a><a href="#previz">构图预演插件</a><a href="#civitai">Civitai 中心</a><a href="#qqcollect">群聊采集器（独立版，试验版）</a><a href="#inbox">群聊采集箱（AstrBot 版）</a><a href="#inspector">ComfyUI 保存与读图</a><a href="#bridge-share">BridgeShare 分享与接收</a><a href="#bot">AstrBot 适配器</a><b>开发</b><a href="#plugins">插件开发</a><a href="#hello">API 1 兼容示例</a><a href="#kano">平台功能与测试</a><a href="#workers">独立进程</a><a href="#ai-upgrade">给 AI 的版本升级</a><a href="#build">构建与回归</a><a href="#licenses">许可与再分发</a><a href="#changes">版本变更</a></nav><main>
 <header><small>BRIDGE STUDIO　/　0.32.0　·　离线文档</small><h1>使用与维护手册</h1>
 <p>本地整理素材、保存配方、检查工作流，再按需连接 ComfyUI。阅读本页无需启动程序或登录。按 Ctrl + F 搜索症状或命令。</p>
 <div class="cards">
@@ -120,6 +120,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <p>图库和单图预览顶部的「拖出」选项同步切换。默认「原图」复制原文件。「无数据」按原始分辨率生成清除元数据的静态 PNG。「加密配方」使用带 ComfyUI API 配方的 PNG 生成 BridgeShare 图片。正向词或完整 JSON 会公开显示，来源不明确时显示配方说明。仓库共享密钥公开，接收者可读取完整配方。任一图片处理失败会取消整批拖出。QQ、微信等可能重新压缩图片，保留配方时请按文件发送。</p>
 <p>也可以在「筛选」中打开「分享无数据原图」或「BridgeShare 加密配方」，勾选图片后点「生成分享副本」。点击「分享列表」查看当前类型的文件，副本分别保存在数据目录下的 <code>.state/gallery/Share</code> 和 <code>.state/gallery/BridgeShare</code>。<a href="#bridge-share">分享格式与接收步骤</a></p>
 <h3 id="use-7">连接 ComfyUI 并完成一次生成</h3>
+<p>本机管理员可在「设置 → 常规 → ComfyUI 实例」点「自动扫描」。扫描只查看常用目录、固定磁盘顶层及 AI、整合包等目录的下一层，按目录名定位安装包，再检查其中的 <code>main.py</code> 和 <code>comfy/</code>。选择结果可填入安装目录和找到的 Python 路径。填写实例 ID，核对服务地址后点「新增实例」。较深的安装目录可手动填写。</p>
 <ol>
 <li>在 ComfyUI 自身跑通一张简单工作流。核对 Studio 顶栏目标实例、服务地址、输入输出目录和模型位置。远端服务能响应时仍需单独确认本地目录权限。</li>
 <li>进入「创作 → 出图参数」的创作台，选择已登记的工作流。要增加工作流，可点「导入工作流」或拖入 JSON。需要预览映射或编辑字段时，打开<a href="#workflow">工作流工具台</a>。</li>
@@ -939,12 +940,15 @@ Set-Content -LiteralPath $sample -Encoding utf8 -Value &#x27;{&quot;positive&quo
 <li>在「设置 → 界面与操作」开启「开发者模式」，回到工作流工具台的「提示词与参数 → 字段与默认值」，核对 <code>fields</code> 数组和 <code>defaults</code> 对象。<code>node</code> 指向 API 图中的节点 ID，<code>input</code> 指向输入名。检查正负词、模型、参考图、多个采样器和 LoRA 栈所在分支。已连线输入应追溯到可调上游。</li>
 <li>「保存 fields」和「保存 defaults」分别写入映射和默认值。开发时使用宿主工作流事务接口。<a href="#workflow-adapt">工作流适配与字段规范</a></li>
 <li>在「运行与预检」检查最终参数，再回创作台生成一张，到任务中心按编号核对输出。分享前检查绝对路径、正文、备注和外部资源引用。<a href="#use">用户手册</a></li>
-</ul></section><section id="lora"><a class="back" href="#home">回到首页 ↑</a><h2>LoRA 中心 · 核对模型并发送到草稿</h2><div class="toc"><a href="#lora-1">安装和同步文件</a></div><ol>
+</ul></section><section id="lora"><a class="back" href="#home">回到首页 ↑</a><h2>LoRA 中心 · 核对模型并发送到草稿</h2><div class="toc"><a href="#lora-1">模型和画风预览</a><a href="#lora-2">安装和同步文件</a></div><ol>
 <li>在设置中确认模型目录，点「扫描目录」。按名称或 SHA-256 找到模型，检查来源页、版本、相对路径和兼容底模。未连接 LoRA 管理器也能使用本地索引。</li>
 <li>选中本地模型加入「组合栈」。如需从画风恢复组合，打开「画风 → 刷新画风」，选择条目并核对模型映射。检查重复项、顺序、启用状态、模型权重与 CLIP 权重。</li>
 <li>选择「追加」或「替换」，点「发送到草稿」。回创作台核对，可以撤回。此操作只填写草稿，运行前还需预检并确认生成。想留一份组合可用「复制 JSON」或「导出组合」。<a href="#use">触发词和权重对照</a></li>
 </ol>
-<h3 id="lora-1">安装和同步文件</h3>
+<h3 id="lora-1">模型和画风预览</h3>
+<p>将样图放在模型旁。例如 <code>ink.safetensors</code> 可搭配 <code>ink.preview.webp</code> 或 <code>ink.png</code>。支持 WebP、PNG、JPG 和 JPEG，优先读取带 <code>.preview</code> 的文件。点封面查看详情，勾选左上角可批量加入组合栈。</p>
+<p>「画风」显示入库时保存的样图。点卡片查看 LoRA 分组和权重。没有样图的条目仍可按名称选择。</p>
+<h3 id="lora-2">安装和同步文件</h3>
 <ul>
 <li><strong>安装模型</strong>。选择或拖入单个 <code>.safetensors</code> 文件，最大 4 GiB。需要分目录时填目标子目录，留空为模型根。点「上传并校验」，核对后点「确认安装」，或点「取消暂存」。已有文件会保留。完成后重新扫描本地目录。</li>
 <li><strong>核对来源</strong>。站点检索按需发起，选择已匹配的本地模型再关联来源。下载文件后另行安装。</li>
@@ -1057,7 +1061,6 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <li>自行获取：从上游 <code>https://github.com/anhao/ai-pose-gallery-zh</code> 下载（或使用已安装的 ComfyUI 姿势图库节点，例如 Goohai 加载图库的 <code>pose</code> 素材目录），再在「参考姿势」模态登记<strong>绝对路径</strong>（仅本机管理员可登记/移除；CLI 用 <code>comfyctl previz refs register &lt;dir&gt;</code>）。</li>
 <li>功能：按体系/分类/角度筛选与搜索、姿势分组卡片、多角度缩略图、原图灯箱、复制参考信息、<strong>设为 3D 参考底图</strong>（仅当前会话，不写入工程 JSON）。</li>
 <li>许可与署名：数据与图片版权归原作者 <strong>ギア（@giaaibusi）</strong>，原始站点 <code>https://ai-pose-gallery.pages.dev/</code>；中文版由 <strong>Anhao</strong> 维护；Goohai 节点适配与 <code>wangweihong/ai-pose-gallery-zh</code> 相关说明见上游 <code>NOTICE</code>。<strong>图片、缩略图和原始数据不适用 MIT 许可，不得用于商业用途，再分发/转载/再售以原作者条款为准。</strong> 本插件与上游无隶属或背书关系，仅做本地登记；移除登记不会删除源文件。</li>
-<li>移植/许可：Frustum 3D 视锥预演基于用户提供的 <code>frustum_3d_kit_v2</code> 移植（源包无 LICENSE/作者元数据；原 HTML 注释含 <code>Inspired by ai-pose-gallery-zh</code>）；未复制 Tailwind/Lucide/Google Fonts/Selenium 代码或字体。</li>
 </ul>
 <h3 id="previz-5">工程格式和扩展库</h3>
 <ul>
@@ -1100,8 +1103,8 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <h3 id="previz-8">渲染与导入排障</h3>
 <ul>
 <li>无头渲染需本机有 Chrome/Chromium/Edge；无浏览器时 CLI 返回明确错误，Web 面板仍可用。</li>
-<li>UI 的 MOSS 模态使用 <code>compileLayout</code>（原 UI 无诊断语义）；CLI/<code>FRUSTUM_API.compile</code> 使用 <code>compile</code>（含诊断与 skeleton），消费方需按入口区分。</li>
-<li>未知 <code>pose</code> 在 schema/CLI 校验中被拒绝（原 HTML 静默回退站式）；legacy 短姿势 ID 大小写不敏感；非 16 倍数宽高仅 warning。</li>
+<li>UI 的 MOSS 模态使用 <code>compileLayout</code>；CLI/<code>FRUSTUM_API.compile</code> 使用 <code>compile</code>（含诊断与 skeleton），消费方需按入口区分。</li>
+<li>未知 <code>pose</code> 在 schema/CLI 校验中被拒绝；legacy 短姿势 ID 大小写不敏感；非 16 倍数宽高仅 warning。</li>
 <li>参考底图与外部参考库登记不随工程导出；参考库源目录移动/换机后需重新登记；真实浏览器像素级视觉与旧版 ComfyUI 未做自动化验收。</li>
 </ul></section><section id="civitai"><a class="back" href="#home">回到首页 ↑</a><h2>Civitai 中心 · 检索、入库和生成</h2><div class="toc"><a href="#civitai-1">从作品保留一份参数</a><a href="#civitai-2">每日任务</a></div><p>打开作品详情先核对来源、模型版本、提示词和可用参数。匿名响应可能只有图片。站点检索、个人账号和本地创作分开设置。账号仅在本机管理员的「账号设置」中管理，按需选择代理。记住密钥依赖当前 Windows 用户的保护机制，镜像只用于允许的资源访问。</p>
 <h3 id="civitai-1">从作品保留一份参数</h3>
@@ -1417,7 +1420,7 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 </ul></section><section id="hello"><a class="back" href="#home">回到首页 ↑</a><h2>Hello · 验证 API 1 插件</h2><p>在开发副本根目录运行两次命令，观察同一实例的 <code>calls</code> 计数逐次增加。命令会写插件存储。</p>
 <div class="lang">powershell</div><pre><code>python -I -B -X utf8 py/main.py hello --name demo</code></pre>
 <p>登录该副本后访问同源的 <code>GET /api/hello</code>，检查 <code>plugin</code>、<code>calls</code> 和 <code>message</code>。该路由只读取计数。入口还示范了 <code>register_static</code>、<code>before_run</code> 和 <code>after_run</code>。在插件管理页关闭后，原路由应退出注册，重新启用后可再次查询。</p>
-<p>新插件请从<a href="#plugins">开发指南</a>的 API 2 <code>textsize</code> 示例开始。子目录 <code>wordstats</code> 是<a href="#workers">独立进程示例</a>，宿主只自动发现顶层插件。</p></section><section id="kano"><a class="back" href="#home">回到首页 ↑</a><h2>Kano 功能对照与测试入口</h2><div class="toc"><a href="#kano-1">需求、实现和限制</a><a href="#kano-2">安全边界</a><a href="#kano-3">离线回归入口</a></div><p>本表沿用 2026-12-28 功能审计的 K-01 至 K-23，便于从需求编号查实现与测试。功能由本项目独立重写。当前宿主按 <code>manifest.json</code> 的 <code>group: core</code> 识别 15 个核心模块，另有 19 个扩展。未写分组时归入扩展。<a href="#features">插件与使用入口</a></p>
+<p>新插件请从<a href="#plugins">开发指南</a>的 API 2 <code>textsize</code> 示例开始。子目录 <code>wordstats</code> 是<a href="#workers">独立进程示例</a>，宿主只自动发现顶层插件。</p></section><section id="kano"><a class="back" href="#home">回到首页 ↑</a><h2>平台功能与测试入口</h2><div class="toc"><a href="#kano-1">需求、实现和限制</a><a href="#kano-2">安全边界</a><a href="#kano-3">离线回归入口</a></div><p>按 K-01 至 K-23 查看功能实现与测试。当前宿主按 <code>manifest.json</code> 的 <code>group: core</code> 识别 15 个核心模块，另有 19 个扩展。未写分组时归入扩展。<a href="#features">插件与使用入口</a></p>
 <h3 id="kano-1">需求、实现和限制</h3>
 <table>
 <tr><th>编号</th><th>功能</th><th>实现落点</th><th>状态</th></tr>
@@ -1633,8 +1636,7 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 <li>两个包无重复成员、路径逃逸、链接条目、用户数据或内部记录。校验 CRC、清单、逐件摘要和两包共有源码。断网打开根目录中文手册，检查目录跳转、AI 示例和许可证入口。</li>
 <li>从解出的源码再构建源码归档，逐字节比较。Windows 重新编译可能改变 .NET 模块标识和绑定它的清单；逐件比较差异，不宣称 Windows ZIP 一定逐字节可复现。</li>
 <li>独立保存并分发 <code>SHA256SUMS</code>，核对第三方许可。保留旧包作为回退点，不把工作日志、临时目录或实际的配置混入 ZIP。以上测试不代表真实的外部账号或站点可用。</li>
-</ul></section><section id="licenses"><a class="back" href="#home">回到首页 ↑</a><h2>第三方组件与再分发</h2><div class="toc"><a href="#licenses-1">内置提示词技能 prompt-craft</a><a href="#licenses-2">可选标签数据</a><a href="#licenses-3">Windows 包使用条件</a><a href="#licenses-4">创作中心与出图参数功能设计参考</a></div><p>创作中心的流程设计参考 <a href="https://github.com/storyAura/Penna">Penna</a>，在现有 Python 与 Web 插件架构中实现。未分发其模型、字库、角色数据或应用程序。</p>
-<p>创作中心的 <code>static/icons.js</code> 是 <code>lucide-static</code> 0.468.0 中选用的图标路径数据，保留 <a href="plugins/creative_studio/LUCIDE-LICENSE.txt">Lucide 与 Feather 许可</a>。</p>
+</ul></section><section id="licenses"><a class="back" href="#home">回到首页 ↑</a><h2>第三方组件与再分发</h2><div class="toc"><a href="#licenses-1">内置提示词技能 prompt-craft</a><a href="#licenses-2">可选标签数据</a><a href="#licenses-3">Windows 包使用条件</a></div><p>创作中心的 <code>static/icons.js</code> 是 <code>lucide-static</code> 0.468.0 中选用的图标路径数据，保留 <a href="plugins/creative_studio/LUCIDE-LICENSE.txt">Lucide 与 Feather 许可</a>。</p>
 <h3 id="licenses-1">内置提示词技能 prompt-craft</h3>
 <p>创作中心的 AI 提示词辅助内置 <a href="https://github.com/Luxvanyu/prompt-craft">prompt-craft</a> v11.0（MIT License，版权 © 2026 Luxvanyu）。随包原样分发 <code>SKILL.md</code>、<code>LICENSE</code> 与 <code>references/</code> 下的上游参考卡，位于 <code>plugins/creative_studio/skills/prompt-craft/</code>；未分发其脚本、测试、网页预览及后续更新。同目录的 <code>references/bridge-previz.md</code> 为本项目自行编写的构图预演联动说明，按仓库 CC BY-NC 4.0 许可，不属于上游 prompt-craft。该技能仅作为提示词创作与改稿的默认方法论发送给用户已确认的模型，不自行联网或执行脚本。该组件继续适用其 MIT 许可，不因与本项目打包而改为 CC BY-NC 4.0。</p>
 <p>随仓库分发的伴随组件 <code>companions/ComfyUI-Image-Meta-Inspector</code>（ComfyUI 节点）与 <code>companions/astrbot_plugin_studio_inbox</code>（AstrBot 适配器）由本项目原创实现，遵循仓库根目录的 CC BY-NC 4.0 许可；独立转发或分发时须保留署名 LeafOwO、来源仓库链接、许可链接与修改说明。两份组件早期 README 中的 “MIT” 字样为 0.14.0 时期的历史表述，现已更正，并不构成独立 MIT 授权。</p>
@@ -1656,12 +1658,7 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 </table>
 <p>Python 包的许可路径相对 <code>runtime/packages</code> 下各包的 <code>.dist-info</code> 目录，同目录含 <code>METADATA</code>。certifi 的 Python 源文件和 CA 集随包以可读形式提供，另见<a href="https://pypi.org/project/certifi/2026.10.19/">对应版本及源码分发</a>与 <a href="https://www.mozilla.org/MPL/2.0/">MPL 2.0 正文</a>。修改受 MPL 约束的文件再分发时应按该许可提供对应源码及通知。对 Apache 许可文件的修改须醒目标明。升级任何依赖都应重查分发条件及新增的原生库。</p>
 <p><a href="tools/runtime-win64.json">运行时锁</a>和<a href="companions/desktop/build.py">桌面构建器</a>固定具体文件摘要，不替代来源认证。Node.js、构建工具、可选二维码库、ComfyUI、模型、AstrBot、第三方服务及作品不随包分发，分别适用各自的许可或使用条款。</p>
-<p>源码的 <code>requirements.txt</code> 固定了主要运行依赖的版本。Python 3.10 源码安装使用 pycparser 2.23；Python 3.11 及以上使用 3.12。可选二维码组件不在这份锁定清单中；跨平台的二进制文件不保证相同。</p>
-<h3 id="licenses-4">创作中心与出图参数功能设计参考</h3>
-<p>多采样器参数切换与图库双图查看的交互参考了 <a href="https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/presentation/screens/comfyui_workbench">L.Y_Comfyui_Launcher 工作台</a> 的操作方式。</p>
-<p>创作助手的本地图鉴检索、思考强度选择与问答卡参考了 <a href="https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/penna">L.Y_Comfyui_Launcher 中的 Penna</a> 的交互思路。Bridge Studio 独立实现，未复制上游提示词模板或标签数据。</p>
-<p>LoRA 触发词联动、工作流草稿和模型组件选择参考了 <a href="https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/presentation/screens/comfyui_workbench">L.Y_Comfyui_Launcher 的工作台交互</a>，由 Bridge Studio 独立实现。</p>
-<p>区域空间关系与本地打标参考了 luoye240 的 <a href="https://github.com/luoye240/L.Y_Comfyui_Launcher/tree/59df1ae1b09e34c6bc52914088dbd593b17c6bb4/lib/penna/core/harness">L.Y_Comfyui_Launcher</a> 中的 Penna 功能，感谢 <a href="https://github.com/storyAura/Penna">Penna</a> 和 L.Y 项目贡献者。Bridge Studio 使用原生 JavaScript 和 Python 独立实现，未引入上游应用代码、词库、提示词预设或模型权重。</p></section><section id="changes"><a class="back" href="#home">回到首页 ↑</a><h2>版本变更</h2><div class="toc"><a href="#changes-1">0.32.0（2026-12-30）</a><a href="#changes-2">0.31.1（2026-12-30）</a><a href="#changes-3">0.31.0（2026-12-29）</a><a href="#changes-4">0.30.0（2026-12-29）</a><a href="#changes-5">0.21.8 B+ UI3.3 发布候选版（2026-12-25）</a><a href="#changes-6">0.21.8 B+ 本地开发版</a><a href="#changes-7">0.21.8（实验版）</a><a href="#changes-8">0.21.7（实验版）</a><a href="#changes-9">0.21.6（实验版）</a><a href="#changes-10">0.21.5（实验版）</a><a href="#changes-11">0.21.3</a><a href="#changes-12">0.21.2</a><a href="#changes-13">0.21.1</a><a href="#changes-14">0.21.0</a><a href="#changes-15">0.20.0</a><a href="#changes-16">0.19.0</a><a href="#changes-17">0.18.0</a><a href="#changes-18">0.17.0</a><a href="#changes-19">0.16.1</a><a href="#changes-20">0.16.0</a><a href="#changes-21">0.15.0</a><a href="#changes-22">0.14.0</a></div><h3 id="changes-1">0.32.0（2026-12-30）</h3>
+<p>源码的 <code>requirements.txt</code> 固定了主要运行依赖的版本。Python 3.10 源码安装使用 pycparser 2.23；Python 3.11 及以上使用 3.12。可选二维码组件不在这份锁定清单中；跨平台的二进制文件不保证相同。</p></section><section id="changes"><a class="back" href="#home">回到首页 ↑</a><h2>版本变更</h2><div class="toc"><a href="#changes-1">0.32.0（2026-12-30）</a><a href="#changes-2">0.31.1（2026-12-30）</a><a href="#changes-3">0.31.0（2026-12-29）</a><a href="#changes-4">0.30.0（2026-12-29）</a><a href="#changes-5">0.21.8 B+ UI3.3 发布候选版（2026-12-25）</a><a href="#changes-6">0.21.8 B+ 本地开发版</a><a href="#changes-7">0.21.8（实验版）</a><a href="#changes-8">0.21.7（实验版）</a><a href="#changes-9">0.21.6（实验版）</a><a href="#changes-10">0.21.5（实验版）</a><a href="#changes-11">0.21.3</a><a href="#changes-12">0.21.2</a><a href="#changes-13">0.21.1</a><a href="#changes-14">0.21.0</a><a href="#changes-15">0.20.0</a><a href="#changes-16">0.19.0</a><a href="#changes-17">0.18.0</a><a href="#changes-18">0.17.0</a><a href="#changes-19">0.16.1</a><a href="#changes-20">0.16.0</a><a href="#changes-21">0.15.0</a><a href="#changes-22">0.14.0</a></div><h3 id="changes-1">0.32.0（2026-12-30）</h3>
 <ul>
 <li><strong>图库与双图对比</strong>　以前的查看器已并入本地图库。拖入临时图片或选中两张图，即可擦除、叠化、并排或闪切，查看参数差异。支持框选、跨目录移动、长按拖出和按行键盘导航。修正输出开关连接多个采样器时取错底模、种子和提示词的问题。<a href="#use">图库操作</a></li>
 <li><strong>创作台与动效</strong>　工作流名称旁的星标用于收藏，点名称可搜索或筛选，标签、备注、封面、排序、依赖导出和回收操作集中在「管理」。调整三套主题、预览、侧栏、弹窗和小屏布局。在「设置 → 界面与操作」选择动效偏好。</li>
@@ -1703,7 +1700,7 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 <li>环境与节点维护：从 API/UI 工作流定位未注册节点，匹配本地来源并在重启后复检；安装后核实实际包版本，配方与快照的依赖按批次同步。节点更新前快照失败时停止更新，拒绝用不完整清单移动节点，恢复结果标明安全快照、缺失项和分项重试入口。</li>
 </ul>
 <ul>
-<li>吸收 Kano 审计清单 K-01..K-23（详见 <code>docs/kano-absorption.md</code>）：多 ComfyUI 实例与共享模型目录、环境体检/依赖/加速组件/快照回滚/配方、自定义节点管理与 Git 镜像加速、统一模型库与下载队列、宿主任务中心与顶栏多卡监控、插件声明式设置/权限门面/日志诊断台/事件与服务/本地插件包安装回滚/UI 槽位与拖入规则、更新说明与手动指引、工作流整理元数据与依赖清单、图库参数差异与批量文件操作、命令面板（Ctrl+K）、本机管理员文件编辑与系统终端、ComfyUI 原生界面入口。新增 <code>env_manager</code>、<code>node_manager</code>、<code>model_hub</code>、<code>console</code>、<code>webui</code> 五个插件，插件总数 35。保留既有 30 个内置插件向后兼容；本机 ComfyUI 可从桌面顶栏在单独的 WebView2 配置文件中打开，支持返回工作台保留画布、就绪重试与日志批次切换；网页和远程实例保留浏览器入口。</li>
+<li>新增<a href="#kano">平台功能</a>，包括多 ComfyUI 实例与共享模型目录、环境体检/依赖/加速组件/快照回滚/配方、自定义节点管理与 Git 镜像加速、统一模型库与下载队列、宿主任务中心与顶栏多卡监控、插件声明式设置/权限门面/日志诊断台/事件与服务/本地插件包安装回滚/UI 槽位与拖入规则、更新说明与手动指引、工作流整理元数据与依赖清单、图库参数差异与批量文件操作、命令面板（Ctrl+K）、本机管理员文件编辑与系统终端、ComfyUI 原生界面入口。新增 <code>env_manager</code>、<code>node_manager</code>、<code>model_hub</code>、<code>console</code>、<code>webui</code> 五个插件，插件总数 35。保留既有 30 个内置插件向后兼容；本机 ComfyUI 可从桌面顶栏在单独的 WebView2 配置文件中打开，支持返回工作台保留画布、就绪重试与日志批次切换；网页和远程实例保留浏览器入口。</li>
 <li>ComfyUI Image Meta Inspector 升级至 3.7：支持粘贴/拖入图片接管与复制原图并存、MOSS/Flux3/Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、<code>widgets_values_named</code> 工作流与更多 LoRA 加载器及栈字段解析。未知 JSON 与深层 JSON 提示词保持原样且不再触发递归错误，caption 行表拆分改为线性扫描，ZML 单 LoRA 不再重复记录；粘贴/拖入仅接受常见位图类型并拒绝 SVG；伴随组件 README 的许可说明更正为仓库 CC BY-NC 4.0。</li>
 <li>新导入工作流支持多采样器分组和高级采样器的 noise_seed。图库双图对比增加跟随鼠标、锁定分割位置、单图切换与并排独立缩放。</li>
 <li>LoRA 中心在安装前重新校验暂存文件内容，避免同大小且时间戳未变化的改写被漏检。安装时会额外读取一次文件。</li>
@@ -1761,7 +1758,7 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 </ul>
 <h3 id="changes-10">0.21.5（实验版）</h3>
 <ul>
-<li><strong>新增「群聊采集器 · 独立版」插件（<code>qqcollect</code> 1.0.0，试验版）</strong>：不依赖 AstrBot，直接读取本机 QCE 只读消息接口与 OneBot 图片 rkey；按群维护增量游标（首次从本月 1 日起，之后重叠 2 分钟续收），支持手动（增量/最近 N 天/本月全量/重查）与定时轮询；跳过表情包与长边 ≤768 小图，128 KiB 前缀筛查后下载，经 <code>intake.asset.inspect</code> 复核只保留带 ComfyUI / A1111 生成元数据的原图；任务窗口拉取失败或取消时不推进游标。新增面板 <code>/plugin/qqcollect/</code>：图库搜索/筛选/排序/分页/灯箱/配方面板与复制/相似配方/收藏书签/批量/待删恢复/NSFW 遮罩；收集并查看/复制/下载图片内嵌工作流与文本消息工作流 JSON、零散提示词候选（<code>collect_prompts</code> 默认关，可通过 <code>intake</code> 文本识别或关键词触发）；与 <code>intake</code>（快捷入库，含 LoRA 栈/采样/尺寸透传与原图保留选项）、<code>annotations</code>（新增来源类型 <code>qqcollect</code>，收藏单向镜像）、<code>run</code>（一键跑图仅映射默认变体活跃字段与种子）和 <code>extractor</code>（保存提示词候选）可选联动。QCE / OneBot 与 QQ 图片请求使用直连、禁代理、禁重定向的客户端；状态数据在 <code>.state/qqcollect/</code>，token 只存文件路径。只收录 ComfyUI / A1111，不移植 SwarmUI / NovelAI 解析；不接实时事件、不下载群文件、不迁移旧分享版数据；未在本机实跑真实 QCE/OneBot（离线模拟测试）。插件总数 29（13 核心 + 16 扩展），README/FOR_AI/docs/注释与离线手册同步。</li>
+<li><strong>新增「群聊采集器 · 独立版」插件（<code>qqcollect</code> 1.0.0，试验版）</strong>：不依赖 AstrBot，直接读取本机 QCE 只读消息接口与 OneBot 图片 rkey；按群维护增量游标（首次从本月 1 日起，之后重叠 2 分钟续收），支持手动（增量/最近 N 天/本月全量/重查）与定时轮询；跳过表情包与长边 ≤768 小图，128 KiB 前缀筛查后下载，经 <code>intake.asset.inspect</code> 复核只保留带 ComfyUI / A1111 生成元数据的原图；任务窗口拉取失败或取消时不推进游标。新增面板 <code>/plugin/qqcollect/</code>：图库搜索/筛选/排序/分页/灯箱/配方面板与复制/相似配方/收藏书签/批量/待删恢复/NSFW 遮罩；收集并查看/复制/下载图片内嵌工作流与文本消息工作流 JSON、零散提示词候选（<code>collect_prompts</code> 默认关，可通过 <code>intake</code> 文本识别或关键词触发）；与 <code>intake</code>（快捷入库，含 LoRA 栈/采样/尺寸透传与原图保留选项）、<code>annotations</code>（新增来源类型 <code>qqcollect</code>，收藏单向镜像）、<code>run</code>（一键跑图仅映射默认变体活跃字段与种子）和 <code>extractor</code>（保存提示词候选）可选联动。QCE / OneBot 与 QQ 图片请求使用直连、禁代理、禁重定向的客户端；状态数据在 <code>.state/qqcollect/</code>，token 只存文件路径。解析范围为 ComfyUI / A1111；不接实时事件、不下载群文件、不迁移旧分享版数据；未在本机实跑真实 QCE/OneBot（离线模拟测试）。插件总数 29（13 核心 + 16 扩展），README/FOR_AI/docs/注释与离线手册同步。</li>
 <li><strong>群聊采集箱（<code>qqinbox</code>）定位为「群聊采集器 · AstrBot 插件版」</strong>：数据流不变；文档与面板名称区分 AstrBot 插件版和独立版。</li>
 <li>新增两个内置工作流（<code>workflows/_builtin/</code>，均不含任何个人 LoRA 配置、权重或触发词）：<code>mimi_moss_k2</code>（MIMI · MOSS+K2 日用整理版）提供三张模式图（双采 MOSS→K2、MOSS 单采、K2 单采），可调字段覆盖主提示词/质量前缀、ResolutionSelector 画幅、MOSS/K2 模型与采样、SLG、保存开关与前缀、显存清理，依赖公开节点 ComfyUI-KJNodes（https://github.com/kijai/ComfyUI-KJNodes ）与 ComfyUI-Easy-Use（https://github.com/yolain/ComfyUI-Easy-Use ）并在 <code>description</code>/<code>custom_nodes</code> 留下下载地址；<code>mimi_moss_k2_native</code>（MIMI · MOSS+K2 全原生节点版）只使用 ComfyUI 核心节点（<code>StringConcatenate</code> 拼接质量前缀、移除保存开关门与显存清理），无自定义节点依赖。负向条件被 <code>ConditioningZeroOut</code> 置零、便签、内部编号、前端分组节点与个人 LoRA/B 配方页不进入内置图。</li>
 <li>新增随框架发布的节点兼容目录 <code>py/agentbridge/node_catalog.py</code>：登记 rgthree（Fast Groups Bypasser/Muter、Any Switch、Power Lora Loader、Image Comparer）、Easy-Use（anythingIndexSwitch、blocker、cleanGpuUsed）、ImpactInt、LoraManager、JoinStringMulti、ResolutionSelector、VRAMCleanup 等节点的来源、前端/内部属性、动态输入与穿透关系；转换、分析、校验与字段推断共用。</li>
@@ -1806,11 +1803,11 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 </ul>
 <h3 id="changes-14">0.21.0</h3>
 <ul>
-<li>新增<strong>试验版</strong>插件 <code>previz</code>（构图预演 1.0.0，最低宿主 0.21.0）：全量并入 Frustum 3D 视锥预演工具包——27 种投影与 A/B 矢量混合、21 个视角/快捷投影预设、3D 场景与 26 关节人偶、32 套姿势库＋9 个快捷姿势、自由摆姿、2D 排版框、参考底图、主光源（补齐形状/强度/硬度/色温控件）、MOSS Layout 编译（保留 UI <code>compileLayout</code> 与 CLI/API 诊断 <code>compile</code> 双入口）、PNG 四通道/SVG/AI 提示词导出、v4 工程库并兼容导入 v3、<code>previz-pack/1</code> 用户扩展库（自定义姿势/视角/场景与分类）与 241 个原 UI 控件/全部键盘鼠标交互。</li>
-<li>新增无头渲染 <code>comfyctl previz render</code>：单镜/批量/多通道/layout JSON/联系表；以标准库 CDP 直连本机 Chrome/Chromium/Edge 替代 Selenium/ChromeDriver，保留原始 spec 额外警告（<code>BYSTANDER_CAMERA_WARN</code> / <code>FLOATING_PROP_WARN</code>）与原脚本输出文件命名/JSON 字段契约；<code>--html</code> 移除并明确报错，参数作用域严格校验，输出 JSON 信封（<code>--human</code> 摘要，进度/警告走 stderr）。</li>
+<li>新增<strong>试验版</strong>插件 <code>previz</code>（构图预演 1.0.0，最低宿主 0.21.0）：提供 Frustum 3D 视锥预演能力——27 种投影与 A/B 矢量混合、21 个视角/快捷投影预设、3D 场景与 26 关节人偶、32 套姿势库＋9 个快捷姿势、自由摆姿、2D 排版框、参考底图、主光源（补齐形状/强度/硬度/色温控件）、MOSS Layout 编译（保留 UI <code>compileLayout</code> 与 CLI/API 诊断 <code>compile</code> 双入口）、PNG 四通道/SVG/AI 提示词导出、v4 工程库并兼容导入 v3、<code>previz-pack/1</code> 用户扩展库（自定义姿势/视角/场景与分类）与 241 个 UI 控件及键鼠交互。</li>
+<li>新增无头渲染 <code>comfyctl previz render</code>：单镜/批量/多通道/layout JSON/联系表；以标准库 CDP 直连本机 Chrome/Chromium/Edge 替代 Selenium/ChromeDriver，支持规格检查警告（<code>BYSTANDER_CAMERA_WARN</code> / <code>FLOATING_PROP_WARN</code>）与既有输出文件命名及 JSON 字段；<code>--html</code> 移除并明确报错，参数作用域严格校验，输出 JSON 信封（<code>--human</code> 摘要，进度/警告走 stderr）。</li>
 <li>新增外部姿势参考库本地登记（不随包分发）：<code>comfyctl previz refs list|register|remove</code>、<code>/api/previz/v1/refs/*</code> 与「参考姿势」模态；支持 <code>Goohai-ImageLibrary-Comfyui</code> 的 <code>models/GHIL/pose</code> 或 <code>ai-pose-gallery-zh</code> 目录（<code>data/pose-zh.json</code>+<code>thumbs/</code>+<code>img/</code>），按体系/分类/角度浏览/搜索/灯箱/复制参考信息/设为 3D 参考底图；插件与发行包不含任何真实素材或索引，需用户自行下载；保留原作者 ギア（@giaaibusi）与中文版 Anhao 署名及非商业/不再分发许可提示。</li>
 <li>路由/权限：<code>/api/previz/v1/*</code> 所有 POST 仅管理员（含 <code>validate</code> 与参考库 <code>register/remove</code>，后者另加 <code>local_browser_only</code> 限本机管理员浏览器）；viewer 只读（可浏览/载入已存工程/内置示例/参考底图/参考库浏览/客户端导出）；只读能力 <code>previz.catalog</code>、<code>previz.scene.validate</code> 不开放 Agent 网关。状态与路径安全：项目/扩展库/参考库状态文件与锁经 <code>pathsafe.resolve_within</code> + 未解引用 <code>lstat</code>/重解析点检查 + 锁与原子写。</li>
-<li>测试/文档：新增 <code>tests/test_previz.py</code>（目录/校验/存储/真实 HTTP 权限/参考库合成 fixture/无头编排/CLI/gateway）、<code>tests/previz.test.cjs</code>（241 原 id、CSP/安全门禁、27 投影与 golden 精确对比、引擎/编译/工程往返/API）与 <code>tests/previz-golden.json</code>（从原始 HTML 采集，合成数据）；新增 <code>docs/previz.md</code> 与 <code>plugins/previz/README.md</code>（试验版标记）；同步 28 插件（13 核心 + 15 扩展）、离线手册与发行白名单。回归：Python 623 / JS 159 / 语法 47，0 跳过（profile standard）。</li>
+<li>测试/文档：新增 <code>tests/test_previz.py</code>（目录/校验/存储/真实 HTTP 权限/参考库合成 fixture/无头编排/CLI/gateway）、<code>tests/previz.test.cjs</code>（241 个控件 ID、CSP/安全门禁、27 投影与 golden 精确对比、引擎/编译/工程往返/API）与 <code>tests/previz-golden.json</code>（合成测试数据）；新增 <code>docs/previz.md</code> 与 <code>plugins/previz/README.md</code>（试验版标记）；同步 28 插件（13 核心 + 15 扩展）、离线手册与发行白名单。回归：Python 623 / JS 159 / 语法 47，0 跳过（profile standard）。</li>
 </ul>
 <h3 id="changes-15">0.20.0</h3>
 <ul>
@@ -1822,7 +1819,7 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 </ul>
 <h3 id="changes-16">0.19.0</h3>
 <ul>
-<li>新增独立插件 <code>tag_library</code>（画师与图鉴 1.0.0）：完整移植千绘「画师与图鉴」的浏览、五类取数策略、动态/长尾/总览/整卡、排名缓存、校对状态与 14 条路由规则、裁决详情、千绘 <code>tags.sqlite</code> / <code>danbooru-dictionary</code> / JSON / CSV / TSV / TXT 导入与合并/替换（替换前备份、单事务回滚）、后台任务与取消；提供 <code>/api/tag_library/v1/</code> 路由、只读能力 <code>tag_library.search/stats/structure</code>（不加入 Agent 网关）与 <code>comfyctl tag_library status/search/import</code> 命令；静态页面使用严格 CSP 与 textContent/DOM API。</li>
+<li>新增独立插件 <code>tag_library</code>（画师与图鉴 1.0.0）：支持画师与标签浏览、五类取数策略、动态/长尾/总览/整卡、排名缓存、校对状态与 14 条路由规则、裁决详情、千绘 <code>tags.sqlite</code> / <code>danbooru-dictionary</code> / JSON / CSV / TSV / TXT 导入与合并/替换（替换前备份、单事务回滚）、后台任务与取消；提供 <code>/api/tag_library/v1/</code> 路由、只读能力 <code>tag_library.search/stats/structure</code>（不加入 Agent 网关）与 <code>comfyctl tag_library status/search/import</code> 命令；静态页面使用严格 CSP 与 textContent/DOM API。</li>
 <li>新增 Anima 外部词库本地导入能力：兼容 <code>anima-wardrobe-v4/pools@N</code> 等格式，保留完整浏览/筛选/多选/复制/发送/picker 与 clean-room canon 展开体验；真实词库数据与上游源码不随仓库/发行包分发，只提供作者署名、上游链接、PolyForm Strict 1.0.0 说明与导入引导。</li>
 <li>抽取器插件升级至 2.5.0：工具栏「从图鉴加入」入口（仅插件模式 + 写权限 + 检测到 tag_library 面板时显示），同源 iframe picker、ticket/origin/source/active/dialog 校验与 <code>ExtractorCore.normalizeTagList</code>/<code>appendTagText</code> 共享归一化规则；图鉴「发送到抽取器」调用 <code>prompt.save</code> 并显示结果。</li>
 <li>设置页新增「版本与更新」：每次启动在后台尝试检查一次 GitHub 最新 Release，支持手动检查、显示当前版本号与最新版本号，以及一键打开项目主页按钮。检查结果只在设置卡片内展示，不弹出更新或失败提示；无法连接 GitHub 时在最新版本位置显示「无法链接至 GitHub」。后端检查请求单飞合并（Condition 锁 + 单工作线程），启动与手动检查并发时不会重复发请求。</li>

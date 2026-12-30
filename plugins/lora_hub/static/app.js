@@ -145,6 +145,49 @@
       card.querySelector('input').checked = selected;
     }
   }
+  function showImage(box, src, alt = '') {
+    const image = node('img');
+    image.alt = alt;
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    image.onerror = () => { box.textContent = '预览不可用'; };
+    image.src = src;
+    box.replaceChildren(image);
+  }
+  // The preview endpoint is a POST. Only request visible cards, two at a time.
+  const pending = new Set();
+  let loading = 0;
+  const observer = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting && target.isConnected) pending.add(target);
+      else pending.delete(target);
+    }
+    loadPreviews();
+  }, {rootMargin: '160px'});
+  function loadPreviews() {
+    while (pending.size && loading < 2) {
+      const box = pending.values().next().value;
+      pending.delete(box);
+      observer.unobserve(box);
+      loading++;
+      loadPreview(box);
+    }
+  }
+  async function loadPreview(box) {
+    try {
+      const data = await api.call('preview', {id: box.dataset.preview});
+      if (!box.isConnected) return;
+      const src = L.previewUrl(data?.image);
+      if (src) showImage(box, src);
+      else box.textContent = '暂无预览';
+    } catch (e) {
+      box.textContent = '预览不可用';
+      box.title = e.message;
+    } finally {
+      loading--;
+      loadPreviews();
+    }
+  }
   function modelCard(row, readOnly) {
     const card = node('article', 'model');
     const label = row.name || row.rel || '未命名模型';
@@ -159,6 +202,15 @@
         drawSelection();
       });
       card.append(choose);
+    }
+    const cover = button('暂无预览', () => showDetail(row, readOnly), 'cover');
+    cover.setAttribute('aria-label', '查看 ' + label);
+    cover.title = '在模型旁放置同名图片或 .preview.webp、.preview.png、.preview.jpg';
+    card.append(cover);
+    if (L.sha(row.id) && !row.missing) {
+      cover.textContent = '读取预览中…';
+      cover.dataset.preview = row.id;
+      observer.observe(cover);
     }
     const summary = node('div', 'grow');
     const title = button(label, () => showDetail(row, readOnly), 'name');
@@ -202,6 +254,8 @@
   }
   async function list(offset = 0) {
     const current = next('list');
+    observer.disconnect();
+    pending.clear();
     state.offset = offset;
     const query = L.listQuery(filters(), offset);
     paintModes();
@@ -382,17 +436,12 @@
       }
       body.append(node('h3', '', '网站来源 · ' + array(row.sources).length));
       for (const source of array(row.sources)) body.append(sourceCard(source));
-      if (L.sha(row.id) && !row.missing) {
-        api.call('preview', {id: row.id}).then(data => {
-          if (!current() || !dialog.open) return;
-          const src = L.previewUrl(data?.image);
-          if (!src) return;
-          const img = node('img');
-          img.alt = '本地模型预览';
-          img.src = src;
-          preview.append(img);
-        }).catch(() => { if (current()) preview.append(hint('本地预览暂不可用')); });
-      }
+    }
+    if (L.sha(row.id) && !row.missing) {
+      api.call('preview', {id: row.id}).then(data => {
+        const src = L.previewUrl(data?.image);
+        if (src && current() && dialog.open) showImage(preview, src, '模型预览');
+      }).catch(() => { if (current()) preview.append(hint('本地预览暂不可用')); });
     }
     dialog.showModal();
     dialog.scrollTop = 0;
@@ -533,6 +582,21 @@
   on($('pickForm'), 'submit', () => loadPicker(0));
 
   // Style groups are separate choices; never drop unresolved or disabled members.
+  function styleCard(style, i) {
+    const card = button('', () => {
+      $('styleId').value = String(i);
+      $('groups').scrollIntoView({block: 'start'});
+      return loadGroup();
+    }, 'style-card');
+    const cover = node('span', 'cover', '暂无预览');
+    if (style.preview) {
+      const query = new URLSearchParams({id: style.id, scope: style.scope});
+      showImage(cover, '/api/intake/assets/preview?' + query);
+    }
+    card.append(cover, node('strong', '', style.title));
+    card.setAttribute('aria-pressed', 'false');
+    return card;
+  }
   async function loadStyles(offset) {
     const current = next('styles'), limit = 25;
     next('style');
@@ -540,18 +604,23 @@
     state.styles = [];
     $('styleId').replaceChildren();
     $('stylePager').replaceChildren();
+    $('styleCards').replaceChildren();
     $('groups').replaceChildren(hint('读取画风中…'));
     try {
       const data = await api.call('styles', {offset, limit});
       if (!current()) return;
       state.styles = array(data.items);
       $('styleId').replaceChildren(new Option('请选择画风', ''), ...state.styles.map((s, i) => new Option(s.title || `画风 #${s.id}`, String(i))));
+      $('styleCards').replaceChildren(...state.styles.map(styleCard));
       pager($('stylePager'), offset, limit, data.total, loadStyles);
       $('groups').replaceChildren(state.styles.length ? hint('选择画风后查看分组和权重。') : empty('还没有画风', '先在图片入库中保存一份画风。'));
     } catch (e) { if (current()) $('groups').replaceChildren(empty('画风暂不可用', e.message + ' · 请检查图片入库插件。模型库仍可独立使用。')); }
   }
   async function loadGroup() {
     const current = next('style'), chosen = state.styles[$('styleId').value];
+    for (const [i, card] of [...$('styleCards').children].entries()) {
+      card.setAttribute('aria-pressed', String(chosen === state.styles[i]));
+    }
     const box = $('groups');
     box.replaceChildren();
     if (!chosen) return;

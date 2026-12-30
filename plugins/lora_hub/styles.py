@@ -19,27 +19,31 @@ def _source(**payload):
         raise
 
 
-def _style(asset_id):
+def _style_asset(asset_id, **query):
     if type(asset_id) is not int or asset_id < 1:
         raise CliError('bad_param', '画风 ID 无效。')
-    style = _source(id=asset_id).get('style')
+    item = _source(id=asset_id, **query)
+    style = item.get('style')
     if not isinstance(style, dict):
         raise CliError('missing', '该资源已不再是可用画风。')
-    return style
+    return item
 
 
 def choices(offset, limit):
-    ids = _source(kind='style')['ids'][::-1]
+    source = _source(kind='style')
+    ids = source['ids'][::-1]
     items = []
     for key in ids[offset:offset + limit]:
         try:
-            style = _style(key)
+            item = _style_asset(key, scope=source['scope'])
+            style = item['style']
         except CliError as error:
             if error.code in ('not_found', 'missing'):
                 continue
             raise
         title = style.get('slug') or style.get('model') or '画风'
-        items.append({'id': key, 'title': f'#{key} · {str(title)[:100]}'})
+        items.append({'id': key, 'title': f'#{key} · {str(title)[:100]}',
+                      'preview': item['preview_ready'], 'scope': item['scope']})
     return {'items': items, 'total': len(ids)}
 
 
@@ -65,7 +69,7 @@ def _binding(asset_id, style, name):
 
 
 def bind(catalog, store, asset_id, name, sha):
-    style = _style(asset_id)
+    style = _style_asset(asset_id)['style']
     if not isinstance(name, str) or not name or not any(
             entry.get('name') == name for group in style.get('groups') or [] for entry in group.get('loras') or []):
         raise CliError('stale', '画风名称已变化，请重新载入。')
@@ -76,7 +80,7 @@ def bind(catalog, store, asset_id, name, sha):
 
 
 def detail(catalog, store, asset_id):
-    style = _style(asset_id)
+    style = _style_asset(asset_id)['style']
     bindings = store.all()
     groups = []
     for group in style.get('groups') or []:
