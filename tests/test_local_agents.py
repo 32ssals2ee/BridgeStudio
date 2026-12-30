@@ -267,8 +267,22 @@ class LocalAgentTests(unittest.TestCase):
 
     def test_idle_timeout(self):
         model = dict(agent='codex',stamp=self.ai.agents()['agents'][0]['stamp'])
-        with self.assertRaisesRegex(agents.AgentError,'超时'):
-            list(agents.stream(model,[dict(role='user',content='timeout')],threading.Event(),time.monotonic()+.2))
+        directory = tempfile.TemporaryDirectory(prefix='bridge-agent-')
+        cwd = Path(directory.name)
+        cleanup = directory.cleanup
+        self.addCleanup(cleanup)
+
+        def release_after_first_cleanup():
+            # Windows keeps a terminating helper's handles briefly after pipe EOF.
+            directory.cleanup = cleanup
+            with (cwd / 'closing').open('wb'):
+                cleanup()
+
+        directory.cleanup = release_after_first_cleanup
+        with patch.object(tempfile, 'TemporaryDirectory', return_value=directory):
+            with self.assertRaisesRegex(agents.AgentError,'超时'):
+                list(agents.stream(model,[dict(role='user',content='timeout')],threading.Event(),time.monotonic()+.2))
+        self.assertFalse(cwd.exists())
 
     def test_local_agent_cannot_be_implicit_fallback_or_receive_images(self):
         mid = self.bind('agy')

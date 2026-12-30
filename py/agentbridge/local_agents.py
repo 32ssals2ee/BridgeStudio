@@ -332,6 +332,19 @@ def _run(argv, key, prompt, cwd, cancel, deadline):
                 proc.terminate()
 
 
+def _cleanup(directory):
+    # After TerminateJobObject, Windows can report zero active job processes
+    # while a child still holds its cwd open (ERROR_SHARING_VIOLATION).
+    for attempt in range(6):
+        try:
+            directory.cleanup()
+            return
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) != 32 or attempt == 5:
+                raise AgentError('本机 Agent 临时工作目录清理失败。') from exc
+            time.sleep(.01 * 2**attempt)
+
+
 def stream(model, messages, cancel, deadline):
     key = model['agent']
     if key not in NAMES or cancel.is_set():
@@ -341,12 +354,13 @@ def stream(model, messages, cancel, deadline):
               + json.dumps(messages, ensure_ascii=False))
     if len(prompt) > 240000:
         raise AgentError('会话过长，请新建对话或缩短上下文。')
+    directory = None
     try:
-        with tempfile.TemporaryDirectory(prefix='bridge-agent-') as folder:
-            cwd = Path(folder).resolve()
-            argv = _command(key, model['stamp'], cwd)
-            if not cancel.is_set() and time.monotonic() < deadline:
-                yield from _run(argv, key, prompt, cwd, cancel, deadline)
+        directory = tempfile.TemporaryDirectory(prefix='bridge-agent-')
+        cwd = Path(directory.name).resolve()
+        argv = _command(key, model['stamp'], cwd)
+        if not cancel.is_set() and time.monotonic() < deadline:
+            yield from _run(argv, key, prompt, cwd, cancel, deadline)
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise AgentError(_UNSUPPORTED) from None
     except (OSError, AgentError) as exc:
@@ -357,3 +371,6 @@ def stream(model, messages, cancel, deadline):
         if isinstance(exc, AgentError):
             raise
         raise AgentError('启动或连接本机 Agent 失败，请检查安装和登录状态。') from None
+    finally:
+        if directory is not None:
+            _cleanup(directory)
