@@ -4,23 +4,23 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
-import struct
-import zlib
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
 
-
-from agentbridge import media_meta as _shared_media_meta
-from agentbridge.media_meta import _FIELDS, _MAX_LINKS, _MAX_NODES, _MAX_TAG, _MAX_TEXT, _check
-
-_IMAGES = {'.png', '.jpg', '.jpeg', '.webp'}
-_VIDEO = {'.mp4', '.mov', '.webm', '.mkv'}
+from agentbridge import MAX_PROMPT_CHARS
+from agentbridge.media_meta import _MAX_LINKS, _MAX_NODES, _MAX_TAG, _check, read_container_tags
 
 
-def _text(value, limit=_MAX_TEXT):
+class PromptTooLong(ValueError):
+    def __init__(self, reason=''):
+        super().__init__(reason or f'提示词超过 {MAX_PROMPT_CHARS:,} 字符，无法完整提取。')
+
+
+def _text(value, limit=MAX_PROMPT_CHARS):
+    if limit == MAX_PROMPT_CHARS and isinstance(value, str) and len(value) > limit:
+        raise PromptTooLong()
     if not isinstance(value, str) or len(value) > limit or '\0' in value:
         return ''
     try:
@@ -36,9 +36,21 @@ def _object(value):
     if not isinstance(value, str) or len(value) > _MAX_TAG:
         return {}
     text = value.strip()
-    if not text.startswith('{') or text.count('{') + text.count('[') > 32768:
+    if not text.startswith('{'):
         return {}
     try:
+        # 结构预算仅计算容器，提示词里的权重括号、嵌套 JSON 文本不算节点。
+        if text.count('{') + text.count('[') > 32768:
+            pos = containers = 0
+            token = re.compile(r'["{\[]')
+            while match := token.search(text, pos):
+                pos = match.end()
+                if match[0] == '"':
+                    _, pos = json.decoder.scanstring(text, pos)
+                else:
+                    containers += 1
+                    if containers > 32768:
+                        return {}
         obj = json.loads(text, parse_int=lambda s: int(s) if len(s) <= 40 else None,
                          parse_constant=lambda _: None)
         return obj if isinstance(obj, dict) else {}
@@ -111,7 +123,7 @@ def _basename(value):
 
 
 def _a1111(text, *, details=False):
-    text = _text(text, 65536).replace('\r\n', '\n').replace('\r', '\n')
+    text = _text(text, _MAX_TAG).replace('\r\n', '\n').replace('\r', '\n')
     match = None
     for match in re.finditer(r'(?im)^[ \t]*Steps[ \t]*:[ \t]*[0-9][^\n]*', text):
         pass
@@ -142,7 +154,8 @@ def _a1111(text, *, details=False):
     if 'steps' not in settings or not {'seed', 'cfg', 'sampler_name'} & settings.keys():
         return None
     parts = re.split(r'(?im)^[ \t]*Negative prompt[ \t]*:', text[:match.start()], maxsplit=1)
-    result = _result('a1111', parts[0], parts[1] if len(parts) == 2 else '', settings, _basename(values.get('model')))
+    result = _result('a1111', parts[0].strip(), parts[1].strip() if len(parts) == 2 else '',
+                     settings, _basename(values.get('model')))
     if details:
         _a1111_details(values, result)
         if len(parts) == 2 and _explicit_blank(parts[1]):
@@ -278,23 +291,34 @@ def _sampler(nodes):
 
 def _explicit_blank(value):
     # A filtered, missing or unresolved value is not an instruction to clear a prompt.
-    return isinstance(value, str) and len(value) <= _MAX_TEXT and not value.strip()
+    return isinstance(value, str) and len(value) <= MAX_PROMPT_CHARS and not value.strip()
 
 
 def _conditioning(nodes, ref, role):
-    # 单次遍历每个节点最多一次。JoinString 多次引用、环和超深链均不会指数展开。
-    seen = set()
+    # 先占位断环，再按边复用结果。实际拼接保留重复段、段间空白和分隔符。
+    memo, remaining = {}, _MAX_TAG
 
     def visit(value, depth):
+        nonlocal remaining
         if depth > 32:
             return None
         nid = _link(value)
         if not nid:
-            return '' if _explicit_blank(value) else (_text(value) or None)
-        if nid in seen or nid not in nodes:
+            if isinstance(value, str) and len(value) > MAX_PROMPT_CHARS:
+                raise PromptTooLong()
+            return value if isinstance(value, str) else None
+        if nid not in nodes:
             return None
-        seen.add(nid)
-        kind, inputs = nodes[nid]
+        if nid not in memo:
+            memo[nid] = None
+            result = resolve(*nodes[nid], depth)
+            remaining -= len(result or '')
+            if remaining < 0:
+                raise PromptTooLong('提示词拼接超过累计展开预算。')
+            memo[nid] = result
+        return memo[nid]
+
+    def resolve(kind, inputs, depth):
         if 'conditioningzeroout' in kind:
             return None
         for key in ('layout_json', 'prompt_json', 'json_prompt', 'bbox_prompt', 'bbox_json', 'layout', 'moss_prompt', role, 'text', 'prompt', 'value', 'string'):
@@ -302,31 +326,42 @@ def _conditioning(nodes, ref, role):
             if isinstance(raw, dict):
                 raw = json.dumps(raw, ensure_ascii=False)
             if isinstance(raw, str) and raw.lstrip().startswith(('{', '[')):
-                return _text(raw) or None
+                return raw
         keys = [role, 'text', 'prompt', 'caption', 'value', 'string', 'text_g', 'text_l',
                 'clip_l', 'clip_g', 't5xxl', 'conditioning', 'conditioning_1', 'conditioning_2']
-        sep = ' '
         active = inputs.get('active')
         if active is False or (isinstance(active, str) and active.strip().lower() in ('false', '0', 'no')):
             return None
-        if ('join' in kind and 'string' in kind) or 'promptcomposer' in kind:
+        join = kind == 'stringconcatenate' or ('join' in kind and 'string' in kind) or 'promptcomposer' in kind
+        sep = ' '
+        if kind == 'stringconcatenate':
+            keys, sep = ['string_a', 'string_b'], ''
+        elif join:
             indexed = [(int(m[1]), k) for k in inputs if (m := re.fullmatch(r'(?:string|text)_?([0-9]{1,4})', k))]
             keys = [k for _, k in sorted(indexed)]
-            delim = inputs.get('delimiter')
-            if isinstance(delim, str) and len(delim) <= 64:
-                sep = delim
+        if join:
+            sep = inputs.get('delimiter', sep)
+            if not isinstance(sep, str):
+                return None
         parts, count, blank = [], 0, False
         for key in keys:
-            if key in inputs:
-                part = visit(inputs[key], depth + 1)
-                if part == '':
+            part = visit(inputs.get(key), depth + 1)
+            if part is None:
+                if join:
+                    return None
+                continue
+            if not join and kind not in ('primitivestring', 'primitivestringmultiline', 'cr text'):
+                if _explicit_blank(part):
                     blank = True
-                if part:
-                    count += len(part) + (len(sep) if parts else 0)
-                    if count > _MAX_TEXT:
-                        return None
-                    parts.append(part)
-        return sep.join(dict.fromkeys(parts)) if parts or blank else None
+                    continue
+                if part in parts:
+                    continue
+            count += len(part) + (len(sep) if parts else 0)
+            if count > MAX_PROMPT_CHARS:
+                raise PromptTooLong()
+            parts.append(part)
+        return sep.join(parts) if parts or blank else None
+
     return visit(ref, 0)
 
 
@@ -538,7 +573,7 @@ def _swarmui_loras(raw):
             continue
         fields = part.split(":")
         weights: list[str] = []
-        while len(fields) > 1 and len(weights) < 2 and re.fullmatch(r"\s*[-+]?\d*\.?\d+\s*", fields[-1]):
+        while len(fields) > 1 and len(weights) < 2 and re.fullmatch(r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)", fields[-1].strip()):
             weights.insert(0, fields.pop())
         name = ":".join(fields).strip()
         if not name:
@@ -618,22 +653,20 @@ def _parse(fields, png, *, details=False):
     return None
 
 
-def _read_tags(path, verify):
-    return _shared_media_meta.read_container_tags(path, verify)
-
-
 def inspect_media(path: Path, *, verify=None) -> dict:
-    """只检查调用方已校验的本地媒体；空、超限、无标记或不支持时返回四个空字段。
+    """只检查调用方已校验的本地媒体；正文超限返回警告，空或不支持时返回四个空字段。
 
     source 为 comfyui / novelai / a1111。settings 只含可回填键，seed 始终为十进制字符串。
     视频只读标准 MP4/MOV 文本项与 Matroska 标签，不猜测媒体帧中偶然出现的 JSON。
     """
-    fields, size, _ = _read_tags(path, verify)
+    fields, size, _ = read_container_tags(path, verify)
     try:
         result = _parse(fields, Path(path).suffix.lower() == '.png')
         if result and size and not {'width', 'height'} & result['settings'].keys():
             result['settings'].update(zip(('width', 'height'), size))
         return result or _result()
+    except PromptTooLong as exc:
+        return dict(_result(), warning=str(exc))
     except (ValueError, TypeError, OverflowError, RecursionError):
         return _result()
 
@@ -744,7 +777,7 @@ def _extra_comfy(nodes, parsed):
 
 def inspect_evidence(path: Path, *, verify) -> dict:
     """Private evidence only: never cache, return over HTTP, or execute the media graph."""
-    fields, size, duplicate = _read_tags(path, verify)
+    fields, size, duplicate = read_container_tags(path, verify)
     parsed, graph, blocked, warnings = _result(), None, '', []
     from_pixels = ambiguous = external = False
     try:
@@ -795,6 +828,8 @@ def inspect_evidence(path: Path, *, verify) -> dict:
             parsed['settings'].update(zip(('width', 'height'), size))
             from_pixels = True
             warnings.append('尺寸来自媒体像素，仅供参考，未写入生成尺寸。')
+    except PromptTooLong as exc:
+        blocked = str(exc)
     except (ValueError, TypeError, OverflowError, RecursionError, KeyError):
         blocked = '原图参数损坏、重复或存在歧义，请检查原图。'
         graph = None

@@ -305,7 +305,7 @@ class GalleryShelfTests(unittest.TestCase):
             self.assertTrue(all(clean.getpixel((i//32,i%32))[-1] == 255 for i in range(120)))
 
     def test_folder_and_json_filters(self):
-        obj = dict(positive='a', negative='b', model='krea_2.safetensors', settings={'seed':123})
+        obj = dict(positive='云'*1_000_000, negative='雾'*1_000_000, model='krea_2.safetensors', settings={'seed':123})
         (self.output/'night'/'prompt.json').write_text(json.dumps(obj))
         (self.output/'ignored.json').write_text('{"unknown":true}')
         scope = self.first()['scope']
@@ -314,7 +314,7 @@ class GalleryShelfTests(unittest.TestCase):
         page = self.get('list', scope=scope, folder='night', kind='json', family='K2', meta='1')
         self.assertEqual(page['count'], 1)
         self.assertEqual(page['items'][0]['url'], '')
-        self.assertEqual(self.get('detail', **ref(page['items'][0]))['positive'], 'a')
+        self.assertEqual(self.get('detail', **ref(page['items'][0]))['positive'], obj['positive'])
         self.post('source', action='rename', scope=scope, label='图像库')
         self.assertEqual(self.get('sources')['items'][0]['name'], '图像库')
 
@@ -351,7 +351,7 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(saved['negative'], '')
         self.assertEqual(self.get('list', q='灯火')['count'], 1)
         self.assertEqual(self.get('list', q='orchard')['count'], 1)
-        long_text = 'garden light ' * 800 + 'end-of-prompt'
+        long_text = '光' * 999_987 + 'end-of-prompt'
         self.post('edit', **item, positive=long_text)
         short = self.get('list', q='end-of-prompt')['items'][0]
         self.assertLess(len(short['positive']), len(long_text))
@@ -361,7 +361,7 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(cleared['negative'], 'dust')
         self.assertEqual(raw, hashlib.sha256(self.src.read_bytes()).digest())
         with self.assertRaises(CliError):
-            self.post('edit', **item, positive='x' * 32769)
+            self.post('edit', **item, positive='x' * 1_000_001)
 
     def test_only_explicit_snapshot_pins_paging_and_revision_invalidates_it(self):
         folders = sys.modules[self.routes['GET', 'list'].__module__].folders
@@ -608,7 +608,7 @@ class GalleryShelfTests(unittest.TestCase):
             row = ref(page['items'][0])
         unrelated = self.output.stat()
         # Substitute the actual open handle's identity, not the pathname check.
-        with patch.object(module.metadata.os, 'fstat', return_value=unrelated):
+        with patch.object(os, 'fstat', return_value=unrelated):
             with self.assertRaises(CliError) as err:
                 self.get('detail', **row)
             self.assertEqual(err.exception.code, 'version_conflict')

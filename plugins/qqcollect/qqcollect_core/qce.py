@@ -736,90 +736,46 @@ def _png_prefix_stealth(data: bytes) -> bool:
     return text in ("stealth_pnginfo", "stealth_pngcomp", "stealth_rgbinfo", "stealth_rgbcomp")
 
 
-_PNG_TEXT_CHUNKS = (b"tEXt", b"iTXt", b"zTXt")
-_PNG_TEXT_KEYS = (b"Comment\x00", b"Description\x00", b"parameters\x00", b"prompt\x00",
-                  b"workflow\x00", b"Software\x00", b"Source\x00")
+def _png_probe(data: bytes, offset: int) -> bool | int:
+    """发现元数据或 IEND 时返回布尔值，缺块头时返回下个块相对位置。"""
+    while offset + 8 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        if kind in (b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"brSg"):
+            return True
+        if kind == b"IEND":
+            return False
+        offset += 12 + length
+    return offset
 
 
-def prefix_needs_tail(data: bytes) -> bool:
-    """PNG 前缀是否在 IEND/文本块之前被截断（IDAT 之后可能还有文本块）。"""
-    if not data or data[:8] != _PNG_SIG:
-        return False
-    off = 8
-    try:
-        while off + 8 <= len(data):
-            ln, typ = struct.unpack_from(">I4s", data, off)
-            if typ in (*_PNG_TEXT_CHUNKS, b"eXIf", b"brSg"):
-                return False
-            if typ == b"IEND":
-                return False
-            if off + 12 + ln > len(data):
-                return True
-            off += 12 + ln
-        return True
-    except struct.error:
-        return False
-
-
-def tail_has_meta(tail: bytes | None) -> bool:
-    """在文件尾部（可能非块对齐）保守搜索 PNG 文本块签名与已知元数据键。"""
-    if not tail:
-        return False
-    # 仅决定是否下载完整图片；社区块的内容和像素由 intake 统一校验。
-    if b'brSg' in tail:
-        return True
-    for kind in _PNG_TEXT_CHUNKS:
-        pos = 0
-        while True:
-            idx = tail.find(kind, pos)
-            if idx < 0:
-                break
-            pos = idx + 1
-            body = idx + 4
-            if any(tail[body:body + len(key)] == key for key in _PNG_TEXT_KEYS):
-                return True
-            if idx >= 4:
-                ln = struct.unpack_from(">I", tail, idx - 4)[0]
-                if 0 < ln < 4 * 1024 * 1024 and body < len(tail):
-                    if any(tail[body:body + len(key)] == key for key in _PNG_TEXT_KEYS):
-                        return True
-    return False
-
-
-def prefix_has_meta(data: bytes) -> bool:
-    """前缀里有没有元数据迹象；数据不完整/不可靠时返回 True 走完整下载。"""
+def prefix_has_meta(data: bytes | None, *, probe=None) -> bool:
+    """只在确认没有绘图信息时跳过。长 IDAT 后按块头定位，最多追加一次范围请求。"""
     if not data:
         return True
-    if data[:8] == _PNG_SIG:
-        off = 8
-        try:
-            while off + 8 <= len(data):
-                ln, typ = struct.unpack(">I4s", data[off:off + 8])
-                if typ in (*_PNG_TEXT_CHUNKS, b"eXIf", b"brSg"):
-                    return True
-                if typ == b"IEND":
-                    break
-                if off + 12 + ln > len(data):
-                    if typ != b"IDAT":
-                        return True
-                    break
-                off += 12 + ln
-            return _png_prefix_stealth(data)
-        except struct.error:
-            return True
-    return any(marker in data for marker in _GEN_MARKERS)
+    if not data.startswith(_PNG_SIG):
+        return any(marker in data for marker in _GEN_MARKERS)
+    result = _png_probe(data, 8)
+    if result is True or _png_prefix_stealth(data):
+        return True
+    if result is False:
+        return False
+    if probe is None or result >= MAX_IMAGE_BYTES:
+        return True
+    following = probe(result)
+    return not following or _png_probe(following, 0) is not False
 
 
 def fetch_prefix(cfg: dict, rec: dict, rkey_box: dict, *, log=None, timeout: float = 30,
-                 max_prefix: int = PREFIX_BYTES, opener=None, rkey_getter=None,
+                 max_prefix: int = PREFIX_BYTES, start: int = 0, opener=None, rkey_getter=None,
                  cancel_event=None) -> bytes | None:
-    """取图片前 128 KiB（本地缓存优先，否则 Range 请求）。获取失败/不可靠返回 None。"""
+    """从指定块头起取最多 128 KiB，本地缓存优先，否则发送 Range 请求。"""
     _check_cancel(cancel_event)
     opened = _open_local_image(cfg, rec.get("local"), MAX_IMAGE_BYTES)
     if opened is not None:
         _path, fh, _st = opened
         try:
             with fh:
+                fh.seek(start)
                 return fh.read(max_prefix)
         except OSError:
             pass
@@ -847,8 +803,11 @@ def fetch_prefix(cfg: dict, rec: dict, rkey_box: dict, *, log=None, timeout: flo
             break
         try:
             req = urllib.request.Request(qq_url(origin, rk), headers={
-                "User-Agent": "Mozilla/5.0", "Range": "bytes=0-%d" % (max_prefix - 1)})
+                "User-Agent": "Mozilla/5.0", "Range": f"bytes={start}-{start + max_prefix - 1}"})
             with open_direct(req, timeout, opener=opener) as resp:
+                if start and (resp.getcode() != 206 or
+                              not resp.headers.get("Content-Range", "").startswith(f"bytes {start}-")):
+                    return None
                 return _read_limited(resp, max_prefix, "图片前缀")
         except urllib.error.HTTPError as exc:
             try:
@@ -862,70 +821,6 @@ def fetch_prefix(cfg: dict, rec: dict, rkey_box: dict, *, log=None, timeout: flo
         except (CollectError, urllib.error.URLError, OSError, TimeoutError) as exc:
             if callable(log):
                 log(f"前缀获取重试 {attempt + 1}：{type(exc).__name__}")
-    return None
-
-
-def fetch_tail(cfg: dict, rec: dict, rkey_box: dict, *, log=None, timeout: float = 30,
-               tail_bytes: int = PREFIX_BYTES, opener=None, rkey_getter=None,
-               cancel_event=None) -> bytes | None:
-    """取图片最后 tail_bytes 字节（用于检查 IDAT 之后的文本元数据）；失败返回 None。"""
-    _check_cancel(cancel_event)
-    opened = _open_local_image(cfg, rec.get("local"), MAX_IMAGE_BYTES)
-    if opened is not None:
-        _path, fh, st = opened
-        try:
-            with fh:
-                size = st.st_size
-                fh.seek(max(0, size - tail_bytes))
-                return fh.read(tail_bytes)
-        except OSError:
-            pass
-    origin = rec.get("origin")
-    if not origin:
-        return b""
-    try:
-        validate_origin(origin)
-    except CollectError:
-        return None
-    size = _as_int(rec.get("size"))
-    if size <= tail_bytes:
-        return None
-    start = size - tail_bytes
-    getter = rkey_getter or rkey_box.get("refresh")
-    for attempt in range(2):
-        _check_cancel(cancel_event)
-        if not rkey_box.get("v") or attempt > 0:
-            try:
-                fresh = getter() if callable(getter) else None
-                if fresh:
-                    rkey_box["v"] = fresh
-            except Cancelled:
-                raise
-            except Exception:
-                pass
-        rk = rkey_box.get("v")
-        if not rk:
-            break
-        try:
-            req = urllib.request.Request(qq_url(origin, rk), headers={
-                "User-Agent": "Mozilla/5.0", "Range": f"bytes={start}-"})
-            with open_direct(req, timeout, opener=opener) as resp:
-                status = getattr(resp, "status", None) or resp.getcode()
-                if status != 206:
-                    return None
-                return _read_limited(resp, tail_bytes, "图片尾部")
-        except urllib.error.HTTPError as exc:
-            try:
-                exc.close()
-            except Exception:  # noqa: BLE001
-                pass
-            if callable(log):
-                log(f"尾部探测重试 {attempt + 1}：HTTP {exc.code}")
-        except Cancelled:
-            raise
-        except (CollectError, urllib.error.URLError, OSError, TimeoutError) as exc:
-            if callable(log):
-                log(f"尾部探测重试 {attempt + 1}：{type(exc).__name__}")
     return None
 
 

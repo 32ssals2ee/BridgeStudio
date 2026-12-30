@@ -295,7 +295,7 @@ function visionView(root){
     btn('添加到对话',()=>{S.attachment=attachment;assistant();})));
   if(source.small)root.append(hint('未提取原图元数据，打标时会单独转换为 PNG'));
   for(const [k,v] of Object.entries(source.metadata||{})){
-    const box=area(v,'原图参数');root.append(el('strong','sub',k),box,btn('加入文稿',()=>addText(box.value.slice(0,32000),'原图参数')));
+    const box=area(v,'原图参数');root.append(el('strong','sub',k),box,btn('加入文稿',()=>addText(box.value,'原图参数')));
   }
   const model=select(source.models||[],source.model,v=>source.model=v,'本地打标模型');
   const device=select([['cpu','CPU'],['auto','自动选择'],['cuda','CUDA'],['dml','DirectML']],S.tagDevice||'cpu',v=>S.tagDevice=v,'打标设备');

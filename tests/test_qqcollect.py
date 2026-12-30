@@ -651,8 +651,8 @@ class CollectTests(Isolated):
 
     def test_text_prompts_workflows_limits_and_seen(self):
         workflow_text = api_graph("from text")
-        huge = '{"nodes":[],"links":[],"pad":"' + ("a" * (2 * 1024 * 1024 + 100)) + '"}'
-        long_text = "x" * 17000
+        huge = '{"nodes":[],"links":[],"pad":"' + ("a" * (8 * 1024 * 1024 + 100)) + '"}'
+        long_text = "x" * 1_000_001
         now = int(time.time() * 1000)
         self.http.messages[GROUP] = [
             message("t1", now - 8000, [{"elementType": 1, "textElement": {"content": workflow_text}}]),
@@ -701,7 +701,7 @@ class CollectTests(Isolated):
         with self.assertRaises(CliError):
             self.invoke("prompts/import", {"kind": "prompt", "text": "short"})
         with self.assertRaises(CliError):
-            self.invoke("prompts/import", {"kind": "prompt", "text": "x" * 16385})
+            self.invoke("prompts/import", {"kind": "prompt", "text": "x" * 1_000_001})
         deleted = self.invoke("prompts/delete", {"id": imported["id"]})
         self.assertTrue(deleted["deleted"])
         with self.assertRaises(CliError):
@@ -945,18 +945,18 @@ class ActionTests(Isolated):
         self.assertEqual(self.invoke("item", query={"md5": md5})["ingested_asset_id"], 7)
         with self.assertRaises(CliError):
             self.invoke("ingest", {"md5": md5, "targets": [], "positive": "x"})
-        # 文本提示词入库
-        imported = self.invoke("prompts/import", {"kind": "prompt", "text": "PROMPT a cat, best quality"})
+        text = "画" * 999_999 + "🌟"
+        imported = self.invoke("prompts/import", {"kind": "prompt", "text": text})
         cid = imported["id"]
         saved_text = self.invoke("prompts/ingest", {
-            "id": cid, "targets": ["promptlib"], "positive": "PROMPT a cat, best quality", "negative": "",
+            "id": cid, "targets": ["promptlib"], "positive": text, "negative": "",
             "model": "", "slug": "", "tags": [], "groups": [], "sampler": {}, "size": [],
         })
         self.assertEqual(saved_text["id"], 8)
         call = [c for c in self.caps.calls if c["name"] == "asset.contribute"][-1]["payload"]
         self.assertNotIn("image_b64", call)
         self.assertFalse(call["keep_original"])
-        self.assertEqual(call["positive"], "PROMPT a cat, best quality")
+        self.assertEqual(call["positive"], text)
         self.assertEqual(self.invoke("prompt", query={"id": str(cid)})["ingested_asset_id"], 8)
         # extractor
         libs = self.invoke("extractor_libraries")
@@ -964,7 +964,7 @@ class ActionTests(Isolated):
         saved_ext = self.invoke("prompts/save_extractor", {"id": cid, "library_id": "lib1"})
         self.assertEqual(saved_ext["id"], "entry-1")
         ps = [c for c in self.caps.calls if c["name"] == "prompt.save"][-1]["payload"]
-        self.assertEqual(ps, {"text": "PROMPT a cat, best quality", "library_id": "lib1"})
+        self.assertEqual(ps, {"text": text, "library_id": "lib1"})
 
     def test_blacklist_starred_collection_and_display(self):
         with self.assertRaises(CliError):
@@ -1067,8 +1067,6 @@ class ActionTests(Isolated):
         block = struct.pack('>I', 4) + b'brSgBS02' + struct.pack('>I', zlib.crc32(b'brSgBS02'))
         prefix = b'\x89PNG\r\n\x1a\n' + block
         self.assertTrue(self.qce.prefix_has_meta(prefix))
-        self.assertFalse(self.qce.prefix_needs_tail(prefix))
-        self.assertTrue(self.qce.tail_has_meta(b'pixel data' + block))
 
     def test_late_png_metadata_after_large_idat_is_downloaded(self):
         import random
@@ -1084,13 +1082,14 @@ class ActionTests(Isolated):
             raw.extend(rng.randbytes(width))
         idat = zlib.compress(bytes(raw), 1)
         self.assertGreater(len(idat), 131072)
-        text = chunk(b'tEXt', b'Comment\0{"prompt":"late","steps":28,"scale":4,"seed":1,"uc":"low"}')
+        text = chunk(b'tEXt', b'Comment\0{"prompt":"' + b'a' * 400_000 + b'","steps":28,"scale":4,"seed":1,"uc":"low"}')
         png = (b'\x89PNG\r\n\x1a\n'
                + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
                + chunk(b'IDAT', idat) + text + chunk(b'IEND', b''))
-        self.assertFalse(self.qce.prefix_has_meta(png[:131072]))
-        self.assertTrue(self.qce.prefix_needs_tail(png[:131072]))
-        self.assertTrue(self.qce.tail_has_meta(png[-131072:]))
+        self.assertTrue(self.qce.prefix_has_meta(png[:131072], probe=lambda start: png[start:start+131072]))
+        plain = png.replace(text, b'')
+        self.assertFalse(self.qce.prefix_has_meta(plain[:131072], probe=lambda start: plain[start:]))
+        self.assertNotIn(b'Comment', png[-131072:])
         md5 = self.seed_image(png, origin="/img/late.png")
         now = int(time.time() * 1000)
         self.http.messages[GROUP] = [
@@ -1349,12 +1348,13 @@ class ActionTests(Isolated):
         with self.assertRaises(CliError) as caught:
             self.invoke("run", {"md5": md5, "workflow": "noslot", "positive": "x"})
         self.assertEqual(caught.exception.code, "bad_param")
-        res = self.invoke("run", {"md5": md5, "workflow": "demo", "positive": "edited",
-                                  "negative": "neg", "seed_mode": "keep"})
+        pos, neg = "光" * 999_999 + "🌟", "雾" * 999_999 + "尾"
+        res = self.invoke("run", {"md5": md5, "workflow": "demo", "positive": pos,
+                                  "negative": neg, "seed_mode": "keep"})
         self.assertEqual(res["prompt_id"], "pid-1")
         payload = [c for c in self.caps.calls if c["name"] == "run.submit"][-1]["payload"]
         self.assertEqual(payload["workflow"], "demo")
-        self.assertEqual(payload["params"], {"positive": "edited", "negative": "neg", "seed": 42})
+        self.assertEqual(payload["params"], {"positive": pos, "negative": neg, "seed": 42})
         self.invoke("run", {"md5": md5, "workflow": "demo", "positive": "x", "negative": "", "seed_mode": "none"})
         payload = [c for c in self.caps.calls if c["name"] == "run.submit"][-1]["payload"]
         self.assertEqual(payload["params"], {"positive": "x", "negative": ""})

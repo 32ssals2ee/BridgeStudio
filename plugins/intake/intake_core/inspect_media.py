@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+from itertools import islice
 import math
 import re
 import struct
@@ -11,11 +12,10 @@ import zlib
 
 from . import metadata
 from .errors import CliError
+from .metadata import MAX_PROMPT_CHARS, MAX_PNG_TEXT_BYTES
 
 _MAX_BYTES = 8 * 1024 * 1024
 _MAX_PIXELS = 16_000_000
-_MAX_METADATA = 2 * 1024 * 1024
-_MAX_TEXT = 16 * 1024
 _MAX_LORAS = 128
 _IMAGE_LOCK = threading.Lock()
 _FORMATS = {'png': 'PNG', 'jpg': 'JPEG', 'webp': 'WEBP'}
@@ -26,10 +26,10 @@ def _check(condition, message='图片损坏或格式不受支持。'):
         raise CliError('bad_param', message)
 
 
-def _string(value, limit=_MAX_TEXT):
+def _string(value, limit=MAX_PROMPT_CHARS):
     _check(type(value) is str and len(value) <= limit and '\0' not in value,
-           f'文字无效或超过 {limit} 字符。')
-    value.encode('utf-8')  # 也拒绝 JSON 转义产生的孤立代理码位。
+           f'文字无效或超过 {limit:,} 字符。')
+    _check(not re.search(r'[\ud800-\udfff]', value), '文字编码无效。')
     return value.strip()
 
 
@@ -92,7 +92,7 @@ def _png_field(kind, body, remaining):
         data = data[1:]
     stream = zlib.decompressobj()
     value = stream.decompress(data, remaining + 1)
-    _check(len(value) <= remaining, 'PNG 压缩元数据展开后累计超过 2 MiB。')
+    _check(len(value) <= remaining, 'PNG 压缩元数据展开后累计超过 16 MiB。')
     _check(stream.eof and not stream.unconsumed_tail and not stream.unused_data)
     return key, value, len(value)
 
@@ -103,7 +103,7 @@ def _checked_png(raw):
             b'Software', b'Source', b'Title')
     clean = bytearray(raw[:8])
     fields = {}
-    offset, remaining = 8, _MAX_METADATA
+    offset, remaining = 8, MAX_PNG_TEXT_BYTES
     seen_data = False
     shared = False
     for index in range(8192):
@@ -125,7 +125,7 @@ def _checked_png(raw):
             if shared:
                 # 保留完整块链供 parse_png_text 验证；协议只允许像素、公开 iTXt 和 brSg。
                 return raw
-            _check(sum(map(len, fields.values())) <= _MAX_METADATA, '绘图元数据超过 2 MiB。')
+            _check(sum(map(len, fields.values())) <= MAX_PNG_TEXT_BYTES, '绘图元数据超过 16 MiB。')
             for key, body in fields.items():
                 chunk = b'tEXt' + key + b'\0' + body
                 clean.extend(struct.pack('>I', len(chunk) - 4) + chunk + struct.pack('>I', zlib.crc32(chunk)))
@@ -160,8 +160,6 @@ def _check_graph(fields):
         _check(isinstance(inputs, dict) and len(inputs) <= 512, message)
         if metadata._is_sampler(node):
             pending.extend((inputs.get('positive'), inputs.get('negative')))
-        if 'loramanager' in str(node['class_type']).lower():
-            _check_numeric_runs(inputs.get('text'))
     _check(len(pending) <= 64, message)
     # 与 _collect_text 一样只跟随文字输入；逐次计费而非按节点去重。
     work = 0
@@ -177,17 +175,6 @@ def _check_graph(fields):
             if key in ('text', 'positive', 'negative', 'value', 'string', 'prompt') or key.startswith('string_'):
                 if isinstance(value, list):
                     pending.append(value)
-                elif isinstance(value, str):
-                    work += len(value) // 16
-            elif key == 'delimiter' and isinstance(value, str):
-                work += len(value) * len(inputs) // 16
-        _check(work <= 8192, message)
-
-
-def _check_numeric_runs(text):
-    # 原解析器接受无界数字与多行空白；在调用其正则前排除超长退化输入。
-    if isinstance(text, str):
-        _check(not re.search(r'[0-9]{128}|\s{512}', text), '绘图参数过于复杂。')
 
 
 def _preview(raw, kind, size):
@@ -233,14 +220,12 @@ def validate_image_bytes(raw):
             raise CliError('bad_param', 'BridgeShare 图片校验失败。') from None
         if 'Positive Prompt' in fields:
             _string(fields['Positive Prompt'])
-            _check(sum(len(v.encode('utf-8')) for v in fields.values()) <= _MAX_METADATA,
-                   '绘图元数据超过 2 MiB。')
+            _check(sum(len(v.encode('utf-8')) for v in fields.values()) <= MAX_PNG_TEXT_BYTES,
+                   '绘图元数据超过 16 MiB。')
         _check_graph(fields)
-        _check_numeric_runs(fields['parameters'])
     else:
         comment = metadata._jpeg_user_comment(raw) if kind == 'jpg' else metadata._webp_user_comment(raw)
-        _check(len(comment) <= _MAX_METADATA, '绘图元数据超过 2 MiB。')
-        _check_numeric_runs(comment)
+        _check(len(comment) <= MAX_PNG_TEXT_BYTES, '绘图元数据超过 16 MiB。')
     return raw
 
 
@@ -262,6 +247,15 @@ def validate_image_file(path):
     return validate_image_bytes(data)
 
 
+def parse_checked(raw):
+    parsed = metadata.parse_bytes(raw)
+    _check('text_budget_exceeded' not in parsed['warnings'],
+           f'文字展开过于复杂或超过 {MAX_PROMPT_CHARS:,} 字符。')
+    for key in ('positive', 'negative'):
+        parsed[key] = _string(parsed[key])
+    return parsed
+
+
 def _image(encoded):
     _check(type(encoded) is str and 0 < len(encoded) <= 4 * ((_MAX_BYTES + 2) // 3),
            '请提供不超过 8 MiB 的图片。')
@@ -273,9 +267,9 @@ def _image(encoded):
     kind = metadata.sniff_ext(raw)
     size = metadata._image_size(raw)
     preview = _preview(raw, kind, size)
-    parsed = metadata.parse_bytes(raw)
+    parsed = parse_checked(raw)
     if parsed['ok'] and parsed['source'] in ('a1111', 'comfyui', 'novelai', 'swarmui'):
-        positive, negative = _string(parsed['positive']), _string(parsed['negative'])
+        positive, negative = parsed['positive'], parsed['negative']
         groups = _groups(parsed['groups']) or _tag_groups(positive)
         if parsed['source'] == 'novelai':
             if positive or negative or groups:
@@ -315,7 +309,7 @@ _CHAT = re.compile(
 def _tag_groups(text):
     # 单次扫描，权重的两部分有独立的边界；不把 0.0 当成未填。
     rows = []
-    for match in _TAG.finditer(text):
+    for match in islice(_TAG.finditer(text), _MAX_LORAS + 1):
         name, model, clip = match.groups()
         rows.append(dict(name=name, model_weight=float(model),
                          clip_weight=float(clip if clip is not None else model), active=True))
@@ -331,7 +325,7 @@ def _tags(text):
 
 
 def _split_labels(body, searchable):
-    labels = list(_LABEL.finditer(searchable))
+    labels = list(islice(_LABEL.finditer(searchable), 33))
     _check(len(labels) <= 32, '提示词分段过多。')
     if not labels:
         return body, '', ''
@@ -361,7 +355,6 @@ def _text(text, manual):
     parsed = None
     if steps:
         parameters = 'Steps: ' + text[steps.end():].replace('，', ',').replace('：', ':')
-        _check_numeric_runs(parameters)
         parsed = metadata.parse_a1111(parameters)
         text = text[:steps.start()].rstrip(' \t\n,，;；')
     positive, negative, reason = _split_labels(text, searchable[:len(text)])

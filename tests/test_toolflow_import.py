@@ -294,6 +294,25 @@ class ToolflowImportTests(unittest.TestCase):
         self.assertEqual(missing["status"], "blocked")
         self.assertEqual(missing["missing_classes"], ["MissingNode"])
 
+    def test_prompt_action_writes_full_unicode_text_or_nothing(self):
+        with patch.object(importer, 'ComfyClient', FakeComfy):
+            saved = importer.import_workflow(text=json.dumps(api_graph('before edit')),
+                                             filename='LongPrompt.json', apply=True)
+        path = Path(saved['api_file'])
+        text = '🌟' * 999_999 + '尾'
+        name = 'workflow.prompt.set'
+        body = dict(capability=name, plugin='toolflow', payload=dict(id=saved['id'], text=text, node='1'))
+        invoke = self.route('POST', '/api/toolflow/v1/invoke')
+        provider = dict(name=name, plugin='toolflow', kind='action')
+        with patch.object(api.plugins, 'capability_providers', return_value=[provider]), \
+                patch.object(api.plugins, 'capabilities', return_value=[provider]), \
+                patch.object(api.plugins, 'call_capability', side_effect=lambda _, p, __: api.bridge.cap_prompt_set(p)):
+            self.assertEqual(invoke({}, body)['length'], len(text))
+            self.assertEqual(json.loads(path.read_bytes())['1']['inputs']['text'], text)
+            body['payload']['text'] += '尾'
+            self.assertEqual(invoke({}, body)[0], 400)
+            self.assertEqual(json.loads(path.read_bytes())['1']['inputs']['text'], text)
+
     def test_import_apply_true_dedup_source_and_force(self):
         text = json.dumps(ui_workflow("first cat"), ensure_ascii=False)
         with patch.object(importer, "ComfyClient", FakeComfy):

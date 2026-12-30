@@ -10,6 +10,7 @@ from agentbridge import config, registry, workflow_store
 from agentbridge.services import workflow as wf_svc
 
 from . import store
+from .format import validate_value
 from .errors import E_BAD_PARAM, E_NOT_FOUND, CliError
 
 
@@ -84,6 +85,8 @@ def update_defaults(wf_id: str, defaults: dict) -> dict:
     if bad:
         raise CliError(E_BAD_PARAM, f"defaults 含未知键：{bad}")
 
+    validate_value(defaults)
+
     def mutate(data):
         data["defaults"] = defaults
 
@@ -110,6 +113,8 @@ def update_node(wf_id: str, node_id: str, input_name: str, value,
         new_defaults = dict(defaults)
         new_defaults[key] = value
         return update_defaults(wf_id, new_defaults)
+
+    validate_value(value)
 
     def mutate_in_graph(graph):
         node = graph.get(str(node_id))
@@ -312,20 +317,22 @@ def set_lora_stack(wf_id: str, node: str, items: list[dict]) -> dict:
 
 def set_prompt(wf_id: str, text: str, slot: str | None = None,
                node: str | None = None) -> dict:
+    text = str(text)
+    validate_value(text)
     spec = registry.get(wf_id)
     fmap = {f.get("key"): f for f in spec.get("fields") or []}
     field = fmap.get(slot or spec.get("prompt_slot"))
     if not field and not node:
         raise CliError(E_BAD_PARAM, "没有可写的提示词字段；请给 slot 或 node")
     graph = registry.load_graph(spec)
+    node = str(field.get("node") if field else node)
+    target = graph.get(node)
+    if target is None:
+        raise CliError(E_NOT_FOUND, f"图中没有节点 {node}")
+    inputs = target.get("inputs")
     if field:
-        node = str(field.get("node"))
         input_name = str(field.get("input"))
     else:
-        target = graph.get(str(node))
-        if target is None:
-            raise CliError(E_NOT_FOUND, f"图中没有节点 {node}")
-        inputs = target.get("inputs")
         if not isinstance(inputs, dict):
             raise CliError(E_BAD_PARAM, f"节点 {node} 没有可写输入")
         for candidate in ("text", "prompt", "value"):
@@ -334,17 +341,13 @@ def set_prompt(wf_id: str, text: str, slot: str | None = None,
                 break
         else:
             raise CliError(E_BAD_PARAM, f"无法确定节点 {node} 的提示词输入，请指定 slot 或字段映射")
-    target = graph.get(str(node))
-    if target is None:
-        raise CliError(E_NOT_FOUND, f"图中没有节点 {node}")
-    old = (target.get("inputs") or {}).get(input_name)
+    old = (inputs or {}).get(input_name)
     if isinstance(old, list) and len(old) == 2 and isinstance(old[1], int):
         raise CliError(E_BAD_PARAM, "不能覆盖链接输入；请编辑上游 Primitive 节点")
 
     def mutate_graph(g):
-        n = g.get(str(node))
-        n.setdefault("inputs", {})[input_name] = str(text)
+        g[node].setdefault("inputs", {})[input_name] = text
 
     res = workflow_store.mutate(wf_id, "edit_prompt", mutate_graph=mutate_graph)
     return {"workflow": wf_id, "node": node, "input": input_name,
-            "length": len(str(text)), "backup": res.get("backup")}
+            "length": len(text), "backup": res.get("backup")}

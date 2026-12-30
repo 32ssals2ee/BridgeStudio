@@ -469,24 +469,20 @@ class CollectorService(FileJobsMixin):
         def prefix_one(item):
             md5, rec = item
             try:
-                prefix = qce.fetch_prefix(cfg, rec, rkey_box, log=self._log, cancel_event=cancel)
-                force = False
-                if (prefix is not None and not qce.prefix_has_meta(prefix)
-                        and qce.prefix_needs_tail(prefix)):
-                    tail = qce.fetch_tail(cfg, rec, rkey_box, log=self._log, cancel_event=cancel)
-                    force = True if tail is None else qce.tail_has_meta(tail)
-                return md5, rec, prefix, True, force
+                def probe(start=0):
+                    return qce.fetch_prefix(cfg, rec, rkey_box, start=start, log=self._log, cancel_event=cancel)
+
+                return md5, rec, qce.prefix_has_meta(probe(), probe=probe)
             except qce.Cancelled:
                 raise
             except Exception:  # noqa: BLE001
-                return md5, rec, None, False, False
+                return md5, rec, None
 
         def prefix_done(result):
-            md5, rec, prefix, ok, force = result
-            if not ok:
+            md5, rec, has_meta = result
+            if has_meta is None:
                 self._bump(job, "failed")
-                return
-            if not force and prefix is not None and not qce.prefix_has_meta(prefix):
+            elif not has_meta:
                 self._bump(job, "prefix_skipped")
             else:
                 passed.append((md5, rec))
@@ -702,45 +698,29 @@ class CollectorService(FileJobsMixin):
                 continue
             if not cfg.get("collect_prompts"):
                 continue
-            body = None
-            meta = None
             keyword_body = textscan.keyword_prompt(text, cfg.get("prompt_keywords") or [])
-            if keyword_body is not None:
-                if len(keyword_body) > textscan.MAX_PROMPT_CHARS:
-                    self._bump(job, "text_too_long")
-                    processed.append(mid)
-                    continue
-                body = keyword_body
-                try:
-                    res = integration.inspect_text(body)
-                except CliError as exc:
-                    if exc.code in ("unavailable", "capability_not_found"):
-                        raise
-                    res = {}
-                if res.get("matched"):
-                    meta = self._meta_from_inspect(res)
-                else:
-                    meta = {"positive": body, "negative": "", "model": "", "groups": [], "sampler": {},
-                            "size": [], "source": "text", "category": "关键词"}
-            else:
-                if len(text) > textscan.MAX_PROMPT_CHARS:
-                    self._bump(job, "text_too_long")
-                    processed.append(mid)
-                    continue
-                if len(text) < textscan.MIN_PROMPT_CHARS:
-                    processed.append(mid)
-                    continue
-                try:
-                    res = integration.inspect_text(text)
-                except CliError as exc:
-                    if exc.code in ("unavailable", "capability_not_found"):
-                        raise
-                    res = {}
-                if not res.get("matched"):
-                    processed.append(mid)
-                    continue
-                body = text
+            body = keyword_body or text
+            if len(body) > textscan.MAX_PROMPT_CHARS:
+                self._bump(job, "text_too_long")
+                processed.append(mid)
+                continue
+            if not keyword_body and len(body) < textscan.MIN_PROMPT_CHARS:
+                processed.append(mid)
+                continue
+            try:
+                res = integration.inspect_text(body)
+            except CliError as exc:
+                if exc.code in ("unavailable", "capability_not_found"):
+                    raise
+                res = {}
+            if res.get("matched"):
                 meta = self._meta_from_inspect(res)
+            elif keyword_body:
+                meta = {"positive": body, "negative": "", "model": "", "groups": [], "sampler": {},
+                        "size": [], "source": "text", "category": "关键词"}
+            else:
+                processed.append(mid)
+                continue
             inserted, _cid = self.store.add_candidate(
                 "prompt", _sha256(body), "text", body, meta,
                 title=(meta.get("positive") or body)[:60], group_code=code,
@@ -856,12 +836,16 @@ class CollectorService(FileJobsMixin):
         names = self._group_names()
         return {"items": [self._format_item(i, names) for i in items], "total": total, "offset": offset, "limit": limit}
 
-    def get_item(self, md5: str) -> dict:
+    def _stored_image(self, md5: str) -> dict:
         if not _is_md5(md5):
             raise CliError("bad_param", "图片标识无效。")
         item = self.store.image(md5)
-        if not item or not self._visible_item(item):
+        if not self._visible_item(item):
             raise CliError("not_found", "图片不存在或已移入待删箱。")
+        return item
+
+    def get_item(self, md5: str) -> dict:
+        item = self._stored_image(md5)
         return self._image_detail(item, self._group_names())
 
     def facets(self, group: str = "") -> dict:
@@ -882,13 +866,9 @@ class CollectorService(FileJobsMixin):
         return self.store.stats(group, blacklist=self._blacklist())
 
     def media(self, md5: str, kind: str) -> tuple[str, bytes]:
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
         if kind not in ("thumb", "original"):
             raise CliError("bad_param", "媒体类型只支持 thumb / original。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
+        item = self._stored_image(md5)
         if kind == "thumb":
             path = self.root / "thumbs" / f"{md5}.jpg"
             if not _within(path, self.root / "thumbs") or not path.is_file():
@@ -903,34 +883,22 @@ class CollectorService(FileJobsMixin):
 
     # ---- 收藏 / 书签 / 待删 ----
     def set_favorite(self, md5: str, enabled: bool) -> dict:
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
         if type(enabled) is not bool:
             raise CliError("bad_param", "收藏开关必须是布尔值。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
+        item = self._stored_image(md5)
         marks = self.store.set_mark(md5, "favorite", enabled)
         mirror = integration.mirror_favorite(item["group_code"], md5, marks["favorite"])
         return {"md5": md5, **marks, "mirrored": mirror.get("mirrored"), "reason": mirror.get("reason", "")}
 
     def set_bookmark(self, md5: str, enabled: bool) -> dict:
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
         if type(enabled) is not bool:
             raise CliError("bad_param", "书签开关必须是布尔值。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
+        self._stored_image(md5)
         marks = self.store.set_mark(md5, "bookmarked", enabled)
         return {"md5": md5, **marks}
 
     def delete_image(self, md5: str) -> dict:
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
+        item = self._stored_image(md5)
         name = self._move_to_trash(item["group_code"], item["file"], md5)
         return {"md5": md5, "trash_name": name}
 
@@ -989,7 +957,8 @@ class CollectorService(FileJobsMixin):
         return integration.libraries()
 
     # ---- 快捷入库 ----
-    def _usable_image(self, item: dict) -> tuple[Path, bytes]:
+    def _inspect_for_ingest(self, md5: str) -> tuple[bytes, dict]:
+        item = self._stored_image(md5)
         if item["ext"] not in _EXT_TYPE:
             raise CliError("bad_param", "仅支持 PNG / JPEG / WebP 图片快捷入库。")
         path = self._image_path(item["group_code"], item["file"])
@@ -998,7 +967,10 @@ class CollectorService(FileJobsMixin):
         raw = _read_bounded(path)
         if not raw:
             raise CliError("bad_param", "图片为空或超过 8 MiB，无法快捷入库。")
-        return path, raw
+        result = integration.inspect_image(raw)
+        if result.get("has_metadata") is not True or not result.get("matched"):
+            raise CliError("bad_param", "这张图片没有可复核的生成数据，不能快捷入库。")
+        return raw, self._meta_from_inspect(result)
 
     def _clean_contribute_fields(self, body: dict, meta: dict) -> dict:
         def text(key, default, limit):
@@ -1009,8 +981,8 @@ class CollectorService(FileJobsMixin):
                 raise CliError("bad_param", f"{key} 文字无效或超过 {limit} 字符。")
             return value.strip()
 
-        positive = text("positive", meta.get("positive", ""), 16384)
-        negative = text("negative", meta.get("negative", ""), 16384)
+        positive = text("positive", meta.get("positive", ""), textscan.MAX_PROMPT_CHARS)
+        negative = text("negative", meta.get("negative", ""), textscan.MAX_PROMPT_CHARS)
         model = text("model", meta.get("model", ""), 256)
         slug = text("slug", "", 256)
         tags = body.get("tags", [])
@@ -1036,16 +1008,7 @@ class CollectorService(FileJobsMixin):
                 "groups": groups, "sampler": sampler, "size": size, "targets": targets}
 
     def ingest_preview(self, md5: str, style_fields: dict | None = None) -> dict:
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
-        _path, raw = self._usable_image(item)
-        result = integration.inspect_image(raw)
-        if result.get("has_metadata") is not True or not result.get("matched"):
-            raise CliError("bad_param", "这张图片没有可复核的生成数据，不能快捷入库。")
-        meta = self._meta_from_inspect(result)
+        _, meta = self._inspect_for_ingest(md5)
         if style_fields is not None:
             fields = self._clean_contribute_fields(style_fields, meta)
             return {"style_match": integration.has_style(fields)}
@@ -1055,16 +1018,7 @@ class CollectorService(FileJobsMixin):
 
     def ingest(self, body: dict) -> dict:
         md5 = body.get("md5")
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
-        _path, raw = self._usable_image(item)
-        result = integration.inspect_image(raw)
-        if result.get("has_metadata") is not True or not result.get("matched"):
-            raise CliError("bad_param", "这张图片没有可复核的生成数据，不能快捷入库。")
-        meta = self._meta_from_inspect(result)
+        raw, meta = self._inspect_for_ingest(md5)
         fields = self._clean_contribute_fields(body, meta)
         keep = body.get("keep_original", False)
         if type(keep) is not bool:
@@ -1096,17 +1050,8 @@ class CollectorService(FileJobsMixin):
         results = []
         succeeded = failed = duplicates = 0
         for md5 in md5s:
-            item = self.store.image(md5)
-            if not item or not self._visible_item(item):
-                failed += 1
-                results.append({"md5": md5, "ok": False, "error": "图片不存在或已移入待删箱。"})
-                continue
             try:
-                _path, raw_data = self._usable_image(item)
-                result = integration.inspect_image(raw_data)
-                if result.get("has_metadata") is not True or not result.get("matched"):
-                    raise CliError("bad_param", "这张图片没有可复核的生成数据，不能快捷入库。")
-                meta = self._meta_from_inspect(result)
+                raw_data, meta = self._inspect_for_ingest(md5)
                 fields = {**common, "positive": meta["positive"], "negative": meta["negative"],
                           "model": meta["model"], "groups": meta["groups"], "sampler": meta["sampler"],
                           "size": meta["size"]}
@@ -1152,12 +1097,16 @@ class CollectorService(FileJobsMixin):
             item["group_name"] = names.get(item.get("group_code") or "", item.get("group_code") or "")
         return {"items": items, "total": total, "offset": offset, "limit": limit}
 
-    def candidate_detail(self, cid: int) -> dict:
+    def _candidate(self, cid: int) -> dict:
         if type(cid) is not int or cid <= 0:
             raise CliError("bad_param", "候选编号无效。")
         item = self.store.candidate(cid)
-        if not item or not self._visible_item(item):
+        if not self._visible_item(item):
             raise CliError("not_found", "候选不存在或已删除。")
+        return item
+
+    def candidate_detail(self, cid: int) -> dict:
+        item = self._candidate(cid)
         item["group_name"] = self._group_names().get(item.get("group_code") or "", item.get("group_code") or "")
         item["meta"] = {k: item.get("meta", {}).get(k) for k in
                         ("positive", "negative", "model", "groups", "sampler", "size", "source", "category",
@@ -1176,7 +1125,7 @@ class CollectorService(FileJobsMixin):
             if wf is None:
                 raise CliError("bad_param", "这段内容不是有效的 ComfyUI 工作流 JSON。")
             if wf.get("too_large"):
-                raise CliError("bad_param", "工作流 JSON 超过 2 MiB 上限。")
+                raise CliError("bad_param", "工作流 JSON 超过 8 MiB 上限。")
             inserted, cid = self.store.add_candidate(
                 "workflow", _sha256(wf["raw"]), wf["format"], wf["raw"], {"nodes": wf["nodes"]},
                 title=textscan.workflow_title(wf["format"], wf["nodes"]),
@@ -1184,7 +1133,7 @@ class CollectorService(FileJobsMixin):
             return {"id": cid, "kind": "workflow", "duplicate": not inserted}
         body = text.strip()
         if not (textscan.MIN_PROMPT_CHARS <= len(body) <= textscan.MAX_PROMPT_CHARS):
-            raise CliError("bad_param", "提示词正文长度必须在 8–16384 字符。")
+            raise CliError("bad_param", f"提示词正文长度必须在 {textscan.MIN_PROMPT_CHARS}–{textscan.MAX_PROMPT_CHARS:,} 字符。")
         meta = None
         if integration._has("asset.inspect", integration.INTAKE):
             try:
@@ -1202,22 +1151,14 @@ class CollectorService(FileJobsMixin):
         return {"id": cid, "kind": "prompt", "duplicate": not inserted}
 
     def candidate_delete(self, cid: int) -> dict:
-        if type(cid) is not int or cid <= 0:
-            raise CliError("bad_param", "候选编号无效。")
-        item = self.store.candidate(cid)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "候选不存在或已删除。")
+        self._candidate(cid)
         if not self.store.delete_candidate(cid):
             raise CliError("not_found", "候选不存在或已删除。")
         return {"id": cid, "deleted": True}
 
     def candidate_ingest(self, body: dict) -> dict:
         cid = body.get("id")
-        if type(cid) is not int or cid <= 0:
-            raise CliError("bad_param", "候选编号无效。")
-        item = self.store.candidate(cid)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "候选不存在或已删除。")
+        item = self._candidate(cid)
         if item.get("kind") != "prompt":
             raise CliError("bad_param", "只有提示词候选可以快捷入库；工作流暂不直接入库。")
         meta = item.get("meta") or {}
@@ -1238,14 +1179,10 @@ class CollectorService(FileJobsMixin):
 
     def save_to_extractor(self, body: dict) -> dict:
         cid = body.get("id")
-        if type(cid) is not int or cid <= 0:
-            raise CliError("bad_param", "候选编号无效。")
+        item = self._candidate(cid)
         library_id = body.get("library_id", "")
         if not isinstance(library_id, str) or len(library_id) > 200:
             raise CliError("bad_param", "抽取器库标识无效。")
-        item = self.store.candidate(cid)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "候选不存在或已删除。")
         if item.get("kind") != "prompt":
             raise CliError("bad_param", "只有提示词候选可以保存到抽取器。")
         return integration.save_to_extractor(item.get("content") or "", library_id)
@@ -1266,11 +1203,7 @@ class CollectorService(FileJobsMixin):
 
     def run_submit(self, body: dict) -> dict:
         md5 = body.get("md5")
-        if not _is_md5(md5):
-            raise CliError("bad_param", "图片标识无效。")
-        item = self.store.image(md5)
-        if not item or not self._visible_item(item):
-            raise CliError("not_found", "图片不存在或已移入待删箱。")
+        item = self._stored_image(md5)
         workflow = body.get("workflow")
         if not isinstance(workflow, str) or not workflow or not registry.valid_id(workflow):
             raise CliError("bad_param", "请选择已登记的工作流。")
@@ -1296,15 +1229,14 @@ class CollectorService(FileJobsMixin):
         meta = item.get("meta") or {}
         provided_negative = "negative" in body
         positive = body.get("positive", item.get("positive") or meta.get("positive") or "")
-        negative = body.get("negative") if provided_negative else (item.get("negative") or meta.get("negative") or "")
-        if not isinstance(positive, str) or len(positive) > 200_000:
+        negative = body.get("negative", item.get("negative") or meta.get("negative") or "")
+        if not isinstance(positive, str) or len(positive) > textscan.MAX_PROMPT_CHARS:
             raise CliError("bad_param", "正向提示词无效或过长。")
-        if not isinstance(negative, str) or len(negative) > 200_000:
+        if not isinstance(negative, str) or len(negative) > textscan.MAX_PROMPT_CHARS:
             raise CliError("bad_param", "负向提示词无效或过长。")
         params = {pfield: positive}
-        nfield = "negative" if "negative" in fields else None
-        if nfield and (provided_negative or negative.strip()):
-            params[nfield] = negative
+        if "negative" in fields and (provided_negative or negative.strip()):
+            params["negative"] = negative
         seed_mode = body.get("seed_mode", "keep")
         if seed_mode not in ("keep", "random", "none"):
             raise CliError("bad_param", "种子模式只支持 keep / random / none。")

@@ -15,8 +15,9 @@ import zlib
 from pathlib import Path
 
 try:  # 宿主框架内复用共享底座；standalone.py 独立运行时退回本地实现
-    from agentbridge import media_meta as _shared_meta
+    from agentbridge import MAX_PROMPT_CHARS, media_meta as _shared_meta
 except ImportError:  # pragma: no cover - 独立模式
+    MAX_PROMPT_CHARS = 1_000_000
     _shared_meta = None
 
 MAX_DEPTH = 64
@@ -33,7 +34,8 @@ _MODEL_LOADERS = (
     ("checkpointloader", "ckpt_name"),
 )
 
-_LORA_TAG_RE = re.compile(r"<lora:([^:<>]+):([-+]?[0-9]*\.?[0-9]+)(?::([-+]?[0-9]*\.?[0-9]+))?>", re.I)
+_WEIGHT = r"[-+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_LORA_TAG_RE = re.compile(rf"<lora:([^:<>]+):({_WEIGHT})(?::({_WEIGHT}))?>", re.I)
 _STRING_KEY_RE = re.compile(r"string_(\d+)")
 # rgthree Power Lora Loader：inputs 里每个槽是 `lora_<N>` dict，其余键（表头 widget、
 # 加号按钮、model/clip 连线）不是 dict 或名字不匹配，遍历时跳过。
@@ -690,7 +692,6 @@ def _walk_model_chain(nodes: dict, start, acc: dict, res: dict, visited: set, de
 
 
 MAX_TEXT_STEPS = 4096
-MAX_TEXT_OUTPUT = 1024 * 1024
 
 
 def _conditioning_source(nodes: dict, link, res: dict):
@@ -727,7 +728,7 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
     if start is None:
         return ""
     if _state is None:
-        _state = {"steps": 0, "memo": {}}
+        _state = {"steps": 0, "memo": {}, "remaining": MAX_PNG_TEXT_BYTES}
     _state["steps"] += 1
     if _state["steps"] > MAX_TEXT_STEPS:
         _warn(res, "text_budget_exceeded")
@@ -743,7 +744,10 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
         return memo[start]
 
     def _done(value: str) -> str:
-        value = value[:MAX_TEXT_OUTPUT]
+        _state["remaining"] -= len(value)
+        if len(value) > MAX_PROMPT_CHARS or _state["remaining"] < 0:
+            _warn(res, "text_budget_exceeded")
+            return ""
         memo[start] = value
         return value
 
@@ -753,24 +757,16 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
     lowered = class_type.lower()
     guarded = visited | {start}
 
+    # CLIP 与 EasyUse 的正负向字段都可能继续引用字符串节点。
+    text_key = ""
     if "cliptextencode" in lowered:
-        raw = inputs.get("text")
-        if isinstance(raw, str) and raw.strip():
-            return _done(raw.strip())
-        linked = _link(raw, nodes)
-        if linked:
-            return _done(_collect_text(nodes, linked, res, guarded, depth + 1, _state))
-        return _done("")
-
-    # EasyUse 的「easy positive / easy negative」节点：正文在同名字段里，
-    # 字段本身可能又是连线（例如再包一层 PrimitiveString），按引用继续回溯。
-    easy_key = ""
-    if lowered.startswith(("easy positive", "easypositive")):
-        easy_key = "positive"
+        text_key = "text"
+    elif lowered.startswith(("easy positive", "easypositive")):
+        text_key = "positive"
     elif lowered.startswith(("easy negative", "easynegative")):
-        easy_key = "negative"
-    if easy_key:
-        raw = inputs.get(easy_key)
+        text_key = "negative"
+    if text_key:
+        raw = inputs.get(text_key)
         if isinstance(raw, str) and raw.strip():
             return _done(raw.strip())
         linked = _link(raw, nodes)
@@ -801,7 +797,7 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
                 piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state)
             # 按边拼接，不能单独 strip 各段，否则会改写跨段 JSON 字符串。
             total += len(piece) + (len(delimiter) if parts else 0)
-            if total > MAX_TEXT_OUTPUT:
+            if total > MAX_PROMPT_CHARS:
                 _warn(res, "text_budget_exceeded")
                 return _done("")
             parts.append(piece)
@@ -836,10 +832,11 @@ def _collect_text(nodes: dict, start, res: dict, visited=frozenset(), depth: int
                     linked = _link(value, nodes)
                     piece = _collect_text(nodes, linked, res, guarded, depth + 1, _state).strip() if linked else ""
                 if piece:
+                    total += len(piece) + bool(parts)
+                    if total > MAX_PROMPT_CHARS:
+                        _warn(res, "text_budget_exceeded")
+                        return _done("")
                     parts.append(piece)
-                    total += len(piece) + 1
-                    if total > MAX_TEXT_OUTPUT:
-                        break
             if parts:
                 return _done(" ".join(parts))
 
@@ -1129,7 +1126,7 @@ def _parse_comfy(prompt_text: str, workflow_text: str, res: dict, public_positiv
         res["model"]["vae"] = _loader_in_chain(nodes, _first_of(nodes, "vaeloader"), "vae",
                                                ("vaeloader",), "vae_name")
 
-    if not res["positive"] and len(public_positive) <= MAX_TEXT_OUTPUT:
+    if not res["positive"] and len(public_positive) <= MAX_PROMPT_CHARS:
         res["positive"] = public_positive.strip()
     if not res["positive"]:
         _warn(res, "positive_empty")
@@ -1202,7 +1199,7 @@ def _swarmui_loras(raw):
             continue
         fields = part.split(":")
         weights: list[str] = []
-        while len(fields) > 1 and len(weights) < 2 and re.fullmatch(r"\s*[-+]?\d*\.?\d+\s*", fields[-1]):
+        while len(fields) > 1 and len(weights) < 2 and re.fullmatch(_WEIGHT, fields[-1].strip()):
             weights.insert(0, fields.pop())
         name = ":".join(fields).strip()
         if not name:
@@ -1257,7 +1254,7 @@ def parse_a1111(text: str):
         return None
 
     body = "\n".join(lines[:param_index])
-    negative_match = re.search(r"(?m)^\s*Negative prompt:\s*", body)
+    negative_match = re.search(r"(?m)^[ \t]*Negative prompt:[ \t]*", body)
     if negative_match:
         positive = body[:negative_match.start()].strip()
         negative = body[negative_match.end():].strip()
@@ -1272,7 +1269,7 @@ def parse_a1111(text: str):
         groups.append({"stage": _stage_of(model_name), "unet": model_name, "loras": loras})
 
     size = [0, 0]
-    size_match = re.match(r"\s*(\d+)\s*[x×]\s*(\d+)", params.get("Size", ""))
+    size_match = re.match(r"\s*(\d{1,10})\s*[x×]\s*(\d{1,10})\b", params.get("Size", ""))
     if size_match:
         size = [int(size_match.group(1)), int(size_match.group(2))]
 
@@ -1296,7 +1293,7 @@ def parse_a1111(text: str):
     return result
 
 
-MAX_NAI_METADATA = 2 * 1024 * 1024
+MAX_NAI_METADATA = MAX_PNG_TEXT_BYTES
 MAX_STEALTH_PIXELS = 16_000_000
 
 

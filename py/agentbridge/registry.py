@@ -43,7 +43,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import MAX_PROMPT_CHARS, config
 from .filelock import atomic_write_json
 from .output import CliError, E_BAD_PARAM, E_WF_INVALID, E_WF_NOT_FOUND
 
@@ -595,6 +595,7 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
             if node and node["inputs"]["lora_name"].replace("\\", "/") != name:
                 raise CliError(E_BAD_PARAM, "LoRA 相对名未精确匹配，请重新确认映射")
 
+    validate_workflow_value(g)
     return g
 
 
@@ -844,6 +845,17 @@ def public_fields(spec: dict, *, lora_options: list | None = None, include_image
     return out
 
 
+def validate_workflow_value(value: Any, depth: int = 0) -> None:
+    if depth > 32:
+        raise CliError(E_BAD_PARAM, "工作流输入嵌套超过 32 层")
+    if isinstance(value, (dict, list, tuple)):
+        items = value.values() if isinstance(value, dict) else value
+        for item in items:
+            validate_workflow_value(item, depth + 1)
+    elif isinstance(value, str) and len(value) > MAX_PROMPT_CHARS:
+        raise CliError(E_BAD_PARAM, f"工作流文本过长（上限 {MAX_PROMPT_CHARS:,} 字符）")
+
+
 def validate_param_shape(spec: dict, params: dict) -> None:
     """提交前做结构校验：键必须属于 fields，文本有长度上限，拒绝 None / 非法嵌套。
 
@@ -862,6 +874,9 @@ def validate_param_shape(spec: dict, params: dict) -> None:
     vfield = None
     if variants(spec) and spec.get("variant_field"):
         vfield = variant_id(spec, params)
+    for key, value in (spec.get("defaults") or {}).items():
+        if key not in params and key in fmap and field_active(fmap[key], vfield):
+            validate_workflow_value(value)
     for key, value in params.items():
         f = fmap[key]
         if vfield and not field_active(f, vfield):
@@ -883,8 +898,7 @@ def validate_param_shape(spec: dict, params: dict) -> None:
         if t in ("text", "textarea", "string"):
             if not isinstance(value, str):
                 raise CliError(E_BAD_PARAM, f"{key} 需要字符串")
-            if len(value) > 200_000:
-                raise CliError(E_BAD_PARAM, f"{key} 文本过长（上限 200000 字符）")
+            validate_workflow_value(value)
         elif t == "loras":
             if not isinstance(value, (str, list, dict)):
                 raise CliError(E_BAD_PARAM, f"{key} 需要字符串 / 数组 / __value__ 对象")

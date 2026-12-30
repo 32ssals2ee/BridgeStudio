@@ -1552,13 +1552,13 @@ _LITERAL_STRINGS = {"PrimitiveString": "value", "PrimitiveStringMultiline": "val
 _STRING_OPS = _LITERAL_STRINGS.keys() | {"StringConcatenate", "JoinStringMulti"}
 
 
-_SHARE_TEXT_LIMIT = 16_384
+_SHARE_TEXT_LIMIT = 1_000_000
 
 
 def _string_output(nodes, link, depth, seen, flags):
     """按输入边求值，不把共享节点当成循环。无法确认单个字符串时返回 None。"""
     memo = {}
-    remaining = 2 * 1024 * 1024  # 共享子图只算一次，限制缓存总字符量
+    remaining = MAX_PNG_TEXT_BYTES  # 共享子图只算一次，限制缓存总字符量
 
     def resolve(value, path, level):
         nonlocal remaining
@@ -1605,9 +1605,13 @@ def _string_output(nodes, link, depth, seen, flags):
             result = delimiter.join(parts)
         else:
             return None
-        if result is None or len(result) > remaining:
+        if result is None:
             return None
         remaining -= len(result)
+        if remaining < 0:
+            if flags is not None:
+                flags["join_budget"] = True
+            return None
         memo[key] = result
         return result
 
@@ -2237,8 +2241,10 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
         if fb.get("has_negative"):
             neg_flags: dict[str, bool] = {}
             neg_segs, zeroed = _collect_text(nodes, fb.get("negative"), flags=neg_flags, role="negative")
-            if not zeroed and neg_flags.get("join_too_long"):
-                pos_flags["join_too_long"] = True
+            if not zeroed:
+                for flag in ("join_too_long", "join_budget"):
+                    if neg_flags.get(flag):
+                        pos_flags[flag] = True
             negative_note = "zero_out" if zeroed else "text"
         else:
             neg_segs, zeroed = [], True  # BasicGuider 这类没有 negative 输入
@@ -2329,6 +2335,8 @@ def parse_comfy_prompt(graph: dict, filename_hint: str | None = None) -> dict[st
         share_block_reason = "暂不支持分享多采样器工作流，无法唯一确定应公开的正向词。"
     elif pos_flags.get("positive_zeroed"):
         share_block_reason = "正向条件经过置零，不会公开上游提示词。"
+    elif pos_flags.get("join_budget"):
+        share_block_reason = "多层拼接超过累计展开预算，请简化拼接或保留普通源文件。"
     elif pos_flags.get("join_too_long"):
         share_block_reason = f"拼接文字超过 {_SHARE_TEXT_LIMIT:,} 字符，请保留普通源文件。"
     elif pos_flags.get("unknown_branch"):
@@ -2402,13 +2410,13 @@ def _image_sampler(prompt: dict, unique_id: str) -> str | None:
 def save_positive(prompt: dict, unique_id: str) -> str:
     if not _image_sampler(prompt, unique_id):
         raise ValueError(_IMAGE_SOURCE_ERROR)
-    positive, reason = share_positive(json.dumps(prompt))
+    positive, reason = share_positive(prompt)
     if not positive:
         raise ValueError(reason or '未找到可公开的提示词。')
     return positive
 
 
-def share_positive(prompt: str, *, require_output: bool = False) -> tuple[str, str]:
+def share_positive(prompt: str | dict, *, require_output: bool = False) -> tuple[str, str]:
     """仅从原始 API 图提取可公开正向词，返回正文与拒绝原因。"""
     graph = _load_json(prompt)
     if not graph:

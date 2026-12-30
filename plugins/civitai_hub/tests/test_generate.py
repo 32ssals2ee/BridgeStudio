@@ -91,6 +91,13 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(self.spec, before)
         self.assertTrue(self.client.object_info_for.call_args.kwargs['refresh'])
 
+    def test_long_card_prompts(self):
+        positive, negative = '云' * 999_999 + '🌟', '雾' * 999_999 + '尾'
+        self.resolve.return_value = normalize.image(dict(id=42, meta=dict(prompt=positive, negativePrompt=negative)))
+        values = self.preview()['effective_params']
+        self.assertEqual(values['caption'], positive)
+        self.assertEqual(values['negative'], negative)
+
     def test_normalized_card_modes_and_no_tag_fallback(self):
         self.resolve.return_value = image = card()
         full = self.preview()

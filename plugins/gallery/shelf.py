@@ -12,13 +12,13 @@ from contextlib import closing, contextmanager
 from functools import lru_cache
 from urllib.parse import urlencode
 
-from agentbridge import config, pathsafe, plugins, sqlite_util
+from agentbridge import MAX_PROMPT_CHARS, config, pathsafe, plugins, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services import gallery
 from . import folders, metadata
 from .web_api import output_scope
 
-PARSER_VERSION = 6
+PARSER_VERSION = 7
 
 def _json_object(raw, fallback):
     if not raw:
@@ -41,7 +41,8 @@ def require(ok, message='请检查图库参数。'):
 
 
 def text(value, limit, *, empty=True):
-    require(isinstance(value, str) and len(value) <= limit and '\0' not in value and (empty or value))
+    require(isinstance(value, str) and len(value) <= limit and '\0' not in value and (empty or value),
+            f'文字无效或超过 {limit:,} 字符。')
     try:
         value.encode('utf-8')
     except UnicodeError:
@@ -164,9 +165,9 @@ def _families(auto):
 def _json_metadata(path, verify):
     with path.open('rb') as fh:
         verify(os.fstat(fh.fileno()))
-        raw = fh.read(4194305)
+        raw = fh.read(folders.MAX_JSON_BYTES + 1)
         verify(os.fstat(fh.fileno()))
-    if len(raw) > 4194304:
+    if len(raw) > folders.MAX_JSON_BYTES:
         return {}
     obj = json.loads(raw.decode('utf-8-sig'))
     if not isinstance(obj, dict):
@@ -192,6 +193,8 @@ def _parse(path, version, previous):
     try:
         auto = (_json_metadata(path, check_handle) if path.suffix.lower() == '.json'
                 else metadata.inspect_media(path, verify=check_handle))
+    except metadata.PromptTooLong as exc:
+        auto = dict(metadata._result(), warning=str(exc))
     except OSError:
         # Leave this version pending. Retry on the next deliberate refresh, not in a loop.
         folders._file(path, version)
@@ -200,7 +203,7 @@ def _parse(path, version, previous):
         # Cache damaged and unsupported media too. The fallback below preserves older values.
         auto = {'positive': '', 'negative': '', 'settings': {}, 'source': ''}
     folders._file(path, version)
-    if not auto.get('source') and previous:
+    if not auto.get('source') and not auto.get('warning') and previous:
         return _json_object(previous, {})
     return auto
 
@@ -217,7 +220,7 @@ def _check_index(db, snapshot):
 def _cache_metadata(db, parsed, *, snapshot=None):
     if not parsed:
         return
-    records = [(*key, PARSER_VERSION, json.dumps(auto, ensure_ascii=False)) for key, auto in parsed]
+    records = ((*key, PARSER_VERSION, json.dumps(auto, ensure_ascii=False)) for key, auto in parsed)
     with sqlite_util.immediate_tx(db):
         if snapshot:
             _check_index(db, snapshot)
@@ -232,8 +235,8 @@ def _local_identity(path, version):
     with path.open('rb') as fh:
         if folders.version_for(os.fstat(fh.fileno())) != version:
             raise OSError('workflow changed')
-        raw = fh.read(4194305)
-    if len(raw) > 4194304:
+        raw = fh.read(folders.MAX_JSON_BYTES + 1)
+    if len(raw) > folders.MAX_JSON_BYTES:
         return ''
     try:
         graph = json.loads(raw.decode('utf-8-sig'))
@@ -270,7 +273,7 @@ def _resolve_workflows(rows):
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(path)
                     elif (path.suffix.lower() == '.json' and folders._regular(st)
-                          and st.st_size <= 4194304 and not pathsafe.is_sensitive_path(path)):
+                          and st.st_size <= folders.MAX_JSON_BYTES and not pathsafe.is_sensitive_path(path)):
                         budget -= st.st_size
                         if budget < 0:
                             return
@@ -312,9 +315,6 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
         data['thumb'] = '/api/gallery/thumb?' + query
     if full:
         data.update(auto=auto, manual=manual, settings=auto.get('settings', {}))
-    else:
-        for field in ('positive', 'negative'):
-            data[field] = data[field][:320]
     return data
 
 
@@ -405,6 +405,11 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             count += 1
             if not args['offset'] < count <= args['offset'] + args['limit']:
                 continue
+        # 列表仅保留预览，全文搜索和详情读取完整缓存。
+        for fields in (auto, manual):
+            for key in ('positive', 'negative'):
+                if key in fields:
+                    fields[key] = fields[key][:320]
         page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
     return page, count, pending
 
@@ -521,7 +526,7 @@ def edit(body):
                 if body[name] is None:
                     manual.pop(name, None)
                 else:
-                    manual[name] = text(body[name], 32768)
+                    manual[name] = text(body[name], MAX_PROMPT_CHARS)
         folders.resolve(*keys)
         db.execute('''INSERT INTO media(scope,relative,version,manual) VALUES(?,?,?,?)
             ON CONFLICT(scope,relative,version) DO UPDATE SET manual=excluded.manual''',

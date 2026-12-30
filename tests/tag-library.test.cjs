@@ -10,6 +10,29 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const logic = require(path.join(root, 'tag_library/static/logic.js'));
 const core = require(path.join(root, 'extractor/static/core.js'));
 
+test('extractor workflow text counts code points and rejects overflow without slicing', () => {
+  const text = '🌟'.repeat(999999) + '尾';
+  const wf = {fields: [{key: 'negative', type: 'text'}]};
+  assert.equal(core.collectParams(wf, {negative: text}).negative, text);
+  assert.throws(() => core.collectParams(wf, {negative: text + '尾'}));
+  const payload = character => core.buildSendPayload({library_id:'l',entry_id:'e',workflow:'wf',render:{character}});
+  assert.equal(payload(text).render.character.length, text.length);
+  assert.throws(() => payload(text + '尾'));
+});
+
+test('library export preserves long entries and fails explicitly on partial reads', async () => {
+  const text = '🌟'.repeat(1000000);
+  const S = {entries: [{id:'a'}, {id:'b'}], textCache:{a:text}};
+  const ctx = {S, Blob, entryLib:()=> 'lib', request:async () => ({text})};
+  vm.runInNewContext(read('extractor/static/app-import.js'), ctx);
+  assert.equal((await ctx.exportCollect())[1].text, text);
+  ctx.request = async () => { throw Error('unavailable'); };
+  await assert.rejects(ctx.exportCollect(), /unavailable/);
+  S.entries.push({id:'c'});
+  ctx.request = async () => ({text});
+  await assert.rejects(ctx.exportCollect(), /8 MiB/);
+});
+
 test('isGibberish and displayName follow exact rules', () => {
   assert.equal(logic.isGibberish('short'), false);
   assert.equal(logic.isGibberish('aaaaaaaa'), true);

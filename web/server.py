@@ -125,6 +125,7 @@ SMALL_BODY_POST = {"/api/setup/import": MAX_SETUP_IMPORT_BODY, "/api/setup/save"
                    "/api/toolflow/v1/analyze": MAX_WORKFLOW_TEXT_BODY,
                    PAIR_EXCHANGE_PATH: MAX_LOGIN_BODY,
                    GALLERY_TICKET: 256 * 1024,
+                   "/api/qqinbox/approve": 24 * 1024 * 1024,  # 8 MiB 原图的 Base64 和正负向正文
                    "/api/plugins/disable": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/enable": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/uninstall": MAX_PLUGIN_MANAGE_BODY,

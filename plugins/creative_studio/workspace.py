@@ -7,6 +7,7 @@ import time
 import zlib
 from contextlib import contextmanager
 
+from agentbridge import MAX_PROMPT_CHARS
 from agentbridge.output import CliError
 
 
@@ -81,7 +82,7 @@ def validate(doc, old=None):
         text(item.get("text"))
     for series in group(doc, 'series', 300, 1):
         text(series.get('notes', ''))
-        text(series.get('style', ''))
+        text(series.get('style', ''), MAX_PROMPT_CHARS)
         for chat in group(series, 'chats', 60):
             require(isinstance(chat.get('messages'), list))
             for line in chat['messages']:
@@ -89,23 +90,23 @@ def validate(doc, old=None):
                 text(line.get('content'), 65536)
         for page in group(series, 'pages', 500, 1):
             require(type(page.get('autoSpatial', False)) is bool)
-            text(page.get("negative", ""))
+            text(page.get("negative", ""), MAX_PROMPT_CHARS)
             require(isinstance(page.get('pending', []), list) and len(page.get('pending', [])) <= 500)
             for patch in page.get('pending', []):
                 require(isinstance(patch, dict) and 'id' not in patch)
                 ident(patch.get('section'))
                 text(patch.get('title'), 256)
-                text(patch.get('original'))
-                text(patch.get('text'))
+                text(patch.get('original'), MAX_PROMPT_CHARS)
+                text(patch.get('text'), MAX_PROMPT_CHARS)
             if 'scene' in page:
                 require(isinstance(page['scene'], dict) and isinstance(page['scene'].get('scene'), dict))
             for name in ("width", "height"):
                 value = page.get(name, 1024)
                 require(type(value) is int and 64 <= value <= 8192)
             for section in group(page, 'sections', 250, 1):
-                text(section.get('text'))
+                text(section.get('text'), MAX_PROMPT_CHARS)
                 require(type(section.get('locked')) is bool)
-                text(section.get('translation', ''))
+                text(section.get('translation', ''), MAX_PROMPT_CHARS)
             for name in ('boxes', 'panels'):
                 for b in group(page, name, 250):
                     for dim in ('x', 'y', 'w', 'h'):
@@ -240,7 +241,7 @@ class Store:
             items = self.get(con, 'inbox', [])
             require(len(items) < 60, "待审建议过多，请先处理")
             row = dict(id=uid(), page=pg['id'], section=target['id'], original=target['text'],
-                       text=text(p.get('text')), title=target['title'])
+                       text=text(p.get('text'), MAX_PROMPT_CHARS), title=target['title'])
             self.put(con, 'inbox', items+[row])
             return dict(id=row['id'], version=rev, status='pending')
 

@@ -23,10 +23,10 @@ REPOSITORY_KEYS = {
     WRITE_KEY: bytes.fromhex('bab984ffe55db9e1f941c8ac8924dbfe50d2fe6c391f3494c396b83eb0f6bfa9'),
 }
 MAX_FILE = 8 * 1024 * 1024
-MAX_BODY = 2 * 1024 * 1024
-MAX_PACKED = 1024 * 1024
+MAX_BODY = 16 * 1024 * 1024
+MAX_PACKED = 8 * 1024 * 1024
 MAX_PIXELS = 16_000_000
-MAX_EXPORT_CHARS = 16_384
+MAX_EXPORT_CHARS = 1_000_000
 PNG = b'\x89PNG\r\n\x1a\n'
 CHUNK = b'brSg'
 PUBLIC = 'Positive Prompt'
@@ -292,7 +292,8 @@ def as_tags(raw: bytes, tags: dict, *, include_version: bool = False) -> dict:
 
 def _encode(raw, positive):
     _check(isinstance(positive, str) and positive.strip() and '\0' not in positive)
-    _check(len(positive) <= MAX_EXPORT_CHARS)
+    if len(positive) > MAX_EXPORT_CHARS:
+        raise ValueError(f'BridgeShare: 提示词超过 {MAX_EXPORT_CHARS:,} 字符。')
     image, tags, _, pixels = _image(raw, False)
     obj = dict(prompt=tags.get('prompt'), workflow=tags.get('workflow'), pixels=pixels)
     _validate(obj)

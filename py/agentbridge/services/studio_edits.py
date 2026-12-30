@@ -6,7 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from .. import plugins, registry
+from .. import MAX_PROMPT_CHARS, plugins, registry
 from ..comfy import ComfyClient, list_options
 from ..output import CliError
 from . import lora
@@ -74,7 +74,7 @@ def extend_components(spec, graph, variant, requested):
     return dict(spec, fields=[*spec['fields'], *choices])
 
 
-def _text(s, limit=200000):
+def _text(s, limit=MAX_PROMPT_CHARS):
     return isinstance(s, str) and len(s) <= limit and '\0' not in s
 
 
@@ -218,7 +218,7 @@ def draft(base, p):
             raw = _encode(p.get('data'))
         except (ValueError, TypeError, RecursionError):
             raise CliError('bad_param', '草稿格式无效') from None
-        require(len(raw.encode()) <= 512*1024, '草稿超过 512 KiB')
+        require(len(raw.encode()) <= 8 * 1024 * 1024, '草稿超过 8 MiB')
         _check_data(p.get('data'), spec, graphs, slots)
     base.mkdir(exist_ok=True, parents=True)
     with closing(sqlite3.connect(base/'drafts.sqlite3', timeout=5)) as db, db:

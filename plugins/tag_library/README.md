@@ -61,7 +61,7 @@
 ## 发送到提示词工作台
 
 - 从图鉴保存到词库。选中浮层「发送到抽取器」打开选择库对话框，POST `/send-to-extractor` 调用`extractor` 能力 `prompt.save`，显示「已保存条目 <id>」或「已存在，定位到 <id>」；选区保留。
-- 从提示词工作台填入草稿。工具栏「从图鉴加入」仅在插件模式且有写权限、检测到本插件面板时显示；打开同源 iframe `/plugin/tag_library/?picker=extractor&ticket=...`（不使用 `srcdoc`），图鉴点击「加入抽取器」后经 `window.parent.postMessage` 回填 `#composeText`（已有内容前置 `, `），成功提示「已加入 N 个标签到编辑框」。消息校验 origin、source iframe、ticket、活动状态与 dialog 打开；非法消息丢弃；共享归一化规则：逐项 trim、去空、精确去重保序、1..200 项、每项 ≤256 字符、拼接 ≤200000 字符（按 Unicode code point 计数）。
+- 从提示词工作台填入草稿。工具栏「从图鉴加入」仅在插件模式且有写权限、检测到本插件面板时显示；打开同源 iframe `/plugin/tag_library/?picker=extractor&ticket=...`（不使用 `srcdoc`），图鉴点击「加入抽取器」后经 `window.parent.postMessage` 回填 `#composeText`（已有内容前置 `, `），成功提示「已加入 N 个标签到编辑框」。消息校验 origin、source iframe、ticket、活动状态与 dialog 打开；非法消息丢弃；共享归一化规则：逐项 trim、去空、精确去重保序、1..200 项、每项 ≤256 字符（按 Unicode code point 计数）。
 
 ## 路由、能力与 CLI
 

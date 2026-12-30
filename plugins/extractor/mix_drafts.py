@@ -26,8 +26,8 @@ def store(path, target, action, *, key=None, snapshot=None):
                 count INTEGER, payload BLOB, checksum TEXT)''')
             if action == 'save':
                 raw = _encode(snapshot)
-                if len(raw) > 3 * 1024 * 1024:
-                    raise CliError('bad_param', '草稿超过 3 MiB，请减少张数')
+                if len(raw) > 8 * 1024 * 1024:
+                    raise CliError('bad_param', '草稿超过 8 MiB，请减少张数')
                 db.execute('BEGIN IMMEDIATE')
                 if db.execute('SELECT COUNT(*) FROM drafts WHERE owner=?', (owner,)).fetchone()[0] >= 32:
                     raise CliError('bad_param', '已有 32 份批次草稿，请先删除不再需要的草稿')

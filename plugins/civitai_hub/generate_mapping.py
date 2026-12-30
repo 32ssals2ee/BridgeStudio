@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from agentbridge.output import CliError
+from .normalize import MAX_PROMPT_CHARS
 
 
 # This is the public request vocabulary.  Workflow field names are never
@@ -64,8 +65,8 @@ def _text(value: Any, label: str, *, required: bool = False) -> str:
         _fail(f"缺少{label}")
     if re.search(r'(?i)(?:^|\s)(?:[a-z]:[\/]|file:|https?://|/|\.\.[\/])|\\|\x00|<\s*lora\s*:', value):
         _fail(f"{label}不接受路径、URL 或内嵌 LoRA", "path_denied")
-    if len(value) > 200_000:
-        _fail(f"{label}过长")
+    if len(value) > MAX_PROMPT_CHARS:
+        _fail(f"{label}超过 {MAX_PROMPT_CHARS:,} 字符")
     return value
 
 

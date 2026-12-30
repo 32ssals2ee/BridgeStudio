@@ -173,11 +173,11 @@ class Draft(unittest.TestCase):
             first = call()
             trigger = dict(enabled=True, words=['ink','river'], disabled=['ink'])
             group = dict(stack=[dict(self.items[0], trigger=trigger), self.items[1]], dirty=True)
-            data = dict(positive='rain', negative='', fields=[['seed','18446744073709551615']],
+            data = dict(positive='🌟'*1_000_000, negative='雾'*1_000_000, fields=[['seed','18446744073709551615']],
                         loraActiveKey='weights', loraDrafts={'weights':group}, autoTriggers=True, components={})
             save = dict(action='save', rev=0, fingerprint=first['fingerprint'], data=data)
             for bad in (dict(data, secret='x'), dict(data, fields=[['secret','x']]),
-                        dict(data, positive='测'*190000), dict(data, components={'fake':'x'})):
+                        dict(data, positive='测'*1_000_001), dict(data, components={'fake':'x'})):
                 with self.assertRaises(CliError):
                     call(**dict(save, data=bad))
             self.assertEqual(call(**save)['rev'], 1)

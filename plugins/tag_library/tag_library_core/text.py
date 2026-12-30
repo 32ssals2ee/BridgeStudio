@@ -77,9 +77,6 @@ def normalize_tag_list(values) -> dict:
     for text in tags:
         if len(text) > 256:
             return {"ok": False, "error": "too_long_item"}
-    joined = ", ".join(tags)
-    if len(joined) > 200000:
-        return {"ok": False, "error": "too_long_total"}
     return {"ok": True, "tags": tags}
 
 

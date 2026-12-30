@@ -5,7 +5,9 @@ import io
 import json
 import math
 import threading
+import zlib
 
+from agentbridge.media_meta import png_without_text, sniff_image
 from .assistant import data_image
 from .workspace import require, ident
 
@@ -115,12 +117,20 @@ def models(base):
 def inspect(base, p):
     global _expiry
     from PIL import Image
-    image = Image.open(io.BytesIO(base64.b64decode(data_image(p['image']).split(',')[1], validate=True)))
+    data = base64.b64decode(data_image(p['image']).split(',')[1], validate=True)
+    fields = {}
+    if sniff_image(data) == 'png':
+        try:
+            fields, data = png_without_text(data)
+        except (ValueError, zlib.error):
+            require(False, 'PNG 文件损坏或绘图元数据超过 16 MiB')
+    image = Image.open(io.BytesIO(data))
     require(image.width*image.height <= 24000000, '图片像素过多')
     if not p.get('model'):
-        return dict(width=image.width, height=image.height, metadata={
-            k:str(image.info[k])[:48000] for k in ('parameters','prompt','Comment','Description','workflow')
-            if image.info.get(k)})
+        fields = {k: str(v) for k in ('parameters','prompt','Comment','Description','workflow')
+                  if (v := fields.get(k.lower(), image.info.get(k)))}
+        require(sum(len(v.encode()) for v in fields.values()) <= 16 * 1024 * 1024, '绘图元数据超过 16 MiB')
+        return dict(width=image.width, height=image.height, metadata=fields)
     try:
         import numpy as np
         import onnxruntime as ort

@@ -15,9 +15,10 @@ test('draft import appends selected sections or independent pages without changi
 });
 test('draft import rejects a stale page, oversized rows and overflow atomically',()=>{
   const s=m.series('demo'),doc={series:[s]},pg=s.pages[0];
-  const rows=[{position:1,text:'ok'},{position:2,text:'x'.repeat(32001)}];
+  const rows=[{position:1,text:'ok'},{position:2,text:'x'.repeat(1000001)}];
   assert.throws(()=>m.importPrompts(doc,s,pg,rows,true));
   assert.equal(s.pages.length,1);
+  assert.ok(m.validPrompt('🌟'.repeat(1000000)));
   rows[1].text='ok';
   assert.throws(()=>m.importPrompts(doc,s,m.page(),rows,false));
   pg.sections.length=249;
@@ -95,7 +96,7 @@ async function studioHarness(state={}){
         if(op==='state')return {rev:1,doc:{series:[s]},...state};
         if(path==='/api/plugins')return {plugins:[{panels:[{id:'previz'}]}]};
         if(op==='availability')return {runAvailable:h.available};
-        if(op==='jobs')return {items:h.items};
+        if(op==='jobs')return h.jobs ? h.jobs(JSON.parse(opts.body)) : {items:h.items};
         if(op==='submit'){h.payloads.push(JSON.parse(opts.body));return h.result||{status:'queued'};}
         throw Error('unexpected call '+op);
       }
@@ -153,6 +154,18 @@ test('batch preflight is per action and stops at a lost provider',async()=>{
   assert.equal(h.payloads.length,1);
   assert.match(h.get('dialogAlert').textContent,/1 页尚未发送/);
   assert.ok(h.button('actions','出图 · 缺少 run'));
+});
+
+test('long job pages return to the previous offset after a short page',async()=>{
+  const h=await studioHarness(),offsets=[];
+  h.jobs=({offset})=>{
+    offsets.push(offset);
+    return {items:[{id:'j',params:{},outputs:[]}],next:offset?null:1};
+  };
+  await h.ctx.jobsView();
+  await h.get('body').children.at(-1).children[0].onclick();
+  await h.get('body').children.at(-1).children[0].onclick();
+  assert.deepEqual(offsets,[0,1,0]);
 });
 
 test('unknown receipts link to jobs without retry and failed pages recheck run before retry',async()=>{

@@ -5,14 +5,14 @@ intake 独立运行为可选依赖（导入失败时使用自身回退实现）�
 """
 from __future__ import annotations
 
+import io
 import os
 import struct
 import zlib
 from pathlib import Path
 
-_MAX_READ = 4 * 1024 * 1024
-_MAX_TAG = 1024 * 1024
-_MAX_TEXT = 16 * 1024
+_MAX_TAG = 16 * 1024 * 1024
+_MAX_READ = _MAX_TAG + 4 * 1024 * 1024
 _MAX_NODES = 2048
 _MAX_LINKS = 8192
 _PNG = b'\x89PNG\r\n\x1a\n'
@@ -34,7 +34,7 @@ def _decompress_exact(blob: bytes, limit: int) -> bytes:
     return out
 
 
-def bounded_decompress(blob: bytes, limit: int = 16 * 1024 * 1024) -> bytes:
+def bounded_decompress(blob: bytes, limit: int = _MAX_TAG) -> bytes:
     """有界解压单个压缩文本块：超限、尾随数据或损坏返回空串。"""
     try:
         return _decompress_exact(bytes(blob), int(limit))
@@ -59,10 +59,10 @@ class _Reader:
 
     def __init__(self, file):
         self.file = file
-        self.end = os.fstat(file.fileno()).st_size
+        self.end = file.seek(0, os.SEEK_END)
         self.remaining = _MAX_READ
         self.calls = 16384
-        self.text_left = 2 * _MAX_TAG
+        self.text_left = _MAX_TAG
         self.fields = {}
         self.duplicate = False
         self.size = ()
@@ -80,10 +80,9 @@ class _Reader:
         name = name.lower()
         if name not in _FIELDS:
             return
-        limit = min(self.text_left, _MAX_TAG)
         if compressed:
-            data = _decompress_exact(data, limit)
-        _check(len(data) <= limit)
+            data = _decompress_exact(data, self.text_left)
+        _check(len(data) <= self.text_left)
         self.text_left -= len(data)
         try:
             text = data.decode('utf-8-sig')
@@ -99,13 +98,23 @@ def _size(width, height):
     return width, height
 
 
-def _png(reader):
+def png_without_text(data: bytes):
+    """用累计预算读 PNG 标签，并给像素解码器返回剥离文本块的副本。"""
+    reader = _Reader(io.BytesIO(data))
+    pixels = bytearray(_PNG)
+    _png(reader, pixels)
+    return reader.fields, pixels
+
+
+def _png(reader, copy=None):
     _check(reader.read(0, 8) == _PNG)
     pos, pixels = 8, False
     while pos < reader.end:
         length, kind = struct.unpack('>I4s', reader.read(pos, 8))
         start, end = pos + 8, pos + 12 + length
         _check(end <= reader.end and (pos == 8) == (kind == b'IHDR'))
+        if copy is not None and kind not in (b'tEXt', b'zTXt', b'iTXt'):
+            copy.extend(reader.read(pos, end - pos))
         if kind in (b'IHDR', b'tEXt', b'zTXt', b'iTXt', b'IEND'):
             _check(length <= _MAX_TAG + 256)
             block = reader.read(start, length + 4)

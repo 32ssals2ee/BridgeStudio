@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 
-from .. import config, remote
+from .. import MAX_PROMPT_CHARS, config, remote
 from ..comfy import ComfyClient
 from ..output import (CliError, E_BAD_PARAM, E_COMFY_DOWN, E_COMFY_HTTP,
                       E_COMFY_TIMEOUT, E_NOT_FOUND, emit_ok)
@@ -277,7 +277,7 @@ def _wardrobe(seed, options):
             if pinned or options.get("weights"):
                 payload["weights_json"] = knobs
                 selection.update(locked=pinned, weights=options.get("weights", {}))
-        result = _request(client, "/roll", payload)
+        result = _request(client, "/roll", payload, limit=8 * 1024 * 1024)
     report = result.get("report")
     level = report.get("real_level") if isinstance(report, dict) else None
     if type(level) is not int or level != 0 or result.get("level", "sfw") != "sfw":
@@ -370,7 +370,7 @@ def preview(body, *, directory_cache=None):
         options["_cache"] = directory_cache
     result = draw(seed, options)
     text, summary = result["text"], result["summary"]
-    if (not isinstance(text, str) or not text.strip() or "\0" in text or len(text) > 32000
+    if (not isinstance(text, str) or not text.strip() or "\0" in text or len(text) > MAX_PROMPT_CHARS
             or not isinstance(summary, str) or len(summary) > 32000):
         raise CliError("invalid_preview", "提示词为空、过长或格式不正确")
     return {"source": source, "seed": seed, **result}

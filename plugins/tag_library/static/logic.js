@@ -75,7 +75,6 @@
     for (var j = 0; j < tags.length; j++) {
       if (codePointLength(tags[j]) > 256) return { ok: false, error: 'too_long_item' };
     }
-    if (codePointLength(tags.join(', ')) > 200000) return { ok: false, error: 'too_long_total' };
     return { ok: true, tags: tags };
   }
 
@@ -83,8 +82,7 @@
     var map = {
       empty: '没有可加入抽取器的标签',
       too_many: '标签过多（最多 200 个）',
-      too_long_item: '单个标签过长（最多 256 字符）',
-      too_long_total: '标签总长度超过 200000 字符'
+      too_long_item: '单个标签过长（最多 256 字符）'
     };
     return map[error] || '标签列表不合法，无法加入抽取器';
   }

@@ -101,6 +101,44 @@ class Rebuild(unittest.TestCase):
         imported = self.call('extractor/v1/import', {'path': str(path), 'dry_run': False})
         self.assertEqual(imported['added'], 1)
 
+    def test_extractor_and_workflow_text_boundary(self):
+        from agentbridge import registry
+        from agentbridge.output import CliError
+        from agentbridge_plugin_extractor.terminal_core import TerminalStore, TerminalCoreError
+
+        store = TerminalStore(self.home / 'long-text')
+        text = '🌟' * 999_999 + '尾'
+        saved = store.save(text)
+        self.assertEqual(store.get_entry(saved['library_id'], saved['id'])['text'], text)
+        library = store.import_entries([text])['library_id']
+        key = store.list_entries(library)['items'][0]['id']
+        self.assertEqual(store.render(library, key)['text'], text)
+        spec = dict(id='long-text', fields=[dict(key='positive', node='1', input='text', type='text')],
+                    defaults={'positive': text})
+        graph = {'1': dict(class_type='CLIPTextEncode', inputs=dict(text=text))}
+        registry.register(spec, graph=graph)
+        over = dict(spec, defaults={'positive': text + '尾'})
+        with self.assertRaises(CliError):
+            registry.register(over, overwrite=True, graph=graph)
+        with self.assertRaises(CliError):
+            registry.apply_values(graph, over, {})
+        with self.assertRaises(CliError):
+            registry.validate_param_shape(over, {})
+        graph['1']['inputs']['text'] += '尾'
+        with self.assertRaises(CliError):
+            registry.register(spec, overwrite=True, graph=graph)
+        loaded = registry.get(spec['id'])
+        self.assertEqual(loaded['defaults']['positive'], text)
+        self.assertEqual(registry.load_graph(loaded)['1']['inputs']['text'], text)
+        registry.validate_param_shape(spec, dict(positive=text))
+        with self.assertRaises(CliError):
+            registry.validate_param_shape(spec, dict(positive=text + '尾'))
+        with self.assertRaises(TerminalCoreError):
+            store.save(text + '尾')
+        template = store.save('[CHARACTER]' * 2)
+        with self.assertRaises(TerminalCoreError):
+            store.render(template['library_id'], template['id'], dict(character=text))
+
     def test_extractor_page_crosses_libraries_and_keeps_filtered_counts(self):
         from agentbridge_plugin_extractor.terminal_core import TerminalStore
 

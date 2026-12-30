@@ -1,4 +1,5 @@
-"""版本号与插件 API 版本常量。"""
+"""版本号与宿主共用常量。"""
 
 __version__ = "0.32.0"
 API_VERSION = 2
+MAX_PROMPT_CHARS = 1_000_000

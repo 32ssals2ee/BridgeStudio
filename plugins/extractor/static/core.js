@@ -31,12 +31,10 @@
   'use strict';
 
   var DEFAULT_SLOT_PROFILE = 'default';
-  var MAX_PARAM_TEXT = 200000;
+  var MAX_PARAM_TEXT = 1000000;
 
-  function str(v, max) {
-    var s = v == null ? '' : String(v);
-    s = s.replace(/\u0000/g, '');
-    return max && s.length > max ? s.slice(0, max) : s;
+  function str(v) {
+    return (v == null ? '' : String(v)).replace(/\u0000/g, '');
   }
 
   function lower(v) {
@@ -198,12 +196,11 @@
       }
       return sv;
     }
-    if (type === 'loras' || type === 'lora_stack') {
-      // LoRA 栈按工作流约定是 "name:weight, name2:weight" 字符串，原样交给服务端校验
-      var lora = str(v, MAX_PARAM_TEXT).trim();
-      return lora === '' ? undefined : lora;
+    var text = str(v);
+    if (text.length > MAX_PARAM_TEXT && codePointLength(text) > MAX_PARAM_TEXT) {
+      throw new Error('工作流文本超过 1,000,000 字符');
     }
-    var text = str(v, MAX_PARAM_TEXT);
+    if (type === 'loras' || type === 'lora_stack') text = text.trim();
     return text.trim() === '' ? undefined : text;
   }
 
@@ -331,7 +328,7 @@
     if (!isFinite(seed) || seed < 0) seed = 0;
     seed = Math.trunc(seed);
     return {
-      character: str(render.character, 200),
+      character: coerceFieldValue(null, render.character) || '',
       slot_seed: seed,
       slot_profile: str(render.slot_profile) || DEFAULT_SLOT_PROFILE
     };
@@ -460,7 +457,9 @@
   }
 
   function codePointLength(value) {
-    return Array.from(String(value == null ? '' : value)).length;
+    var count = 0;
+    for (var point of String(value == null ? '' : value)) count++;
+    return count;
   }
 
   function normalizeTagList(values) {
@@ -480,7 +479,6 @@
     for (var j = 0; j < tags.length; j++) {
       if (codePointLength(tags[j]) > 256) return { ok: false, error: 'too_long_item' };
     }
-    if (codePointLength(tags.join(', ')) > 200000) return { ok: false, error: 'too_long_total' };
     return { ok: true, tags: tags };
   }
 

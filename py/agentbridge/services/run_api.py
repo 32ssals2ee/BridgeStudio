@@ -192,6 +192,7 @@ def _apply_hook_result(
         params = dict(hook_params)
 
     if isinstance(hook_graph, dict):
+        registry.validate_workflow_value(hook_graph)
         graph = hook_graph
     elif isinstance(hook_params, dict):
         # 只改了 params 没给 graph：把覆盖值重新写进图（未提供的键保持不变）
@@ -400,6 +401,7 @@ def submit_reroll(graph: dict, before_send: Callable[[], None]) -> dict:
     except Exception:
         raise CliError(E_WF_INVALID, "重抽工作流结构无效。", "请重新选择已注册的工作流。") from None
 
+    registry.validate_workflow_value(final)
     try:
         _, info = _reroll_http(target)
     except TimeoutError:

@@ -346,8 +346,9 @@ def routes(ctx):
             payload = b.get("payload") or {}
             if not isinstance(payload, dict):
                 raise CliError(E_BAD_PARAM, "payload 必须是对象")
-            if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 1024 * 1024:
-                raise CliError(E_BAD_PARAM, "payload 超过 1MB")
+            limit = 8 if name == "workflow.prompt.set" else 1
+            if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > limit * 1024 * 1024:
+                raise CliError(E_BAD_PARAM, f"payload 超过 {limit} MiB")
             providers = plugins.capability_providers(name)
             if provider:
                 providers = [row for row in providers if row.get("plugin") == provider]

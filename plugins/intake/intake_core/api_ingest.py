@@ -168,7 +168,7 @@ def _scan_meta(meta):
 def scan_source(src: Path, state: Path, token: str = "", upload: str = "") -> dict:
     from . import inspect_media
     clean = inspect_media.validate_image_file(src)
-    meta = _scan_meta(metadata.parse_bytes(clean))
+    meta = _scan_meta(inspect_media.parse_checked(clean))
     made = thumbs.make_thumb(src, Path(state))
     meta["thumb_url"] = thumbs.thumb_url(made.get("sha1", ""), token) if made.get("ok") else ""
     if upload:
@@ -191,7 +191,7 @@ def scan(body: dict, token: str = "") -> dict:
         clean = inspect_media.validate_image_bytes(raw)
         if body.get('temporary') is True:
             _upload_ext(raw)
-            meta = _scan_meta(metadata.parse_bytes(clean))
+            meta = _scan_meta(inspect_media.parse_checked(clean))
             meta['content_id'] = hashlib.sha256(raw).hexdigest()
             return meta
         src, upload_name = store_upload(state, raw)

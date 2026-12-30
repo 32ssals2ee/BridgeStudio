@@ -36,8 +36,8 @@
 <div class="line"><h2 id="title">手动新建</h2><span class="grow"></span><button id="discard">忽略此条</button></div><p id="origin"></p>
 <div class="media"><button id="drop"><img id="thumb" alt="例图预览" hidden><span id="dropText">拖入或选择例图</span></button><input id="file" hidden type="file" accept="image/png,image/jpeg,image/webp">
 <div><strong id="mediaHint"></strong><p id="mediaHelp"></p><label class="check" id="keepWrap" hidden><input type="checkbox" id="keep">同时保存原图</label><button id="remove" hidden>移除例图</button></div></div>
-<label>正向提示词<textarea id="positive" maxlength="16384" rows="4" placeholder="输入正文或带 LoRA 标签的提示词"></textarea></label>
-<label>负向提示词<textarea id="negative" maxlength="16384" rows="2"></textarea></label>
+<label>正向提示词<textarea id="positive" rows="4" placeholder="输入正文或带 LoRA 标签的提示词"></textarea></label>
+<label>负向提示词<textarea id="negative" rows="2"></textarea></label>
 <div class="line"><h3>LoRA · <span id="loracount">0</span></h3><span class="grow"></span><button id="parse">从正向词提取</button><button id="add">＋ 添加</button></div>
 <div id="loras"></div><p id="params"></p>
 <div class="pair"><label>画风名<input id="slug" maxlength="256" placeholder="可选"></label><label>模型<input id="model" maxlength="256" placeholder="可选"></label></div>

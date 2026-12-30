@@ -15,12 +15,12 @@ from pathlib import Path
 
 from agentbridge import plugins
 from agentbridge.output import CliError
-from .receiver import Receiver
+from .receiver import MAX_IMAGE, MAX_TEXT, Receiver
 
 MAX_ITEMS = 120
 MAX_MEDIA = 48 * 1024 * 1024
-MAX_RECORD = 256 * 1024
-MAX_IMAGE = 8 * 1024 * 1024
+MAX_RECORD = 8 * 1024 * 1024
+MAX_METADATA = 30 * 1024 * 1024
 _QQ = re.compile(r'[1-9][0-9]{0,19}')
 
 
@@ -50,7 +50,7 @@ def _cap(name, data):
 
 def _string(value, limit):
     if not isinstance(value, str) or len(value) > limit or '\x00' in value:
-        raise CliError('bad_param', '请检查文字类型和长度。')
+        raise CliError('bad_param', f'文字无效或超过 {limit:,} 字符。')
     try:
         value.encode('utf8')
     except UnicodeError:
@@ -268,13 +268,14 @@ class Inbox:
                     return self._skip(run, 'no_metadata')
                 digest = hashlib.sha256(raw).digest()
             else:
-                text = _string(event.get('text'), 16384)
+                text = _string(event.get('text'), MAX_TEXT)
                 meta = _cap('inspect', {'text': text, 'manual': False})
                 if not meta.get('matched'):
                     return self._skip(run, 'ignored')
                 raw = b''
                 digest = hashlib.sha256(text.encode()).digest()
-            if len(json.dumps(meta, ensure_ascii=False, allow_nan=False).encode()) > MAX_RECORD:
+            meta_bytes = len(json.dumps(meta, ensure_ascii=False, allow_nan=False).encode())
+            if meta_bytes > MAX_RECORD:
                 return self._skip(run, 'oversize')
         except Exception:
             return self._skip(run, 'failed')
@@ -286,7 +287,8 @@ class Inbox:
                 return {'accepted': False}
             if any(r['group'] == group and r['digest'] == digest for r in self.rows.values()):
                 return self._skip(run, 'duplicate')
-            if len(self.rows) >= MAX_ITEMS or self.payload_bytes + len(raw) > MAX_MEDIA:
+            if (len(self.rows) >= MAX_ITEMS or self.payload_bytes + len(raw) > MAX_MEDIA
+                    or meta_bytes + sum(r['meta_bytes'] for r in self.rows.values()) > MAX_METADATA):
                 return self._skip(run, 'full')
             self.seen[key] = None
             if len(self.seen) > 2048:
@@ -294,7 +296,7 @@ class Inbox:
             uid = secrets.token_hex(12)
             self.rows[uid] = dict(id=uid, group=group, created=int(time.time()),
                                   kind='image' if raw else 'text', raw=raw, digest=digest,
-                                  meta=meta, sender=sender)
+                                  meta=meta, meta_bytes=meta_bytes, sender=sender)
             self.payload_bytes += len(raw)
             self.revision += 1
             self.stats['accepted'] += 1
@@ -363,7 +365,7 @@ class Inbox:
             meta = row['meta'] if row else {}
             payload = {k: body.get(k, meta.get(k, '')) for k in ('positive', 'negative', 'model', 'slug')}
             for k, v in payload.items():
-                payload[k] = _string(v, 16384 if k in ('positive', 'negative') else 256)
+                payload[k] = _string(v, MAX_TEXT if k in ('positive', 'negative') else 256)
             payload.update(targets=body['targets'], tags=body.get('tags', []),
                            groups=body.get('groups', meta.get('groups', [])),
                            sampler=meta.get('sampler', {}), size=meta.get('size', []),
