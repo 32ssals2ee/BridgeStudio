@@ -42,7 +42,7 @@ function setup(){
         weights:body.plan.weights,original:.5,clip:0,node:'3',seeds:[{node:'n',value:body.plan.params.seed}],images:[]};
       return {state:'queued',rows:[{weight:0,prompt_id:'zero',status:'queued'},{weight:.6,prompt_id:'six',status:'queued'}]};
     }};
-  ui('Canvas').getContext=()=>({fillRect(){},drawImage(...args){draws.push(args);},fillText(text){labels.push(text);}});
+  ui('Canvas').getContext=()=>({fillRect(){},drawImage(...args){draws.push(args);},fillText(...args){labels.push(args);}});
   vm.runInNewContext(readFileSync(join(__dirname,'../web/static/lora-sweep.js'),'utf8'),ctx);
   ui('Open').onclick();ui('Weights').value='.6，0';
   return {ui,state,ctx,sent,jobs,draws,labels,applied};
@@ -62,6 +62,7 @@ test('gallery experiments keep source seed and exact LoRA path without changing 
   };
   const open=target=>ctx.window.LoRASweep.fromGallery({...source,target},()=>true);
   await assert.rejects(open('other/ink.safetensors'),/同名/);
+  await assert.rejects(ctx.window.LoRASweep.fromGallery({...source,members:['other/ink.safetensors']},()=>true),/同名/);
   await open(name);
   await ui('Preview').onclick();
   assert.deepEqual(sent[0].plan.params,{...original,stack:[{...original.stack[0],active:true}]});
@@ -145,10 +146,26 @@ test('compare and render labeled PNG preview, then fill only model strength with
   assert.equal(ui('Compare').disabled,false);ui('Compare').onclick();
   assert.equal(applied.shift()[0].url,'/api/image?path=1.png');
   ui('Sheet').onclick();assert.equal(draws.length,2);
-  assert.deepEqual(labels,['模型权重  0','模型权重  0.6']);
+  assert.deepEqual(draws.map(draw=>draw.slice(1).map(Math.round)),[[12,141,776,517],[812,141,776,517]]);
+  assert.deepEqual(labels,[['模型权重  0',400,836,776],['模型权重  0.6',1200,836,776]]);
   ui('Rows').children[0].children.at(-1).onclick();
   assert.equal(state.loraStack[1].strength,0);assert.equal(state.loraStack[1].clipStrength,0);
   assert.equal(state.loraStack[0].strength,.7);assert.deepEqual(applied,['undo','render','draft']);
+});
+
+test('four archived samples render the second row below the label strip',async()=>{
+  const {ui,ctx,draws,labels}=setup();
+  ui('Dialog').close();
+  const rows=['A','B','C','D'].map(label=>({record:{label,job:label,effects:[]},revision:1}));
+  ctx.window.LoRASweep.review(rows,'desk');
+  await new Promise(setImmediate);
+  for(const card of ui('Rows').children){
+    const check=card.children[0].children[0];check.checked=true;check.onchange();
+  }
+  ui('Sheet').onclick();
+  assert.equal(ui('Canvas').height,1732);
+  assert.deepEqual(draws.map(row=>Math.round(row[2])),[141,141,1007,1007]);
+  assert.deepEqual(labels.map(row=>row[2]),[836,836,1702,1702]);
 });
 
 test('a changed draft blocks backfill from a previous receipt',async()=>{

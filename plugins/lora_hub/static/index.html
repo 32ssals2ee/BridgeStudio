@@ -115,7 +115,7 @@
         <p class="hint" id="recordInfo"></p><div id="recordRows" class="results"></div><div id="recordPager" class="pager"></div>
       </section>
       <section id="lensPage" class="page" hidden>
-        <label class="drop">选择图片、工作流、模型或资料文件（最多 32 个）
+        <label class="drop">选择或拖入图片、工作流、模型或资料文件（最多 32 个）
           <input id="lensFiles" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.json,.safetensors,.info,.txt,.md"></label>
         <div class="row"><button id="copyQuery">复制查询</button><button id="saveLens">导出所选 JSON</button></div>
         <textarea id="queries" hidden readonly aria-label="手动复制查询"></textarea>
@@ -140,6 +140,7 @@
       <div class="sendbox flow">
         <div class="row"><button id="copy" class="grow" disabled>复制 JSON</button><button id="export" class="grow" disabled>导出组合</button></div>
         <button id="matches">查看组合效果档案</button>
+        <button id="history">从图库查找同组合作品</button>
         <textarea id="copyText" readonly hidden aria-label="手动复制 JSON"></textarea>
         <div class="row" id="bridgeControls"><select id="sendMode" aria-label="回填方式"><option value="append">追加</option><option value="replace">替换</option></select>
           <button class="primary grow" id="send" disabled>发送到草稿<svg><use href="#arrow"/></svg></button></div>

@@ -455,8 +455,8 @@
   }
 
   const selectedLens=new Set();
-  on($('lensFiles'),'change',async()=>{
-    const files=[...$('lensFiles').files], current=next('lens');
+  async function readLens(files){
+    const current=next('lens');
     selectedLens.clear();$('lensRows').replaceChildren();$('queries').hidden=true;$('lensInfo').textContent='';
     check(files.length<=32,'每次最多选择 32 个文件');
     const rows=[], errors=[];
@@ -485,7 +485,7 @@
         hint([row.origin,'MODEL '+(row.model??'—'),'CLIP '+(row.clip??'—'),row.hash,...array(row.words)].filter(Boolean).join(' · ')));
       $('lensRows').append(box);
     }
-  });
+  }
   click('copyQuery',async()=>{
     check(selectedLens.size,'请先勾选候选');
     const text=[...new Set([...selectedLens].map(row=>row.hash||row.name))].join('\n');
@@ -506,14 +506,20 @@
     if(!dialog.open)dialog.showModal();
     $('baseInfo').textContent='正在检索图库…';
     $('baseRows').replaceChildren();$('basePager').replaceChildren();
-    const lora=target.split('/').pop();
-    const query=new URLSearchParams({kind:'image',lora,offset,limit:12,snapshot});
+    const combo=Array.isArray(target);
+    const names=combo?target.map(x=>x.name.split('/').pop()):[target.split('/').pop()];
+    const query=new URLSearchParams({kind:'image',offset,limit:12,snapshot});
+    if(combo)query.set('members',JSON.stringify(names));
+    else query.set('lora',names[0]);
     const result=await BridgeSDK.api('/api/gallery/list?'+query);
     if(!current()||!dialog.open)return;
-    $('baseInfo').textContent=lora+' · '+result.count+' 张候选，点图核对原始参数、模型路径和当前工作流';
+    $('baseInfo').textContent=names.join(' → ')+' · '+result.count+' 张文件名匹配候选，点图核对原始参数、模型路径和当前工作流';
     if(result.pending)$('baseInfo').append(button('继续索引 · '+result.pending,()=>bases(target)));
-    for(const {scope,relative,version,name,thumb} of result.items){
-      const b=button(name,()=>lab({source:{scope,relative,version,target}}));
+    for(const {scope,relative,version,name,thumb,loras} of result.items){
+      const b=button(name,()=>lab({source:{scope,relative,version,
+        target:combo?'':target,members:combo?target.map(x=>x.name):null}}));
+      if(combo)b.append(hint(L.variant(target,loras)),hint(loras.map(x=>x.name+' '+
+        (x.model_weight??'?')+'/'+(x.clip_weight??'?')).join(' → ')));
       const image=node('img');image.src=thumb;image.alt='';b.prepend(image);$('baseRows').append(b);
     }
     pager($('basePager'),offset,12,result.count,n=>bases(target,n,result.snapshot));
@@ -523,6 +529,12 @@
     return page('archive');
   }
   click('matches',()=>openRecords('',true));
+  click('history',()=>{
+    const active=state.stack.filter(x=>x.active).map(x=>({...x}));
+    L.stackPayload(active);
+    check(active.length<=32,'图库最多识别 32 个 LoRA');
+    return bases(active);
+  });
   on($('recordForm'),'submit',()=>records());
   async function records(offset=0) {
     const current=next('archive'), rows=$('recordRows'), chosen=new Set();
@@ -1002,12 +1014,20 @@
     $('uploadInfo').textContent = '点击上传并校验，不会自动安装。';
     uploadControls();
   }
-  on($('file'), 'change', e => chooseFile(e.target.files));
-  for (const event of ['dragover', 'dragleave', 'drop']) on($('drop'), event, e => {
-    e.preventDefault();
-    $('drop').classList.toggle('drag', event === 'dragover');
-    if (event === 'drop') { $('file').value = ''; chooseFile(e.dataTransfer.files); }
-  });
+  function fileDrop(input, choose) {
+    const area=input.closest('.drop');
+    on(input, 'change', () => choose([...input.files]));
+    for (const event of ['dragover', 'dragleave', 'drop']) on(area, event, e => {
+      e.preventDefault();
+      area.classList.toggle('drag', event === 'dragover');
+      if (event === 'drop') {
+        input.value = '';
+        return choose([...e.dataTransfer.files]);
+      }
+    });
+  }
+  fileDrop($('file'), chooseFile);
+  fileDrop($('lensFiles'), readLens);
   click('stage', async () => {
     if (state.session || !state.file) return;
     const session = state.session = {controller: new AbortController()};

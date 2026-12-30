@@ -76,6 +76,11 @@
       !view.fields.some(f=>f.type==='seed'&&original[f.key]!=null))
       throw Error('缺少原始参数或无法唯一定位 LoRA 组，请先核对工作流与原图');
     const rows=checkedLoraStack(stack.map(x=>({...x,active:true})));
+    if(item.members){
+      const ordered=names=>JSON.stringify(names.map(name=>name.replaceAll(String.fromCharCode(92),'/')).sort());
+      if(ordered(item.members)!==ordered(rows.map(x=>x.name)))
+        throw Error('原图的模型相对路径与组合不符，请核对同名文件');
+    }
     const index=target?rows.findIndex(x=>x.name.replaceAll('\\','/')===target):0;
     if(index<0)throw Error('原图没有完整匹配的模型相对名，请核对同名文件');
     const unused=Object.keys(view.unmapped).filter(k=>k!=='loras');
@@ -359,13 +364,13 @@
     if(rows.length<2||rows.length>4)return;
     if(rows.some(r=>!r.image.naturalWidth))return status('请等待图片加载完成，或刷新结果',true);
     const canvas=ui('Canvas'), cols=rows.length===4?2:rows.length;
-    const w=800,h=800,label=66;
-    canvas.width=cols*w;canvas.height=Math.ceil(rows.length/cols)*(h+label);
+    const w=800,h=800,rowHeight=h+66;
+    canvas.width=cols*w;canvas.height=Math.ceil(rows.length/cols)*rowHeight;
     const ctx=canvas.getContext('2d');
     ctx.fillStyle='#151a21';ctx.fillRect(0,0,canvas.width,canvas.height);
     ctx.fillStyle='#f4f6fa';ctx.font='500 30px sans-serif';ctx.textAlign='center';
     rows.forEach(({image,label},i)=>{
-      const x=i%cols*w,y=Math.floor(i/cols)*(h+label);
+      const x=i%cols*w,y=Math.floor(i/cols)*rowHeight;
       const scale=Math.min((w-24)/image.naturalWidth,(h-24)/image.naturalHeight);
       const dw=scale*image.naturalWidth,dh=scale*image.naturalHeight;
       ctx.drawImage(image,x+(w-dw)/2,y+(h-dh)/2,dw,dh);

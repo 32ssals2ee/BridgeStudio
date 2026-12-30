@@ -370,10 +370,11 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     # The total includes only visible rows. Pending includes candidates whose
     # metadata (and thus search match) isn't yet known, even outside the page.
     visible = []
-    if args.get('lora'):
+    if args.get('lora') or args.get('members'):
         def has_lora(raw):
-            return any(str(item.get('name', '')).casefold() == args['lora']
-                       for item in _json_object(raw, {}).get('loras', []) if isinstance(item, dict))
+            names = [str(item.get('name', '')).casefold() for item in _json_object(raw, {}).get('loras', [])
+                     if isinstance(item, dict)]
+            return sorted(names) == args['members'] if args['members'] else args['lora'] in names
         db.create_function('has_lora', 1, has_lora)
         visible.append('has_lora(m.auto)')
     if family:
@@ -436,6 +437,14 @@ def listing(q):
     require(isinstance(exact, str))
     favorite_only = q.get('fav') == '1'
     supplied_snapshot = q.get('snapshot', '')
+    members = []
+    if 'members' in q:
+        try:
+            names = json.loads(q['members'])
+        except (ValueError, RecursionError):
+            raise CliError('bad_param', '组合成员无效。') from None
+        require(kind == 'image' and not q.get('lora') and isinstance(names, list) and 1 <= len(names) <= 32)
+        members = sorted(text(name, 512, empty=False).casefold() for name in names)
     with (folders.shelf_index(supplied_snapshot, scope) as (snapshot_id, index, sources),
           database(index.parent) as db):
         marks, enabled = annotations() if term or tag else ({}, False)
@@ -443,7 +452,7 @@ def listing(q):
         favorites = gallery.load_fav() if not scope or scope == default.scope else set()
         args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
                     offset=offset, limit=limit, term=term, default_scope=default.scope,
-                    lora=text(q.get('lora', ''), 512).casefold())
+                    lora=text(q.get('lora', ''), 512).casefold(), members=members)
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
         star = '''CASE WHEN i.scope=:default_scope THEN output_star(i.relative)
@@ -490,6 +499,9 @@ def listing(q):
     _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']].default, fav, marks, auto, manual)
              for row, fav, auto, manual in page]
+    if members:
+        for item, (_, _, auto, _) in zip(items, page):
+            item['loras'] = auto['loras']
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
                 pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
                 folder_media_count=folder_media_count)

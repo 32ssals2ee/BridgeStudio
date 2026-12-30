@@ -249,6 +249,17 @@
   }
 
   const stem=name=>name.split('/').pop().replace(/\.safetensors$/i,'').toLowerCase();
+  function variant(target,loras){
+    const expected=target.map(x=>[x.name.split('/').pop().toLowerCase(),x.strength,x.clipStrength]);
+    const actual=loras.map(x=>[x.name.toLowerCase(),x.model_weight,x.clip_weight]);
+    const ordered=actual.every(([name],i)=>name===expected[i][0]);
+    const weights=rows=>JSON.stringify(rows.map(row=>JSON.stringify(row)).sort());
+    const order=ordered?'同序':'顺序变体';
+    if(actual.some(([,model,clip])=>!Number.isFinite(model)||!Number.isFinite(clip)))return order+' · 权重不全';
+    if(weights(actual)!==weights(expected))return order+' · 权重变体';
+    return ordered&&JSON.stringify(actual)===JSON.stringify(expected)?'同序同权重':'顺序变体 · 同权重';
+  }
+
   function lensConflicts(rows) {
     const seen=new Map(), conflicts=new Set();
     for(const row of rows){
@@ -316,7 +327,7 @@
     }
     return rows;
   }
-  const logic = {lensFile, lensConflicts, stem, PAGE_SIZE, MAX_FILE, MAX_STACK, CHUNK, sha, array, check, relative, managerUrl, https, searchUrl, previewUrl,
+  const logic = {variant, lensFile, lensConflicts, stem, PAGE_SIZE, MAX_FILE, MAX_STACK, CHUNK, sha, array, check, relative, managerUrl, https, searchUrl, previewUrl,
     listQuery, localItem, fromGroup, stackPayload, resolveResult, exportStack, managerAction, client, validateFile, stageFile, bridge};
   if (typeof module === 'object' && module.exports) module.exports = logic;
   else root.LoRAHubLogic = logic;

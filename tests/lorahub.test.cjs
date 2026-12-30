@@ -53,6 +53,18 @@ test('Lens extracts named inputs, preserves zero, identifies conflicts and bound
   await assert.rejects(L.lensFile(file('x.json','{')));
 });
 
+test('gallery differentiates order, dual weights and missing metadata',()=>{
+  const stack=[{name:'a/ink',strength:.5,clipStrength:0},{name:'sky',strength:.2,clipStrength:1}];
+  const items=[{name:'Ink',model_weight:.5,clip_weight:0},{name:'sky',model_weight:.2,clip_weight:1}];
+  assert.equal(L.variant(stack,items),'同序同权重');
+  items.reverse();
+  assert.equal(L.variant(stack,items),'顺序变体 · 同权重');
+  items[0].clip_weight=0;
+  assert.equal(L.variant(stack,items),'顺序变体 · 权重变体');
+  delete items[0].model_weight;
+  assert.equal(L.variant(stack,items),'顺序变体 · 权重不全');
+});
+
 test('native manager requires independent literal HTTP loopback and exact path', () => {
   const url = 'http://127.0.0.1:19002/loras';
   assert.equal(L.managerUrl(url, origin), url);

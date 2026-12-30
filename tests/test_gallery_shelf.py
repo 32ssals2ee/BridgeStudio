@@ -90,6 +90,23 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(self.get('list', kind='image', lora='other.safetensors')['count'], 0)
         self.assertEqual(self.get('list', kind='image', lora='ink.safetensors')['count'], 1)
 
+    def test_lora_combination(self):
+        meta = PngImagePlugin.PngInfo()
+        graph = {'1': dict(class_type='LoraLoader', inputs=dict(lora_name='sub/Ink.safetensors',
+                 strength_model=.6, strength_clip=0)),
+                 '2': dict(class_type='LoraLoader', inputs=dict(model=['1', 0], lora_name='B.safetensors',
+                 strength_model=.5, strength_clip=1)),
+                 '3': dict(class_type='KSampler', inputs=dict(model=['2', 0], seed=0, steps=20))}
+        meta.add_text('prompt', json.dumps(graph))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=meta)
+        def search(*names):
+            return self.get('list', kind='image', members=json.dumps(names))['items']
+        self.assertFalse(search('Ink.safetensors'))
+        self.assertFalse(search('B.safetensors', 'B.safetensors'))
+        item, = search('B.safetensors', 'Ink.safetensors')
+        self.assertEqual([(r['name'], r['model_weight'], r['clip_weight']) for r in item['loras']],
+                         [('Ink.safetensors', .6, 0), ('B.safetensors', .5, 1)])
+
     def test_local_browser_guards(self):
         self.assertGreaterEqual(len(self.routes), 8)
         for method, name in self.routes:
