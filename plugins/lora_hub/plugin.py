@@ -24,6 +24,7 @@ _FIELDS = {
     'install': 'upload id folder confirm', 'cancel': 'upload', 'sync': '',
     'manager': 'action snapshot id favorite confirm', 'search': 'provider q',
     'link': 'id provider url confirm', 'styles': 'offset limit', 'style': 'asset_id scope',
+    'records': 'q recipe favorite offset', 'record': 'instance record revision',
     'bind': 'asset_id scope name id confirm', 'resolve': 'items',
 }
 _ASYNC = {'scan', 'sync', 'manager', 'link', 'search', 'finish', 'install'}
@@ -51,7 +52,7 @@ def _validate(name, p):
             raise CliError('bad_param', '字段类型错误或内容过长。')
     if name in ('chunk', 'finish', 'install', 'cancel') and not p.get('upload'):
         raise CliError('bad_param', '上传会话不存在。')
-    if name in ('styles', 'list'):
+    if name in ('styles', 'list', 'records'):
         _number(p.get('offset', 0), 0, 10_000_000)
         _number(p.get('limit', 48), 1, 100)
 
@@ -249,6 +250,9 @@ class Hub:
             if mode == 'auto':
                 page['snapshot'] = snapshot
             return page
+        if name in ('record', 'records'):
+            from . import lab
+            return lab.archive(self.catalog, name, p, self.check)
         if name == 'begin':
             return self.uploads.begin(p.get('name'), _number(p.get('size'), 9, 4 * 1024**3))
         if name == 'chunk':

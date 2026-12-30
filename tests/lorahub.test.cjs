@@ -32,6 +32,27 @@ test('local index, duplicate filters, SHA and relative path validation', () => {
   assert.throws(() => L.localItem({...row, id:'short'}));
 });
 
+test('Lens extracts named inputs, preserves zero, identifies conflicts and bounds file reads', async () => {
+  const input = {prompt:{'1':{class_type:'LoraLoader',inputs:{lora_name:'a/Ink.safetensors',strength_model:0,strength_clip:.2}}},
+    nodes:[{type:'LoraLoader',widgets_values:['b/Ink.safetensors',.8,0]}],
+    files:[{name:'a/Ink.safetensors',hashes:{SHA256:id}}]};
+  const file = (name,data)=>({name,size:500,text:async()=>data});
+  const found = await L.lensFile(file('model.json',JSON.stringify(input)));
+  assert.equal(found.length,3);
+  assert.equal(found[0].model,0);
+  assert.equal(found[1].clip,0);
+  assert.equal(found[2].hash,id);
+  assert.equal(L.lensConflicts(found).has('ink'),true);
+  assert.equal((await L.lensFile(file('tags.txt','<lora:ink:0.75:0>')))[0].clip,0);
+  const image=await L.lensFile({name:'a.png',size:1,arrayBuffer:async()=>new ArrayBuffer(1)},async body=>{
+    assert.equal(body.temporary,true);
+    return {groups:[{loras:[{name:'ink',model_weight:.2,clip_weight:0}]}]};
+  });
+  assert.equal(image[0].clip,0);
+  await assert.rejects(L.lensFile({name:'x.json',size:10**9}));
+  await assert.rejects(L.lensFile(file('x.json','{')));
+});
+
 test('native manager requires independent literal HTTP loopback and exact path', () => {
   const url = 'http://127.0.0.1:19002/loras';
   assert.equal(L.managerUrl(url, origin), url);

@@ -60,14 +60,19 @@ def _sources(graph):
 
 
 def _settings(payload):
-    require(isinstance(payload, dict) and set(payload) == {'workflow', 'params', 'key', 'index', 'weights'},
+    require(isinstance(payload, dict) and set(payload) - {'mode'} == {'workflow', 'params', 'key', 'index', 'weights'},
             '请从创作台重新选择测试条目')
     wf, params, key = payload['workflow'], payload['params'], payload['key']
     index, weights = payload['index'], payload['weights']
     require(isinstance(wf, str) and wf and isinstance(params, dict) and isinstance(key, str), '请选择工作流和 LoRA')
-    require(isinstance(weights, list) and 2 <= len(weights) <= 8
-            and all(type(x) in (int, float) and abs(x) <= 2**53-1 and math.isfinite(x) for x in weights)
-            and len(set(weights)) == len(weights), '请输入 2 至 8 个不同的有限权重')
+    mode = payload.get('mode', 'model')
+    require(mode in ('model', 'scan', 'linked', 'off'), '请选择对照模式')
+    if mode == 'off':
+        require(weights == [], '逐项关闭无需填写权重')
+    else:
+        require(isinstance(weights, list) and 2 <= len(weights) <= 8
+                and all(type(x) in (int, float) and abs(x) <= 2**53-1 and math.isfinite(x) for x in weights)
+                and (mode != 'model' or len(set(weights)) == len(weights)), '请输入 2 至 8 个不同的有限权重')
     stack = params.get(key)
     require(isinstance(stack, list) and 1 <= len(stack) <= 128 and type(index) is int and 0 <= index < len(stack),
             '请选择有效的 LoRA 槽位')
@@ -77,44 +82,75 @@ def _settings(payload):
                 and type(entry['active']) is bool and all(type(entry[k]) in (int, float)
                     for k in ('strength', 'clipStrength')), '请核对 LoRA 名称、启用状态和双权重')
     require(stack[index]['active'], '请先启用目标 LoRA')
-    return wf, params, key, index, sorted(weights)
+    return wf, params, key, index, sorted(set(weights)), mode
 
 
-def _plan(payload):
-    wf, params, key, index, weights = _settings(payload)
-    selected = params[key][index]
-    name = selected['name'].replace('\\', '/')
-
-    def build(weight):
-        values = deepcopy(params)
-        values[key][index]['strength'] = weight
-        prepared = run_api.prepare_submission(wf, values, dry_run=True)
-        field = registry.field_map(prepared['spec']).get(key)
-        require(field and field['type'] == 'loras', 'LoRA 映射已变化，请重新选择工作流')
-        # 在钩子执行完毕后冻结每份图，避免复用插件持有的可变对象。
-        return _encode(prepared['graph'])
-
-    baseline = build(selected['strength'])
-    base = json.loads(baseline)
-    seeds, images, live = _sources(base)
+def _slot(base, live, entry, probe, unique):
+    name = entry['name'].replace('\\', '/')
     candidates = [nid for nid, node in live.items()
                   if node['class_type'] in ('LoraLoader', 'LoraLoaderModelOnly')
                   and str(node['inputs'].get('lora_name')).replace('\\', '/') == name]
-    require(len(candidates) == 1, '请选择唯一可达的原生 LoRA，重复加载、第三方加载器或名称不匹配时无法核对')
+    # 同名槽位用一次仅改变模型权重的干跑定位，不依赖图的遍历顺序或临时节点名。
+    if len(candidates) > 1 and not unique:
+        weight = 0.0 if entry['strength'] else 1.0
+        changed = probe(weight)
+        candidates = [nid for nid in candidates if changed.get(nid) != base[nid]]
+        if len(candidates) == 1:
+            expected = deepcopy(base)
+            expected[candidates[0]]['inputs']['strength_model'] = weight
+            require(_encode(changed) == _encode(expected), '同名槽位出现其他变化')
+    require(len(candidates) == 1, '请选择唯一可达的原生 LoRA，重复加载可改用扫描模式')
     nid = candidates[0]
     slot = base[nid]['inputs']
-    require(slot.get('strength_model') == selected['strength']
-            and ('clip' not in slot or slot.get('strength_clip') == selected['clipStrength']),
+    require(slot.get('strength_model') == entry['strength']
+            and ('clip' not in slot or slot.get('strength_clip') == entry['clipStrength']),
             '实际权重与所选条目不一致，请检查 LoRA 映射')
-    require(len(baseline) * len(weights) <= _MAX_BYTES, '工作流较大，请减少测试数量')
-    graphs = []
-    for weight in weights:
-        raw = build(weight)
-        slot['strength_model'] = float(weight)
-        require(raw == _encode(base), f'权重 {weight} 的最终图还有其他变化，已停止对照')
-        graphs.append(raw)
-    summary = dict(workflow=wf, node=nid, name=name, original=selected['strength'],
-                   clip=slot.get('strength_clip'), seeds=seeds, images=images, weights=weights)
+    return nid
+
+
+def _plan(payload):
+    wf, params, key, index, weights, mode = _settings(payload)
+    stack = params[key]
+    indices = [i for i, x in enumerate(stack) if x['active']] if mode == 'off' else [index]
+    require(len(indices) <= 12, '逐项关闭每轮最多 12 个启用槽位')
+
+    def build(i, weight, linked=False):
+        values = deepcopy(params)
+        values[key][i]['strength'] = weight
+        if linked:
+            values[key][i]['clipStrength'] = weight
+        prepared = run_api.prepare_submission(wf, values, dry_run=True)
+        field = registry.field_map(prepared['spec']).get(key)
+        require(field and field['type'] == 'loras', 'LoRA 映射已变化，请重新选择工作流')
+        return _encode(prepared['graph'])
+
+    baseline = build(index, stack[index]['strength'])
+    base = json.loads(baseline)
+    seeds, images, live = _sources(base)
+    require(len(baseline) * (len(weights) or len(indices)) <= _MAX_BYTES, '工作流较大，请减少测试数量')
+    graphs, labels, slots = [], [], {}
+    for i in indices:
+        nid = _slot(base, live, stack[i], lambda w: json.loads(build(i, w)), mode == 'model')
+        require(nid not in slots.values(), '多个槽位对应同一个节点')
+        slots[i] = nid
+        linked = mode in ('linked', 'off') and 'clip' in base[nid]['inputs']
+        require(mode != 'linked' or linked, '当前节点仅连接模型，请选模型权重扫描')
+        for weight in weights or [0]:
+            expected = deepcopy(base)
+            slot = expected[nid]['inputs']
+            slot['strength_model'] = float(weight)
+            if linked:
+                slot['strength_clip'] = float(weight)
+            if mode != 'model' and expected == base:
+                continue
+            raw = build(i, weight, linked)
+            require(raw == _encode(expected), f'权重 {weight} 的最终图还有其他变化，已停止对照')
+            graphs.append(raw)
+            labels.append(f'L{i+1}' if mode == 'off' else weight)
+    require(graphs, '全部档位与基准相同，请调整对照')
+    nid = slots[index]
+    summary = dict(workflow=wf, node=nid, name=stack[index]['name'], original=stack[index]['strength'],
+                   clip=base[nid]['inputs'].get('strength_clip'), seeds=seeds, images=images, weights=labels)
     return summary, graphs
 
 

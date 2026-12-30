@@ -909,9 +909,14 @@ try{
 <dialog id="sweepDialog" aria-labelledby="sweepTitle">
   <div class="sweepLine"><h2 id="sweepTitle">LoRA 权重对照</h2><button id="sweepClose" type="button">关闭</button></div>
   <div id="sweepForm">
+    <label>实验模式<select id="sweepMode">
+      <option value="model">模型权重对照</option><option value="scan">模型扫描 · 跳过重复与基准</option>
+      <option value="linked">MODEL + CLIP 联动扫描</option><option value="off">组合逐项关闭</option>
+    </select></label>
     <label>当前组的 LoRA<select id="sweepEntry"></select></label>
     <label>模型权重 · 2 至 8 个<input id="sweepWeights" value="0.4, 0.6, 0.8" autocomplete="off"></label>
-    <div class="hint">每个权重一次任务。沿用各节点当前种子，忽略底栏的次数和种子策略。仅限本机管理员。</div>
+    <div id="sweepBase" class="hint"></div>
+    <div class="hint">每档一个任务，沿用各节点种子。逐项关闭将当前组各启用项的双权重分别置零。仅限本机管理员。</div>
     <div class="sweepLine"><button type="button" id="sweepPreview">预览参数</button>
       <button type="button" class="primary" id="sweepSubmit" hidden>整批预检并提交</button></div>
   </div>
@@ -922,7 +927,13 @@ try{
     <button type="button" id="sweepRefresh">刷新结果</button>
     <button type="button" id="sweepCompare" disabled>双图对比</button>
     <button type="button" id="sweepSheet" disabled>预览拼图</button>
+    <button type="button" id="sweepAI">AI 整理评价</button>
     <button type="button" id="sweepNew">新建对照</button>
+  </div>
+  <div id="sweepReview" hidden>
+    <div class="sweepLine"><select id="sweepModel" aria-label="创作中心模型"></select>
+      <button id="sweepSend">确认发送评价</button><button id="sweepStop">停止</button></div>
+    <pre id="sweepExcerpt"></pre><div id="sweepReply"></div>
   </div>
   <div id="sweepExport" hidden>
     <canvas id="sweepCanvas" aria-label="带权重标注的对照拼图"></canvas>

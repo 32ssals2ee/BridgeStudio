@@ -179,6 +179,13 @@ function receiveLora(source,data){
   const path='/plugin/lora_hub/';
   if(panels?.current()!=='lora_hub' || $('#panelHost').hidden || frame.dataset.panelUrl!==path ||
      !frame.contentDocument || frame.contentDocument.URL!==location.origin+path) return;
+  if(data.type==='bridge.lora.lab'){
+    const opened=panels.generation();
+    if(data.source)window.LoRASweep.fromGallery(data.source,()=>panels.generation()===opened&&frame.contentDocument?.URL===location.origin+path)
+      .catch(error=>toast(error.message));
+    else window.LoRASweep.review(data.rows, data.instance);
+    return;
+  }
   const generation=panels.generation(), workflow=state.wf;
   const field=draftLoraField(state.detail);
   const variant=typeof currentVariant==='function' ? currentVariant(state.detail) : undefined;
@@ -250,7 +257,7 @@ window.addEventListener('message',e=>{
   }
   if(e.data?.type==='bridge.host')receiveHost(e.data);
   if(e.data?.type==='bridge.edit')receiveEdit(e.data);
-  if(e.data?.type==='bridge.lora.request' || e.data?.type==='bridge.lora') receiveLora(e.source,e.data);
+  if(['bridge.lora.request','bridge.lora','bridge.lora.lab'].includes(e.data?.type)) receiveLora(e.source,e.data);
 });
 let panelRequest=0;
 function sendToPanel(id,readyId,message){

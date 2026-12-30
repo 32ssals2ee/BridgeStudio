@@ -145,6 +145,28 @@ class Host(unittest.TestCase):
             time.sleep(.015)
         self.fail('job timed out')
 
+    def test_lab_archive(self):
+        stack = [dict(name='a.safetensors', strength=.4, clipStrength=0),
+                 dict(name='b.safetensors', strength=.6, clipStrength=1)]
+        row = dict(job='job-1', recipe=stack, scene='人像', effects=['柔和'], star=True,
+                   label='L1', seed='18446744073709551615', workflow='ink', summary='')
+        body = dict(instance='default', record=row, revision=0)
+        self.request('record', body, viewer=True, expected=403)
+        self.request('record', dict(body, record=dict(row, prompt='private')), expected=400)
+        saved = self.request('record', body)
+        self.assertEqual(self.request('record', body), saved)
+        self.request('record', dict(body, record=dict(row, scene='风景')), expected=400)
+        for job, recipe in [('reverse', stack[::-1]), ('one', stack[:1]),
+                            ('weight', [dict(stack[0], strength=.5), stack[1]])]:
+            self.request('record', dict(body, record=dict(row, job=job, recipe=recipe)))
+        page = self.request('records', dict(recipe=stack, q='柔和'))
+        self.assertEqual(page['total'], 3)
+        self.assertEqual(sum(r['exact'] for r in page['items']), 1)
+        self.assertEqual(page['stats'], [dict(scene='人像', effect='柔和', count=1, total=1)])
+        self.assertEqual(self.request('records', dict(q='a.safetensors'))['total'], 4)
+        self.request('record', dict(body, revision=1, record=dict(row, star=False)))
+        self.assertEqual(self.request('records', dict(recipe=stack, favorite=True))['total'], 2)
+
     def test_host_contract(self):
         self.assertFalse(plugins.errors())
         self.assertIn('lora_hub', [p['id'] for p in plugins.panels()])

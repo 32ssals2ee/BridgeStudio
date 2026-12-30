@@ -25,7 +25,7 @@ function setup(){
   const document={addEventListener(){},getElementById:id=>ui(id.slice(5)),createElement:tag=>{
     const el=new Element();if(tag==='img'){el.naturalWidth=600;el.naturalHeight=400;}return el;
   }};
-  const ctx={state,document,selection:1,URL,location:{origin:'https://example.invalid'},window:{MediaShelf:{
+  const ctx={state,document,selection:1,URL,URLSearchParams,location:{origin:'https://example.invalid'},window:{MediaShelf:{
     compareImages:rows=>applied.push(rows)}},$:()=>({value:'desk'}),Option:class{constructor(_,value){this.value=value;}},
     visibleLoraFields:()=>[{key:'stack'}],loraTarget:()=>'slot',currentVariant:()=>'dual',
     checkedLoraStack:items=>structuredClone(items),collectParams:()=>({positive:'sky',seed:'18446744073709551615'}),
@@ -47,6 +47,53 @@ function setup(){
   ui('Open').onclick();ui('Weights').value='.6，0';
   return {ui,state,ctx,sent,jobs,draws,labels,applied};
 }
+
+test('gallery experiments keep source seed and exact LoRA path without changing draft',async()=>{
+  const {ui,sent,state,ctx}=setup();
+  ui('Dialog').close();
+  const send=ctx.api, source={scope:'out',relative:'image.png',version:'v1'};
+  const name='folder/ink.safetensors';
+  const original={seed:'18446744073709551615',positive:'picture',stack:[{name,strength:.3,clipStrength:0}]};
+  ctx.api=async(path,opts)=>{
+    if(path!=='/api/gallery/reroll/prepare')return send(path,opts);
+    assert.deepEqual(JSON.parse(opts.body),{source,workflow:'test'});
+    return {mode:'exact',fields:[{key:'stack',type:'lora_stack'},{key:'seed',type:'seed'}],
+      original,params:{...original,seed:'99'},unmapped:{},defaults:[],warnings:[]};
+  };
+  const open=target=>ctx.window.LoRASweep.fromGallery({...source,target},()=>true);
+  await assert.rejects(open('other/ink.safetensors'),/同名/);
+  await open(name);
+  await ui('Preview').onclick();
+  assert.deepEqual(sent[0].plan.params,{...original,stack:[{...original.stack[0],active:true}]});
+  assert.equal(sent[0].plan.mode,'scan');
+  await ui('Submit').onclick();
+  assert.equal(ui('Rows').children.length,3);
+  assert.equal(state.loraStack[1].strength,.5);
+});
+
+test('archive review sends checked labels only after explicit AI confirmation',async()=>{
+  const {ui,ctx}=setup();
+  ui('Dialog').close();
+  const calls=[];
+  ctx.setTimeout=fn=>fn();
+  ctx.api=async(path,options)=>{
+    if(path.startsWith('/api/job?'))return {status:'done',outputs:[]};
+    calls.push([path,JSON.parse(options.body)]);
+    if(path.endsWith('/settings'))return {models:[{url:'https://example.invalid',model:'local',id:'example'}]};
+    if(path.endsWith('/start'))return {id:'one'};
+    return {status:'done',text:'归纳结果'};
+  };
+  const record={job:'record-id',scene:'private-scene',label:'test',summary:'previous',effects:['柔和']};
+  ctx.window.LoRASweep.review([{record,revision:1}],'desk');
+  await ui('AI').onclick();
+  assert.deepEqual(calls,[['/api/creative_studio/settings',{}]]);
+  ui('Model').value='example';
+  await ui('Send').onclick();
+  assert.equal(calls[1][1].prompt,'样本 1 · 柔和');
+  assert.equal(calls[1][1].craft,false);
+  assert.doesNotMatch(JSON.stringify(calls),/private-scene|record-id|previous/);
+  assert.equal(record.summary,'归纳结果');
+});
 
 test('preview preserves independent seeds, zero clip and original stack index',async()=>{
   const {ui,sent,state}=setup();

@@ -245,6 +245,9 @@
       const warning=document.createElement('small');
       showMissingLoras(warning, item.missingLoras);
       el.append(warning);
+      if(!item.external && item.trash_id==null && item.version && item.auto?.loras?.length){
+        el.append(action('以此图做 LoRA 实验',()=>window.LoRASweep.fromGallery(item,()=>active(revision,el))));
+      }
       const box=document.createElement('div');
       if(!item.default && /\.(png|jpe?g|webp)$/i.test(item.name)) el.append(action('用作参考图',()=>useAsInput(item,box,revision)));
       box.append(action('选择入库目标',()=>chooseLibrary(item,box,revision,warning)));el.append(box);

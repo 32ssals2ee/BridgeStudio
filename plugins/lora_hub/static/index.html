@@ -37,6 +37,8 @@
       <nav id="tabs" aria-label="LoRA 工具">
         <button data-page="library" aria-current="page">模型库</button>
         <button data-page="styles">画风</button>
+        <button data-page="archive">实测档案</button>
+        <button data-page="lensPage">LoRA Lens</button>
         <button data-page="sites">网站检索</button>
         <button data-page="manager">管理器</button>
         <button data-page="install">安装</button>
@@ -104,6 +106,21 @@
         <div class="row" id="embedTools" hidden><button id="embed">内嵌原生页面</button><button id="reloadFrame" hidden>刷新原生页</button></div>
         <div id="frameHost"></div>
       </section>
+      <section id="archive" class="page" hidden>
+        <form class="row" id="recordForm">
+          <input id="recordQuery" class="grow" type="search" maxlength="512" placeholder="模型、场景或评价" aria-label="检索实测档案">
+          <label><input type="checkbox" id="starred">代表作</label><label><input type="checkbox" id="sameStack">匹配组合栈</label>
+          <button>查找</button><button type="button" id="reopen">回看所选</button>
+        </form>
+        <p class="hint" id="recordInfo"></p><div id="recordRows" class="results"></div><div id="recordPager" class="pager"></div>
+      </section>
+      <section id="lensPage" class="page" hidden>
+        <label class="drop">选择图片、工作流、模型或资料文件（最多 32 个）
+          <input id="lensFiles" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.json,.safetensors,.info,.txt,.md"></label>
+        <div class="row"><button id="copyQuery">复制查询</button><button id="saveLens">导出所选 JSON</button></div>
+        <textarea id="queries" hidden readonly aria-label="手动复制查询"></textarea>
+        <p id="lensInfo" class="hint" role="status"></p><div id="lensRows" class="results"></div>
+      </section>
       <section id="install" class="page" hidden>
         <div class="row heading"><h2>安装模型</h2></div>
         <p id="destination" class="hint"></p>
@@ -122,6 +139,7 @@
       <div id="stackRows"></div>
       <div class="sendbox flow">
         <div class="row"><button id="copy" class="grow" disabled>复制 JSON</button><button id="export" class="grow" disabled>导出组合</button></div>
+        <button id="matches">查看组合效果档案</button>
         <textarea id="copyText" readonly hidden aria-label="手动复制 JSON"></textarea>
         <div class="row" id="bridgeControls"><select id="sendMode" aria-label="回填方式"><option value="append">追加</option><option value="replace">替换</option></select>
           <button class="primary grow" id="send" disabled>发送到草稿<svg><use href="#arrow"/></svg></button></div>
@@ -131,6 +149,9 @@
   </div>
   <button id="jumpStack" class="mobile primary">组合栈 · 0</button>
   <dialog id="detail" aria-labelledby="detailTitle"><div class="row dialogHead"><h2 id="detailTitle">模型详情</h2><button class="icon" data-close aria-label="关闭详情"><svg><use href="#closeIcon"/></svg></button></div><div id="detailBody" class="flow"></div></dialog>
+  <dialog id="baselines" aria-labelledby="baseTitle"><div class="row dialogHead"><h2 id="baseTitle">选择基准作品</h2><button data-close>关闭</button></div>
+    <p id="baseInfo" class="hint"></p><div id="baseRows" class="tiles"></div><div id="basePager" class="pager"></div>
+  </dialog>
   <dialog id="picker" aria-labelledby="pickTitle"><div class="row dialogHead"><h2 id="pickTitle">选择本地模型</h2><button class="icon" data-close aria-label="关闭选择"><svg><use href="#closeIcon"/></svg></button></div>
     <form id="pickForm" class="row"><input type="search" id="pickQ" aria-label="查找本地模型" class="grow" placeholder="名称或 SHA-256" maxlength="200"><button type="submit">查找</button></form>
     <div id="pickRows" class="results"></div><div id="pickPager" class="pager"></div>

@@ -370,6 +370,12 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     # The total includes only visible rows. Pending includes candidates whose
     # metadata (and thus search match) isn't yet known, even outside the page.
     visible = []
+    if args.get('lora'):
+        def has_lora(raw):
+            return any(str(item.get('name', '')).casefold() == args['lora']
+                       for item in _json_object(raw, {}).get('loras', []) if isinstance(item, dict))
+        db.create_function('has_lora', 1, has_lora)
+        visible.append('has_lora(m.auto)')
     if family:
         def matches(raw):
             names = _families(_json_object(raw, {}))
@@ -436,7 +442,8 @@ def listing(q):
         default = next(src for src in sources.values() if src.default)
         favorites = gallery.load_fav() if not scope or scope == default.scope else set()
         args = dict(snapshot=snapshot_id, scope=scope, kind=kind, file=exact, parser=PARSER_VERSION,
-                    offset=offset, limit=limit, term=term, default_scope=default.scope)
+                    offset=offset, limit=limit, term=term, default_scope=default.scope,
+                    lora=text(q.get('lora', ''), 512).casefold())
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
         star = '''CASE WHEN i.scope=:default_scope THEN output_star(i.relative)

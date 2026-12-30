@@ -118,6 +118,7 @@
     });
     if (name === 'styles' && !state.styles.length) loadStyles(0);
     if (name === 'sites') drawTarget();
+    if (name === 'archive') return records();
     window.scrollTo(0, 0);
   }
   document.querySelectorAll('[data-page]').forEach(b => on(b, 'click', () => page(b.dataset.page)));
@@ -416,6 +417,12 @@
       add.disabled = !selectable(row);
       const actions = node('div', 'row');
       actions.append(save, add, button('关联网站来源', () => { dialog.close(); state.target = row; page('sites'); }));
+      if (embedded && selectable(row)) actions.append(button('选择基准作品', () => {
+        dialog.close(); return bases(row.rel);
+      }));
+      actions.append(button('查看实测', () => {
+        dialog.close(); return openRecords(row.rel, false);
+      }));
       body.append(category.box, tags.box, note.box, label, actions);
       if (row.manager && !row.missing) {
         body.append(node('h3', '', '管理器同步'), hint(`上游${row.manager.favorite ? '已收藏' : '未收藏'}。先保存本地状态，再手动写回。`));
@@ -445,6 +452,105 @@
     }
     dialog.showModal();
     dialog.scrollTop = 0;
+  }
+
+  const selectedLens=new Set();
+  on($('lensFiles'),'change',async()=>{
+    const files=[...$('lensFiles').files], current=next('lens');
+    selectedLens.clear();$('lensRows').replaceChildren();$('queries').hidden=true;$('lensInfo').textContent='';
+    check(files.length<=32,'每次最多选择 32 个文件');
+    const rows=[], errors=[];
+    const scan=body=>BridgeSDK.api('/api/intake/scan',{method:'POST',body:JSON.stringify(body)});
+    for(const file of files){
+      $('lensInfo').textContent='正在读取 '+file.name;
+      try{
+        const found=await L.lensFile(file,scan);
+        if(!found.length)errors.push(file.name+' · 未识别到 LoRA');
+        rows.push(...found);
+      }catch(e){errors.push(file.name+' · '+(e instanceof SyntaxError?'JSON 格式错误':e.message));}
+      if(!current())return;
+    }
+    const conflicts=L.lensConflicts(rows);
+    $('lensInfo').textContent=[rows.length+' 条候选 · '+conflicts.size+' 组同名待核对',...errors].join('\n');
+    for(const row of rows){
+      const box=node('label','box'), mark=node('input');mark.type='checkbox';
+      const conflict=conflicts.has(L.stem(row.name));
+      mark.checked=!conflict;
+      if(mark.checked)selectedLens.add(row);
+      on(mark,'change',()=>{
+        if(mark.checked)selectedLens.add(row);else selectedLens.delete(row);
+        $('queries').hidden=true;
+      });
+      box.append(mark,node('strong',conflict?'warn':'',(conflict?'同名待核对 · ':'')+row.name),
+        hint([row.origin,'MODEL '+(row.model??'—'),'CLIP '+(row.clip??'—'),row.hash,...array(row.words)].filter(Boolean).join(' · ')));
+      $('lensRows').append(box);
+    }
+  });
+  click('copyQuery',async()=>{
+    check(selectedLens.size,'请先勾选候选');
+    const text=[...new Set([...selectedLens].map(row=>row.hash||row.name))].join('\n');
+    try{await navigator.clipboard.writeText(text);toast('已复制查询');}
+    catch{$('queries').hidden=false;$('queries').value=text;$('queries').select();}
+  });
+  click('saveLens',()=>{
+    check(selectedLens.size,'请先勾选候选');
+    download('lora-lens.json',JSON.stringify({items:[...selectedLens]},null,2));
+  });
+
+  function lab(data) {
+    check(embedded, '请从工作台打开 LoRA 中心');
+    window.parent.postMessage({type:'bridge.lora.lab', ...data}, location.origin);
+  }
+  async function bases(target, offset=0, snapshot='') {
+    const current=next('base'), dialog=$('baselines');
+    if(!dialog.open)dialog.showModal();
+    $('baseInfo').textContent='正在检索图库…';
+    $('baseRows').replaceChildren();$('basePager').replaceChildren();
+    const lora=target.split('/').pop();
+    const query=new URLSearchParams({kind:'image',lora,offset,limit:12,snapshot});
+    const result=await BridgeSDK.api('/api/gallery/list?'+query);
+    if(!current()||!dialog.open)return;
+    $('baseInfo').textContent=lora+' · '+result.count+' 张候选，点图核对原始参数、模型路径和当前工作流';
+    if(result.pending)$('baseInfo').append(button('继续索引 · '+result.pending,()=>bases(target)));
+    for(const {scope,relative,version,name,thumb} of result.items){
+      const b=button(name,()=>lab({source:{scope,relative,version,target}}));
+      const image=node('img');image.src=thumb;image.alt='';b.prepend(image);$('baseRows').append(b);
+    }
+    pager($('basePager'),offset,12,result.count,n=>bases(target,n,result.snapshot));
+  }
+  function openRecords(q, match) {
+    $('recordQuery').value=q;$('sameStack').checked=match;$('starred').checked=false;
+    return page('archive');
+  }
+  click('matches',()=>openRecords('',true));
+  on($('recordForm'),'submit',()=>records());
+  async function records(offset=0) {
+    const current=next('archive'), rows=$('recordRows'), chosen=new Set();
+    rows.replaceChildren();$('recordPager').replaceChildren();$('recordInfo').textContent='';
+    $('reopen').disabled=true;
+    const p={q:$('recordQuery').value.trim(),favorite:$('starred').checked,offset};
+    if($('sameStack').checked){
+      const active=state.stack.filter(x=>x.active);
+      L.stackPayload(active);
+      p.recipe=active.map(({name,strength,clipStrength})=>({name,strength,clipStrength}));
+    }
+    const data=await api.call('records',p);
+    if(!current())return;
+    const stats=data.stats.map(s=>s.scene+' · '+s.effect+' '+s.count+'/'+s.total);
+    $('recordInfo').textContent=[data.total+' 条实测'+(p.recipe?' · 统计仅含当前筛选中同序、同权重且已标注场景与效果的记录':''),...stats].join('\n');
+    for(const item of data.items){
+      const r=item.record, box=node('article','box'), mark=node('input');mark.type='checkbox';
+      const title=node('label');title.append(mark,(r.star?'★ ':'')+(p.recipe?(item.exact?'原配方 · ':'变体 · '):'')+r.label+' · '+r.workflow+' · '+r.seed);
+      on(mark,'change',()=>{
+        if(mark.checked)chosen.add(item);else chosen.delete(item);
+        $('reopen').disabled=!chosen.size;
+      });
+      box.append(title,hint(r.recipe.map(x=>x.name+' '+x.strength+'/'+x.clipStrength).join(' → ')),
+        node('p','',[r.scene,...r.effects,r.summary].filter(Boolean).join(' · ')),hint('任务 '+r.job));
+      rows.append(box);
+    }
+    $('reopen').onclick=()=>lab({rows:[...chosen],instance:data.instance});
+    pager($('recordPager'),offset,20,data.total,records);
   }
 
   // Stack edits stay in this document. resolve is mandatory before any handoff.
@@ -522,13 +628,14 @@
     try { await navigator.clipboard.writeText(json); toast('已复制组合 JSON'); }
     catch { $('copyText').hidden = false; $('copyText').value = json; $('copyText').select(); toast('请手动复制选中内容'); }
   });
-  click('export', () => {
+  function download(name, json) {
     const a = node('a');
-    a.download = 'lora-stack.json';
-    a.href = URL.createObjectURL(new Blob([L.exportStack(state.stack)], {type: 'application/json'}));
+    a.download = name;
+    a.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  });
+  }
+  click('export', () => download('lora-stack.json', L.exportStack(state.stack)));
   const handoff = L.bridge(window);
   click('send', async () => {
     const mode = $('sendMode').value;

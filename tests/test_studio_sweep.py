@@ -81,6 +81,24 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(route({}, dict(action='preview', plan=self.plan))['submitted'])
         self.client.submit.assert_not_called()
 
+    def test_lab_modes(self):
+        stack = self.plan['params']['studio_loras_0']
+        stack[0]['name'] = stack[1]['name']
+        self.plan.update(mode='off', weights=[])
+        self.assertEqual(self.preview()['weights'], ['L1', 'L2'])
+        self.submit()
+        for i, call in enumerate(self.client.submit.call_args_list):
+            for j, entry in enumerate(stack):
+                inputs = call.args[0][f'bs_lora_0_{j}']['inputs']
+                self.assertEqual(inputs['strength_model'], 0 if i == j else entry['strength'])
+                self.assertEqual(inputs['strength_clip'], 0 if i == j else entry['clipStrength'])
+        stack[1]['clipStrength'] = .6
+        self.plan.update(mode='linked', weights=[.6, .4, .4])
+        self.assertEqual(self.preview()['weights'], [.4])
+        self.submit()
+        result = self.client.submit.call_args.args[0]['bs_lora_0_1']['inputs']
+        self.assertEqual((result['strength_model'], result['strength_clip']), (.4, .4))
+
     def test_ambiguous_native_and_third_party_loaders(self):
         stack = self.plan['params']['studio_loras_0']
         stack[0]['name'] = stack[1]['name']

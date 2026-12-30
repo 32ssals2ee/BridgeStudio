@@ -141,6 +141,17 @@ dialog::backdrop { background: #050809bd; backdrop-filter: blur(3px) }
 .dialogHead h2 { font-size: 16px }
 #detailBody img { max-width: 100%; max-height: 240px; border-radius: 9px; display: block; margin: auto }
 .detail-grid { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 7px; font-size: 13px }
+#detailTitle, #detailBody, #detailBody > *, .detail-grid dd { min-width:0; overflow-wrap:anywhere }
+#baseRows img { width:100%; aspect-ratio:1; object-fit:contain }
+#baseRows button { display:grid; overflow-wrap:anywhere }
+#recordInfo, #lensInfo { white-space:pre-line; margin-block:12px }
+@media (min-width: 850px) {
+  #detail:has(#detailBody > :first-child img) { width:min(940px, 92vw) }
+  #detailBody:has(> :first-child img) { grid-template-columns:minmax(0, 2fr) minmax(0, 3fr) }
+  #detailBody:has(> :first-child img) > :first-child { grid-row:1 / span 2; position:sticky; top:72px; align-self:start }
+  #detailBody:has(> :first-child img) > :not(:first-child) { grid-column:2 }
+  #detailBody img { max-height:60dvh }
+}
 .detail-grid dt { color: var(--muted) }
 #toast { position: fixed; z-index: 9; left: 50%; transform: translateX(-50%); bottom: 25px; width: max-content; max-width: 88vw; background: #20453e; border: 1px solid #458575; border-radius: 10px; padding: 11px 16px; box-shadow: 0 12px 35px #0007; color: #ddfff6 }
 #toast.bad { background: #412728; color: var(--bad); border-color: #82504c }

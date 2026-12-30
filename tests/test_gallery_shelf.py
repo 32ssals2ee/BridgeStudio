@@ -80,6 +80,16 @@ class GalleryShelfTests(unittest.TestCase):
     def first(self):
         return self.get('list', kind='image')['items'][0]
 
+    def test_lora_baseline_filter(self):
+        meta = PngImagePlugin.PngInfo()
+        graph = {'1': dict(class_type='LoraLoader', inputs=dict(lora_name='sub/Ink.safetensors',
+                 strength_model=.6, strength_clip=0)),
+                 '2': dict(class_type='KSampler', inputs=dict(model=['1', 0], seed=0, steps=20))}
+        meta.add_text('prompt', json.dumps(graph))
+        Image.new('RGB', (32, 32)).save(self.src, pnginfo=meta)
+        self.assertEqual(self.get('list', kind='image', lora='other.safetensors')['count'], 0)
+        self.assertEqual(self.get('list', kind='image', lora='ink.safetensors')['count'], 1)
+
     def test_local_browser_guards(self):
         self.assertGreaterEqual(len(self.routes), 8)
         for method, name in self.routes:
