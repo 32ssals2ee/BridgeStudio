@@ -7,6 +7,7 @@ if "%~1"=="" goto launch
 if "%~1"=="--help" set "MODE=--help"
 if "%~1"=="--list" set "MODE=--list"
 if "%~1"=="--jsonl" set "MODE=--jsonl"
+if "%~1"=="--session" set "MODE=--session"
 if not defined MODE goto usage
 :launch
 set "AGENT_BRIDGE_HOME=%CD%"

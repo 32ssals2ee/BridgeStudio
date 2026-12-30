@@ -865,7 +865,7 @@ Set-Content -LiteralPath $sample -Encoding utf8 -Value &#x27;{&quot;positive&quo
 .\bin\comfyctl.cmd wf validate anima --params-file $sample</code></pre>
 <p>在 Windows 使用 <code>--params-file</code> 可避免命令解释器处理引号的差异，另可使用 <code>--json-params</code>。实际模型名不同时用测试参数覆盖。对两个 MIMI 模板分别预检 <code>dual</code>、<code>moss</code> 和 <code>k2</code>，每次将参数文件替换为单个模式，例如 <code>{&quot;run_mode&quot;:&quot;moss&quot;}</code>。</p>
 <p>获得生成授权后，用较低步数与支持的尺寸跑一次小样，记录任务编号和结果。共享模板改动还需核对 <code>tests/test_builtin_workflows.py</code> 的节点、ID 和默认值断言，同步使用说明、变更记录与离线手册，再执行<a href="#build">发行检查</a>。</p>
-<p>交接时列出输入格式、保留的节点包、变更及其语义、每个模式的预检结果、实跑范围和未验证项。原图、模型私有名称与参数文件留在隔离环境。</p></section><section id="protocol"><a class="back" href="#home">回到首页 ↑</a><h2>Agent 标准流协议 v1</h2><div class="toc"><a href="#protocol-1">从清单到调用</a><a href="#protocol-2">帧、批次与限制</a><a href="#protocol-3">网络与创作建议</a><a href="#protocol-4">错误与恢复</a></div><p>在应用根启动可信本机进程。网关通过标准输入输出交换 UTF-8 JSON。Windows 入口优先使用包内运行时，源码环境可直接执行 <code>python -I -B -X utf8 plugins/agent_gateway/plugin.py --help</code>。去掉 <code>--help</code> 后即可读取请求。</p>
+<p>交接时列出输入格式、保留的节点包、变更及其语义、每个模式的预检结果、实跑范围和未验证项。原图、模型私有名称与参数文件留在隔离环境。</p></section><section id="protocol"><a class="back" href="#home">回到首页 ↑</a><h2>Agent 标准流协议 v1</h2><div class="toc"><a href="#protocol-1">从清单到调用</a><a href="#protocol-2">受限会话与风格迭代</a><a href="#protocol-3">帧、批次与限制</a><a href="#protocol-4">网络与创作建议</a><a href="#protocol-5">错误与恢复</a></div><p>在应用根启动可信本机进程。网关通过标准输入输出交换 UTF-8 JSON。Windows 入口优先使用包内运行时，源码环境可直接执行 <code>python -I -B -X utf8 plugins/agent_gateway/plugin.py --help</code>。去掉 <code>--help</code> 后即可读取请求。</p>
 <h3 id="protocol-1">从清单到调用</h3>
 <div class="lang">powershell</div><pre><code>.\bin\agent.cmd --help
 .\bin\agent.cmd --list
@@ -875,7 +875,20 @@ Set-Content -LiteralPath $sample -Encoding utf8 -Value &#x27;{&quot;positive&quo
 <li><code>call</code> 指定提供方、能力名和声明允许的 <code>payload</code>。策略白名单控制具体组合，返回值按字段过滤。写入 <code>write</code>、提交 <code>submit</code>、取消 <code>cancel</code> 和外发 <code>outbound</code> 都要求逐条在请求顶层设置布尔值 <code>&quot;confirm&quot;:true</code>。权限和授权范围仍由实际调用决定。</li>
 <li>收到响应先匹配 <code>id</code>。成功时 <code>ok=true</code>、<code>error=null</code>，核对 <code>data.provider</code>、<code>data.name</code> 和 <code>data.result</code>。预检继续看 <code>valid</code>、<code>errors</code> 与 <code>warnings</code>，提交继续查任务编号。失败读取 <code>error.code</code> 和 <code>error.hint</code>。</li>
 </ol>
-<h3 id="protocol-2">帧、批次与限制</h3>
+<h3 id="protocol-2">受限会话与风格迭代</h3>
+<p>在本机创作页选固定种子，打开「风格迭代与 Agent」。核对实例、工作流版本、模型、参考图引用和种子。勾选 1 至 8 个允许调整的参数，可选原生文本编码器的提示词、采样参数、原生 LoRA 文件或双权重。勾选文件时逐槽填写 1 至 12 个可替换的相对文件名，每行一个，按 ComfyUI 中的名称填写。模型或 Agent 只能从该槽的原文件和候选列表中选择。首轮按原稿生成，后续每轮调整一项。每次授权允许提交 1 至 12 个任务，有效期一小时。仅支持本机回环 ComfyUI。</p>
+<ul>
+<li><strong>风格迭代</strong>。选创作中心已有的视觉模型、参考图和目标。模型收到参考图与本轮首张正式输出的并排缩略图、目标、已勾选的参数和评分序列。达到目标、用完额度或连续三轮未提高时结束。点「查看参数和任务号」可复查最佳轮。关闭面板会停止推进，重开后按「继续」，刷新页面后需重选参考图和模型。</li>
+<li><strong>外部 Agent</strong>。确认后复制一次性显示的密钥。为受信任的本机程序单独启动 <code>bin/agent.cmd --session</code>，通过标准输入逐行发送 JSON。每行带 id 和 key。该进程只接受下列三种操作，按已确认的范围和额度运行。</li>
+</ul>
+<table>
+<tr><th>op</th><th>参数</th><th>返回与操作</th></tr>
+<tr><td><code>status</code></td><td>无</td><td>读取 fields、limit、paused、finished、rows。fields 只含授权字段，文件候选在 choices 中。</td></tr>
+<tr><td><code>submit</code></td><td>round 从 1 开始递增</td><td>首轮只填 round。后续另带 <code>change</code> 对象，按 fields 提供 key 和新的 value。</td></tr>
+<tr><td><code>image</code></td><td>已提交的 round</td><td>pending 时稍后再查，ready 时读取 jpeg 的 Base64 缩略图。查到 ready 方可提交下一轮。</td></tr>
+</table>
+<p>实例切换或工作流版本变化后须重新授权。面板可暂停、继续、刷新状态或撤销。新授权替换旧会话，已入队的任务仍可在任务中心查看。提交超时或回执不明时先查状态和任务中心，勿重复发送。会话草稿、参数与评价仅保留在本机状态目录，撤销、替换或过期后下次访问时清除。</p>
+<h3 id="protocol-3">帧、批次与限制</h3>
 <table>
 <tr><th>模式</th><th>输入</th><th>响应</th></tr>
 <tr><td>单次</td><td>一个 JSON 对象，写完关闭标准输入</td><td>一个对象</td></tr>
@@ -884,10 +897,10 @@ Set-Content -LiteralPath $sample -Encoding utf8 -Value &#x27;{&quot;positive&quo
 </table>
 <p>单帧输入最多 256 KiB，响应最多 128 KiB，数组整包共用上限。ID 可用 1 至 64 个字母、数字、下划线、点、冒号或连字符，或绝对值不超过 <code>2^53-1</code> 的整数。建议使用无私人信息的短字符串。</p>
 <p><code>payload</code> 深度上限 10，总节点数最多 4,096，单对象最多 128 个键，单数组最多 256 项，单段文本最多 32,768 字符。特定能力有更小限制，例如 <code>annotations.translate</code> 正文最多 6,000 字符。命令正常返回 0，请求错误返回 1，命令行参数错误返回 2。数组和 JSONL 需分别检查每项。</p>
-<h3 id="protocol-3">网络与创作建议</h3>
+<h3 id="protocol-4">网络与创作建议</h3>
 <p><code>read</code> 描述操作类型，查询队列或预检可能联网。需要 ComfyUI 的能力仅接受当前实例的本机回环上游。翻译会把选定正文交给外部服务。<code>tag_library</code> 虽在宿主注册搜索、统计和结构能力，网关未开放该组合，可使用本机面板或 CLI。</p>
 <p><code>creative_studio</code> 提供 <code>creative.catalog</code> 和 <code>creative.page</code> 读取目录与页面。<code>creative.suggest</code> 仅建立待审建议，提交 <code>id</code>、<code>section</code>、<code>original</code> 和 <code>text</code>，附顶层确认。锁定段和过期原文会被拒绝。采纳、模型调用和页面出图在创作面板完成。<a href="#creative-studio">创作中心示例</a></p>
-<h3 id="protocol-4">错误与恢复</h3>
+<h3 id="protocol-5">错误与恢复</h3>
 <table>
 <tr><th><code>error.code</code></th><th>处理</th></tr>
 <tr><td><code>invalid_json</code>、<code>duplicate_id</code></td><td>核对 UTF-8、重复键、数组 ID 与消息结构。</td></tr>

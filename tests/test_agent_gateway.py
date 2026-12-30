@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +28,7 @@ def fixture(app):
                  'sqlite_util win_dpapi media_meta filelock plugin_catalog comfy_media node_catalog '
                  'services/__init__ services/gallery services/queue services/queue_memory services/meta services/studio '
                  'services/lora services/studio_edits services/studio_sweep services/workflow_fields '
-                 'services/run_api services/workflow').split():
+                 'services/run_api services/workflow services/studio_session').split():
         install('py/agentbridge/' + name + '.py')
     for plugin, extra in {'agent_gateway': '', 'queue': 'web_api.py', 'gallery': 'web_api.py shelf.py folders.py sharing.py metadata.py reroll.py reroll_map.py extra.py',
                           'annotations': 'store.py translate.py', 'style': 'service.py',
@@ -171,6 +173,165 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(json.loads(response)['error']['code'], 'usage_error')
         self.assertTrue(json.loads(self.process(data=b'{"id":"test","op":"help"}', use_cmd=windows))['ok'])
         self.assertNotIn('%*', (self.app / 'bin/agent.cmd').read_text('utf-8'))
+
+    def test_restricted_session_transport(self):
+        lines = [dict(id=1, op='status', key='absent'), request('run', 'run.submit', confirm=True),
+                 dict(id=3, op='grant'), dict(id=4, op='list')]
+        data = b'\n'.join(json.dumps(item).encode() for item in lines)
+        out = self.process('--session', data=data, rc=1, use_cmd=os.name == 'nt')
+        replies = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual(replies[0]['error']['code'], 'forbidden')
+        self.assertEqual(len(replies), 4)
+        self.assertFalse(any(reply['ok'] for reply in replies))
+
+    def test_scoped_session_across_processes_and_recovery(self):
+        from agentbridge import config
+        from agentbridge.output import CliError
+        from agentbridge.services import studio_session as session
+        from PIL import Image
+
+        sent = []
+        graph = {'3': dict(class_type='KSampler', inputs=dict(steps=20, seed=2**64-1, positive=['6', 0],
+                                                             negative=['8', 0], model=['7', 0])),
+                 '6': dict(class_type='CLIPTextEncode', inputs=dict(text='selected input')),
+                 '7': dict(class_type='LoraLoader', inputs=dict(lora_name='one.safetensors', strength_model=1, strength_clip=1)),
+                 '8': dict(class_type='CLIPTextEncode', inputs=dict(text='internal-canary')),
+                 '9': dict(class_type='SaveImage', inputs=dict(images=['3', 0]))}
+        history = {'outputs': {'9': {'images': [{'filename': 'test.png', 'type':'output'}]}}}
+
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, data):
+                self.send_response(200)
+                image = isinstance(data, bytes)
+                self.send_header('Content-Type', 'image/png' if image else 'application/json')
+                self.end_headers()
+                self.wfile.write(data if image else json.dumps(data).encode())
+
+            def do_GET(self):
+                if self.path == '/object_info':
+                    self.reply({n['class_type']: {'input': {}} for n in graph.values()})
+                elif self.path.startswith('/history/'):
+                    self.reply({'job': history})
+                elif self.path.startswith('/view?'):
+                    buf = io.BytesIO()
+                    Image.new('RGB', (600, 400)).save(buf, format='PNG')
+                    self.reply(buf.getvalue())
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                sent.append(json.loads(self.rfile.read(int(self.headers['Content-Length'])))['prompt'])
+                if not self.server.disconnect:
+                    self.reply({'prompt_id': 'job'})
+
+        peer = ThreadingHTTPServer(('127.0.0.1', 0), Peer)
+        peer.disconnect = False
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        self.addCleanup(peer.server_close)
+        self.addCleanup(peer.shutdown)
+        self.addCleanup(config.reset_cache)
+        config.CONFIG_PATH.write_text(json.dumps(dict(comfy_url=f'http://127.0.0.1:{peer.server_port}')))
+        self.addCleanup(config.CONFIG_PATH.unlink)
+        config.reset_cache()
+        flow = self.app / 'workflows'
+        flow.mkdir(exist_ok=True)
+        (flow / 'trial.json').write_text(json.dumps(dict(id='trial', fields=[], api_file='trial.api.json')))
+        template = flow / 'trial.api.json'
+        template.write_text(json.dumps(graph))
+        draft = dict(workflow='trial', params={})
+        plan = session.manage(dict(draft, op='preview'))
+        self.assertEqual(plan['seeds'][0]['value'], str(2**64-1))
+        grant = dict(draft, op='grant', confirm=True, fingerprint=plan['fingerprint'], limit=2, keys=['3.steps'])
+        first = session.manage(dict(grant, external=True))
+        key = first['key']
+        self.assertNotIn(key, json.dumps(session.manage(dict(op='current'))))
+
+        def send(op, number=1, rc=0, **extra):
+            data = json.dumps(dict(id=number, key=key, op=op, round=number, **extra)).encode()
+            return json.loads(self.process('--session', data=data, rc=rc))['data']
+
+        self.assertEqual(send('status')['fields'][0]['value'], 20)
+        session.manage(dict(op='pause', session=first['session'], paused=True))
+        with self.assertRaises(CliError):
+            session.external(dict(op='submit', key=key, round=1))
+        session.manage(dict(op='pause', session=first['session'], paused=False))
+        self.assertEqual(send('submit')['prompt_id'], 'job')
+        for invalid in [dict(prompt_id='other'), dict(status=dict(messages=[['execution_interrupted', {}]]))]:
+            with patch.dict(history, invalid), self.assertRaises(CliError):
+                session.external(dict(op='image', key=key, round=1))
+        self.assertEqual(send('status')['rows'][0]['status'], 'queued')
+        self.assertTrue(send('image')['jpeg'].startswith('/9j/'))
+        with self.assertRaises(CliError):
+            session.external(dict(op='submit', key=key, round=2, change=dict(key='6.text', value='other')))
+        change = dict(key='3.steps', value=18)
+        self.assertEqual(send('submit', 2, change=change)['status'], 'queued')
+        self.assertEqual(len(sent), 2)
+        sent[0]['3']['inputs']['steps'] = 18
+        self.assertEqual(sent[0], sent[1])
+        self.assertEqual(sent[1]['3']['inputs']['seed'], 2**64-1)
+        send('image', 2)
+        self.assertTrue(send('status')['finished'])
+        with self.assertRaises(CliError):
+            session.external(dict(op='submit', key=key, round=3, change=change))
+        local = session.manage(dict(grant, previous=first['session']))['session']
+        self.assertIsNone(send('status', rc=1))
+
+        def desk(op, **body):
+            return session.manage(dict(op=op, session=local, **body))
+
+        desk('pause', paused=True)
+        with self.assertRaises(CliError):
+            desk('submit', round=1)
+        desk('pause', paused=False)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(desk, 'submit', round=1) for _ in range(2)]
+            self.assertEqual(sum(isinstance(j.exception(), CliError) for j in jobs), 1)
+        self.assertEqual(len(sent), 3)
+        desk('image', round=1)
+        desk('rate', round=1, score=75, note='test', next=change)
+        desk('submit', round=2)
+        desk('image', round=2)
+        result = desk('rate', round=2, score=70, note='test')
+        self.assertTrue(result['finished'])
+        self.assertEqual(result['best'], 1)
+        choices = {'7.lora_name': ['set/two.safetensors']}
+        model_grant = dict(grant, previous=local, external=True, choices=choices, limit=4,
+                           keys=['7.lora_name', '7.strength_clip', '6.text'])
+        with self.assertRaises(CliError):
+            session.manage(dict(model_grant, choices={'7.lora_name': ['../outside.safetensors']}))
+        new = session.manage(model_grant)
+        key = new['key']
+        allowed = next(f for f in send('status')['fields'] if f['key'] == '7.lora_name')
+        self.assertEqual(allowed['choices'], ['one.safetensors', 'set/two.safetensors'])
+        send('submit')
+        send('image')
+        with self.assertRaises(CliError):
+            session.external(dict(op='submit', round=2, key=key, change=dict(key='7.lora_name', value='no.pt')))
+        for number, (name, value) in enumerate([('7.lora_name', 'set/two.safetensors'),
+                                                ('7.strength_clip', 0.5), ('6.text', 'updated')], 2):
+            session.external(dict(op='submit', round=number, key=key, change=dict(key=name, value=value)))
+            session.external(dict(op='image', round=number, key=key))
+            node, port = name.split('.')
+            self.assertEqual(sent[-1][node]['inputs'][port], value)
+        self.assertEqual(sent[-1]['7']['inputs']['strength_model'], 1)
+        local = session.manage(dict(grant, previous=new['session']))['session']
+        template.write_text(json.dumps(dict(graph, extra=graph['9'])))
+        with self.assertRaises(CliError):
+            desk('submit', round=1)
+        template.write_text(json.dumps(graph))
+        peer.disconnect = True
+        self.assertEqual(desk('submit', round=1)['status'], 'unknown')
+        for number in (1, 2):
+            with self.assertRaises(CliError):
+                desk('submit', round=number)
+        self.assertEqual(len(sent), 9)
+        desk('revoke')
+        with self.assertRaises(CliError):
+            desk('submit', round=1)
 
     def test_live_jsonl_flush_before_eof_and_stop(self):
         import threading

@@ -328,10 +328,11 @@ _REROLL_INFO_LIMIT = 64 * 1024 * 1024
 _REROLL_REPLY_LIMIT = 64 * 1024
 
 
-def _reroll_target():
+def _reroll_target(url=None):
     # 只解析一次；localhost 也固定成数值地址，禁止 DNS、跨地址回退及配置切换。
     try:
-        url = config.get("comfy_url")
+        if url is None:
+            url = config.get("comfy_url")
         match = re.fullmatch(r"(https?)://(localhost|[0-9.]+|\[[0-9a-f:]+\])(?::([0-9]{1,5}))?/?",
                              url, re.ASCII | re.IGNORECASE)
         if match:
@@ -381,13 +382,13 @@ def _reroll_http(target, body: bytes | None = None):
         client.close()
 
 
-def submit_reroll(graph: dict, before_send: Callable[[], None]) -> dict:
+def submit_reroll(graph: dict, before_send: Callable[[], None], *, bound_url: str | None = None) -> dict:
     """预检失败不消费草稿；回调异常原样上抛；占位后绝不重投。"""
     from . import queue, queue_memory, workflow
 
     if not callable(before_send):
         raise CliError(E_BAD_PARAM, "缺少重抽确认回调。")
-    target = _reroll_target()
+    target = _reroll_target(bound_url)
     try:
         # 预检从实际发送的不可变字节取图，避免回调或另一个线程修改原对象。
         body = json.dumps({"prompt": graph}, ensure_ascii=False, allow_nan=False).encode("utf-8")

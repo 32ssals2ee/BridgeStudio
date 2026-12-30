@@ -244,6 +244,23 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
 #pluginManageHint { margin-top: 4px; }
 dialog.plugin-detail-dialog { width: min(640px, 94vw); max-height: 86vh; overflow: auto; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; }
 dialog.plugin-detail-dialog::backdrop { background: rgba(2, 9, 16, .65); }
+#sessionDialog { width:min(850px,95vw); overflow-wrap:anywhere; }
+#sessionDialog .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#sessionTitle { margin-right:auto; }
+#sessionHeader { position:sticky; top:-18px; padding:8px 0; background:var(--card); z-index:1; }
+#sessionFields label { max-height:100px; overflow:auto; }
+#sessionFields textarea { width:100%; }
+#sessionStatus { color:var(--accent); margin:8px 0; }
+.sessionColumns { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); }
+.sessionColumns section { min-width:0; border:1px solid var(--line); border-radius:var(--r); padding:14px; }
+.sessionColumns h3 { margin:0 0 10px; }
+.sessionColumns :is(label,article,pre) { display:block; margin:10px 0; }
+.sessionColumns fieldset { padding:0; margin:0; border:none; min-width:0; }
+.sessionColumns :is(input:not([type=checkbox]),select) { width:100%; margin-top:6px; }
+.sessionColumns input[type=checkbox] { width:auto; margin-right:6px; accent-color:var(--accent); }
+.sessionColumns :is(pre,#sessionScope,#sessionActive) { white-space:pre-wrap; font:inherit; max-height:180px; overflow:auto; }
+.sessionColumns article { padding:8px; background:var(--field); border-radius:var(--r-sm); }
+.sessionColumns img { display:block; width:100%; max-height:170px; object-fit:contain; margin-top:6px; }
 .plugin-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .plugin-detail-head h2 { margin: 0; font-size: 16px; }
 #pluginDetailBody .kv { align-items: flex-start; }

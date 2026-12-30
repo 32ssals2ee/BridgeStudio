@@ -176,6 +176,7 @@ try{
           <button id="forgetDraft" hidden>清除存档</button>
           <button id="defaultDraft">恢复工作流默认</button>
         </div>
+        <button type="button" id="sessionOpen" aria-haspopup="dialog">风格迭代与 Agent</button>
       </div>
 
       <div class="card">
@@ -906,6 +907,45 @@ try{
 <script src="/static/setup.js" defer></script>
 <script src="/static/settings.js" defer></script>
 <script src="/static/plugin-manage.js" defer></script>
+<dialog class="plugin-detail-dialog" id="sessionDialog" aria-labelledby="sessionTitle">
+  <div id="sessionHeader">
+    <div class="row"><h2 id="sessionTitle">风格迭代与 Agent</h2><button id="sessionRefresh">刷新</button><button id="sessionClose">关闭</button></div>
+    <div id="sessionStatus" role="status"></div>
+  </div>
+  <div class="sessionColumns">
+    <section>
+      <h3>当前会话</h3>
+      <div id="sessionActive"></div>
+      <div id="sessionKeyBox" hidden>
+        <p>仅显示一次。将密钥通过标准输入交给受信的本机 Agent。</p>
+        <input id="sessionKey" aria-label="会话密钥" type="password" readonly autocomplete="off">
+        <button id="sessionCopy">复制密钥</button>
+      </div>
+      <div class="row"><button id="sessionPause" hidden>暂停</button><button id="sessionRevoke" class="danger" hidden>撤销</button></div>
+      <div id="sessionScores"></div>
+    </section>
+    <section>
+      <h3>待应用 · 当前草稿</h3>
+      <div id="sessionScope" class="hint"></div>
+      <fieldset id="sessionForm" disabled>
+        <label>用途<select id="sessionMode"><option value="style">参考图风格迭代</option><option value="agent">外部 Agent · 标准流</option></select></label>
+        <label>任务额度（1–12）<input type="number" id="sessionLimit" value="4" min="1" max="12"></label>
+        <p>首轮使用原稿。后续每轮只可修改一项，勾选的值和本轮缩略图将提供给所选模型或 Agent。</p>
+        <div id="sessionFields"></div>
+        <label id="sessionGoalLabel">目标分数（1–100）<input type="number" id="sessionGoal" min="1" max="100" value="90"></label>
+      </fieldset>
+      <div id="sessionVision">
+        <label>视觉模型<select id="sessionModel"></select></label>
+        <label>风格参考图<input type="file" id="sessionRef" accept="image/png,image/jpeg,image/webp"></label>
+        <label>风格目标<input id="sessionAim" maxlength="1000" placeholder="例如，靠近参考图的色调和笔触"></label>
+        <p class="hint">开始或继续时一并发送参考图缩略图、目标和历轮评分。达到目标或连续三轮未提高时结束。</p>
+      </div>
+      <p class="hint">会话有效期 1 小时。新授权会替换当前会话。撤销后已入队的任务可在任务中心查看。</p>
+      <button class="primary" id="sessionApply" disabled>确认并开始迭代</button>
+    </section>
+  </div>
+</dialog>
+<script src="/static/studio-session.js" defer></script>
 <dialog id="sweepDialog" aria-labelledby="sweepTitle">
   <div class="sweepLine"><h2 id="sweepTitle">LoRA 权重对照</h2><button id="sweepClose" type="button">关闭</button></div>
   <div id="sweepForm">
