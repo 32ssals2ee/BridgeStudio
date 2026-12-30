@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const images = typeof module !== 'undefined' && module.exports ? require('./image-review.js') : window.ToolflowImages;
+  const layouts = typeof module !== 'undefined' && module.exports ? require('./layout.js') : window.ToolflowLayout;
   const controls = new Set(['width','height','aspect_ratio','megapixels','seed','noise_seed',
     'steps','cfg','sampler','sampler_name','scheduler','denoise']);
 
@@ -82,7 +83,19 @@
           });
         }
         catch (error) { notes.push(error.message); }
-      } else notes.push('当前分支无法导入 MOSS 区域，可单独使用正文或画幅');
+      } else {
+        const variant = current.variant ? value(current.variant) : null;
+        const targets = current.input_tools?.find(group => group.variant === variant)?.layouts || [];
+        const active = targets.filter(spec => fields.some(f => f.key === spec.key));
+        if (!active.length) notes.push('当前分支无法导入 MOSS 区域，可单独使用正文或画幅');
+        for (const spec of active) {
+          try {
+            const {edits,count} = layouts.fromCreative(spec,value,mossLayout(data.layout));
+            const size = spec.kind === 'moss' ? '使用创作画幅和构图描述' : '按当前画布换算';
+            add('MOSS 构图 #' + spec.node + ' · 替换原有 ' + count + ' 个区域，' + size, edits, false);
+          } catch (error) { notes.push('#' + spec.node + ' · ' + error.message); }
+        }
+      }
     } else if (supportsLayout && value('use_layout') && data.positive) {
       add('关闭 MOSS 构图，改用主提示词', {use_layout:false}, false);
     }
@@ -112,17 +125,15 @@
     return incoming?.workflow;
   }
 
-  function connect({state, styles, $, edit, render, value, visible, viewFields, recipeKeys, post,
+  function connect({state, styles, $, edit, render, value, activeFields:fields, recipeKeys, references,
       el, select, dialog, modal, button, guard, line, code, input, notify}) {
-    const fields = () => viewFields(state.preview || state.current.layout).filter(f =>
-      (f.level ? f.level !== 'hidden' : !f.hidden) && visible(f, f.condition));
     const workflowName = () => $('select').selectedOptions[0]?.text || state.id;
     function snapshot() {
       const current = state.current;
       if (!current || state.loading) return null;
       const draft = {version:current.version, revision:current.revision, edits:state.draft,
         styles:state.draftStyles, info:state.draftInfo, picked:state.picked, preview:state.preview,
-        uploads:current.uploads};
+        uploads:current.uploads, thumbnails:current.thumbnails, imageUndo:current.imageUndo};
       return {workflow:state.id, draft};
     }
     function send(data) {
@@ -217,34 +228,8 @@
         ...notes.map(note => el('small', '', note)), ...items, line(apply, button('取消', () => modal.close())));
     }
 
-    function reference(file) {
-      const targets = fields().filter(f => f.type === 'image' && (f.dynamic_image || !f.options?.length));
-      const dest = select(targets.map(f => [f.key, f.label + ' · ' + (value(f.key) || '空')]), targets[0]?.key, '参考图输入');
-      const upload = button('上传并填入参考图', async () => {
-        const current = state.current, key = dest.value, old = value(key);
-        dest.disabled = upload.disabled = true;
-        try {
-          const data = await images.read(file);
-          if (!modal.open || !dest.isConnected || current !== state.current) return;
-          const result = await post('upload', {filename:file.name, data});
-          if (!modal.open || !dest.isConnected || current !== state.current || old !== value(key)) {
-            throw Error('图片已上传，目标已变化，请重新选择');
-          }
-          if (!result.ref) throw Error('上传结果缺少图片引用');
-          current.uploads = [result.ref, ...(current.uploads || []).filter(ref => ref !== result.ref)];
-          edit(key, result.ref);
-          render();
-          modal.close();
-          notify('已填入参考图 · ' + result.ref);
-        } finally { dest.disabled = upload.disabled = false; }
-      }, 'ac-primary');
-      const inspect = button('工作流反查', () => { modal.close(); return images.inspect([file], true); });
-      dialog('参考图 → ' + workflowName(), el('strong', '', file.name),
-        ...(targets.length ? [line(dest), line(upload, inspect)] : [el('small', '', '当前分支没有可填入的图片输入'), inspect]));
-    }
-
-    function loaded() {
-      const saved = link?.restore(document, state.id);
+    function loaded(previous) {
+      const saved = link?.restore(document, state.id) || previous;
       if (saved) {
         if (state.current.version === saved.version && state.current.revision === saved.revision) {
           Object.assign(state.draft, saved.edits);
@@ -253,6 +238,8 @@
           state.picked = Object.assign(Object.create(null), saved.picked);
           state.preview = saved.preview;
           state.current.uploads = saved.uploads;
+          state.current.thumbnails = saved.thumbnails;
+          state.current.imageUndo = saved.imageUndo;
           render();
           notify('已恢复离开前的工作流草稿');
         } else notify('工作流版本或画风已更新，旧草稿未自动恢复', true);
@@ -264,7 +251,7 @@
       if (data.open) return;
       if (data.archive) return guard(() => styles.importArchive(data.archive))();
       if (data.items) return styles.importRows(data.items, data.title);
-      if (data.file) return data.reference ? reference(data.file) : images.inspect([data.file], true);
+      if (data.file) return data.reference ? references.review([data.file]) : images.inspect([data.file], true);
       previewDraft(data);
     }
 

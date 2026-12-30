@@ -68,6 +68,38 @@ main:has(#tab-adapt.active) {max-width:1680px}
 .ac-summary button {grid-column:1/-1;justify-self:start;margin-top:4px}
 #ac-results {scroll-margin-top:130px}
 #ac-results:empty::before {content:"暂无生成结果";color:var(--dim);font-size:13px}
+.tf-layout {display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,34%);gap:16px}
+.tf-stage {display:grid;place-items:center;background:var(--bg);min-width:0;padding:12px;border-radius:10px}
+.tf-board {position:relative;touch-action:none;user-select:none;cursor:crosshair;outline:1px solid var(--line);
+  background:linear-gradient(90deg,var(--line) 1px,transparent 1px),linear-gradient(var(--line) 1px,transparent 1px),var(--field);background-size:10% 10%}
+.tf-box {position:absolute;outline:1px solid var(--dim);background:color-mix(in srgb,var(--accent) 10%,transparent);
+  cursor:move;font-weight:bold;color:var(--fg);text-indent:5px;line-height:24px}
+.tf-box.selected {outline:2px solid var(--accent);background:color-mix(in srgb,var(--accent) 24%,transparent);z-index:1}
+.tf-grip {position:absolute;right:-6px;bottom:-6px;cursor:nwse-resize;width:15px;height:15px;background:var(--dim);border:2px solid var(--bg);border-radius:50%}
+.selected .tf-grip {background:var(--accent)}
+.tf-inspector,.tf-number,.tf-coords,.tf-assign,.tf-assign .ac-line>div {display:grid;gap:8px;min-width:0;align-content:start}
+.tf-inspector,.tf-assign .ac-line>div {grid-template-columns:minmax(0,1fr)}
+.tf-number {font-size:12px;color:var(--dim);gap:4px;max-width:112px}
+.tf-coords {grid-template-columns:repeat(2,minmax(0,1fr))}
+.tf-coords .tf-number {max-width:none}
+#ac-body:has(.tf-layout)>small {display:block}
+#ac-body:has(.tf-layout,.tf-assign)>.ac-line:last-child {position:sticky;z-index:2}
+#ac-modal:has(.tf-layout,.tf-assign) #ac-message:not(:empty) {position:sticky;top:56px;background:var(--panel);z-index:2;padding-block:6px}
+.tf-slot {min-height:100%}
+.ac-item>.ac-fold>textarea {width:100%}
+.tf-slot,.tf-assign {padding:10px;border-radius:10px;border:1px dashed var(--line);background:var(--field)}
+.tf-slot.tf-over,.tf-assign.tf-over {border-color:var(--accent);background:var(--accent-soft)}
+.tf-actions {flex-wrap:wrap}
+.tf-thumb {width:100%;height:110px;object-fit:contain}
+#ac-body .tf-assign img {width:clamp(60px,15vw,106px);height:84px;object-fit:contain;border-radius:6px;background:var(--bg)}
+.tf-assign .ac-line>div {flex:1}
+.tf-assign .ac-line {padding:6px 0}
+@media(max-width:640px){
+  .tf-layout {grid-template-columns:minmax(0,1fr)}
+  .tf-coords {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #tab-adapt .tf-number input {padding-inline:5px}
+  .tf-number {max-width:80px}
+}
 .ac-viewer {position:relative}
 .ac-viewer img {width:100%;max-height:52dvh;display:block;object-fit:contain}
 .ac-viewer .ac-before {position:absolute;inset:0;height:100%}

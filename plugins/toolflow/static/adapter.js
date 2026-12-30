@@ -6,6 +6,7 @@
   const results = el('div');
   results.id = 'ac-results';
   let workbench;
+  const drafts = new Map();
   const state = {loading: false, busy: false, generation: 0, requested: '', draft: {}, current: null};
   const post = (path, data) => sdk.api('/api/' + path, {method: 'POST', body: JSON.stringify(data)});
   const call = (op, data = {}) => post('toolflow/v1/adapt', {
@@ -101,6 +102,7 @@
   }
   function reset() {
     state.draft = Object.create(null);
+    state.current.imageUndo = null;
     styles.reset();
     state.preview = null;
     state.variants = Object.fromEntries(state.current.fields.map(f => [f.key, f.variant_defaults]));
@@ -113,6 +115,11 @@
   }
   async function load(wanted, refresh = false) {
     if (state.busy) return;
+    const saved = window.ToolflowCreative.snapshot();
+    if (saved && (Object.keys(saved.draft.edits).length || saved.draft.preview || saved.draft.uploads?.length)) {
+      drafts.set(saved.workflow,saved.draft);
+    }
+    if (modal.open) modal.close();
     const gen = ++state.generation;
     styles.refresh();
     state.poller?.stop();
@@ -137,7 +144,9 @@
       sessionStorage.setItem('toolflow.adapter', id);
       reset();
       notify('');
-      window.ToolflowCreative.loaded();
+      state.loading = false;
+      window.ToolflowCreative.loaded(drafts.get(id));
+      drafts.delete(id);
     } catch (err) {
       if (gen === state.generation) notify(err.message, true);
     } finally {
@@ -151,6 +160,11 @@
       document.getElementById('adapt-tab').click();
       return state.pending;
     },
+    async references(files) {
+      const gen = state.generation;
+      await state.pending;
+      if (gen === state.generation && !modal.open) references.review(files);
+    },
     activate() {
       const id = state.requested || sessionStorage.getItem('toolflow.adapter');
       state.requested = '';
@@ -158,8 +172,8 @@
       state.refresh = false;
     }
   };
-  $('select').onchange = () => load($('select').value);
-  $('refresh').onclick = () => load(state.id, true);
+  $('select').onchange = () => { state.pending = load($('select').value); };
+  $('refresh').onclick = () => { state.pending = load(state.id, true); };
   $('reset').onclick = reset;
   $('close').onclick = () => modal.close();
   function remember(box, key, open = false, fill) {
@@ -199,12 +213,22 @@
     }
     return [...list, ...all.values()];
   }
+  function activeFields() {
+    return viewFields(state.preview || state.current.layout).filter(f =>
+      (f.level ? f.level !== 'hidden' : !f.hidden) && visible(f, f.condition));
+  }
+  function tools() {
+    const variant = state.current.variant ? value(state.current.variant) : null;
+    return state.current.input_tools?.find(group => group.variant === variant) || {images:[],layouts:[]};
+  }
+  const editors = {state, value, edit, render, el, line, button, input, select, dialog, modal, notify, guard};
+  const references = window.ToolflowReferences.connect({...editors, post, tools});
   function render() {
     const groups = new Map();
-    const layout = state.preview || state.current.layout;
-    for (const f of viewFields(layout)) {
+    const visibleFields = activeFields();
+    references.update(visibleFields);
+    for (const f of visibleFields) {
       const level = f.level || (f.hidden ? 'hidden' : f.advanced ? 'more' : 'main');
-      if (level === 'hidden' || !visible(f, f.condition)) continue;
       const key = level + '/' + f.section;
       if (!groups.has(key)) groups.set(key, {level, name: f.section, fields: []});
       groups.get(key).fields.push(f);
@@ -257,9 +281,9 @@
   }
   function widget(f) {
     const val = value(f.key);
-    if (f.dynamic_image && state.current.uploads?.length) {
+    if (f.dynamic_image && state.current.uploads?.length && f.options?.length) {
       // Keep the original option indices used by layout rules stable.
-      f = {...f, options:[...new Set([...state.current.uploads, ...f.options])]};
+      f = {...f, options:[...new Set([...f.options, ...state.current.uploads])]};
     }
     const item = el('div', 'ac-item');
     const title = el('label', '', f.label);
@@ -308,6 +332,19 @@
     if (node.tagName === 'SELECT') wrapChoice(node);
     node.id = title.htmlFor;
     node.dataset.key = f.key;
+    if (f.type === 'image') references.decorate(item,f);
+    const mimiLayout = state.current.kind === 'mimi' && f.key === 'use_layout';
+    const layout = tools().layouts.find(spec => mimiLayout || spec.key === f.key);
+    if (layout && (mimiLayout || state.current.kind !== 'mimi')) {
+      const draw = button('编辑画框',() => window.ToolflowLayout.open(layout,editors),'ac-primary');
+      if (mimiLayout) {
+        item.classList.add('ac-wide','tf-actions');
+        item.append(draw);
+      } else {
+        const raw = fold('编辑原始 JSON', node);
+        item.append(draw,raw);
+      }
+    }
     return item;
   }
   function recipeKeys(side) {
@@ -611,7 +648,7 @@
     sdk.safeOpen('/#panel=previz');
   });
   window.ToolflowImages.connect({state, styles, edit, render, value, visible, run, post, el, select, dialog, modal, button});
-  window.ToolflowCreative.connect({state, styles, $, edit, render, value, visible, viewFields,
-    recipeKeys, post, el, select, dialog, modal, button, guard, line, code, input, notify});
+  window.ToolflowCreative.connect({state, styles, $, edit, render, value, activeFields,
+    recipeKeys, references, el, select, dialog, modal, button, guard, line, code, input, notify});
   updateBusy();
 })();

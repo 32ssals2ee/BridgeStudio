@@ -262,15 +262,22 @@ def normalize_manager_inputs(graph: dict) -> None:
     if not isinstance(graph, dict):
         return
     for node in graph.values():
-        if not isinstance(node, dict) or node.get('class_type') != 'Lora Loader (LoraManager)':
+        if not isinstance(node, dict):
             continue
         inputs = node.get('inputs')
         if not isinstance(inputs, dict):
             continue
-        inputs.pop('__lm_autocomplete_meta_text', None)
-        rows = inputs.get('loras')
-        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
-            inputs['loras'] = {'__value__': rows}
+        if node.get('class_type') == 'Lora Loader (LoraManager)':
+            inputs.pop('__lm_autocomplete_meta_text', None)
+            names = ('loras',)
+        elif node.get('class_type') == 'CreateBoundingBoxes':
+            names = ('editor_state', 'last_incoming')
+        else:
+            continue
+        for name in names:
+            rows = inputs.get(name)
+            if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+                inputs[name] = {'__value__': rows}
 
 
 def load_graph(spec: dict, values: dict | None = None) -> dict:
@@ -608,7 +615,19 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
         # image 字段留空 = 不覆盖图里原本写死的那张图（清空它会直接让 LoadImage 报错）
         if f.get("type") == "image" and (val is None or str(val).strip() == ""):
             continue
-        inputs[inp_name] = coerce(f, val)
+        if f.get('box_widget') and node.get('class_type') == 'CreateBoundingBoxes' and inp_name == 'editor_state':
+            original = inputs.get(inp_name)
+            if not isinstance(original, dict) or not isinstance(original.get('__value__'), list):
+                raise CliError(E_BAD_PARAM, '画框来源已变化，请重新加载')
+            try:
+                boxes = json.loads(val)
+            except (ValueError, TypeError) as exc:
+                raise CliError(E_BAD_PARAM, '画框 JSON 无法解析') from exc
+            if not isinstance(boxes, list) or not all(isinstance(box, dict) for box in boxes):
+                raise CliError(E_BAD_PARAM, '画框需要对象数组')
+            inputs[inp_name] = {**original, '__value__': boxes}
+        else:
+            inputs[inp_name] = coerce(f, val)
 
     if chain_entries is not None:
         from .services.lora import rebuild_chain

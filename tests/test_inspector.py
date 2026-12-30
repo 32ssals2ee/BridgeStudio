@@ -981,6 +981,8 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual([it["label"] for it in layout["items"]], ["character", "text"])
         self.assertEqual(layout["items"][0]["bbox"], [-150, -400, -50, -200])
         self.assertEqual(layout["items"][1]["text"], "HI")
+        cbb['inputs']['editor_state'] = {'__value__': cbb['inputs']['editor_state']}
+        self.assertEqual(json.loads(P.parse_comfy_prompt(graph)['positive']), layout)
 
     def test_flux3_and_ideogram_layout_nodes(self):
         P = self.node.P

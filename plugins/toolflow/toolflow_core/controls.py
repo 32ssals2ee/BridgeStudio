@@ -1,10 +1,12 @@
 """布局只引用现成键，节点绑定由本地代码产生。"""
+import json
 import secrets
 
 from agentbridge import registry
 from agentbridge.output import CliError
 from agentbridge.services import lora
 from agentbridge.services.workflow import _input_spec
+from agentbridge.services.workflow_fields import SAMPLERS, workflow_inputs
 
 MANAGER = 'Lora Loader (LoraManager)'
 
@@ -115,6 +117,102 @@ def _image_style_fields(graph, variant, variant_key, fields, occupied):
         fields.append(slot)
 
 
+def _input_tools(graph, vid, fields, extras, keys, variant_key):
+    """Resolve editor controls by actual target, including old graphs with no registered fields."""
+    targets = {registry.field_target(f, vid): f for f in fields if registry.field_active(f, vid)}
+    images = []
+    layouts = []
+    extra_keys = {field['key'] for field in extras}
+    for slot in workflow_inputs(graph, []):
+        if slot['type'] != 'image':
+            continue
+        nid = slot['node']
+        f = targets.get((nid, 'image'))
+        if not f:
+            continue
+        if f['key'] in extra_keys:
+            if not registry.valid_input_ref(f.get('default')):
+                f['default'] = ''
+            f.update(type='image', image_role=slot['image_role'], dynamic_image=True,
+                     section='图片输入', label=slot['label'], hint=slot['hint'], advanced=False)
+        if f.get('dynamic_image'):
+            images.append(dict(key=f['key'], label=slot['label'], role=slot['image_role'], node=nid))
+
+    def key_for(nid, name):
+        field = targets.get((nid, name))
+        return field['key'] if field else None
+
+    def dimension(nid, name):
+        source = graph[nid]['inputs'].get(name)
+        if isinstance(source, list) and len(source) == 2 and source[1] == 0:
+            parent = str(source[0])
+            if graph.get(parent, {}).get('class_type') in ('PrimitiveInt', 'ImpactInt'):
+                return key_for(parent, 'value')
+        return key_for(nid, name)
+
+    def add_layout(nid, name, kind, **options):
+        field = targets.get((nid, name))
+        if not field:
+            return
+        field.update(type='textarea', advanced=False, section='MOSS 构图', label=f'布局 JSON · #{nid}')
+        if kind != 'moss':
+            options['edit_size'] = all(type(graph[nid]['inputs'].get(name)) is int and options[name]
+                                       for name in ('width', 'height'))
+        layouts.append(dict(kind=kind, key=field['key'], node=nid, **options))
+
+    box_editors = {}
+    for nid, node in graph.items():
+        cls = node['class_type']
+        ins = node['inputs']
+        if images and cls in (*SAMPLERS, 'BasicScheduler'):
+            for name, label in [('denoise', '去噪强度'), ('start_at_step', '起始步'), ('end_at_step', '结束步')]:
+                f = targets.get((nid, name))
+                if f and type(ins.get(name)) in (int, float):
+                    f.update(advanced=False, section='重绘与采样', label=f'{label} · #{nid}')
+                    if name == 'denoise' and f['key'] in extra_keys:
+                        f.update(type='float', min=0, max=1, step=0.01)
+        if cls == 'MOSS_Layout_Editor':
+            add_layout(nid, 'layout_state', 'moss')
+        elif cls == 'MossImagePromptBuilderKJ':
+            add_layout(nid, 'elements_data', 'kj', width=dimension(nid, 'width'), height=dimension(nid, 'height'),
+                       prompt=key_for(nid, 'prompt'), mode=key_for(nid, 'import_mode'),
+                       imported=key_for(nid, 'import_json'), linked_import=isinstance(ins.get('import_json'), list),
+                       upstream=bool(ins.get('bboxes')))
+        elif cls == 'MOSSImageLayoutPrompt':
+            ref = ins.get('element')
+            if not isinstance(ref, list) or len(ref) != 2 or ref[1] != 2:
+                continue
+            parent = str(ref[0])
+            if graph.get(parent, {}).get('class_type') != 'CreateBoundingBoxes':
+                continue
+            if parent in box_editors:
+                # Shared geometry has no unique consumer prompt or character numbering.
+                box_editors[parent].update(prompt=None, characters=None, linked_characters=True)
+                continue
+            source = graph[parent]['inputs']
+            raw = source.get('editor_state')
+            if isinstance(raw, dict) and isinstance(raw.get('__value__'), list) and (parent, 'editor_state') not in targets:
+                # Append new widget fields after the existing controls to keep saved layout indices stable.
+                key = f'adapt_boxes_{len(keys)}'
+                while key in keys:
+                    key += '_'
+                keys.add(key)
+                f = control(key, '', '', json.dumps(raw['__value__'], ensure_ascii=False), kind='textarea',
+                            input='editor_state', cls='CreateBoundingBoxes', node=parent, box_widget=True)
+                if vid:
+                    f.update(variants=[vid], when={variant_key: [vid]})
+                targets[parent, 'editor_state'] = f
+                fields.append(f)
+                extras.append(f)
+            if (parent, 'editor_state') not in targets:
+                continue
+            add_layout(parent, 'editor_state', 'core', width=dimension(parent, 'width'), height=dimension(parent, 'height'),
+                       prompt=key_for(nid, 'prompt'), characters=key_for(nid, 'character_boxes'),
+                       linked_characters=isinstance(ins.get('character_boxes'), list), upstream=bool(source.get('bboxes')))
+            box_editors[parent] = layouts[-1]
+    return dict(variant=vid, images=images, layouts=layouts)
+
+
 def generic(spec, client):
     """已有字段优先，补齐各变体中未映射的字面输入。"""
     detail = registry.describe(spec)
@@ -144,8 +242,12 @@ def generic(spec, client):
                     connected = True
                 f['cls'] = node['class_type']
                 if not f.get('options') and not f.get('choices'):
-                    if f['type'] == 'image' and inp == 'image' and node['class_type'] in ('LoadImage', 'LoadImageMask'):
-                        f['dynamic_image'] = True
+                    if (inp == 'image' and node['class_type'] in ('LoadImage', 'LoadImageMask')
+                            and f['type'] in ('text', 'string', 'select', 'image') and isinstance(value, str)):
+                        role = 'mask' if node['class_type'] == 'LoadImageMask' else 'image'
+                        f.update(type='image', dynamic_image=True, image_role=role)
+                        if not registry.valid_input_ref(f.get('default')):
+                            f['default'] = ''
                     f['options'] = literal(info, node['class_type'], inp, None, '', '', '')['options']
         if connected:
             continue
@@ -188,6 +290,7 @@ def generic(spec, client):
                     f = literal(info, cls, name, val, key, name, f'{cls} · {nid}', advanced=True)
                 else:
                     continue
+                keys.add(key)
                 f['node'] = nid
                 if vid:
                     f.update(variants=[vid], when={variant_key: [vid]})
@@ -199,5 +302,14 @@ def generic(spec, client):
     if not any(k.startswith(lora.STUDIO_PREFIX) for k in keys):
         for vid, graph in graphs.items():
             _image_style_fields(graph, vid, variant_key, fields, occupied)
-    return dict(kind='generic', fields=fields, extras=tuple(extras), graphs=graphs,
+    tools = [_input_tools(graph, vid, fields, extras, keys, variant_key) for vid, graph in graphs.items()
+             if any(node['class_type'] in ('LoadImage', 'LoadImageMask', 'MOSS_Layout_Editor',
+                                           'MossImagePromptBuilderKJ', 'MOSSImageLayoutPrompt') for node in graph.values())]
+    # The console uploads first. Legacy image fields must treat its result as an input reference too.
+    registered = registry.field_map(spec)
+    for f in fields:
+        original = registered.get(f['key'])
+        if f.get('dynamic_image') and original and not original.get('image_role'):
+            extras.append(dict(original, type='image', image_role=f['image_role']))
+    return dict(kind='generic', fields=fields, extras=tuple(extras), graphs=graphs, input_tools=tools,
                 topology=topology, slots={}, notes=[], variant=variant_key, prompt_slot=spec.get('prompt_slot'))

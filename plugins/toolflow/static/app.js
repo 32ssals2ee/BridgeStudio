@@ -508,7 +508,9 @@
   let pendingImages;
   function receiveImages(files) {
     if (!state.ready) pendingImages = files;
-    else window.ToolflowImages.inspect(files, state.localAdmin);
+    else if (files.length > 1 && state.localAdmin && $('tab-adapt').classList.contains('active')) {
+      window.ToolflowAdapter.references(files);
+    } else window.ToolflowImages.inspect(files, state.localAdmin);
   }
   window.addEventListener('message', e => {
     if (e.origin !== location.origin || e.source !== parent) return;

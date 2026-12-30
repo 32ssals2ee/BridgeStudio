@@ -1089,6 +1089,7 @@ def _elements_from_boxes(raw: Any, width: int, height: int) -> list[dict]:
 
 def _resolve_elements(nodes: dict[str, dict] | None, value: Any, width: int, height: int,
                       seen: set[str] | None = None, depth: int = 0) -> list[dict]:
+    value = _unwrap(value)
     if isinstance(value, str):
         return _elements_from_boxes(_json_arg(value), width, height)
     if isinstance(value, list) and not _is_link(value):

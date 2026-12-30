@@ -1,0 +1,94 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {decode,encode,resize} = require('../plugins/toolflow/static/layout.js');
+const {review} = require('../plugins/toolflow/static/creative.js');
+const {assignmentOrder,uploadRows} = require('../plugins/toolflow/static/references.js');
+
+test('multi-select wraps from the requested image before assigning masks', () => {
+  const targets = ['a','b','c','m'].map(key => ({key, role:key === 'm' ? 'mask' : 'image'}));
+  const order = start => assignmentOrder(targets,start).map(t => t.key).join('');
+  assert.equal(order('c'),'cabm');
+  assert.equal(order('m'),'mabc');
+  assert.equal(order(),'abcm');
+});
+
+test('retry reuses only successful uploads and ignores results after cancellation', async () => {
+  const rows = ['a','b','c'].map(name => ({file:{name}}));
+  const sent = [];
+  let live = true;
+  const post = async (path,{filename}) => {
+    assert.equal(path,'upload');
+    sent.push(filename);
+    if (sent.length === 2) throw Error('offline');
+    if (filename === 'c') live = false;
+    return {ref:filename + '.png'};
+  };
+  const upload = () => uploadRows(rows,()=>live,async f=>f.name,post,()=>{});
+  await assert.rejects(upload(),/offline/);
+  await upload();
+  assert.deepEqual(sent,['a','b','b','c']);
+  assert.deepEqual(rows.map(row=>row.ref),['a.png','b.png',undefined]);
+});
+
+const moss = {kind:'moss',key:'raw'};
+const kj = {kind:'kj',key:'raw',width:'w',height:'h',prompt:'body'};
+const core = {...kj,kind:'core',characters:'people'};
+const read = (rows,params={}) => key => ({raw:JSON.stringify(rows),w:1000,h:500,...params})[key];
+
+test('absolute editor scales non-square canvases and keeps caption, dialogue and extensions', () => {
+  const state = {width:1024,height:512,summary:{caption:'scene',canvas:'single'},extra:9,
+    items:[{id:'a',label:'text',caption:'sign',text:'hi',tags:['one'],bbox:[128,128,384,256]}]};
+  const model = decode(moss,read({moss_draft_skeleton:state,other:1}));
+  resize(model,512,1024);
+  assert.deepEqual(JSON.parse(encode(moss,model).raw),{other:1,moss_draft_skeleton:{version:1,...state,
+    width:512,height:1024,items:[{...state.items[0],bbox:[64,256,192,512]}]}});
+  assert.deepEqual(state.items[0].bbox,[128,128,384,256]);
+});
+
+test('KJ fractions round-trip alongside non-spatial items and independent prompt', () => {
+  const rows = [{nobbox:true,desc:'keep'},{type:'obj',x:.1,y:.2,w:.2,h:.4,desc:'box',tags:'one'},
+    {nobbox:true,desc:'end'}];
+  const model = decode(kj,read(rows,{body:'scene'}));
+  assert.deepEqual(model.boxes[0],{index:1,x:100,y:100,w:200,h:200,label:'object',caption:'box',text:''});
+  model.boxes[0].x = 400;
+  resize(model,500,1000);
+  const edits = encode(kj,model);
+  assert.deepEqual(JSON.parse(edits.raw),[rows[0],{...rows[1],x:.4},rows[2]]);
+  assert.equal(edits.body,undefined);
+  model.boxes.length = 0;
+  assert.deepEqual(JSON.parse(encode(kj,model).raw),[rows[0],rows[2]]);
+});
+
+test('core pixel dimensions and one-based character positions follow deletion', () => {
+  const row = {x:100,y:100,width:200,height:100,metadata:{type:'obj',desc:'keep',palette:['#abcdff']}};
+  const model = decode(core,read([row,{...row,x:500}],{people:'2'}));
+  model.boxes.shift();
+  resize(model,2000,250);
+  const edits = encode(core,model);
+  assert.equal(edits.people,'1');
+  assert.deepEqual(JSON.parse(edits.raw),[{...row,x:1000,y:50,width:400,height:50}]);
+  assert.equal(edits.w,2000);
+  assert.equal(edits.h,250);
+});
+
+test('empty canvas supports first region and malformed layouts stay untouched', () => {
+  const model = decode(moss,()=>'');
+  assert.throws(()=>encode(moss,model),/至少/);
+  model.boxes.push({label:'object',caption:'box',x:0,y:0,w:100,h:120});
+  assert.deepEqual(JSON.parse(encode(moss,model).raw).items[0].bbox,[0,0,100,120]);
+  assert.throws(()=>decode(moss,()=>'{'),/解析/);
+  assert.throws(()=>decode(moss,read({bbox_format:'yxyx',items:[]})),/xyxy/);
+  assert.throws(()=>decode(kj,read([{x:.9,y:0,w:.2,h:.2}])),/越界/);
+  assert.throws(()=>decode(core,read([],{w:0})),/画布/);
+});
+
+test('creative center regions use centered yxyx and fit the target grid after explicit selection', () => {
+  const fields = [{key:'raw',type:'textarea'}];
+  const current = {kind:'generic',fields,input_tools:[{variant:null,layouts:[{...core,node:'3'}]}]};
+  const layout = {width:1024,height:512,items:[{label:'character',caption:'one',bbox:[-128,-256,128,256]}]};
+  const {changes} = review(current,fields,read([]),{layout});
+  assert.equal(changes[0].checked,false);
+  const edits = changes[0].edits;
+  assert.deepEqual(JSON.parse(edits.raw),[{x:250,y:125,width:500,height:250,metadata:{type:'obj',desc:'one'}}]);
+  assert.equal(edits.people,'1');
+});

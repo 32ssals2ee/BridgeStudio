@@ -236,14 +236,17 @@ def describe(ui, client):
     if nodes.get(428, {}).get('type') == 'MOSS_Layout_Editor':
         group = 'MOSS 构图'
         add('use_layout', '以布局替代 MOSS 主提示词和画幅', group, False,
-            advanced=True, when={'mode': STAGES['m']})
+            when={'mode': STAGES['m']})
         add('layout_json', '粘贴构图预演的 MOSS JSON，或填写原节点布局', group,
-            nodes[428]['widgets_values'][0], kind='textarea', advanced=True,
+            (nodes[428].get('widgets_values') or [''])[0], kind='textarea', advanced=True,
             when={'mode': STAGES['m'], 'use_layout': [True]})
     notes = [n['widgets_values'][0] for n in nodes.values() if n['type'] == 'Note' and n.get('widgets_values')]
     topology = [[n['id'], n['type'], [l[1] for l in ui['links'] if l[3] == n['id']]]
                 for n in nodes.values() if n['type'] in classes]
-    return dict(kind='mimi', fields=fields, slots=slots, notes=notes, topology=topology,
+    tools = []
+    if any(f['key'] == 'layout_json' for f in fields):
+        tools.append(dict(variant=None, images=[], layouts=[dict(kind='moss', key='layout_json', node='428')]))
+    return dict(kind='mimi', fields=fields, slots=slots, notes=notes, topology=topology, input_tools=tools,
                 nodes=nodes, luts=luts, shift=shift, flux=flux, dual=dual, single=single)
 
 
@@ -304,10 +307,13 @@ def _layout_state(raw, fallback):
     width, height = data.get('width'), data.get('height')
     require(all(type(v) is int and 0 < v <= 16384 and v % 16 == 0 for v in (width, height)),
             '构图宽高需要是 16 的正整数倍，最大 16384')
+    require(type(data.get('version', 1)) is int and data.get('version', 1) == 1, '不支持的布局版本')
+    require(type(data.get('strict_validation', True)) is bool, '布局校验开关需要布尔值')
     summary = data.get('summary')
     extra = data.get('summary_extra', {})
     if isinstance(summary, dict):
-        extra = summary.copy()
+        require(isinstance(extra, dict), '构图扩展信息格式错误')
+        extra = {**extra, **summary}
         summary = extra.pop('caption', '')
     summary = summary or fallback
     require(isinstance(summary, str) and summary.strip() and isinstance(extra, dict), '请填写构图描述或主提示词')
@@ -317,7 +323,9 @@ def _layout_state(raw, fallback):
     for i, item in enumerate(items, 1):
         require(isinstance(item, dict) and item.get('label') in ('character', 'object', 'text'),
                 f'布局元素 {i} 类型错误')
-        row = {k: item[k] for k in ('label', 'text', 'bbox', 'tags', 'palette') if k in item}
+        row = item.copy()
+        row.pop('name', None)
+        row.pop('depth_m', None)
         row['caption'] = item.get('caption') or item.get('name')
         require(isinstance(row['caption'], str) and row['caption'].strip(), f'请填写布局元素 {i} 描述')
         if row['label'] == 'text':
@@ -327,8 +335,8 @@ def _layout_state(raw, fallback):
                 and 0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height,
                 f'布局元素 {i} 的 bbox 越界或为空')
         clean.append(row)
-    return json.dumps(dict(version=1, width=width, height=height, summary=summary, summary_extra=extra,
-                           items=clean, strict_validation=True), ensure_ascii=False)
+    return json.dumps({**data, 'version': 1, 'summary': summary, 'summary_extra': extra,
+                       'items': clean, 'strict_validation': data.get('strict_validation', True)}, ensure_ascii=False)
 
 
 def build(plan, values, library):

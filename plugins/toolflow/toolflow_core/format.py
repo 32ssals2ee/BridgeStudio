@@ -75,7 +75,9 @@ def validate_api(data: dict) -> None:
                     and isinstance(value, dict)):
                 validate_value(value)
                 continue
-            if (cls == 'Lora Loader (LoraManager)' and name == 'loras' and isinstance(value, list)
+            if ((cls == 'Lora Loader (LoraManager)' and name == 'loras'
+                 or cls == 'CreateBoundingBoxes' and name in ('editor_state', 'last_incoming'))
+                    and isinstance(value, list)
                     and all(isinstance(row, dict) for row in value)):
                 validate_value(value)
                 continue

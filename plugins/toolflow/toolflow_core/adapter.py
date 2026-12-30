@@ -312,13 +312,14 @@ def _public(plan, state):
     for f in _fields(plan, state):
         item = {k: f[k] for k in ('key', 'label', 'section', 'type', 'default', 'advanced', 'hidden',
                 'options', 'choices', 'hint', 'when', 'bank', 'input', 'min', 'max', 'step', 'variant_defaults',
-                'dynamic_image') if k in f}
+                'dynamic_image', 'image_role') if k in f}
         if item['type'] == 'seed':
             item['default'] = str(item.get('default', -1))
             if 'variant_defaults' in item:
                 item['variant_defaults'] = {k: str(v) for k, v in item['variant_defaults'].items()}
         fields.append(item)
     return dict(version=plan['version'], kind=plan['kind'], fields=fields, notes=plan['notes'],
+                input_tools=plan.get('input_tools', []),
                 prompt_slot=plan.get('prompt_slot'), layout=state['layout'],
                 histories=len(state['history']), variant=plan.get('variant'),
                 **_styles(plan, state))
@@ -391,9 +392,31 @@ def _refresh_image_options(plan, edits, client):
                           for f in plan['fields']]
 
 
+def _prepare_layouts(plan, variant, params):
+    for group in plan.get('input_tools', []):
+        if group['variant'] != variant:
+            continue
+        for layout in group['layouts']:
+            key = layout['key']
+            if key not in params:
+                continue
+            if layout['kind'] == 'moss':
+                params[key] = mimi._layout_state(params[key], '')
+            elif layout['kind'] == 'kj' and params[key].strip():
+                try:
+                    rows = json.loads(params[key])
+                except ValueError as exc:
+                    raise CliError('bad_param', 'KJ 布局 JSON 无法解析') from exc
+                require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), 'KJ 布局需要对象数组')
+
+
 def _execute(spec, plan, state, payload, target, client):
     edits = payload.get('edits', {})
     if isinstance(edits, dict):
+        if plan.get('variant'):
+            variant = registry.variant_id(spec, edits)
+            inactive = {f['key'] for f in plan['fields'] if not registry.field_active(f, variant)}
+            edits = {k: v for k, v in edits.items() if k not in inactive}
         _refresh_image_options(plan, edits, client)
     fields = _fields(plan, state)
     values = controls.values_for(fields, edits)
@@ -417,6 +440,7 @@ def _execute(spec, plan, state, payload, target, client):
         variant = registry.variant_id(spec, values)
         changed = edits.keys() | state.get('bindings', {}).keys()
         params = controls.variant_params(fields, values, changed, variant)
+        _prepare_layouts(plan, variant, params)
         prepared = run_api.prepare_submission(spec['id'], params, dry_run=not submit, client=client,
                                               extra_fields=plan['extras'])
     graph = prepared['graph']

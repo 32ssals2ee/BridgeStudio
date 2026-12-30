@@ -387,7 +387,7 @@ def flatten(ui: dict) -> dict:
     return flat
 
 
-def _widget_specs(info: dict) -> list[tuple[str, dict, bool]]:
+def _widget_specs(info: dict, cls: str) -> list[tuple[str, dict, bool]]:
     specs = []
     inp = (info or {}).get("input") or {}
     for section in ("required", "optional"):
@@ -396,7 +396,9 @@ def _widget_specs(info: dict) -> list[tuple[str, dict, bool]]:
                 continue
             typ = spec[0]
             opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-            if isinstance(typ, list):
+            if cls == 'CreateBoundingBoxes' and name in ('editor_state', 'last_incoming') and typ == 'BOUNDING_BOXES':
+                is_widget = True
+            elif isinstance(typ, list):
                 is_widget = True
             else:
                 is_widget = str(typ).upper() in WIDGET_TYPES and not opts.get("forceInput")
@@ -786,13 +788,13 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
         else:
             values = list(wv or [])
             idx = 0
-            for name, opts, takes_control in _widget_specs(info):
+            for name, opts, takes_control in _widget_specs(info, typ):
                 if idx >= len(values):
                     break
                 val = values[idx]
                 idx += 1
                 seedish = takes_control or ("seed" in name.lower())
-                if seedish and idx < len(values) and values[idx] in SEED_CONTROLS:
+                if seedish and idx < len(values) and isinstance(values[idx], str) and values[idx] in SEED_CONTROLS:
                     idx += 1
                 if name in linked_names or name in inputs:
                     continue

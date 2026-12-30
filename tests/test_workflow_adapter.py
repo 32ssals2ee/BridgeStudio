@@ -108,6 +108,125 @@ class WorkflowAdapter(unittest.TestCase):
             self.assertEqual(json.loads(original['graph'])['ref']['inputs']['image'], 'old.png')
             self.client.submit.assert_not_called()
 
+    def test_image_routes_share_sources_keep_mask_keys_and_skip_unknown_links(self):
+        from agentbridge.services.workflow_fields import auto_fields
+
+        def n(cls, **inputs):
+            return dict(class_type=cls, inputs=inputs)
+
+        graph = {'start': n('LoadImage', image='base.png'), 'ref': n('LoadImage', image='a.png'),
+                 'mask': n('LoadImage', image='mask.png'), 'off': n('LoadImage', image='off.png'),
+                 'control': n('LoadImage', image='control.png'), 'opaque': n('LoadImage', image='x.png'),
+                 'switch': n('ComfySwitchNode', switch=True, on_true=['start', 0], on_false=['off', 0]),
+                 'scale': n('ImageScale', image=['switch', 0]),
+                 'encode': n('VAEEncodeForInpaint', pixels=['scale', 0], mask=['mask', 1]),
+                 'clip': n('TextEncodeQwenImageEditPlus', image1=['ref', 0], image2=['start', 0]),
+                 'pose': n('ControlNetApply', image=['control', 0], conditioning=['clip', 0]),
+                 'sample': n('KSampler', latent_image=['encode', 0], positive=['pose', 0], denoise=1,
+                             model=['opaque', 0]), 'end': n('SaveImage', images=['sample', 0])}
+        spec = auto_fields(graph)
+        fields = {f['node']: f for f in spec['fields'] if f['type'] == 'image'}
+        self.assertEqual(set(fields), {'start', 'ref', 'mask', 'control', 'opaque'})
+        self.assertIn('底图 / 参考图', fields['start']['label'])
+        self.assertIn('控制图', fields['control']['label'])
+        self.assertIn('参考图', fields['ref']['label'])
+        self.assertIn('图片', fields['opaque']['label'])
+        self.assertEqual((fields['mask']['key'], fields['mask']['image_role']), ('image_2', 'mask'))
+        self.assertEqual(registry.apply_values(graph, spec, {'denoise': '.35'})['sample']['inputs']['denoise'], .35)
+        graph['sample']['inputs']['denoise'] = ['opaque', 0]
+        self.assertNotIn('denoise', registry.field_map(auto_fields(graph)))
+
+    def test_unmapped_images_and_denoise_in_legacy_graph(self):
+        graph = {'a': dict(class_type='LoadImage', inputs=dict(image='a.png')),
+                 'b': dict(class_type='LoadImage', inputs=dict(image='b.png')),
+                 'l': dict(class_type='VAEEncode', inputs=dict(pixels=['a', 0])),
+                 'r': dict(class_type='ReferenceLatent', inputs=dict(latent=['l', 0])),
+                 's': dict(class_type='KSampler', inputs=dict(denoise=1, latent_image=['l', 0]))}
+        info = {n['class_type']: {'input': {}} for n in graph.values()}
+        info['LoadImage']['input']['required'] = {'image': [['a.png', 'b.png'], {}]}
+        with patch.dict(INFO, info):
+            self.load(graph)
+            legacy = dict(key='base', node='a', input='image', label='Old image', type='text')
+            registry.update_spec_file(self.ident, lambda spec: spec.update(fields=[legacy], defaults={}))
+            data = self.open()
+            self.assertEqual(next(f['type'] for f in data['fields'] if f['key'] == 'base'), 'image')
+            slots = data['input_tools'][0]['images']
+            self.assertEqual([t['node'] for t in slots], ['a', 'b'])
+            self.assertIn('底图 / 参考图', slots[0]['label'])
+            denoise = next(f for f in data['fields'] if f.get('input') == 'denoise')
+            INFO['LoadImage']['input']['required']['image'][0].extend(['new.png', 'new2.png'])
+            edits = {slots[0]['key']: 'new2.png', slots[1]['key']: 'new.png', denoise['key']: '0.25'}
+            before = json.loads(self.call('preview')['graph'])
+            result = json.loads(self.call('preview', edits=edits)['graph'])
+            self.assertEqual(result['a']['inputs']['image'], 'new2.png')
+            self.assertEqual(result['b']['inputs']['image'], 'new.png')
+            self.assertEqual(result['s']['inputs'], dict(denoise=.25, latent_image=['l', 0]))
+            self.assertEqual(json.loads(self.call('preview')['graph']), before)
+            self.client.submit.assert_not_called()
+
+    def test_layout_import_and_preview_keep_wrapper_links_and_metadata(self):
+        box = dict(x=100, y=50, width=200, height=150, metadata=dict(type='obj', desc='box', extra=5))
+        graph = {'grid': dict(class_type='PrimitiveInt', inputs=dict(value=1000)),
+                 'a': dict(class_type='CreateBoundingBoxes', inputs=dict(width=['grid', 0], height=500,
+                           last_incoming=[], editor_state={'__value__': [box], 'extra': 1})),
+                 'b': dict(class_type='MOSSImageLayoutPrompt', inputs=dict(element=['a', 2], prompt='example',
+                           width=1000, height=500, character_boxes='1')),
+                 'c': dict(class_type='MossImagePromptBuilderKJ', inputs=dict(elements_data='', width=768, height=512)),
+                 'd': dict(class_type='MOSS_Layout_Editor', inputs=dict(layout_state='')),
+                 'e': dict(class_type='MOSS_Layout_Editor', inputs=dict(layout_state=['b', 0]))}
+        with patch.dict(INFO, {n['class_type']: {'input': {}} for n in graph.values()}):
+            data = self.load(graph)
+            layouts = {s['kind']: s for s in data['input_tools'][0]['layouts']}
+            self.assertEqual(len(data['input_tools'][0]['layouts']), 3)
+            self.assertEqual(layouts['moss']['node'], 'd')
+            self.assertEqual(layouts['kj']['node'], 'c')
+            core = layouts['core']
+            self.assertFalse(core['edit_size'])
+            self.assertEqual(next(f['default'] for f in data['fields'] if f['key'] == core['width']), 1000)
+            self.assertNotIn('example', json.dumps(self.call('brief')))
+            for invalid in ('[', '{}', '["e", 1]', '[1,2]'):
+                with self.assertRaises(CliError):
+                    self.call('preview', edits={core['key']: invalid})
+            moved = dict(box, x=400)
+            edits = {core['key']: json.dumps([moved]), core['characters']: ''}
+            actual = json.loads(self.call('preview', edits=edits)['graph'])
+            self.assertEqual(actual['a']['inputs']['editor_state'], {'__value__': [moved], 'extra': 1})
+            self.assertEqual(actual['a']['inputs']['last_incoming'], {'__value__': []})
+            self.assertEqual(actual['a']['inputs']['width'], ['grid', 0])
+            self.assertEqual(actual['b']['inputs'], dict(graph['b']['inputs'], character_boxes=''))
+            self.assertEqual(actual['e'], graph['e'])
+            self.assertEqual(json.loads(self.call('preview')['graph'])['a']['inputs']['editor_state']['__value__'], [box])
+
+    def test_layout_validation_only_applies_to_edited_layouts(self):
+        graph = {'1': dict(class_type='MOSS_Layout_Editor', inputs=dict(layout_state='')),
+                 '2': dict(class_type='MossImagePromptBuilderKJ', inputs=dict(elements_data='[]', width=640, height=480))}
+        with patch.dict(INFO, {n['class_type']: {'input': {}} for n in graph.values()}):
+            data = self.load(graph)
+            moss, kj = [s['key'] for s in data['input_tools'][0]['layouts']]
+            for edits in ({moss: '{'}, {kj: 'bad'}, {kj: '{}'}, {kj: '[1]'}):
+                with self.assertRaises(CliError):
+                    self.call('preview', edits=edits)
+            self.assertEqual(json.loads(self.call('preview', edits={kj: '[]'})['graph'])['1'], graph['1'])
+            raw = dict(width=640, height=480, summary=dict(caption='test', canvas='single'), extra=1,
+                       strict_validation=False, items=[dict(label='object', bbox=[4, 2, 8, 9], caption='box', id='box')])
+            result = json.loads(self.call('preview', edits={moss: json.dumps(raw)})['graph'])
+            layout = json.loads(result['1']['inputs']['layout_state'])
+            self.assertEqual(layout, dict(raw, version=1, summary='test', summary_extra={'canvas': 'single'}))
+
+    def test_native_box_ui_widget_and_empty_api_array(self):
+        info = {'input': {'required': {'width': ['INT'], 'height': ['INT'], 'editor_state': ['BOUNDING_BOXES', {}]},
+                          'optional': {'last_incoming': ['BOUNDING_BOXES', {}]}}}
+        ui = dict(nodes=[dict(id=1, type='CreateBoundingBoxes', widgets_values=[640, 480, [], []])], links=[])
+        with patch.dict(INFO, CreateBoundingBoxes=info):
+            self.load(ui)
+            inputs = json.loads(self.call('preview')['graph'])['1']['inputs']
+            self.assertEqual(inputs, dict(width=640, height=480, editor_state={'__value__': []}, last_incoming={'__value__': []}))
+            api_graph = {'1': dict(class_type='CreateBoundingBoxes', inputs=dict(width=640, height=480, editor_state=[]))}
+            self.assertEqual(importer.preview(text=json.dumps(api_graph))['status'], 'ok')
+            api_graph['1']['inputs']['editor_state'] = [1, 2, 3]
+            with self.assertRaises(CliError):
+                importer.preview(text=json.dumps(api_graph))
+
     def test_reference_upload_keeps_explicit_image_restrictions(self):
         field = dict(key='ref', label='Image', type='image', options=['allowed.png'])
         plan = dict(fields=[field], slots={})
