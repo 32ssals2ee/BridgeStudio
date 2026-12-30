@@ -413,13 +413,13 @@ input[type="number"]:focus { border-color: var(--accent); }
 .result-row.err .tgt, .result-row.err .msg { color: var(--err); }
 
 /* ---------- 画风 ---------- */
-.style-list { display: grid; grid-template-columns: 1fr; gap: 12px; }
-@media (min-width: 780px) { .style-list { grid-template-columns: repeat(2, 1fr); } }
-
-.style-card {
+.style-list {
   display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 208px), 1fr));
+  align-items: start;
   gap: 12px;
+}
+.style-card {
   min-width: 0;
   padding: 12px;
   border: 1px solid var(--line);
@@ -428,6 +428,11 @@ input[type="number"]:focus { border-color: var(--accent); }
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
+.style-card summary { cursor: pointer; list-style: none; }
+.style-card summary .style-thumb { width: 100%; height: auto; aspect-ratio: 1; margin-bottom: 10px; }
+.style-toggle { display: block; color: var(--dim); font-size: 12px; margin-top: 8px; }
+.style-toggle::after { content: ' ▾'; }
+.style-card[open] .style-toggle::after { content: ' ▴'; }
 .style-thumb {
   display: flex;
   align-items: center;
@@ -441,9 +446,10 @@ input[type="number"]:focus { border-color: var(--accent); }
 .style-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .thumb-fallback { padding: 6px; color: var(--dim); font-size: 11px; text-align: center; }
 .style-main { min-width: 0; }
-.style-head { display: flex; align-items: flex-start; gap: 8px; }
+.style-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.style-head .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .style-title {
-  flex: 1;
+  flex: 1 0 5em;
   min-width: 0;
   margin: 0;
   font-size: 14px;
@@ -531,8 +537,8 @@ input[type="number"]:focus { border-color: var(--accent); }
 .dedupe-pos { color: var(--dim); font-size: 11px; }
 
 @media (max-width: 560px) {
-  .style-card { grid-template-columns: 1fr; }
-  .style-thumb { width: 100%; height: 180px; }
+  .style-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .style-card { padding: 8px; }
   .dedupe-body { grid-template-columns: 1fr; }
   .dedupe-thumb { width: 100%; height: 180px; }
 }

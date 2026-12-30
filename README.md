@@ -182,4 +182,4 @@ python -I -B -X utf8 tests/run_release.py
 
 便携运行时、Python 依赖、WebView2 SDK、Lucide 图标与 AstrBot 适配器等第三方组件仍按各自许可证分发（包括其原有的 MIT / Apache-2.0 / BSD / ISC 等许可），完整清单见 [THIRD_PARTY.md](THIRD_PARTY.md) 与各目录许可文件。历史已按 MIT 公开的提交与旧 Release 附件仍以原 MIT 许可为准。
 
-感谢 ComfyUI、AstrBot 与所有开源依赖的维护者；创作流程设计参考了 [Penna](https://github.com/storyAura/Penna)；界面使用 [Lucide 图标](plugins/creative_studio/LUCIDE-LICENSE.txt)。构图预演内含 Frustum 3D 能力，可选外部姿势参考库仅做本地登记不随包分发（其素材版权以原作者条款为准）。
+感谢 ComfyUI、AstrBot 与所有开源依赖的维护者；界面使用 [Lucide 图标](plugins/creative_studio/LUCIDE-LICENSE.txt)。构图预演内含 Frustum 3D 能力，可选外部姿势参考库仅做本地登记不随包分发（其素材版权以原作者条款为准）。

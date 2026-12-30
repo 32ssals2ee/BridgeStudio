@@ -338,6 +338,8 @@
     var status = task.status || 'queued';
     var label = status === 'queued' ? '排队中' : status === 'running' ? '执行中' :
       status === 'done' ? '已完成' : status === 'cancelled' ? '已取消' : status === 'failed' ? '失败' : status;
+    var running = status === 'queued' || status === 'running';
+    if (running && task.cancel_requested) label = '正在取消';
     var result = task.result || {};
     var depsFailed = result.deps_status === 'failed';
     var snapshotFailed = result.snapshot && result.snapshot.ok === false;
@@ -354,7 +356,8 @@
     if (snapshotFailed) detail += ' ｜ 未取得有效快照';
     if (result.snapshot && result.snapshot.result) detail += ' ｜ 快照 ' + result.snapshot.result.id;
     byId('taskDetail').textContent = detail;
-    byId('taskCancel').hidden = !(task.cancellable && (status === 'queued' || status === 'running'));
+    byId('taskCancel').hidden = !running || !task.cancellable || !!task.cancel_requested;
+    byId('updatesBtn').disabled = running;
   }
 
   function stopPolling() {
@@ -364,23 +367,22 @@
     }
   }
 
-  async function pollTask() {
+  async function pollTask(retry = true) {
     pollTimer = null;
     if (!activeTaskId) return;
     var wanted = activeTaskId;
     try {
-      var res = await fetch('/api/tasks?limit=20&plugin=node_manager&include_done=1', {
-        credentials: 'same-origin'
+      var res = await fetch('/api/tasks?plugin=node_manager&id=' + encodeURIComponent(wanted), {
+        credentials: 'same-origin', signal: AbortSignal.timeout(8000)
       });
       var payload = await res.json();
+      if (wanted !== activeTaskId) return;
       if (!payload || payload.ok !== true) throw new Error('无法读取任务状态');
       var rows = (payload.data && payload.data.tasks) || [];
-      var task = null;
-      for (var i = 0; i < rows.length; i += 1) {
-        if (rows[i].id === wanted) { task = rows[i]; break; }
-      }
+      var task = rows.find(row => row.id === wanted);
       if (!task) {
-        throw new Error('任务已不在最近任务列表中，请刷新状态确认结果');
+        retry = false;
+        throw new Error('任务记录已清理，请刷新状态确认结果');
       }
       updateTaskBox(task);
       if (task.status === 'done' || task.status === 'failed' || task.status === 'cancelled') {
@@ -402,45 +404,63 @@
             renderUpdates(task.result);
           }
         }
-        await refreshStatus();
+        if (task.meta?.action !== 'check_updates') await refreshStatus();
         return;
       }
-      pollTimer = setTimeout(pollTask, 1200);
+      pollTimer = setTimeout(pollTask, task.cancel_requested ? 350 : 1200);
     } catch (err) {
+      if (wanted !== activeTaskId) return;
+      if (retry) {
+        showNotice('任务状态读取失败，正在重试…', true);
+        pollTimer = setTimeout(() => pollTask(false), 1000);
+        return;
+      }
       activeTaskId = null;
-      stopPolling();
+      byId('taskBox').hidden = true;
+      byId('updatesBtn').disabled = false;
       showNotice(errorText(err), true);
-      await refreshStatus();
     }
   }
 
   function trackTask(task) {
     if (!task || !task.id) {
+      byId('updatesBtn').disabled = false;
       showNotice('任务创建失败：未返回任务编号', true);
       return;
     }
     stopPolling();
     activeTaskId = task.id;
+    byId('taskCancel').disabled = false;
     updateTaskBox(task);
     pollTimer = setTimeout(pollTask, 600);
   }
 
   async function cancelActiveTask() {
-    if (!activeTaskId) return;
+    var wanted = activeTaskId;
+    var button = byId('taskCancel');
+    if (!wanted || button.disabled) return;
+    button.disabled = true;
     try {
       var res = await fetch('/api/tasks', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'cancel', id: activeTaskId })
+        signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ action: 'cancel', id: wanted })
       });
       var payload = await res.json();
       if (!res.ok || !payload || payload.ok !== true) {
         throw new Error((payload && payload.error && payload.error.message) || '取消任务失败');
       }
+      if (wanted !== activeTaskId) return;
       showNotice('已请求取消任务');
-      if (activeTaskId) pollTimer = setTimeout(pollTask, 500);
+      if (pollTimer) {
+        stopPolling();
+        pollTask();
+      }
     } catch (err) {
+      if (wanted !== activeTaskId) return;
+      button.disabled = false;
       showNotice(errorText(err), true);
     }
   }
@@ -568,10 +588,14 @@
   }
 
   async function checkUpdates() {
+    if (byId('updatesBtn').disabled) return;
+    byId('updatesBtn').disabled = true;
+    byId('updatesResult').hidden = true;
     try {
       var task = await api('updates', { method: 'POST', body: { names: null } });
       trackTask(task);
     } catch (err) {
+      byId('updatesBtn').disabled = false;
       showNotice(errorText(err), true);
     }
   }

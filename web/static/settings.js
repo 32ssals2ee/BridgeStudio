@@ -89,10 +89,6 @@ async function openShare(){
   }
 }
 $('#shareBtn').onclick=openShare;
-$('#logoutBtn').onclick=async()=>{
-  try{ await api('/api/logout', {method:'POST'}); }catch(e){}
-  location.href='/login';
-};
 $('#shareClose').onclick=()=>{ $('#share').classList.remove('on'); document.body.style.overflow=''; };
 $('#share').onclick=(e)=>{ if(e.target.id==='share'){ $('#share').classList.remove('on'); document.body.style.overflow=''; } };
 

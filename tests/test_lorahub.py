@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 from http.client import HTTPConnection
 import json
 import os
@@ -212,16 +213,32 @@ class Host(unittest.TestCase):
         registry = HOME / 'intake' / 'library-registry.json'
         registry.parent.mkdir(exist_ok=True)
         registry.write_text(json.dumps([{'id': 's', 'type': 'style-md', 'path': str(HOME / 'synthetic')}]), encoding='utf8')
-        source = dict(targets=['s'], positive='ink demo', negative='', model='', slug='水彩', keep_original=False,
+        from PIL import Image
+        image = io.BytesIO()
+        Image.new('RGB', (220, 240), 'teal').save(image, 'PNG')
+        source = dict(image_b64=base64.b64encode(image.getvalue()).decode(), targets=['s'], positive='ink demo', negative='', model='', slug='水彩', keep_original=False,
                       groups=[{'loras': [dict(name='alternate', model_weight=.6, clip_weight=0, active=True)]}])
         with plugins.request_context('admin', '127.0.0.1'):
             libraries = plugins.call_capability('asset.libraries', {}, plugin='intake')['result']['libraries']
             self.assertIn('s', [lib['id'] for lib in libraries if lib['enabled']])
             key = plugins.call_capability('asset.contribute', source, plugin='intake')['result']['id']
-        self.assertIn(key, [it['id'] for it in self.request('styles', {})['items']])
+        style = next(it for it in self.request('styles', {})['items'] if it['id'] == key)
+        self.assertTrue(style['preview'])
+        http = HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(http.close)
+        http.request('GET', f"/api/intake/assets/preview?id={key}&scope={style['scope']}",
+                     headers={'Authorization': 'Bearer ' + self.admin})
+        preview = http.getresponse()
+        self.assertEqual(preview.status, 200)
+        with Image.open(io.BytesIO(preview.read())) as thumb:
+            self.assertLessEqual(max(thumb.size), 160)
         before = self.request('style', {'asset_id': key})['groups'][0]['items'][0]
         self.assertEqual(before['error'], 'missing')
-        self.request('bind', dict(asset_id=key, name='alternate', id=SHA, confirm=True))
+        stale = dict(asset_id=key, scope='other-library')
+        self.assertEqual(self.request('style', stale, expected=404), 'not_found')
+        binding = dict(name='alternate', id=SHA, confirm=True)
+        self.assertEqual(self.request('bind', dict(stale, **binding), expected=404), 'not_found')
+        self.request('bind', dict(binding, asset_id=key, scope=style['scope']))
         item = self.request('style', {'asset_id': key})['groups'][0]['items'][0]
         self.assertTrue(item['bound'])
         resolved = self.request('resolve', dict(items=[dict(id=item['id'], active=False, strength=item['model_weight'],

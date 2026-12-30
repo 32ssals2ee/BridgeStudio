@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ PY = ROOT / "py"
 if str(PY) not in sys.path:
     sys.path.insert(0, str(PY))
 
-from agentbridge import config, node_ops, permissions, plugin_settings, plugins  # noqa: E402
+from agentbridge import config, node_ops, permissions, plugin_settings, plugins, tasks  # noqa: E402
 from agentbridge.output import CliError  # noqa: E402
 from agentbridge.permissions import PluginPermissionDenied  # noqa: E402
 
@@ -491,6 +492,29 @@ class DependencyAndLifecycleTests(NodeOpsTestBase):
 
 
 class UpdateRollbackTests(NodeOpsTestBase):
+    def test_cancel_check_during_first_local_git_command(self):
+        self.make_node("first")
+        self.make_node("second")
+        started = threading.Event()
+        release = threading.Event()
+
+        def git(repo, args, *, handle=None, **kwargs):
+            started.set()
+            release.wait(2)
+            if handle:
+                handle.check_cancel()
+            return git_result()
+
+        with patch.object(node_ops, "_git", side_effect=git) as run:
+            task = tasks.start("check", lambda h: node_ops.check_updates(facade=self.facade, handle=h))
+            self.assertTrue(started.wait(2))
+            tasks.cancel(task["id"])
+            release.set()
+            final = tasks.wait(task["id"], 2)
+            self.assertEqual(final["status"], "cancelled")
+            self.assertEqual(run.call_count, 1)
+            self.assertNotIn("正在取消", final["detail"])
+
     def test_check_updates_reports_behind_and_errors_per_node(self):
         self.make_node("ga")
         self.make_node("gb")

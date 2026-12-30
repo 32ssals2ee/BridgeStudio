@@ -132,7 +132,7 @@ def _is_venv(path) -> bool:
     return False
 
 
-def python_candidates(cfg: dict | None = None) -> list[dict]:
+def python_candidates(cfg: dict | None = None, *, include_path: bool = True) -> list[dict]:
     """按优先级列出候选解释器（存在与否都列出，只读）。"""
     cfg = config.load() if cfg is None else cfg
     out: list[dict] = []
@@ -196,10 +196,11 @@ def python_candidates(cfg: dict | None = None) -> list[dict]:
                     if exe.is_file():
                         add(exe, f"comfy_parent:{name}")
 
-    for name in ("python", "python3"):
-        found = shutil.which(name)
-        if found:
-            add(found, f"which:{name}")
+    if include_path:
+        for name in ("python", "python3"):
+            found = shutil.which(name)
+            if found:
+                add(found, f"which:{name}")
     return out
 
 

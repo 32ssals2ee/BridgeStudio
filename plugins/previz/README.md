@@ -45,7 +45,6 @@ comfyctl previz refs remove <id>
 - 自行获取：从上游 `https://github.com/anhao/ai-pose-gallery-zh` 下载（或使用已安装的 ComfyUI 姿势图库节点，例如 Goohai 加载图库的 `pose` 素材目录），再在「参考姿势」模态登记**绝对路径**（仅本机管理员可登记/移除；CLI 用 `comfyctl previz refs register <dir>`）。
 - 功能：按体系/分类/角度筛选与搜索、姿势分组卡片、多角度缩略图、原图灯箱、复制参考信息、**设为 3D 参考底图**（仅当前会话，不写入工程 JSON）。
 - 许可与署名：数据与图片版权归原作者 **ギア（@giaaibusi）**，原始站点 `https://ai-pose-gallery.pages.dev/`；中文版由 **Anhao** 维护；Goohai 节点适配与 `wangweihong/ai-pose-gallery-zh` 相关说明见上游 `NOTICE`。**图片、缩略图和原始数据不适用 MIT 许可，不得用于商业用途，再分发/转载/再售以原作者条款为准。** 本插件与上游无隶属或背书关系，仅做本地登记；移除登记不会删除源文件。
-- 移植/许可：Frustum 3D 视锥预演基于用户提供的 `frustum_3d_kit_v2` 移植（源包无 LICENSE/作者元数据；原 HTML 注释含 `Inspired by ai-pose-gallery-zh`）；未复制 Tailwind/Lucide/Google Fonts/Selenium 代码或字体。
 
 ## 工程格式和扩展库
 
@@ -91,6 +90,6 @@ comfyctl previz refs remove <id>
 ## 渲染与导入排障
 
 - 无头渲染需本机有 Chrome/Chromium/Edge；无浏览器时 CLI 返回明确错误，Web 面板仍可用。
-- UI 的 MOSS 模态使用 `compileLayout`（原 UI 无诊断语义）；CLI/`FRUSTUM_API.compile` 使用 `compile`（含诊断与 skeleton），消费方需按入口区分。
-- 未知 `pose` 在 schema/CLI 校验中被拒绝（原 HTML 静默回退站式）；legacy 短姿势 ID 大小写不敏感；非 16 倍数宽高仅 warning。
+- UI 的 MOSS 模态使用 `compileLayout`；CLI/`FRUSTUM_API.compile` 使用 `compile`（含诊断与 skeleton），消费方需按入口区分。
+- 未知 `pose` 在 schema/CLI 校验中被拒绝；legacy 短姿势 ID 大小写不敏感；非 16 倍数宽高仅 warning。
 - 参考底图与外部参考库登记不随工程导出；参考库源目录移动/换机后需重新登记；真实浏览器像素级视觉与旧版 ComfyUI 未做自动化验收。

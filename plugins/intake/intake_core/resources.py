@@ -168,7 +168,7 @@ def source(payload):
     scope = index_scope(index.database)
     if payload.get('id') is not None:
         item = read_item(index, payload['id'])
-        return dict(scope=scope, **{k: item[k] for k in ('id', 'prompt', 'style', 'collections', 'tags')})
+        return dict(scope=scope, **{k: item[k] for k in ('id', 'prompt', 'style', 'collections', 'tags', 'preview_ready')})
     kind = str(payload.get('kind') or '')
     if kind not in ('prompt', 'style'):
         raise CliError('bad_param', '请选择提示词或画风。')

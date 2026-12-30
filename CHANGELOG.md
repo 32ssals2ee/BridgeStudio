@@ -40,7 +40,7 @@
 - 创作中心 AI 提示词辅助内置 prompt-craft v11.0（MIT）：随包提供 `SKILL.md` 与参考卡，AI 对话、改稿、润色、翻译、先提问、反推、区域和分镜默认加载，可按需请求参考卡，支持「提示词技能」开关；AI 排障不加载。3D 视锥经参考卡 `bridge-previz.md` 联动本框架构图预演（27 投影 ID 一致）；previz 无头导出的布局 JSON 增加 `verification`（PNG 摘要/骨架摘要/条目签名），字段对齐技能视锥证明。源码白名单与第三方许可同步。
 - 环境与节点维护：从 API/UI 工作流定位未注册节点，匹配本地来源并在重启后复检；安装后核实实际包版本，配方与快照的依赖按批次同步。节点更新前快照失败时停止更新，拒绝用不完整清单移动节点，恢复结果标明安全快照、缺失项和分项重试入口。
 
-- 吸收 Kano 审计清单 K-01..K-23（详见 `docs/kano-absorption.md`）：多 ComfyUI 实例与共享模型目录、环境体检/依赖/加速组件/快照回滚/配方、自定义节点管理与 Git 镜像加速、统一模型库与下载队列、宿主任务中心与顶栏多卡监控、插件声明式设置/权限门面/日志诊断台/事件与服务/本地插件包安装回滚/UI 槽位与拖入规则、更新说明与手动指引、工作流整理元数据与依赖清单、图库参数差异与批量文件操作、命令面板（Ctrl+K）、本机管理员文件编辑与系统终端、ComfyUI 原生界面入口。新增 `env_manager`、`node_manager`、`model_hub`、`console`、`webui` 五个插件，插件总数 35。保留既有 30 个内置插件向后兼容；本机 ComfyUI 可从桌面顶栏在单独的 WebView2 配置文件中打开，支持返回工作台保留画布、就绪重试与日志批次切换；网页和远程实例保留浏览器入口。
+- 新增[平台功能](docs/platform-features.md)，包括多 ComfyUI 实例与共享模型目录、环境体检/依赖/加速组件/快照回滚/配方、自定义节点管理与 Git 镜像加速、统一模型库与下载队列、宿主任务中心与顶栏多卡监控、插件声明式设置/权限门面/日志诊断台/事件与服务/本地插件包安装回滚/UI 槽位与拖入规则、更新说明与手动指引、工作流整理元数据与依赖清单、图库参数差异与批量文件操作、命令面板（Ctrl+K）、本机管理员文件编辑与系统终端、ComfyUI 原生界面入口。新增 `env_manager`、`node_manager`、`model_hub`、`console`、`webui` 五个插件，插件总数 35。保留既有 30 个内置插件向后兼容；本机 ComfyUI 可从桌面顶栏在单独的 WebView2 配置文件中打开，支持返回工作台保留画布、就绪重试与日志批次切换；网页和远程实例保留浏览器入口。
 - ComfyUI Image Meta Inspector 升级至 3.7：支持粘贴/拖入图片接管与复制原图并存、MOSS/Flux3/Ideogram4 等自定义提示词节点的离线还原、结构化布局 JSON 保留、`widgets_values_named` 工作流与更多 LoRA 加载器及栈字段解析。未知 JSON 与深层 JSON 提示词保持原样且不再触发递归错误，caption 行表拆分改为线性扫描，ZML 单 LoRA 不再重复记录；粘贴/拖入仅接受常见位图类型并拒绝 SVG；伴随组件 README 的许可说明更正为仓库 CC BY-NC 4.0。
 - 新导入工作流支持多采样器分组和高级采样器的 noise_seed。图库双图对比增加跟随鼠标、锁定分割位置、单图切换与并排独立缩放。
 - LoRA 中心在安装前重新校验暂存文件内容，避免同大小且时间戳未变化的改写被漏检。安装时会额外读取一次文件。
@@ -96,7 +96,7 @@
 
 ## 0.21.5（实验版）
 
-- **新增「群聊采集器 · 独立版」插件（`qqcollect` 1.0.0，试验版）**：不依赖 AstrBot，直接读取本机 QCE 只读消息接口与 OneBot 图片 rkey；按群维护增量游标（首次从本月 1 日起，之后重叠 2 分钟续收），支持手动（增量/最近 N 天/本月全量/重查）与定时轮询；跳过表情包与长边 ≤768 小图，128 KiB 前缀筛查后下载，经 `intake.asset.inspect` 复核只保留带 ComfyUI / A1111 生成元数据的原图；任务窗口拉取失败或取消时不推进游标。新增面板 `/plugin/qqcollect/`：图库搜索/筛选/排序/分页/灯箱/配方面板与复制/相似配方/收藏书签/批量/待删恢复/NSFW 遮罩；收集并查看/复制/下载图片内嵌工作流与文本消息工作流 JSON、零散提示词候选（`collect_prompts` 默认关，可通过 `intake` 文本识别或关键词触发）；与 `intake`（快捷入库，含 LoRA 栈/采样/尺寸透传与原图保留选项）、`annotations`（新增来源类型 `qqcollect`，收藏单向镜像）、`run`（一键跑图仅映射默认变体活跃字段与种子）和 `extractor`（保存提示词候选）可选联动。QCE / OneBot 与 QQ 图片请求使用直连、禁代理、禁重定向的客户端；状态数据在 `.state/qqcollect/`，token 只存文件路径。只收录 ComfyUI / A1111，不移植 SwarmUI / NovelAI 解析；不接实时事件、不下载群文件、不迁移旧分享版数据；未在本机实跑真实 QCE/OneBot（离线模拟测试）。插件总数 29（13 核心 + 16 扩展），README/FOR_AI/docs/注释与离线手册同步。
+- **新增「群聊采集器 · 独立版」插件（`qqcollect` 1.0.0，试验版）**：不依赖 AstrBot，直接读取本机 QCE 只读消息接口与 OneBot 图片 rkey；按群维护增量游标（首次从本月 1 日起，之后重叠 2 分钟续收），支持手动（增量/最近 N 天/本月全量/重查）与定时轮询；跳过表情包与长边 ≤768 小图，128 KiB 前缀筛查后下载，经 `intake.asset.inspect` 复核只保留带 ComfyUI / A1111 生成元数据的原图；任务窗口拉取失败或取消时不推进游标。新增面板 `/plugin/qqcollect/`：图库搜索/筛选/排序/分页/灯箱/配方面板与复制/相似配方/收藏书签/批量/待删恢复/NSFW 遮罩；收集并查看/复制/下载图片内嵌工作流与文本消息工作流 JSON、零散提示词候选（`collect_prompts` 默认关，可通过 `intake` 文本识别或关键词触发）；与 `intake`（快捷入库，含 LoRA 栈/采样/尺寸透传与原图保留选项）、`annotations`（新增来源类型 `qqcollect`，收藏单向镜像）、`run`（一键跑图仅映射默认变体活跃字段与种子）和 `extractor`（保存提示词候选）可选联动。QCE / OneBot 与 QQ 图片请求使用直连、禁代理、禁重定向的客户端；状态数据在 `.state/qqcollect/`，token 只存文件路径。解析范围为 ComfyUI / A1111；不接实时事件、不下载群文件、不迁移旧分享版数据；未在本机实跑真实 QCE/OneBot（离线模拟测试）。插件总数 29（13 核心 + 16 扩展），README/FOR_AI/docs/注释与离线手册同步。
 - **群聊采集箱（`qqinbox`）定位为「群聊采集器 · AstrBot 插件版」**：数据流不变；文档与面板名称区分 AstrBot 插件版和独立版。
 - 新增两个内置工作流（`workflows/_builtin/`，均不含任何个人 LoRA 配置、权重或触发词）：`mimi_moss_k2`（MIMI · MOSS+K2 日用整理版）提供三张模式图（双采 MOSS→K2、MOSS 单采、K2 单采），可调字段覆盖主提示词/质量前缀、ResolutionSelector 画幅、MOSS/K2 模型与采样、SLG、保存开关与前缀、显存清理，依赖公开节点 ComfyUI-KJNodes（https://github.com/kijai/ComfyUI-KJNodes ）与 ComfyUI-Easy-Use（https://github.com/yolain/ComfyUI-Easy-Use ）并在 `description`/`custom_nodes` 留下下载地址；`mimi_moss_k2_native`（MIMI · MOSS+K2 全原生节点版）只使用 ComfyUI 核心节点（`StringConcatenate` 拼接质量前缀、移除保存开关门与显存清理），无自定义节点依赖。负向条件被 `ConditioningZeroOut` 置零、便签、内部编号、前端分组节点与个人 LoRA/B 配方页不进入内置图。
 - 新增随框架发布的节点兼容目录 `py/agentbridge/node_catalog.py`：登记 rgthree（Fast Groups Bypasser/Muter、Any Switch、Power Lora Loader、Image Comparer）、Easy-Use（anythingIndexSwitch、blocker、cleanGpuUsed）、ImpactInt、LoraManager、JoinStringMulti、ResolutionSelector、VRAMCleanup 等节点的来源、前端/内部属性、动态输入与穿透关系；转换、分析、校验与字段推断共用。
@@ -140,11 +140,11 @@
 
 ## 0.21.0
 
-- 新增**试验版**插件 `previz`（构图预演 1.0.0，最低宿主 0.21.0）：全量并入 Frustum 3D 视锥预演工具包——27 种投影与 A/B 矢量混合、21 个视角/快捷投影预设、3D 场景与 26 关节人偶、32 套姿势库＋9 个快捷姿势、自由摆姿、2D 排版框、参考底图、主光源（补齐形状/强度/硬度/色温控件）、MOSS Layout 编译（保留 UI `compileLayout` 与 CLI/API 诊断 `compile` 双入口）、PNG 四通道/SVG/AI 提示词导出、v4 工程库并兼容导入 v3、`previz-pack/1` 用户扩展库（自定义姿势/视角/场景与分类）与 241 个原 UI 控件/全部键盘鼠标交互。
-- 新增无头渲染 `comfyctl previz render`：单镜/批量/多通道/layout JSON/联系表；以标准库 CDP 直连本机 Chrome/Chromium/Edge 替代 Selenium/ChromeDriver，保留原始 spec 额外警告（`BYSTANDER_CAMERA_WARN` / `FLOATING_PROP_WARN`）与原脚本输出文件命名/JSON 字段契约；`--html` 移除并明确报错，参数作用域严格校验，输出 JSON 信封（`--human` 摘要，进度/警告走 stderr）。
+- 新增**试验版**插件 `previz`（构图预演 1.0.0，最低宿主 0.21.0）：提供 Frustum 3D 视锥预演能力——27 种投影与 A/B 矢量混合、21 个视角/快捷投影预设、3D 场景与 26 关节人偶、32 套姿势库＋9 个快捷姿势、自由摆姿、2D 排版框、参考底图、主光源（补齐形状/强度/硬度/色温控件）、MOSS Layout 编译（保留 UI `compileLayout` 与 CLI/API 诊断 `compile` 双入口）、PNG 四通道/SVG/AI 提示词导出、v4 工程库并兼容导入 v3、`previz-pack/1` 用户扩展库（自定义姿势/视角/场景与分类）与 241 个 UI 控件及键鼠交互。
+- 新增无头渲染 `comfyctl previz render`：单镜/批量/多通道/layout JSON/联系表；以标准库 CDP 直连本机 Chrome/Chromium/Edge 替代 Selenium/ChromeDriver，支持规格检查警告（`BYSTANDER_CAMERA_WARN` / `FLOATING_PROP_WARN`）与既有输出文件命名及 JSON 字段；`--html` 移除并明确报错，参数作用域严格校验，输出 JSON 信封（`--human` 摘要，进度/警告走 stderr）。
 - 新增外部姿势参考库本地登记（不随包分发）：`comfyctl previz refs list|register|remove`、`/api/previz/v1/refs/*` 与「参考姿势」模态；支持 `Goohai-ImageLibrary-Comfyui` 的 `models/GHIL/pose` 或 `ai-pose-gallery-zh` 目录（`data/pose-zh.json`+`thumbs/`+`img/`），按体系/分类/角度浏览/搜索/灯箱/复制参考信息/设为 3D 参考底图；插件与发行包不含任何真实素材或索引，需用户自行下载；保留原作者 ギア（@giaaibusi）与中文版 Anhao 署名及非商业/不再分发许可提示。
 - 路由/权限：`/api/previz/v1/*` 所有 POST 仅管理员（含 `validate` 与参考库 `register/remove`，后者另加 `local_browser_only` 限本机管理员浏览器）；viewer 只读（可浏览/载入已存工程/内置示例/参考底图/参考库浏览/客户端导出）；只读能力 `previz.catalog`、`previz.scene.validate` 不开放 Agent 网关。状态与路径安全：项目/扩展库/参考库状态文件与锁经 `pathsafe.resolve_within` + 未解引用 `lstat`/重解析点检查 + 锁与原子写。
-- 测试/文档：新增 `tests/test_previz.py`（目录/校验/存储/真实 HTTP 权限/参考库合成 fixture/无头编排/CLI/gateway）、`tests/previz.test.cjs`（241 原 id、CSP/安全门禁、27 投影与 golden 精确对比、引擎/编译/工程往返/API）与 `tests/previz-golden.json`（从原始 HTML 采集，合成数据）；新增 `docs/previz.md` 与 `plugins/previz/README.md`（试验版标记）；同步 28 插件（13 核心 + 15 扩展）、离线手册与发行白名单。回归：Python 623 / JS 159 / 语法 47，0 跳过（profile standard）。
+- 测试/文档：新增 `tests/test_previz.py`（目录/校验/存储/真实 HTTP 权限/参考库合成 fixture/无头编排/CLI/gateway）、`tests/previz.test.cjs`（241 个控件 ID、CSP/安全门禁、27 投影与 golden 精确对比、引擎/编译/工程往返/API）与 `tests/previz-golden.json`（合成测试数据）；新增 `docs/previz.md` 与 `plugins/previz/README.md`（试验版标记）；同步 28 插件（13 核心 + 15 扩展）、离线手册与发行白名单。回归：Python 623 / JS 159 / 语法 47，0 跳过（profile standard）。
 
 ## 0.20.0
 
@@ -156,7 +156,7 @@
 
 ## 0.19.0
 
-- 新增独立插件 `tag_library`（画师与图鉴 1.0.0）：完整移植千绘「画师与图鉴」的浏览、五类取数策略、动态/长尾/总览/整卡、排名缓存、校对状态与 14 条路由规则、裁决详情、千绘 `tags.sqlite` / `danbooru-dictionary` / JSON / CSV / TSV / TXT 导入与合并/替换（替换前备份、单事务回滚）、后台任务与取消；提供 `/api/tag_library/v1/` 路由、只读能力 `tag_library.search/stats/structure`（不加入 Agent 网关）与 `comfyctl tag_library status/search/import` 命令；静态页面使用严格 CSP 与 textContent/DOM API。
+- 新增独立插件 `tag_library`（画师与图鉴 1.0.0）：支持画师与标签浏览、五类取数策略、动态/长尾/总览/整卡、排名缓存、校对状态与 14 条路由规则、裁决详情、千绘 `tags.sqlite` / `danbooru-dictionary` / JSON / CSV / TSV / TXT 导入与合并/替换（替换前备份、单事务回滚）、后台任务与取消；提供 `/api/tag_library/v1/` 路由、只读能力 `tag_library.search/stats/structure`（不加入 Agent 网关）与 `comfyctl tag_library status/search/import` 命令；静态页面使用严格 CSP 与 textContent/DOM API。
 - 新增 Anima 外部词库本地导入能力：兼容 `anima-wardrobe-v4/pools@N` 等格式，保留完整浏览/筛选/多选/复制/发送/picker 与 clean-room canon 展开体验；真实词库数据与上游源码不随仓库/发行包分发，只提供作者署名、上游链接、PolyForm Strict 1.0.0 说明与导入引导。
 - 抽取器插件升级至 2.5.0：工具栏「从图鉴加入」入口（仅插件模式 + 写权限 + 检测到 tag_library 面板时显示），同源 iframe picker、ticket/origin/source/active/dialog 校验与 `ExtractorCore.normalizeTagList`/`appendTagText` 共享归一化规则；图鉴「发送到抽取器」调用 `prompt.save` 并显示结果。
 - 设置页新增「版本与更新」：每次启动在后台尝试检查一次 GitHub 最新 Release，支持手动检查、显示当前版本号与最新版本号，以及一键打开项目主页按钮。检查结果只在设置卡片内展示，不弹出更新或失败提示；无法连接 GitHub 时在最新版本位置显示「无法链接至 GitHub」。后端检查请求单飞合并（Condition 锁 + 单工作线程），启动与手动检查并发时不会重复发请求。
