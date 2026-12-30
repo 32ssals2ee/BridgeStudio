@@ -242,19 +242,6 @@ def _apply_remaps(graph: dict, analysis: dict) -> None:
                         value["lora"] = by_name[value["lora"]]
             continue
 
-        def lora_tags(entries):
-            tags = []
-            for e in entries:
-                if not isinstance(e, dict) or not e.get("name") or not e.get("active", True):
-                    continue
-                strength = e.get("strength", 1.0)
-                clip = e.get("clipStrength", e.get("clip_strength", strength))
-                if clip is not None and str(clip) != str(strength):
-                    tags.append(f"<lora:{e.get('name')}:{strength}:{clip}>")
-                else:
-                    tags.append(f"<lora:{e.get('name')}:{strength}>")
-            return " ".join(tags)
-
         if isinstance(ins.get("loras"), (dict, list)):
             raw = ins["loras"]
             entries = raw.get("__value__") if isinstance(raw, dict) else raw
@@ -267,7 +254,7 @@ def _apply_remaps(graph: dict, analysis: dict) -> None:
                     e["name"] = by_name[str(e.get("name"))]
             ins["loras"] = {"__value__": entries} if isinstance(raw, dict) else entries
             if isinstance(ins.get("text"), str):
-                ins["text"] = lora_tags(entries)
+                ins["text"] = registry._loras_text(entries)
         elif isinstance(ins.get("lora_name"), str) and items:
             first = items[0]
             if first.get("status") == "remapped" and first.get("local_name"):
@@ -282,7 +269,7 @@ def _apply_remaps(graph: dict, analysis: dict) -> None:
                 if entry.get("clip_strength") is not None:
                     entry["clipStrength"] = entry.get("clip_strength")
                 mapped.append(entry)
-            ins["text"] = lora_tags(mapped)
+            ins["text"] = registry._loras_text(mapped)
 
 
 def filter_missing_lora_graph(graph: dict, analysis: dict) -> None:
@@ -305,10 +292,7 @@ def filter_missing_lora_graph(graph: dict, analysis: dict) -> None:
             keep.append(e)
         ins["loras"] = {"__value__": keep} if isinstance(raw, dict) else keep
         if isinstance(ins.get("text"), str):
-            ins["text"] = " ".join(
-                f"<lora:{e.get('name')}:{e.get('strength', 1.0)}>"
-                for e in keep if isinstance(e, dict) and e.get("name") and e.get("active", True)
-            )
+            ins["text"] = registry._loras_text(keep)
 
 
 def resolved_graphs(spec: dict, analysis: dict) -> tuple[dict[str | None, dict], str | None]:

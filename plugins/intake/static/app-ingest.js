@@ -190,6 +190,20 @@ function buildScanView(meta, name) {
     return box;
   }
 
+  if (meta.bridge_style) {
+    for (const side of ['moss', 'k2']) {
+      const style = meta.bridge_style[side], all = meta.bridge_style[side + '_all'];
+      if (!style && !all) continue;
+      const group = el('div', 'group');
+      const title = side.toUpperCase();
+      if (style) group.appendChild(copyButton('复制 ' + title + ' 画风', style, title));
+      if (all) group.appendChild(copyButton('复制 ' + title + ' 含固定加速', all, title));
+      group.appendChild(el('div', 'group-preview', style || all));
+      box.appendChild(group);
+    }
+    appendWarnings(meta.warnings, box);
+    return box;
+  }
   for (const [label, text] of LOGIC.promptFields(meta)) box.appendChild(textBlock(label, text));
 
   var model = meta.model && typeof meta.model === 'object' ? meta.model : {};
@@ -253,7 +267,9 @@ function renderScan(meta, name) {
     importCard.hidden = true;
     return;
   }
-  importCard.hidden = false;
+  if (importPromptBtn) importPromptBtn.hidden = !!meta.bridge_style;
+  if (importBothBtn) importBothBtn.hidden = !!meta.bridge_style;
+  importCard.hidden = !!meta.bridge_style && !meta.groups.length;
 }
 
 /* ---------------- 入库：提交 ---------------- */

@@ -223,6 +223,22 @@ test('hover, drag selection, full resolution, zoom, navigation and lifecycle dis
   assert.ok(log.released.includes(image)); assert.equal($('shelfLightbox').open,false);
 });
 
+test('recorder buttons follow the current image and preserve tag order', async () => {
+  const moss = '<lora:ink:-0.75:0> <lora:ink:0.333:0.3335>', k2 = '<lora:k:1>';
+  const moss_all = '<lora:boost:1> ' + moss;
+  const h = harness({items:[row('dual.png',{auto:{bridge_style:{moss,moss_all,k2}}}),
+    row('single.png',{auto:{bridge_style:{moss:'',k2}}})]});
+  await h.load(true);
+  await h.frame(0).click();
+  const buttons = () => h.$('shelfModelInfo').querySelectorAll('button');
+  for (const btn of buttons()) await btn.click();
+  assert.deepEqual(h.log.copies, [moss,moss_all,k2]);
+  await h.frame(1).click();
+  assert.equal(buttons().length, 1);
+  await buttons()[0].click();
+  assert.deepEqual(h.log.copies, [moss,moss_all,k2,k2]);
+});
+
 test('null vs empty overrides, copy, default reference and decimal seed transfer are explicit', async () => {
   const h = harness(), {$,log} = h; await h.load(true); await h.frame(0).click();
   assert.equal($('shelfDetailReference').hidden,false); assert.equal(log.writes.length+log.refs.length+log.drafts.length,0);

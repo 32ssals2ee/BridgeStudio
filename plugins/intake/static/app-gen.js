@@ -52,7 +52,14 @@ function renderGenForm(detail) {
       control.rows = 3;
       control.spellcheck = false;
       control.placeholder = '<lora:名:模型权重:CLIP权重> 或 名:权重,名:权重';
-      control.value = loraFieldText(value);
+      if (!field.virtual && Array.isArray(field.default_items)) {
+        const loras = field.default_items.map(row => ({
+          name: row.name, model_weight: row.strength, clip_weight: row.clipStrength, active: row.active
+        }));
+        control.value = LOGIC.groupText({loras});
+      } else {
+        control.value = loraFieldText(value);
+      }
     } else if (type === 'int' || type === 'float' || type === 'seed') {
       control = document.createElement('input');
       // 64 位 seed 超出 JS Number 安全整数范围：seed 用文本输入，保留原始十进制字符串。
@@ -799,7 +806,7 @@ async function openStylePicker() {
   if (!genStyles.length) {
     try {
       var data = await api('/api/intake/styles?limit=200');
-      genStyles = data && Array.isArray(data.items) ? data.items : [];
+      genStyles = data && Array.isArray(data.items) ? data.items.flatMap(LOGIC.stageChoices) : [];
     } catch (error) {
       setStatus(genStatus, '画风加载失败：' + errText(error), 'err');
       return;

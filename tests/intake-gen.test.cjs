@@ -75,6 +75,57 @@ function harness(){
   return {context,calls};
 }
 
+test('reopening a workflow recipe submits the ordered active rows with independent CLIP',()=>{
+  const {context}=harness();
+  const LOGIC=require('../plugins/intake/static/logic.js');
+  Object.assign(context,{LOGIC,clear(){},genForm:new El('div'),genState:{}});
+  context.renderGenForm({fields:[
+    {key:'lora_stack',type:'loras',default:['ink:-0.75','ink:0.333'],default_items:[
+      {name:'ink',strength:-0.75,clipStrength:0,active:true},
+      {name:'off',strength:1,clipStrength:1,active:false},
+      {name:'ink',strength:0.333,clipStrength:0.3335,active:true}
+    ]},
+    {key:'legacy',type:'loras',default:['ink:1']}
+  ]});
+  const params=context.collectGenParams();
+  assert.equal(params.lora_stack,'<lora:ink:-0.75:0> <lora:ink:0.333:0.3335>');
+  assert.equal(params.legacy,'ink:1');
+});
+
+test('intake keeps stage-only imports separate through scan, archive and generation',async()=>{
+  const {context}=harness();
+  const LOGIC=require('../plugins/intake/static/logic.js');
+  const copied=[],posted=[];
+  Object.assign(context,{LOGIC,IS_STANDALONE:false,window:{addEventListener(){}},stageLabel:g=>g,
+    api:async(path, options)=>{posted.push({path,...options.body});return {};},
+    copyButton:(name,value)=>{
+      const button=context.el('button','',name);
+      button.onclick=()=>copied.push(value);
+      return button;
+    }});
+  for(const script of ['app-ingest','app-styles']) {
+    vm.runInContext(readFileSync(join(__dirname,'../plugins/intake/static/'+script+'.js'),'utf8'),context);
+  }
+  const ink={name:'ink',model_weight:-.3333,clip_weight:0};
+  const groups=[{stage:'moss',loras:[ink,ink]},{stage:'k2',loras:[{...ink,clip_weight:1e-7}]}];
+  const moss=LOGIC.groupText(groups[0]), k2=LOGIC.groupText(groups[1]);
+  const view=context.buildScanView({bridge_style:{moss,k2},ok:true},'synthetic.png');
+  view.buttons('复制 MOSS 画风')[0].onclick();
+  assert.deepEqual(copied,['<lora:ink:-0.3333:0> <lora:ink:-0.3333:0>']);
+  const item={groups,title:'test'};
+  const card=context.styleCard(item);
+  assert.equal(card.buttons('生成配方').length,0);
+  await card.buttons('生成 K2 配方')[0].listeners.click[0]();
+  assert.equal(posted[0].path,'/api/style/from_archive');
+  assert.equal(posted[0].loras.length,1);
+  assert.equal(posted[0].loras[0].clip_weight,1e-7);
+  const single=context.styleCard({title:'single',groups:[groups[0]],all_loras:[ink]});
+  await single.buttons('生成配方')[0].listeners.click[0]();
+  assert.equal(posted[1].loras.length,2);
+  const params=LOGIC.buildRunParams(LOGIC.stageChoices(item)[1],{});
+  assert.deepEqual(params,{lora_stack:'<lora:ink:-0.3333:0.0000001>'});
+});
+
 test('imageRelPath keeps legacy /api/image paths and rejects new proxy/temp routes',()=>{
   const {context}=harness();
   assert.equal(context.imageRelPath({url:'/api/image?path=album%2Fpic.png'}),'album/pic.png');

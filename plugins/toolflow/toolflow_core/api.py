@@ -298,7 +298,7 @@ def routes(ctx):
         def h(q, b):
             result = runner.job(_first(q, "id"))
             if isinstance(result, dict) and ctx.current_role() != "admin":
-                result = {k: v for k, v in result.items() if k not in ("failure", "detail")}
+                result = {k: v for k, v in result.items() if k not in ("failure", "detail", "style_records")}
             return result
         return h
 

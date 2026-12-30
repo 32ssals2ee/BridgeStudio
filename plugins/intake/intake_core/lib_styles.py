@@ -388,7 +388,7 @@ _DIFF_ANCHOR = "- CLIP 权重差异"
 def _fmt_map(value) -> str:
     """`intake-clip-map` 的数值格式：定点小数、去尾零，保留原精度。
 
-    `_fmt_w` 是给渲染用的两位小数格式；回填映射要跟旧档案的 diff 原值一致，
+    回填映射要跟旧档案的 diff 原值一致，
     量化会改变画风指纹。不能用 `%g`：`1e-05` / `1e+06` 这类科学计数法不在
     `_CLIP_MAP_RE` 的字符集里，写进去解析不到，二次回填会重复插行。
     """
@@ -798,6 +798,8 @@ def _md_inactive_loras(text: str) -> list[dict]:
 
 def _stage_of_title(title: str) -> str:
     text = str(title or "").lower()
+    if text.strip() == 'k2 段':
+        return 'k2'
     if "moss" in text:
         return "moss"
     if "krea" in text or "k2" in text:

@@ -105,6 +105,9 @@ GROUPS['plugins/creative_studio/skills/prompt-craft/references'] = (
     'moss_pitfalls.json multi-engine-guide.md onboarding-aesthetic.md personal_profile.json '
     'perspectives-27.md reverse-engineer.md starter_bank.json structure-bank.md user_bank.json')
 GROUPS['tests'] += ' bench_plugin_bus.py installer_smoke.py'
+GROUPS['companions/ComfyUI-BridgeStudio-Style-Recorder'] = '__init__.py recorder.py trace.py web/recorder.js README.md'
+GROUPS['py/agentbridge'] += ' style_record.py'
+GROUPS['tests'] += ' test_style_recorder.py style-recorder.test.cjs'
 GROUPS['companions/desktop'] += ' MaintenanceGate.cs Registration.cs Setup.cs SetupPlan.cs build_setup.py portable-manifests.json'
 
 

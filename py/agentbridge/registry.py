@@ -40,6 +40,7 @@ import re
 import threading
 import unicodedata
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -374,7 +375,7 @@ def _lora_number(value: Any) -> str:
         raise CliError(E_BAD_PARAM, "LoRA 权重必须是有限数值") from None
     if isinstance(value, bool) or not math.isfinite(number):
         raise CliError(E_BAD_PARAM, "LoRA 权重必须是有限数值")
-    return str(number).removesuffix(".0")
+    return format(Decimal(str(number)), 'f').removesuffix(".0")
 
 
 def _lora_entry(name: str, strength: float, clip: float | None = None) -> dict:
@@ -464,10 +465,10 @@ def _loras_text(entries: list[dict]) -> str:
     """把栈渲染成 `<lora:名字:权重[:CLIP权重]>` 串（兼容老节点，保留 clipStrength）。"""
     parts = []
     for e in entries:
-        if not e.get("active", True):
+        if not isinstance(e, dict) or not e.get('name') or not e.get("active", True):
             continue
         strength = e.get("strength", 1.0)
-        clip = e.get("clipStrength", strength)
+        clip = e.get("clipStrength", e.get('clip_strength', strength))
         if clip is not None and str(clip) != str(strength):
             parts.append(f"<lora:{e['name']}:{strength}:{clip}>")
         else:

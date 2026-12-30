@@ -86,10 +86,11 @@ function tagEditor(item, body, seq) {
 
 function assetFields(item, body) {
   const data = item.prompt || item.style || {};
-  const stack = (data.groups || []).filter(g => g.active !== false).flatMap(g => g.loras || [])
-    .filter(l => l.name && l.active !== false)
-    .map(l => `<lora:${l.name}:${l.model_weight ?? 1}:${l.clip_weight ?? l.model_weight ?? 1}>`).join(' ');
-  for (const [label, text] of [...LOGIC.promptFields(data), ['LoRA', stack]]) {
+  const groups = data.groups || [];
+  const blocks = groups.length && groups.every(g => ['moss', 'k2'].includes(g.stage))
+    ? groups.map(g => [g.stage.toUpperCase(), LOGIC.groupText(g)])
+    : [['LoRA', groups.map(LOGIC.groupText).filter(Boolean).join(' ')]];
+  for (const [label, text] of [...LOGIC.promptFields(data), ...blocks]) {
     body.append(dedupeBlock(label, text, label));
   }
   const params = el('div', 'asset-params');

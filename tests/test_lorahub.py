@@ -212,7 +212,9 @@ class Host(unittest.TestCase):
         # Create the synthetic style through intake's public capability, not a database write.
         registry = HOME / 'intake' / 'library-registry.json'
         registry.parent.mkdir(exist_ok=True)
-        registry.write_text(json.dumps([{'id': 's', 'type': 'style-md', 'path': str(HOME / 'synthetic')}]), encoding='utf8')
+        library = HOME / 'vault' / 'synthetic'
+        library.mkdir(parents=True)
+        registry.write_text(json.dumps([{'id': 's', 'type': 'style-md', 'path': str(library)}]), encoding='utf8')
         from PIL import Image
         image = io.BytesIO()
         Image.new('RGB', (220, 240), 'teal').save(image, 'PNG')
@@ -245,6 +247,53 @@ class Host(unittest.TestCase):
                                                          clipStrength=item['clip_weight'])]))
         self.assertFalse(resolved['submitted'])
         self.assertEqual(resolved['items'], [dict(name='青墨/ink.safetensors', strength=.6, clipStrength=0, active=False)])
+
+        self.check_recorder_import()
+
+    def check_recorder_import(self):
+        from PIL import Image, PngImagePlugin
+        from agentbridge import registry
+        from agentbridge.services import lora
+        routes = {(method, path): h for method, path, h in plugins.all_routes()}
+
+        def post(path, **body):
+            return plugins.call_route(routes['POST', '/api/' + path], {}, body)
+
+        tags = ['<lora:ink:-0.3333:0>', '<lora:boost:1>', '<lora:ink:0.333:0.3335>']
+        record = dict(v=1, moss=[dict(tag=tag, fixed=i == 1) for i, tag in enumerate(tags)],
+                      k2=[dict(tag='<lora:ink:0.5:-0.2>', fixed=False)])
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text('bridge_style', json.dumps(record))
+        image = io.BytesIO()
+        Image.new('RGB', (64, 64), 'blue').save(image, 'PNG', pnginfo=meta)
+        encoded = base64.b64encode(image.getvalue()).decode()
+        with plugins.request_context('admin', '127.0.0.1'), patch('agentbridge.services.lora.scan_loras', return_value=[]):
+            scan = post('intake/scan', data_b64=encoded, temporary=True)
+            self.assertEqual(scan['bridge_style']['moss'], tags[0] + ' ' + tags[2])
+            self.assertEqual([g['stage'] for g in scan['groups']], ['moss', 'k2'])
+            saved = post('intake/import', data_b64=encoded, targets=['s'])
+            self.assertTrue(saved['results'][0]['ok'], saved['results'])
+            key = saved['asset']['id']
+            self.assertEqual(post('intake/import', data_b64=encoded, targets=['s'])['asset']['id'], key)
+            archive, = plugins.call_route(routes['GET', '/api/intake/styles'], {})['items']
+            self.assertEqual([g['stage'] for g in archive['groups']], ['moss', 'k2'])
+            with patch.object(registry, 'get', return_value=dict(id='demo', fields=[])):
+                recipe = post('style/from_archive', title='MB', workflow='demo', loras=archive['groups'][0]['loras'])
+                self.assertEqual(recipe['lora_count'], 2)
+                stack = registry.parse_lora_specs(scan['bridge_style']['moss'])
+                for ordered, expected in ((stack, ['MB']), (stack[::-1], [])):
+                    with patch.object(lora, 'current_stack', return_value=(ordered, 'graph')):
+                        styles = plugins.call_route(routes['GET', '/api/style/list'], {'wf': ['demo']})
+                        self.assertEqual(styles['current']['demo'], expected)
+        groups = self.request('style', {'asset_id': key})['groups']
+        self.assertEqual([g['stage'] for g in groups], ['moss', 'k2'])
+        self.assertEqual(groups[1]['items'][0]['clip_weight'], -.2)
+        rows = groups[0]['items']
+        self.assertEqual([r['id'] for r in rows], [SHA, SHA])
+        stack = self.request('resolve', dict(items=[dict(id=r['id'], strength=r['model_weight'],
+                                                        clipStrength=r['clip_weight']) for r in rows]))
+        self.assertFalse(stack['submitted'])
+        self.assertEqual([(e['strength'], e['clipStrength']) for e in stack['items']], [(-.3333, 0), (.333, .3335)])
 
     def test_missing_provider_and_invalid_combinations(self):
         with patch.object(plugins, 'call_capability', side_effect=CliError('capability_not_found', 'offline')):

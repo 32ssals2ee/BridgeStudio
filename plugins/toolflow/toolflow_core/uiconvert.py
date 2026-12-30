@@ -21,6 +21,7 @@ SEED_CONTROLS = {"fixed", "increment", "decrement", "randomize"}
 SKIP_TYPES = {"Note", "MarkdownNote", "Reroute", "PrimitiveNode", "SetNode", "GetNode"}
 FRONTEND_PREFIXES = ("Label", "Fast Groups Bypasser", "Fast Groups Muter", "Context")
 CONTEXT_TYPES = {"Context (rgthree)", "Context Big (rgthree)"}
+MANAGER_STACKS = {'Lora Loader (LoraManager)', 'Lora Stacker (LoraManager)'}
 _CONTEXT_SLOT_NAMES = {"base_ctx", "base_context", "context", "ctx"}
 MAX_SUBGRAPH_DEPTH = 16
 MAX_SUBGRAPH_DEFS = 256
@@ -387,6 +388,19 @@ def flatten(ui: dict) -> dict:
     return flat
 
 
+def _manager_widgets(node: dict):
+    # Manager inserts a hidden autocomplete widget ahead of text and loras.
+    # Use the same serialized names as its restore hook, including inside subgraphs.
+    values = node.get('widgets_values')
+    props = node.get('properties')
+    names = props.get('__lm_widget_ids') if isinstance(props, dict) else None
+    if isinstance(values, list) and isinstance(names, list) and len(names) == len(values) and 'loras' in names:
+        return {k: v for k, v in zip(names, values) if k in ('text', 'loras')}
+    if isinstance(values, list):
+        return [v for v in values if not (isinstance(v, dict) and v.get('textWidgetName') == 'text')]
+    return values
+
+
 def _widget_specs(info: dict) -> list[tuple[str, dict, bool]]:
     specs = []
     inp = (info or {}).get("input") or {}
@@ -396,7 +410,7 @@ def _widget_specs(info: dict) -> list[tuple[str, dict, bool]]:
                 continue
             typ = spec[0]
             opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-            if isinstance(typ, list):
+            if isinstance(typ, list) or typ in ('AUTOCOMPLETE_TEXT_LORAS', 'LORAS'):
                 is_widget = True
             else:
                 is_widget = str(typ).upper() in WIDGET_TYPES and not opts.get("forceInput")
@@ -526,50 +540,43 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
     context_cache: dict[int, dict] = {}
     context_warned: set[tuple[int, str]] = set()
 
-    def resolve_link(link_id: int | None, depth: int = 0):
-        if link_id is None or depth > 32:
-            return None
-        l = link_map.get(int(link_id))
-        if not l:
-            return None
-        node = nodes.get(l["origin"])
-        if node is None:
-            return None
-        typ = node.get("type")
-        if typ in CONTEXT_TYPES:
-            if node.get("mode") == MODE_MUTED:
+    def resolve_link(link_id: int | None):
+        # Large mutually exclusive banks can have dozens of consecutive bypasses.
+        seen = set()
+        while link_id is not None and link_id not in seen:
+            seen.add(link_id)
+            edge = link_map.get(int(link_id))
+            node = nodes.get(edge["origin"]) if edge else None
+            if node is None:
                 return None
-            return resolve_context_output(l["origin"], l["origin_slot"])
-        if typ == "Reroute":
-            stats["reroutes"] += 1
-            up = None
-            for slot in node.get("inputs") or []:
-                if slot.get("link") is not None:
-                    up = slot["link"]
-                    break
-            return resolve_link(up, depth + 1)
-        if typ == "GetNode":
-            stats["setget"] += 1
-            wv = node.get("widgets_values") or []
-            name = str(wv[0]) if isinstance(wv, list) and wv else ""
-            entry = set_map.get(name)
-            if not entry:
+            typ = node.get("type")
+            if typ in CONTEXT_TYPES:
+                if node.get("mode") == MODE_MUTED:
+                    return None
+                return resolve_context_output(edge["origin"], edge["origin_slot"])
+            if typ == "Reroute":
+                stats["reroutes"] += 1
+                link_id = next((s['link'] for s in node.get('inputs') or [] if s.get('link') is not None), None)
+                continue
+            if typ == "PrimitiveNode":
+                stats["primitives"] += 1
+                wv = node.get("widgets_values") or []
+                return ("const", wv[0] if isinstance(wv, list) and wv else None)
+            if typ == "GetNode":
+                stats["setget"] += 1
+                wv = node.get("widgets_values") or []
+                name = str(wv[0]) if isinstance(wv, list) and wv else ""
+                entry = set_map.get(name)
+            elif node.get("mode") == MODE_BYPASS:
+                entry = bypass_map.get((edge["origin"], edge["origin_slot"]))
+            elif node.get("mode") == MODE_MUTED or is_frontend_type(typ):
                 return None
-            kind, val = entry
-            return resolve_link(val, depth + 1) if kind == "link" else ("const", val)
-        if typ == "PrimitiveNode":
-            stats["primitives"] += 1
-            wv = node.get("widgets_values") or []
-            return ("const", wv[0] if isinstance(wv, list) and wv else None)
-        if node.get("mode") == MODE_BYPASS:
-            entry = bypass_map.get((l["origin"], l["origin_slot"]))
-            if entry is None:
-                return None
-            kind, val = entry
-            return resolve_link(val, depth + 1) if kind == "link" else ("const", val)
-        if node.get("mode") == MODE_MUTED or is_frontend_type(typ):
-            return None
-        return ("link", str(l["origin"]), l["origin_slot"])
+            else:
+                return ("link", str(edge["origin"]), edge["origin_slot"])
+            if entry is None or entry[0] == 'const':
+                return entry
+            link_id = entry[1]
+        return None
 
     def context_sources(node_id: int, stack: tuple[int, ...] = ()) -> dict[str, object]:
         cached = context_cache.get(node_id)
@@ -778,7 +785,7 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
                 continue
             linked_names.add(name)
             inputs[name] = [src[1], src[2]]
-        wv = n.get("widgets_values")
+        wv = _manager_widgets(n) if typ in MANAGER_STACKS else n.get('widgets_values')
         if isinstance(wv, dict):
             for k, v in wv.items():
                 if k not in linked_names and k not in inputs:
@@ -806,6 +813,12 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
                     inputs[name] = default
                 elif leftover:
                     inputs[name] = leftover.pop(0)
+        # ComfyUI interprets a bare list as a link. Preserve the Manager widget's
+        # exact order and active flags, including an empty stack and two rows.
+        if typ in MANAGER_STACKS and 'loras' not in linked_names:
+            rows = inputs.get('loras')
+            if isinstance(rows, list):
+                inputs['loras'] = {'__value__': rows}
         # 必填但完全没值：用 object_info default 补，否则交给 validate 报
         required = (info.get("input") or {}).get("required") or {}
         for name in required:

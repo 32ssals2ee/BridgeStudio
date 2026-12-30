@@ -6,7 +6,7 @@ import re
 from .lib_io import _fmt_w, _as_bool, _as_float
 
 
-STAGE_LABEL = {"moss": "MOSS 段", "krea": "Krea 段", "main": "主体段"}
+STAGE_LABEL = {"moss": "MOSS 段", "krea": "Krea 段", "k2": "K2 段", "main": "主体段"}
 
 
 def _one_line(value) -> str:

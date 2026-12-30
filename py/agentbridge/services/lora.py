@@ -468,7 +468,7 @@ def rebuild_chain(graph: dict, entries: list[dict]) -> dict:
 
     def link(v):
         if isinstance(v, (list, tuple)) and len(v) == 2 and isinstance(v[1], int):
-            return str(v[0]), int(v[1])
+            return [str(v[0]), int(v[1])]
         return None
 
     lora_ids = [nid for nid, n in g.items()
@@ -515,9 +515,14 @@ def rebuild_chain(graph: dict, entries: list[dict]) -> dict:
         for nid, node in g.items():
             if nid in chain:
                 continue
-            for k, v in (node.get("inputs") or {}).items():
+            for k, v in list((node.get("inputs") or {}).items()):
                 src = link(v)
                 if src and src[0] in chain:
+                    if src[1] == 3 and node.get('class_type') == 'BridgeStudioStyleRecorder':
+                        if node['inputs'].get('mode', 'auto') != 'auto':
+                            raise CliError(E_WF_INVALID, '原生链没有 loaded_loras，请先将画风记录切到 auto')
+                        del node['inputs'][k]
+                        continue
                     consumers.append((nid, k, src[1]))
 
         for l in chain:

@@ -80,6 +80,22 @@ class GalleryShelfTests(unittest.TestCase):
     def first(self):
         return self.get('list', kind='image')['items'][0]
 
+    def test_recorder_details_roundtrip_cache_and_replacement(self):
+        row = dict(tag='<lora:ink:-0.3333:0>', fixed=False)
+        fixed = dict(tag='<lora:boost:1>', fixed=True)
+        for moss, k2 in (([row, fixed, row], []), ([], [row])):
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text('bridge_style', json.dumps(dict(v=1, moss=moss, k2=k2)))
+            Image.new('RGB', (32, 32), 'teal').save(self.src, pnginfo=meta)
+            item = self.first()
+            for _ in range(2):
+                auto = self.get('detail', **ref(item))['auto']
+                recipe = auto['bridge_style']
+                self.assertEqual(recipe['moss'], ' '.join([row['tag']] * 2) if moss else '')
+                self.assertEqual(recipe['k2'], row['tag'] if k2 else '')
+                if moss:
+                    self.assertEqual(recipe['moss_all'], ' '.join(r['tag'] for r in moss))
+
     def test_local_browser_guards(self):
         self.assertGreaterEqual(len(self.routes), 8)
         for method, name in self.routes:

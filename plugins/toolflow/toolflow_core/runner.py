@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agentbridge import registry
+from agentbridge import registry, style_record
 from agentbridge.comfy import ComfyClient
 from agentbridge.services import run_api
 from agentbridge.services.workflow import validate_graph
@@ -41,9 +41,9 @@ def job(prompt_id: str) -> dict:
     hist = c.history(prompt_id)
     if hist:
         state, detail = c.history_status(hist)
-        if state == "done":
+        if state == "success":
             outs = c.extract_outputs(hist)
-            return {"prompt_id": prompt_id, "status": "done", "images": [
+            return {"prompt_id": prompt_id, "status": "done", **style_record.from_history(hist, prompt_id), "images": [
                 {"filename": o.get("filename"), "subfolder": o.get("subfolder"), "kind": o.get("kind")}
                 for o in outs if o.get("kind") in ("image", "video", "audio", "3d")
             ]}

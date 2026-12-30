@@ -82,6 +82,18 @@ test('pending/running/history load only on expansion, preserve open rows, copy p
   assert.equal(h.row(other).buttons('查看详情').length,1);
 });
 
+test('history copies each recorder side independently and keeps the full ordered stack',async()=>{
+  const h=harness(), moss='<lora:ink:-0.75:0> <lora:ink:0.333:0.3335>', k2='<lora:wash:0.1>';
+  const moss_all='<lora:boost:1> '+moss;
+  h.detail=async pid=>({...details(pid),source:'history',style_records:[{node:'10',moss,k2,moss_all}]});
+  await h.show();
+  const row=h.row('past',true);
+  await row.button('查看详情').onclick();
+  for(const name of ['复制 MOSS 画风','复制 MOSS 含固定加速','复制 K2 画风'])await row.button(name).onclick();
+  assert.deepEqual(h.copied,[moss,moss_all,k2]);
+  assert.equal(row.buttons('复制 K2 含固定加速').length,0);
+});
+
 test('late detail cannot replace reopened, changed, or detached rows',async()=>{
   const h=harness(),old=deferred();let signal;
   await h.show();const row=h.row();

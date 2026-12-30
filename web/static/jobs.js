@@ -128,6 +128,7 @@ function followJob(id){
         if(d.status==='done'||d.status==='success'){
           const out=d.outputs?.length?d.outputs:(d.images||[]);
           box.innerHTML=renderOutputs(out);
+          showStyleRecords(box,d.style_records);
           box.querySelectorAll('.resimg').forEach(el=>el.onclick=()=>openViewer(el.dataset.url,el.dataset.name));
           const image=out.find(item=>item.kind==='image'&&item.url);
           if(image){
@@ -240,12 +241,30 @@ function taskCopy(label,value){
     catch{toast('剪贴板不可用，请选中文字手动复制');}
   });
 }
+function showStyleRecords(box,records){
+  for(const record of records||[]){
+    const section=taskElement('section','job-group');
+    section.append(taskElement('h4','', '画风记录 · #'+record.node));
+    if(record.unavailable)section.append(taskElement('p','job-notice','本次无法确认画风，请检查记录节点。'));
+    for(const side of ['moss','k2']){
+      const style=record[side], all=record[side+'_all'];
+      if(!style&&!all)continue;
+      const title=side.toUpperCase();
+      const row=taskElement('div','job-tools');
+      if(style)row.append(taskCopy('复制 '+title+' 画风',style));
+      if(all)row.append(taskCopy('复制 '+title+' 含固定加速',all));
+      section.append(row,taskElement('pre','outtext',style||all));
+    }
+    box.append(section);
+  }
+}
 function showTaskDetail(box,data){
   const text=[`任务 ID：${data.prompt_id}`];
   const tools=taskElement('div','job-tools');
   tools.append(taskElement('strong','',data.source==='history'?'执行记录':data.source==='queue'?'提交参数':data.source==='memory'?'任务记忆':'未找到任务'),
     taskCopy('复制 ID',data.prompt_id));
   box.replaceChildren(tools);
+  showStyleRecords(box,data.style_records);
   if(data.limited)box.append(taskElement('p','job-notice','部分字段过大或格式不支持，已省略。'));
   const grid=taskElement('div','job-grid');
   for(const [group,label] of Object.entries(taskGroups)){

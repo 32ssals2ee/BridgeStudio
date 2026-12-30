@@ -31,8 +31,10 @@ def _groups(groups):
     result = []
     count = 0
     for group in groups:
-        _require(isinstance(group, dict) and group.keys() == {'loras'}
-                 and isinstance(group['loras'], list), '每个分组仅接受 LoRA 列表。')
+        _require(isinstance(group, dict) and group.keys() <= {'loras', 'stage'}
+                 and isinstance(group.get('loras'), list), '每个分组需要 LoRA 列表。')
+        if 'stage' in group:
+            _require(group['stage'] in ('moss', 'k2'), '画风阶段无效。')
         count += len(group['loras'])
         _require(count <= 128, 'LoRA 数量不能超过 128。')
         rows = []
@@ -46,7 +48,7 @@ def _groups(groups):
             clip = _number(row.get('clip_weight', model))
             rows.append(dict(name=name, model_weight=float(model), clip_weight=float(clip), active=active))
         if rows:
-            result.append({'loras': rows})
+            result.append(dict(group, loras=rows))
     return result
 
 
@@ -93,6 +95,9 @@ def _check_edit(current, incoming):
     try:
         groups = [{'loras': [{k: row[k] for k in ('name', 'model_weight', 'clip_weight', 'active') if k in row}
                              for row in group['loras']]} for group in current.get('groups', [])]
+        for group, old, new in zip(groups, current.get('groups', []), incoming['groups']):
+            if 'stage' in new and 'stage' in old:
+                group['stage'] = old['stage']
         previous = _content(dict(current, groups=groups))
         if (all(previous[key] == incoming[key] for key in previous)
                 and ('slug' not in incoming or current.get('slug') == incoming['slug'])):

@@ -254,7 +254,7 @@ function baseName(value) {
 
 function stageLabel(stage) {
   var key = String(stage || '');
-  var map = { moss: 'MOSS 段', krea: 'Krea 段', main: '主体段' };
+  var map = { moss: 'MOSS 段', krea: 'Krea 段', k2: 'K2 段', main: '主体段' };
   return map[key] || key || '未分组';
 }
 

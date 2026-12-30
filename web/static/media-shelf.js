@@ -807,6 +807,17 @@
     const models = item.auto?.model_chain?.join(' → ') || item.auto?.model || item.model;
     modelInfo.replaceChildren(node('strong','',evidence(item)));
     if (models) modelInfo.append(node('span','',models));
+    const recipe = item.auto?.bridge_style;
+    if (recipe) {
+      for (const side of ['moss','k2']) {
+        for (const suffix of ['', '_all']) {
+          const text = recipe[side + suffix];
+          if (!text) continue;
+          const label = '复制 ' + side.toUpperCase() + (suffix ? ' 含固定加速' : ' 画风');
+          modelInfo.append(button(label, label, () => copy(text)));
+        }
+      }
+    }
     if (workflow) modelInfo.append(node('span','',(item.workflow_name ? '工作流 · ' : '匹配 · ') + workflow));
     modelInfo.hidden = false;
     el('shelfDetailSource').textContent = item.auto?.warning || item.auto?.source || item.source || '未识别来源';
@@ -824,6 +835,7 @@
     const parameters = {...data};
     if (item.auto?.model) parameters.model = item.auto.model;
     if (item.auto?.loras?.length) parameters.loras = item.auto.loras;
+    if (recipe) parameters.bridge_style = recipe;
     el('shelfDetailSettings').textContent = typeof data === 'string' ? data : JSON.stringify(parameters, null, 2);
     el('shelfDetailNotes').replaceChildren();
     if (!item.external && !mountNotes(el('shelfDetailNotes'), item, false) && editing) {

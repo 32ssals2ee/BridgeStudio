@@ -9,7 +9,7 @@ from collections import deque
 from functools import lru_cache
 from pathlib import Path
 
-from agentbridge import MAX_PROMPT_CHARS
+from agentbridge import MAX_PROMPT_CHARS, style_record
 from agentbridge.media_meta import _MAX_LINKS, _MAX_NODES, _MAX_TAG, _check, read_container_tags
 
 
@@ -699,9 +699,17 @@ def inspect_media(path: Path, *, verify=None) -> dict:
     source 为 comfyui / novelai / a1111。settings 只含可回填键，seed 始终为十进制字符串。
     视频只读标准 MP4/MOV 文本项与 Matroska 标签，不猜测媒体帧中偶然出现的 JSON。
     """
-    fields, size, _ = read_container_tags(path, verify)
+    fields, size, duplicate = read_container_tags(path, verify)
     try:
-        result = _parse(fields, Path(path).suffix.lower() == '.png')
+        png = Path(path).suffix.lower() == '.png'
+        if png and 'bridge_style' in fields:
+            recipe = style_record.from_png(fields['bridge_style'])
+            if duplicate or recipe is None:
+                return _result()
+            result = _result('comfyui')
+            result['bridge_style'] = recipe
+        else:
+            result = _parse(fields, png)
         if result and size and not {'width', 'height'} & result['settings'].keys():
             result['settings'].update(zip(('width', 'height'), size))
         return result or _result()

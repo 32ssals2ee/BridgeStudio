@@ -18,7 +18,7 @@ _MAX_LINKS = 8192
 _PNG = b'\x89PNG\r\n\x1a\n'
 _IMAGES = {'.png', '.jpg', '.jpeg', '.webp'}
 _VIDEO = {'.mp4', '.mov', '.webm', '.mkv'}
-_FIELDS = {'prompt', 'workflow', 'parameters', 'comment', 'description', 'source', 'software'}
+_FIELDS = {'prompt', 'workflow', 'parameters', 'comment', 'description', 'source', 'software', 'bridge_style'}
 _ATOMS = {b'\xa9cmt': 'comment', b'\xa9des': 'description', b'desc': 'description', b'ldes': 'description'}
 
 

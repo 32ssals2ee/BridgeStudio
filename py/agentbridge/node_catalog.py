@@ -57,6 +57,8 @@ CATALOG: dict[str, dict[str, Any]] = {
     },
     "Image Comparer (rgthree)": {"package": "rgthree-comfy", "kind": "ui", "hidden": True},
     "Seed (rgthree)": {"package": "rgthree-comfy", "kind": "primitive", "hidden": True},
+    'BridgeStudioStyleRecorder': {'package': 'ComfyUI-BridgeStudio-Style-Recorder',
+                                  'kind': 'output', 'output': True, 'hidden': True},
     # Lora Manager
     "Lora Loader (LoraManager)": {
         "package": "ComfyUI-Lora-Manager", "kind": "lora_manager",

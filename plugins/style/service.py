@@ -198,10 +198,10 @@ def _stack_key(entries: list[dict]) -> tuple:
             continue
         out.append((
             str(e.get("name") or "").lower(),
-            round(float(e.get("strength", 1.0)), 3),
-            round(float(e.get("clipStrength", e.get("strength", 1.0))), 3),
+            float(e.get("strength", 1.0)),
+            float(e.get("clipStrength", e.get("strength", 1.0))),
         ))
-    return tuple(sorted(out))
+    return tuple(out)
 
 
 # ---------------- 查询 ----------------

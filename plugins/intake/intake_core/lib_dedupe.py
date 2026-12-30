@@ -150,8 +150,7 @@ def _record_source_image(lib_dir: Path, kind: str, digest: str, image_rel: str) 
     _save_source_index(lib_dir, kind, index)
 
 def _round_weight(value) -> float:
-    # 落盘 md 用 `_fmt_w` 保留 2 位小数；指纹也必须按同一精度归一，
-    # 否则 0.6966 这类真实 rgthree 权重永远匹配不上 md 回读的 0.70。
+    # 兼容旧档案的两位小数指纹。分阶段的有序栈另存原始权重。
     try:
         return round(float(value), 2)
     except (TypeError, ValueError):
@@ -213,9 +212,15 @@ def _style_core_key(model, positive, negative, groups, all_loras, sampler_text,
     """画风正文指纹：底模 + 正负词 + LoRA 分组/权重 + 采样/触发词/备注。"""
     group_rows = []
     for group in groups or []:
+        stage = str(group.get('stage') or 'main')
+        ordered = stage in ('moss', 'k2')
         rows = []
         for lora in group.get("loras") or []:
             if not bool(lora.get("active", True)):
+                continue
+            if ordered:
+                weight = _as_float(lora.get('model_weight'), 1.0)
+                rows.append(dict(name=lora.get('name'), model=weight, clip=_as_float(lora.get('clip_weight'), weight)))
                 continue
             rows.append({
                 "name": _lora_key(lora.get("name")),
@@ -224,8 +229,8 @@ def _style_core_key(model, positive, negative, groups, all_loras, sampler_text,
             })
         if rows:
             group_rows.append({
-                "stage": str(group.get("stage") or "main"),
-                "loras": _canonical_weight_rows(rows),
+                "stage": stage,
+                "loras": rows if ordered else _canonical_weight_rows(rows),
             })
     group_rows.sort(key=lambda group: (
         group["stage"],

@@ -85,14 +85,29 @@ function styleCard(item) {
   }
 
   var groups = item && Array.isArray(item.groups) ? item.groups : [];
+  const choices = LOGIC.stageChoices(item);
+  const separate = choices.length > 1;
+  const tagsOnly = !item?.positive && !item?.negative && groups.length && groups.every(g => ['moss', 'k2'].includes(g.stage));
   if (!groups.length) main.appendChild(el('div', 'empty-inline', '没有可复制的 LoRA 组。'));
-  groups.forEach(function (group) {
+  groups.forEach(function (group, index) {
     var box = el('div', 'group');
     var groupHead = el('div', 'group-head');
     groupHead.appendChild(el('span', 'group-stage', stageLabel(group && group.stage)));
     var groupActions = el('div', 'group-actions');
     groupActions.appendChild(copyButton('复制 LoRA 串', group && group.loras_text, 'LoRA 串', 'btn tiny'));
     groupActions.appendChild(copyButton('复制行列表', group && group.loras_rows, '行列表', 'btn tiny'));
+    if (!IS_STANDALONE && separate) {
+      const label = group.stage.toUpperCase();
+      const save = el('button', 'btn tiny', '生成 ' + label + ' 配方');
+      save.type = 'button';
+      const choice = choices[index];
+      save.addEventListener('click', () => styleToRecipe({title: choice.title, all_loras: group.loras}, save));
+      groupActions.appendChild(save);
+      const use = el('button', 'btn tiny', '载入 ' + label);
+      use.type = 'button';
+      use.addEventListener('click', () => styleToGen(choice));
+      groupActions.appendChild(use);
+    }
     groupHead.appendChild(groupActions);
     box.appendChild(groupHead);
     if (group && group.loras_text) box.appendChild(el('div', 'group-preview', group.loras_text));
@@ -100,14 +115,16 @@ function styleCard(item) {
   });
 
   var actions = el('div', 'style-actions');
-  actions.appendChild(studioButton(item && item.positive, item && item.negative));
-  actions.appendChild(copyButton('复制提示词', item && item.positive, '提示词', 'btn'));
-  actions.appendChild(pushNodeButton({
-    title: item && (item.title || item.file),
-    positive: item && item.positive,
-    negative: item && item.negative,
-    lora_rows: groups[0] && groups[0].loras_text
-  }, 'btn'));
+  if (!tagsOnly) {
+    actions.appendChild(studioButton(item && item.positive, item && item.negative));
+    actions.appendChild(copyButton('复制提示词', item && item.positive, '提示词', 'btn'));
+    actions.appendChild(pushNodeButton({
+      title: item && (item.title || item.file),
+      positive: item && item.positive,
+      negative: item && item.negative,
+      lora_rows: groups[0] && groups[0].loras_text
+    }, 'btn'));
+  }
   var pinBtn = el('button', 'btn' + (item && item.pinned ? '' : ' ghost'), item && item.pinned ? '取消置顶' : '置顶');
   pinBtn.type = 'button';
   pinBtn.addEventListener('click', function () {
@@ -125,16 +142,21 @@ function styleCard(item) {
   exportBtn.addEventListener('click', function () { exportStyleMd(item); });
   actions.appendChild(exportBtn);
 
-  var genBtn = el('button', 'btn' + (IS_STANDALONE ? ' ghost' : ''), '用于生图');
-  genBtn.type = 'button';
-  genBtn.addEventListener('click', function () { styleToGen(item); });
-  actions.appendChild(genBtn);
+  if (!separate) {
+    var genBtn = el('button', 'btn' + (IS_STANDALONE ? ' ghost' : ''), '用于生图');
+    genBtn.type = 'button';
+    genBtn.addEventListener('click', function () { styleToGen(item); });
+    actions.appendChild(genBtn);
+  }
 
-  if (!IS_STANDALONE) {
+  if (!IS_STANDALONE && !separate) {
     var recipeBtn = el('button', 'btn', '生成配方');
     recipeBtn.type = 'button';
     recipeBtn.title = '把这条画风档案存为当前默认工作流的工作流配方（参数快照）';
-    recipeBtn.addEventListener('click', function () { styleToRecipe(item, recipeBtn); });
+    recipeBtn.addEventListener('click', function () {
+      const source = tagsOnly ? {title: item.title || item.file, all_loras: groups[0].loras} : item;
+      return styleToRecipe(source, recipeBtn);
+    });
     actions.appendChild(recipeBtn);
   }
   if (item?.library_id && item.file) notes?.mount(actions,{type:'intake-style',

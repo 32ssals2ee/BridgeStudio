@@ -207,7 +207,8 @@ def _decompress_limited(blob: bytes, limit: int = MAX_PNG_TEXT_BYTES) -> bytes:
         return b""
 
 
-_PNG_TEXT_KEYS = ("prompt", "workflow", "parameters", "Comment", "Description", "Software", "Source", "Title")
+_PNG_TEXT_KEYS = ("prompt", "workflow", "parameters", "Comment", "Description", "Software", "Source", "Title",
+                  "bridge_style")
 
 
 def parse_png_text(data: bytes):
@@ -247,6 +248,9 @@ def parse_png_text(data: bytes):
             key = key_raw.decode("latin-1", "replace")
             if key not in out:
                 continue  # 未知键不解压
+            if key == 'bridge_style' and out[key]:
+                out[key] = 'invalid'
+                continue
             if budget <= 0:
                 break
             try:
@@ -1543,6 +1547,18 @@ def parse_bytes(data: bytes) -> dict:
                 "Comment": "", "Description": "", "Software": "", "Source": "", "Title": ""}
     elif not any(text.values()):
         _warn(result, "no_text_chunk")
+
+    if text.get('bridge_style'):
+        if _shared_meta is None:
+            _warn(result, 'bridge_style_requires_host')
+            return result
+        from agentbridge import style_record
+        recipe = style_record.from_png(text['bridge_style'])
+        if recipe is None:
+            _warn(result, 'invalid_bridge_style')
+            return result
+        result.update(ok=True, source='comfyui', groups=list(style_record.groups(recipe)), bridge_style=recipe)
+        return result
 
     prompt_text = text.get("prompt") or ""
     workflow_text = text.get("workflow") or ""
