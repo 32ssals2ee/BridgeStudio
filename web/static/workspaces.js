@@ -7,10 +7,11 @@
     ['素材','gal',['gal','intake','extractor','tag_library','annotations']],
     ['模型','lora',['lora','lora_hub','civitai_hub']],
     ['采集','qqinbox',['qqcollect','qqinbox']],
-    ['运行','stat',['queue','stat']],
+    ['运行','stat',['queue','activity','stat']],
     ['更多','panel',[]]
   ];
   const names=new Map(Object.entries({
+    activity:'创作统计',
     gen:'出图参数',creative_studio:'创作中心',previz:'构图预演',workflow:'工作流列表',toolflow:'工作流工具台',
     style:'参数配方',gal:'本地图库',tag_library:'画师与图鉴',extractor:'提示词工作台',intake:'画风档案',
     annotations:'收藏与标记',lora:'默认 LoRA 与预设',lora_hub:'LoRA 模型库',civitai_hub:'Civitai',
@@ -29,6 +30,7 @@
       return {title,icon,list};
     }).filter(g=>g.list.length);
   }
+  words.activity='创作日历 热力图 作品趋势 创作时段';
   if(typeof module!=='undefined')module.exports={directory};
   if(!root?.document)return;
   const node=(tag,cls,txt='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=txt;return n;};
@@ -179,6 +181,7 @@
       if(p.id==='creative_studio'&&!local)continue;
       options.push({key:p.id,title:p.title});
     }
+    if(!local)options=options.filter(x=>x.key!=='activity');
     current=active==='previz'&&options.some(x=>x.key==='creative_studio')?'creative_studio':active;
     expanded=directory(options).find(g=>g.list.some(x=>x.key===current))?.title||'创作';
     search.value='';close();paint();dock();

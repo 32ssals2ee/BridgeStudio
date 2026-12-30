@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from contextlib import closing
+from datetime import datetime
 import sqlite3
 import sys
 import tempfile
@@ -317,6 +318,72 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(self.get('detail', **ref(page['items'][0]))['positive'], obj['positive'])
         self.post('source', action='rename', scope=scope, label='图像库')
         self.assertEqual(self.get('sources')['items'][0]['name'], '图像库')
+
+    def test_calendar_and_date_filter_share_local_days_and_snapshot(self):
+        for name, moment in [('night/a', '2024-02-28 23:59:59'), ('night/b', '2024-02-29 00:00:00'),
+                             ('night/c', '2024-02-29 23:59:59'), ('march', '2024-03-01 00:00:00')]:
+            path = self.output / (name + '.png')
+            picture(path, 'orchard')
+            stamp = datetime.fromisoformat(moment).timestamp()
+            os.utime(path, (stamp, stamp))
+        scope = self.get('sources')['items'][0]['scope']
+        options = dict(scope=scope, folder='', kind='image', limit=1)
+        page = self.get('list', **options)
+        options['snapshot'] = page['snapshot']
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        with (patch.object(shelf.folders, '_tree_entries', side_effect=AssertionError('rescan')),
+              patch.object(shelf, '_parse', side_effect=AssertionError('unexpected parse'))):
+            calendar = self.get('calendar', **options)
+        self.assertEqual({day: sum(values) for day, values in calendar['hours'].items()},
+                         {'2024-02-28': 1, '2024-02-29': 2, '2024-03-01': 1})
+        self.assertEqual(calendar['hours']['2024-02-29'], [1] + [0] * 22 + [1])
+        self.assertEqual(calendar['snapshot'], page['snapshot'])
+        day = dict(options, date_from='2024-02-29', date_to='2024-02-29')
+        first, second = self.get('list', **day), self.get('list', offset=1, **day)
+        self.assertEqual((first['count'], first['more'], second['more']), (2, True, False))
+        self.assertEqual([p['items'][0]['name'] for p in (first, second)], ['c.png', 'b.png'])
+        across = dict(day, date_to='2024-03-01', kind='')
+        self.assertEqual(self.get('list', **across)['count'], 3)
+        self.assertEqual(self.get('list', **dict(across, folder='night'))['count'], 2)
+        self.post('batch', action='recycle', items=[ref(first['items'][0])])
+        with self.assertRaises(CliError) as stale:
+            self.get('calendar', **options)
+        self.assertEqual(stale.exception.code, 'stale')
+        self.assertEqual(sum(self.get('calendar')['hours']['2024-02-29']), 1)
+
+    def test_calendar_groups_by_source_and_kind_and_excludes_future_files(self):
+        scope = self.post('source', action='add', path=str(self.other))['scope']
+        future = self.output / 'future.png'
+        picture(future, 'future')
+        stamp = datetime(2099, 1, 2).timestamp()
+        os.utime(future, (stamp, stamp))
+        (self.output / 'ignored.json').write_text('{}')
+        for options, expected in [({}, 2), ({'scope': scope}, 1), ({'kind': 'video'}, 1),
+                                  ({'kind': 'video', 'scope': scope}, 0)]:
+            with self.subTest(options=options):
+                data = self.get('calendar', **options)
+                self.assertEqual(set(data), {'hours', 'today', 'snapshot'})
+                self.assertEqual(sum(map(sum, data['hours'].values())), expected)
+                self.assertNotIn('2099-01-02', data['hours'])
+                listing = dict(kind='image', date_from='2020-01-01', date_to=data['today'])
+                listing.update(options)
+                self.assertEqual(self.get('list', **listing)['count'], expected)
+
+    def test_calendar_rejects_remote_clients_and_invalid_ranges(self):
+        self.assertTrue(self.routes['GET', 'calendar'].local_browser_only)
+        for role, ip in [('viewer', '127.0.0.1'), ('admin', '192.0.2.5'), (None, None)]:
+            with plugins.request_context(role, ip), self.assertRaises(CliError) as error:
+                self.get('calendar')
+            self.assertEqual(error.exception.code, 'forbidden')
+        with self.assertRaises(CliError) as invalid:
+            self.get('calendar', kind='json')
+        self.assertEqual(invalid.exception.code, 'bad_param')
+        for start, end in [('2024-01-02', '2024-01-01'), ('2025-02-29', '2025-03-01'),
+                           ('2024-01-01', ''), ('', '2020-01-01'), ('20240102', '2024-02-01'),
+                           ('2024-01-01', '9999-12-31')]:
+            with self.assertRaises(CliError) as error:
+                self.get('list', date_from=start, date_to=end)
+            self.assertEqual(error.exception.code, 'bad_param')
 
     def test_multisource_and_favorites(self):
         self.post('source', action='add', path=str(self.other))

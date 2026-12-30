@@ -92,6 +92,9 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <ol>
 <li>点「图库 → ••• → 添加目录」，填写 Studio 所在电脑的媒体文件夹完整路径，点「确认添加」。从顶栏切换媒体目录或子目录。「目录别名」便于辨认，「移除登记」保留文件。</li>
 <li>搜索作品名或提示词，点「筛选」按标签、收藏、媒体类型、元数据或模型家族缩小范围。无结果时清空条件，核实所在目录和回收站。图库首页会复用目录快照，文件变动后可点「刷新」。</li>
+<li>在「运行 → 创作统计」按日期找作品。选择已登记的目录和图片或视频。日历按本机文件修改时间统计，包含子目录。每格一天，悬停查看数量，点击格子或用方向键定位后按回车打开当天的作品。窄窗口可左右滚动。</li>
+<li>切换近 53 周和有作品的年份，或点「日期范围」选择单日。再选一天可跨月、跨年，先后顺序不限，包含两端。已有范围时再点一天可重新选择。点「确定」更新统计，按 Esc 或「取消」放弃修改。「清除」恢复原来的年份选项。</li>
+<li>在「作品趋势」切换日、周、月。点击数据点查看该时段的作品，或用右上角「查看作品」打开整个选区。图库会切换到统计所选的目录和媒体类型，并重置搜索、标签、模型和收藏等条件。点日期旁的 × 清除日期筛选。悬停「创作时段」的色条可查看每小时数量。历史最长连续天数按所选目录和媒体类型的全部记录计算。</li>
 <li>缩略图优先显示底模。<code>MOSS → K2</code> 表示两个采样阶段，任一底模都能筛出。Anima、NAI 5 和 NAI 4.5 依赖模型或版本标记，NAI 版本不明时只显示 NAI。工作流标题和本机匹配信息见详情。</li>
 <li>复制提示词会保留原文。若自动值有误，在「手动补录」勾选要覆盖的字段，输入内容，点「保存补录」。勾选后留空会清空该值。取消勾选并保存可恢复自动值。入库读取原图内嵌参数，补录只影响图库记录。</li>
 </ol>
@@ -1637,14 +1640,38 @@ if ($LASTEXITCODE) { throw &#x27;插件校验失败&#x27; }
 <li>两个包无重复成员、路径逃逸、链接条目、用户数据或内部记录。校验 CRC、清单、逐件摘要和两包共有源码。断网打开根目录中文手册，检查目录跳转、AI 示例和许可证入口。</li>
 <li>从解出的源码再构建源码归档，逐字节比较。Windows 重新编译可能改变 .NET 模块标识和绑定它的清单；逐件比较差异，不宣称 Windows ZIP 一定逐字节可复现。</li>
 <li>独立保存并分发 <code>SHA256SUMS</code>，核对第三方许可。保留旧包作为回退点，不把工作日志、临时目录或实际的配置混入 ZIP。以上测试不代表真实的外部账号或站点可用。</li>
-</ul></section><section id="licenses"><a class="back" href="#home">回到首页 ↑</a><h2>第三方组件与再分发</h2><div class="toc"><a href="#licenses-1">内置提示词技能 prompt-craft</a><a href="#licenses-2">可选标签数据</a><a href="#licenses-3">Windows 包使用条件</a></div><p>创作中心的 <code>static/icons.js</code> 是 <code>lucide-static</code> 0.468.0 中选用的图标路径数据，保留 <a href="plugins/creative_studio/LUCIDE-LICENSE.txt">Lucide 与 Feather 许可</a>。</p>
+</ul></section><section id="licenses"><a class="back" href="#home">回到首页 ↑</a><h2>第三方组件与再分发</h2><div class="toc"><a href="#licenses-1">内置提示词技能 prompt-craft</a><a href="#licenses-2">创作统计与日历</a><a href="#licenses-3">可选标签数据</a><a href="#licenses-4">Windows 包使用条件</a></div><p>创作中心的 <code>static/icons.js</code> 是 <code>lucide-static</code> 0.468.0 中选用的图标路径数据，保留 <a href="plugins/creative_studio/LUCIDE-LICENSE.txt">Lucide 与 Feather 许可</a>。</p>
 <h3 id="licenses-1">内置提示词技能 prompt-craft</h3>
 <p>创作中心的 AI 提示词辅助内置 <a href="https://github.com/Luxvanyu/prompt-craft">prompt-craft</a> v11.0（MIT License，版权 © 2026 Luxvanyu）。随包原样分发 <code>SKILL.md</code>、<code>LICENSE</code> 与 <code>references/</code> 下的上游参考卡，位于 <code>plugins/creative_studio/skills/prompt-craft/</code>；未分发其脚本、测试、网页预览及后续更新。同目录的 <code>references/bridge-previz.md</code> 为本项目自行编写的构图预演联动说明，按仓库 CC BY-NC 4.0 许可，不属于上游 prompt-craft。该技能仅作为提示词创作与改稿的默认方法论发送给用户已确认的模型，不自行联网或执行脚本。该组件继续适用其 MIT 许可，不因与本项目打包而改为 CC BY-NC 4.0。</p>
 <p>随仓库分发的伴随组件 <code>companions/ComfyUI-Image-Meta-Inspector</code>（ComfyUI 节点）与 <code>companions/astrbot_plugin_studio_inbox</code>（AstrBot 适配器）由本项目原创实现，遵循仓库根目录的 CC BY-NC 4.0 许可；独立转发或分发时须保留署名 LeafOwO、来源仓库链接、许可链接与修改说明。两份组件早期 README 中的 “MIT” 字样为 0.14.0 时期的历史表述，现已更正，并不构成独立 MIT 授权。</p>
 <p><a href="LICENSE">CC BY-NC 4.0</a>（Creative Commons Attribution-NonCommercial 4.0 International）适用于项目自身的原创代码（版权 © 2026 LeafOwO）。<strong>禁止任何商业性使用</strong>（不得以获取商业利益或金钱报酬为主要目的使用、提供收费服务或用于商业产品）。<strong>拉取、复制、修改或再分发本项目代码或其衍生作品时，必须按许可证第 3(a) 节标注来源与署名</strong>：给出作者署名 <strong>LeafOwO</strong>、原始项目链接 <code>https://github.com/LeafOwO/BridgeStudio</code>、许可证名称与链接（CC BY-NC 4.0，<code>https://creativecommons.org/licenses/by-nc/4.0/</code>）、版权与许可声明，并明确说明是否进行了修改。依赖与第三方组件不因与本项目打包而改为 CC BY-NC 4.0，继续适用各自原许可证（见下表与各目录 LICENSE 文件）；第三方组件自身的 MIT、Apache-2.0、BSD 等条款仅约束对应第三方组件。此前已按 MIT 公开的历史提交与旧发行包仍以发布时的 MIT 条款为准。源码分发提供依赖声明、锁定摘要和构建脚本，不包含解释器或 SDK 二进制。</p>
-<h3 id="licenses-2">可选标签数据</h3>
+<h3 id="licenses-2">创作统计与日历</h3>
+<p>创作日历与日期范围选择器参考 ComfyUIWorkbench Atelier 的 Flutter 界面、热力分档和日期选择规则，用 Bridge Studio 的 JavaScript、CSS 和图库索引重新实现。<a href="https://github.com/luoye240/L.Y_Comfyui_Launcher">上游项目</a></p>
+<div class="lang">text</div><pre><code>MIT License
+
+Copyright (c) 2026 NAI Launcher Contributors
+Copyright (c) 2026 W.O.F (z15087716457-stack)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</code></pre>
+<h3 id="licenses-3">可选标签数据</h3>
 <p>「画师与图鉴」提供 <a href="https://huggingface.co/datasets/freedumb2000/anima-tagger-artifacts">Anima 社区标签来源</a> 的按需下载入口。源码和便携版均不附带该数据库、模型或衣橱预设。数据来源、固定修订、校验值和独立衣橱预设的说明见<a href="#tag-library">标签库文档</a>。</p>
-<h3 id="licenses-3">Windows 包使用条件</h3>
+<h3 id="licenses-4">Windows 包使用条件</h3>
 <p><strong>使用或再分发前，请阅读并同意包内 <code>runtime/LICENSE.txt</code> 中关于 Microsoft Distributable Code 的条件；若不同意，不要使用或转发该便携运行库。</strong> 微软运行库仅随本应用面向受支持的微软平台提供。不得移除或改变版权、商标或专利声明，不得暗示微软背书，不得将其纳入恶意、欺骗性或非法程序。再分发者须要求下游分发者与最终使用者接受保护程度不低于原文的条件。此段仅适用于相关微软代码，不改变本项目自身的 CC BY-NC 4.0 许可。</p>
 <table>
 <tr><th>组件</th><th>便携版中必须一起保留的材料</th></tr>

@@ -10,6 +10,35 @@
 
 [CC BY-NC 4.0](LICENSE)（Creative Commons Attribution-NonCommercial 4.0 International）适用于项目自身的原创代码（版权 © 2026 LeafOwO）。**禁止任何商业性使用**（不得以获取商业利益或金钱报酬为主要目的使用、提供收费服务或用于商业产品）。**拉取、复制、修改或再分发本项目代码或其衍生作品时，必须按许可证第 3(a) 节标注来源与署名**：给出作者署名 **LeafOwO**、原始项目链接 `https://github.com/LeafOwO/BridgeStudio`、许可证名称与链接（CC BY-NC 4.0，`https://creativecommons.org/licenses/by-nc/4.0/`）、版权与许可声明，并明确说明是否进行了修改。依赖与第三方组件不因与本项目打包而改为 CC BY-NC 4.0，继续适用各自原许可证（见下表与各目录 LICENSE 文件）；第三方组件自身的 MIT、Apache-2.0、BSD 等条款仅约束对应第三方组件。此前已按 MIT 公开的历史提交与旧发行包仍以发布时的 MIT 条款为准。源码分发提供依赖声明、锁定摘要和构建脚本，不包含解释器或 SDK 二进制。
 
+## 创作统计与日历
+
+创作日历与日期范围选择器参考 ComfyUIWorkbench Atelier 的 Flutter 界面、热力分档和日期选择规则，用 Bridge Studio 的 JavaScript、CSS 和图库索引重新实现。[上游项目](https://github.com/luoye240/L.Y_Comfyui_Launcher)
+
+```text
+MIT License
+
+Copyright (c) 2026 NAI Launcher Contributors
+Copyright (c) 2026 W.O.F (z15087716457-stack)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 可选标签数据
 
 「画师与图鉴」提供 [Anima 社区标签来源](https://huggingface.co/datasets/freedumb2000/anima-tagger-artifacts) 的按需下载入口。源码和便携版均不附带该数据库、模型或衣橱预设。数据来源、固定修订、校验值和独立衣橱预设的说明见[标签库文档](plugins/tag_library/README.md)。

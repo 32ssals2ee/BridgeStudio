@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from datetime import date
 from functools import lru_cache
 from urllib.parse import urlencode
 
@@ -414,11 +415,45 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     return page, count, pending
 
 
+def calendar(q):
+    scope, kind = q.get('scope', ''), q.get('kind', 'image')
+    require(kind in ('image', 'video'))
+    # Group the complete source without parsing media or returning paths and prompts.
+    hours = {}
+    today = date.today().isoformat()
+    with (folders.shelf_index(q.get('snapshot', ''), scope) as (snapshot_id, index, _),
+          closing(sqlite_util.connect(index, readonly=True)) as db):
+        for stamp, count in db.execute("""
+                SELECT strftime('%Y-%m-%d %H', mtime, 'unixepoch', 'localtime'), COUNT(*)
+                FROM media_index WHERE snapshot_id=? AND kind=? GROUP BY 1
+                """, (snapshot_id, kind)):
+            if stamp and stamp[:10] <= today:
+                day = stamp[:10]
+                if day not in hours:
+                    hours[day] = [0] * 24
+                hours[day][int(stamp[11:])] = count
+    return dict(hours=hours, today=today, snapshot=snapshot_id)
+
+
+def _date_filter(q):
+    start, end = q.get('date_from', ''), q.get('date_to', '')
+    if not start and not end:
+        return None
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise CliError('bad_param', '请提供有效的起止日期（年-月-日）。') from None
+    require(first.isoformat() == start and last.isoformat() == end and first <= last <= date.today(),
+            '请按先后顺序选择起止日期，最晚可选今天。')
+    return start, end
+
+
 def listing(q):
     scope = q.get('scope', '')
     kind = q.get('kind', '')
     require(kind in ('', 'image', 'video', 'json'))
     folder = text(q.get('folder', ''), 2048)
+    dates = _date_filter(q)
     family = q.get('family', '')
     require(family in ('', 'NAI', 'NAI 4.5', 'NAI 5', 'Anima', 'MOSS', 'K2'))
     meta_only = q.get('meta') == '1'
@@ -443,6 +478,10 @@ def listing(q):
                   ELSE EXISTS(SELECT 1 FROM stars s WHERE s.scope=i.scope AND s.relative=i.relative) END'''
         candidates = '''FROM catalog.media_index i LEFT JOIN media m USING(scope,relative,version)
                         WHERE i.snapshot_id=:snapshot'''
+        if dates:
+            args['date_from'], args['date_to'] = dates
+            # Match the calendar's local civil days, including daylight saving changes.
+            candidates += " AND date(i.mtime, 'unixepoch', 'localtime') BETWEEN :date_from AND :date_to"
         children = []
         folder_media_count = 0
         if 'folder' in q and not exact and scope:
@@ -460,7 +499,7 @@ def listing(q):
                 folder_media_count += media_count
                 if child:
                     children.append(dict(name=child, count=count))
-            if not (term or tag or favorite_only or family or meta_only or kind):
+            if not (dates or term or tag or favorite_only or family or meta_only or kind):
                 candidates += f" AND instr({tail},'/')=0"
         if kind:
             candidates += ' AND i.kind=:kind'
@@ -698,6 +737,7 @@ def register(ctx):
     mount('POST', 'copies', sharing.write)
     mount('GET', 'sources', lambda q: {'items': folders.sources()})
     mount('GET', 'list', listing)
+    mount('GET', 'calendar', calendar)
     mount('GET', 'detail', detail)
     mount('GET', 'thumb', thumbnail)
     mount('GET', 'trash', trash)

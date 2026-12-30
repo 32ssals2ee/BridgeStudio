@@ -347,6 +347,7 @@
     el('shelfTagControls').hidden = !annotations;
     el('shelfDetailRecycle').disabled = busy || !!listRequest;
     el('shelfFilters').disabled = busy;
+    el('shelfDateReset').disabled = busy;
     el('shelfSourceRemove').disabled = !sources.some(s => s.scope === el('shelfSource').value && !s.default);
     el('more').disabled = !!listRequest || busy;
   }
@@ -540,6 +541,7 @@
     if (!tab.classList.contains('ms-active')) showTools(false);
     tab.classList.add('ms-active');
     grid.classList.toggle('ms-trash', trash);
+    el('shelfDateChip').hidden = trash || !period;
     el('shelfTrash').setAttribute('aria-pressed', String(trash));
     el('shelfTrash').textContent = trash ? '返回作品' : '回收站';
     el('shelfSearch').hidden = el('galQuery').hidden = trash;
@@ -608,11 +610,33 @@
     b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed') !== 'true')); load(true);
   };
   el('shelfFamily').onchange = () => load(true);
+  let period = null;
+  function openPeriod({scope, kind, date_from, date_to}) {
+    if (legacy || busy) return false;
+    // A statistics drilldown covers the whole source, including its subfolders.
+    trash = false;
+    first = false;
+    folder = '';
+    el('galQuery').value = el('shelfTag').value = el('shelfFamily').value = '';
+    el('onlyFavorites').ariaPressed = el('shelfMeta').ariaPressed = 'false';
+    el('galKind').value = kind;
+    period = {date_from, date_to, source:scope || '*'};
+    modes();
+    el('shelfDates').textContent = date_from === date_to ? date_from : date_from + ' 至 ' + date_to;
+    return win.agentBridgePanels.openTab('gal');
+  }
+  el('shelfDateReset').onclick = () => {
+    period = null;
+    el('shelfDateChip').hidden = true;
+    el('galQuery').focus();
+    return load(true);
+  };
   function filters() {
     const chosen = el('shelfSource').value;
     const scope = chosen === '*' ? '' : chosen;
     if (trash) return {scope};
     return {scope, ...(scope ? {folder} : {}),
+      ...(period ? {date_from:period.date_from, date_to:period.date_to} : {}),
       ...(el('shelfMeta').getAttribute('aria-pressed') === 'true' ? {meta:'1'} : {}),
       ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}), q:el('galQuery').value.trim(), kind:el('galKind').value,
       fav:el('onlyFavorites').getAttribute('aria-pressed') === 'true' ? '1' : '0', tag:el('shelfTag').value.trim()};
@@ -636,7 +660,7 @@
     const target = jump?.type === 'gallery' && jump.parts?.length === 2 ? jump.parts : null;
     first = false;
     if (preferred || target) folder = '';
-    const original = preferred ?? el('shelfSource').value;
+    const original = preferred ?? period?.source ?? el('shelfSource').value;
     const oldFocus = session;
     el('more').disabled = true;
     grid.setAttribute('aria-busy','true');
@@ -647,7 +671,13 @@
         const data = await read('sources', null, signal);
         if (signal.aborted) return true;
         if (!Array.isArray(data?.items)) throw Error('目录接口不可用');
+        if (period?.source && original !== '*' && !data.items.some(item => item.scope === original)) {
+          el('shelfDateChip').hidden = false;
+          locating = true;
+          throw Error('来源目录已移除，请清除日期筛选后刷新图库。');
+        }
         setSources(data.items, target?.[0] || original);
+        if (period) period.source = null;
         modes();
       }
       const filter = filters(), signature = JSON.stringify([trash,filter]);
@@ -1684,4 +1714,5 @@
   };
   win.MediaShelf = {load, open, close, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
+  win.MediaShelf.openPeriod = openPeriod;
 })(window, document);
