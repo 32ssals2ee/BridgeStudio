@@ -32,18 +32,31 @@ class GitMirrorTests(unittest.TestCase):
 
     def test_cancel_after_parent_exits_while_helper_owns_pipes(self):
         ready = threading.Event()
+        stop = HOME / 'stop-helper'
+        helper = """import sys, time
+from pathlib import Path
+for _ in range(200):
+    if Path(sys.argv[1]).exists():
+        break
+    time.sleep(0.05)
+"""
         script = ("import subprocess, sys; "
-                  "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])")
+                  "subprocess.Popen([sys.executable, '-I', '-c', sys.argv[1], sys.argv[2]])")
+
+        def finish(proc):
+            stop.touch()
+            proc.communicate(timeout=12)
 
         def run(handle):
             register = handle.bind_process
 
             def bind(proc):
                 register(proc)
+                self.addCleanup(finish, proc)
                 proc.wait(timeout=3)
                 ready.set()
             handle.bind_process = bind
-            return gitmirror._run([sys.executable, '-I', '-c', script], handle=handle)
+            return gitmirror._run([sys.executable, '-I', '-c', script, helper, str(stop)], handle=handle)
 
         task = tasks.start('check', run)
         self.assertTrue(ready.wait(4))
