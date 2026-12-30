@@ -334,7 +334,7 @@ async function ask(mode,request,focus,targets){
       const patches=[];
       const patch=(x,t)=>{
         if(!x||x.locked||typeof t!=='string'||t===x.text)return;
-        if(t.length>32000||t.includes('\0')||patches.some(a=>a.section===x.id))
+        if(!M.validPrompt(t)||patches.some(a=>a.section===x.id))
           throw Error('建议过长或重复，已保留对话原文');
         patches.push({section:x.id,original:x.text,text:t,title:x.title,translate:mode==='translate'});
       };

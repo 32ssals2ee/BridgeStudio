@@ -241,20 +241,23 @@ class Hub:
                       "model_id": model_id, "version_id": version_id},
             "groups": fields.get("groups") or [], "has_prompt": bool(image.get("has_prompt")),
             "image_ticket": ticket, "preview_ticket": ticket if has_media else None, "expires_at": expires,
-            "warnings": [] if image.get("has_prompt") else ["该作品没有正向提示词"],
+            "warnings": [] if image.get("has_prompt") else [fields.get("warning", "该作品没有正向提示词")],
         }
 
     def _ticket(self, image, url):
         now = time.time()
         ticket = secrets.token_urlsafe(24)
         expires = now + _TICKET_TTL
+        fields = image.get('fields', {})
+        chars = len(fields.get('positive', '')) + len(fields.get('negative', ''))
         with self.lock:
+            total = chars + sum(row['chars'] for row in self.tickets.values())
             while self.tickets:
                 first = next(iter(self.tickets))
-                if len(self.tickets) < 512 and self.tickets[first]["expires"] > now:
+                if total <= 16 * 1024 * 1024 and len(self.tickets) < 512 and self.tickets[first]["expires"] > now:
                     break
-                self.tickets.pop(first)
-            self.tickets[ticket] = {"image": image, "url": url, "expires": expires}
+                total -= self.tickets.pop(first)['chars']
+            self.tickets[ticket] = {"image": image, "url": url, "expires": expires, "chars": chars}
         return ticket, expires
 
     def search_images(self, body):
@@ -334,6 +337,8 @@ class Hub:
             row = self.tickets.get(ticket)
             if not row or row["expires"] <= time.time():
                 return None
+            if warning := row["image"].get("fields", {}).get("warning"):
+                raise CliError("bad_param", warning)
             return dict(row["image"])
 
     def contribute(self, body):

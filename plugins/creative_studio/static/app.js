@@ -126,6 +126,7 @@ function drawPages(){
   $('pages').replaceChildren(...tabs,btn('＋',()=>newPage(),'','新建页面'),btn('···',pageMenu,'','管理当前页面'));
 }
 function addText(t,title='补充'){
+  if(!M.validPrompt(t))return notify('正文无效或超过 100 万字');
   if(!t.trim())return;
   S.p.sections.push(M.section(title,t));S.mode='写词';change('添加段落',true);
 }
@@ -267,8 +268,8 @@ function jobAdvice(job){
   return reason+'。请先在任务中心核对队列和历史，避免重复提交。';
 }
 const jobLabel=k=>({queued:'已排队',uncertain:'回执未知，请先核对',failed:'未提交',error:'失败',done:'已完成',cancelled:'已取消'})[k]||k;
-async function jobsView(offset=0){
-  const {items}=await api('jobs',{offset});
+async function jobsView(offset=0,previous=[]){
+  const {items,next}=await api('jobs',{offset});
   dialog('出图记录',...items.map(j=>{
     const advice=jobAdvice(j);
     const line=el('details','',el('summary','',j.title+'  ·  '+jobLabel(j.status)+'  ·  '+j.workflow+'   #'+j.rev),
@@ -279,7 +280,7 @@ async function jobsView(offset=0){
       Number.isFinite(j.last_checked_at)?hint('最近核对 '+new Date(j.last_checked_at*1000).toLocaleString()):null,
       el('pre','',JSON.stringify(j.params,null,2)));
     if(j.status==='uncertain')line.append(btn('打开任务中心',()=>bridge.request('creative.jobs',{})));
-    if(j.prompt_id)line.append(hint(j.prompt_id),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset);}));
+    if(j.prompt_id)line.append(hint(j.prompt_id),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset,previous);}));
     if(!j.retry_id&&['failed','error'].includes(j.status)){
       const retry=btn('重试本页',async()=>{
         if(!confirm('确认使用原参数再次提交？'))return;
@@ -297,7 +298,9 @@ async function jobsView(offset=0){
       line.append(a);}
     line.append(btn('恢复为新页',()=>{modal.close();const p=M.page(j.title+' · 记录');p.sections=[M.section('当时的提示词',j.text||j.params.positive||'')];p.negative=j.params.negative||'';S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');}));
     return line;
-  }),!items.length?hint('暂无记录'):div(),row(offset?btn('上一页',()=>jobsView(offset-100)):null,items.length===100?btn('下一页',()=>jobsView(offset+100)):null));
+  }),!items.length?hint('暂无记录'):div(),row(
+    previous.length?btn('上一页',()=>jobsView(previous.at(-1),previous.slice(0,-1))):null,
+    next?btn('下一页',()=>jobsView(next,[...previous,offset])):null));
 }
 function install(r){
   S.doc=r.doc;S.rev=r.rev;S.inbox=r.suggestions||S.inbox;S.selection.clear();

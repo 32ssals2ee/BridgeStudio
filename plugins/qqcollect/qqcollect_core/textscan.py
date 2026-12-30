@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 
-MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
-MAX_PROMPT_CHARS = 16384
+from agentbridge import MAX_PROMPT_CHARS
+
+MAX_WORKFLOW_BYTES = 8 * 1024 * 1024
 MIN_PROMPT_CHARS = 8
 MAX_NODES = 10000
 

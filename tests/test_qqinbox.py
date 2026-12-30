@@ -369,7 +369,7 @@ class InboxTests(Isolated):
     def test_ignored_unavailable_metadata_and_failure_are_not_candidates(self):
         box = self.controller()
         self.inspect.side_effect = [{'matched': False}, {'has_metadata': False},
-                                    {'matched': True, 'positive': 'x' * 262144}, CliError('bad_param', 'invalid')]
+                                    {'matched': True, 'positive': 'x' * self.module.MAX_RECORD}, CliError('bad_param', 'invalid')]
         for i, part in enumerate([{'text': 'chat'}, {'image_b64': 'YWJj'}, {'text': 'large'}, {'text': 'fail'}]):
             event = dict(group=GROUP, run=box.run, id=f'{i}:0', **part)
             self.assertFalse(box.receive(event)['accepted'])
@@ -378,6 +378,25 @@ class InboxTests(Isolated):
             self.assertEqual(status['counts'][key], 1)
         self.assertEqual((status['pending'], status['media_bytes']), (0, 0))
         self.write.assert_not_called()
+
+    def test_metadata_capacity_is_released_on_discard(self):
+        box = self.controller()
+        event = dict(group=GROUP, run=box.run, id='1:0', text='文' * 100)
+        with patch.object(self.module, 'MAX_METADATA', 600):
+            self.assertTrue(box.receive(event)['accepted'])
+            second = dict(event, id='2:0', text='云' * 100)
+            self.assertFalse(box.receive(second)['accepted'])
+            self.assertEqual(box.status()['counts']['full'], 1)
+            box.discard(box.items()['items'][0]['id'])
+            self.assertTrue(box.receive(second)['accepted'])
+
+    def test_long_text_approval(self):
+        pos, neg = '文' * 999_999 + '🌟', '雾' * 999_999 + '尾'
+        uid = self.enqueue(self.start(), 1, text=pos)
+        invoke(self.api['approve'], dict(id=uid, confirm=True, targets=['prompts'], negative=neg))
+        saved = self.write.call_args.args[0]
+        self.assertEqual(saved['positive'], pos)
+        self.assertEqual(saved['negative'], neg)
 
     def test_approval_single_flight_blocks_duplicate_discard_and_clear(self):
         uid = self.enqueue(self.start(), 17, text='draft')

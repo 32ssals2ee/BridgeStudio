@@ -295,16 +295,16 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_and_text_limits(self):
         remote = image("placeholder.jpg", "https://invalid.example/synthetic.png")
         with patch.object(bridge, "_open_single") as read:
-            self.client.submit(message(plain("文" * 16384), remote, image("data:image/png;base64,!!")))
+            self.client.submit(message(plain("文" * 1_000_000), remote, image("data:image/png;base64,!!")))
             await drained(self.client)
-            self.client.submit(message(plain("a" * 16384), plain("b"), image(PNG)))
+            self.client.submit(message(plain("a" * 1_000_000), plain("b"), image(PNG)))
             await drained(self.client)
             read.assert_not_called()
         remote.convert_to_file_path.assert_not_called()
         remote.convert_to_base64.assert_not_called()
         packets = [c[1] for c in self.peer.calls if c[0] == "/v1/event"]
         self.assertEqual(len(packets), 4)
-        self.assertEqual(len(packets[0]["text"]), 16384)
+        self.assertEqual(len(packets[0]["text"]), 1_000_000)
         for i in (1, 2):
             self.assertEqual(packets[i], dict(group=GROUP, run=RUN, sender="20", id=f"301:{i}", unavailable=True))
         self.assertEqual(packets[3]["image_b64"], B64)

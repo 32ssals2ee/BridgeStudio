@@ -7,23 +7,17 @@ import re
 
 from . import api, resources
 from .errors import CliError
+from .inspect_media import _string
 
 _KEYS = {'positive', 'negative', 'groups', 'model', 'sampler', 'size', 'slug', 'tags',
          'targets', 'image_b64', 'keep_original'}
 _SAMPLER = {'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise', 'seed', 'seed_text'}
-_MAX_IMAGE = 8 * 1024 * 1024
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
 
 
 def _require(valid, message):
     if not valid:
         raise CliError('bad_param', message)
-
-
-def _text(value, limit=256):
-    _require(isinstance(value, str) and len(value) <= limit and '\0' not in value
-             and not re.search(r'[\ud800-\udfff]', value), f'文字无效或超过 {limit} 字符。')
-    return value.strip()
 
 
 def _number(value):
@@ -45,7 +39,7 @@ def _groups(groups):
         for row in group['loras']:
             _require(isinstance(row, dict) and row.keys() <= {'name', 'model_weight', 'clip_weight', 'active'},
                      'LoRA 字段无效。')
-            name = _text(row.get('name'))
+            name = _string(row.get('name'), 256)
             active = row.get('active', True)
             _require(name and isinstance(active, bool), '请填写 LoRA 名称并检查启用状态。')
             model = _number(row.get('model_weight', 1))
@@ -61,7 +55,7 @@ def _sampler(raw):
     result = {}
     for key in ('sampler', 'sampler_name', 'scheduler'):
         if raw.get(key) is not None:
-            value = _text(raw[key])
+            value = _string(raw[key], 256)
             if value:
                 result[key] = value
     for key in ('steps', 'cfg', 'denoise'):
@@ -88,9 +82,9 @@ def _content(payload):
     _require(isinstance(size, list) and (not size or len(size) == 2 and
              all(type(v) is int and 0 <= v <= 65535 for v in size) and bool(size[0]) == bool(size[1])),
              '尺寸需要有效的宽、高。')
-    return dict(positive=_text(payload.get('positive', ''), 16384),
-                negative=_text(payload.get('negative', ''), 16384),
-                groups=_groups(payload.get('groups', [])), model=_text(payload.get('model', '')),
+    return dict(positive=_string(payload.get('positive', '')),
+                negative=_string(payload.get('negative', '')),
+                groups=_groups(payload.get('groups', [])), model=_string(payload.get('model', ''), 256),
                 sampler=_sampler(payload.get('sampler', {})), size=size if size != [0, 0] else [])
 
 
@@ -111,8 +105,6 @@ def _check_edit(current, incoming):
 def _media(encoded, keep):
     # 只有受信任的本机检查器能够授权持久化原始字节，绝不读取调用方的元数据标志。
     from .inspect_media import inspect_media
-    _require(isinstance(encoded, str) and 0 < len(encoded) <= 4 * ((_MAX_IMAGE + 2) // 3),
-             '请提供不超过 8 MiB 的图片。')
     checked = inspect_media({'image_b64': encoded})
     preview = checked.get('preview_b64')
     _require(isinstance(preview, str) and 0 < len(preview) <= 512 * 1024, '未生成有效的微型预览。')
@@ -131,14 +123,14 @@ def contribute(payload):
     keep = payload.get('keep_original', False)
     _require(isinstance(keep, bool), '保留原图必须是布尔值。')
     data = _content(payload)
-    slug = _text(payload.get('slug', ''))
+    slug = _string(payload.get('slug', ''), 256)
     tags = payload.get('tags', [])
     resources._validate_tags(tags)
-    tags = [_text(tag, 80) for tag in tags]
+    tags = [_string(tag, 80) for tag in tags]
     _require(all(tags), '标签不能为空。')
     targets = payload.get('targets')
     _require(isinstance(targets, list) and 0 < len(targets) <= 64, '请选择已启用的目标库。')
-    targets = list(dict.fromkeys(_text(key) for key in targets))
+    targets = list(dict.fromkeys(_string(key, 256) for key in targets))
     original = preview = None
     data['source'] = 'text'
     if 'image_b64' in payload:

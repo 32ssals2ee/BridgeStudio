@@ -128,6 +128,14 @@ class ContributionTests(unittest.TestCase):
             self.assertIs(api_catalog._read_limited, sentinel)
         self.assertTrue(hasattr(libraries, "CliError") and hasattr(libraries, "resolve_within"))
 
+    def test_full_text_survives_archive_and_duplicate(self):
+        data = review(positive='光' * 999_999 + '🌟', negative='雾' * 999_999 + '尾', targets=['p', 's'])
+        key = contribute(data)['id']
+        self.assertEqual(contribute(data)['id'], key)
+        item = resources.get({'id': [str(key)]})
+        for name in ('positive', 'negative'):
+            self.assertEqual(item['prompt'][name], data[name])
+
     def test_prompt_text_lifecycle(self):
         with patch.object(inspect_media, 'inspect_media', side_effect=AssertionError):
             result = contribute(review())
@@ -359,7 +367,7 @@ class ContributionTests(unittest.TestCase):
         for change in [dict(targets=[]), dict(targets=['p', 'off']), dict(targets=['missing']),
                        dict(path='x'), dict(keep_original=1), dict(has_metadata=True),
                        dict(tags=[' ']), dict(tags=['x' * 81]), dict(positive='', negative=''),
-                       dict(positive='x' * 16385), dict(sampler={'seed': 1.5}),
+                       dict(positive='x' * 1_000_001), dict(sampler={'seed': 1.5}),
                        dict(sampler={'cfg': float('inf')}), dict(size=[2, False]), dict(image_b64='!'),
                        dict(groups=[{'loras': [dict(name='x', active='no')]}]),
                        dict(groups=[{'loras': [dict(name='x', model_weight=float('nan'))]}]),

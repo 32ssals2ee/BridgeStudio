@@ -15,9 +15,10 @@ from typing import Callable
 
 _PERMIT = '/v1/permit'
 _EVENT = '/v1/event'
+MAX_TEXT = 1_000_000
 _MAX_HEADER = 16 * 1024
 _MAX_BODY = 12 * 1024 * 1024
-_MAX_IMAGE = 8 * 1024 * 1024
+MAX_IMAGE = 8 * 1024 * 1024
 _READ_SECONDS = 6
 _CLOCK_WINDOW = 60
 _NONCE_LIMIT = 4096
@@ -145,13 +146,13 @@ def _validate_event(data):
     if not isinstance(value, str) or not value:
         raise _Reject(400)
     if field == 'text':
-        if len(value) > 16 * 1024:
+        if len(value) > MAX_TEXT:
             raise _Reject(413)
         value.encode('utf-8')
     elif field == 'image_b64':
         # Check exact decoded length without making a second copy of the image.
         padding = 2 if value.endswith('==') else int(value.endswith('='))
-        if len(value) // 4 * 3 - padding > _MAX_IMAGE:
+        if len(value) // 4 * 3 - padding > MAX_IMAGE:
             raise _Reject(413)
         if len(value) % 4 or not re.fullmatch('[A-Za-z0-9+/]+={0,2}', value):
             raise _Reject(400)

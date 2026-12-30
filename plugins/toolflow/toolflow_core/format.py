@@ -7,29 +7,15 @@
 
 from __future__ import annotations
 
+from agentbridge.registry import validate_workflow_value as validate_value
 from .errors import CliError, E_BAD_PARAM
 
 MAX_NODES = 5000
-MAX_DEPTH = 32
-MAX_TEXT = 1_000_000
 META_KEYS = {"_meta", "extra_data", "client_id", "extra"}
 
 
 def _bad(msg: str):
     raise CliError(E_BAD_PARAM, msg)
-
-
-def _check_depth(value, depth: int = 0) -> None:
-    if depth > MAX_DEPTH:
-        _bad(f"输入嵌套超过 {MAX_DEPTH} 层")
-    if isinstance(value, dict):
-        for v in value.values():
-            _check_depth(v, depth + 1)
-    elif isinstance(value, list):
-        for v in value:
-            _check_depth(v, depth + 1)
-    elif isinstance(value, str) and len(value) > MAX_TEXT:
-        _bad(f"单个字符串超过 {MAX_TEXT} 字符")
 
 
 def _valid_link(value) -> bool:
@@ -66,7 +52,7 @@ def validate_ui(data: dict) -> None:
                     _bad("UI link 缺少 id")
             elif not (isinstance(link, list) and len(link) == 6):
                 _bad("UI link 必须是对象或 6 元数组")
-    _check_depth(data)
+    validate_value(data)
 
 
 def validate_api(data: dict) -> None:
@@ -90,13 +76,11 @@ def validate_api(data: dict) -> None:
             if isinstance(value, dict):
                 if "__value__" not in value or not isinstance(value["__value__"], list):
                     _bad(f"节点 {nid}.{name} 的对象值只允许 __value__ 数组")
-                _check_depth(value["__value__"])
+                validate_value(value["__value__"])
                 continue
             if isinstance(value, (list, tuple)):
                 _bad(f"节点 {nid}.{name} 的数组值只允许 [node, slot] 或 __value__")
-            if isinstance(value, str) and len(value) > MAX_TEXT:
-                _bad(f"节点 {nid}.{name} 字符串过长")
-            _check_depth(value)
+            validate_value(value)
 
 
 def detect(data) -> str:

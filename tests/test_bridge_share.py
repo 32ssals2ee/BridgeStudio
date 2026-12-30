@@ -99,9 +99,10 @@ class CommunityPNG(unittest.TestCase):
             payload = text if kind == b'tEXt' else b'\0' + zlib.compress(text)
             raw = replace(src, b'zTXt', lambda _: bs._chunk(kind, b'prompt\0' + payload))
             self.assertEqual(bs.decode(bs.encode(raw, 'café'))['prompt'], graph)
-        bs.encode(src, '花' * 16384)
+        text = '花' * 999_999 + '🌟'
+        self.assertEqual(bs.as_tags(bs.encode(src, text), {})[bs.PUBLIC], text)
         with self.assertRaises(ValueError):
-            bs.encode(src, '花' * 16385)
+            bs.encode(src, '花' * 1_000_001)
         with self.assertRaises(ValueError):
             bs.encode(src[:33] + bs._chunk(b'gAMA', (60000).to_bytes(4, 'big')) + src[33:], TEXT)
         out = bs.encode(src, TEXT)

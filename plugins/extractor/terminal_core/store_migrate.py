@@ -16,7 +16,6 @@ from .errors import (
     E_DATA_CORRUPT,
     E_LIMIT,
     E_NOT_FOUND,
-    E_TOO_LONG,
     TerminalCoreError,
 )
 from .importers import (
@@ -29,7 +28,7 @@ from .importers import (
 )
 from .jsonio import atomic_write_json, atomic_write_text, ensure_dir, read_json
 from .normalize import entry_id, new_import_id, new_library_id, prepare_body, text_digest
-from .render import MAX_TEXT
+from .render import check_length
 from .store_core import KEEP_BACKUPS, SCHEMA_VERSION, _VOLUME, _now, _safe_rel, validate_fs_path
 
 
@@ -168,8 +167,7 @@ class StoreMigrateMixin:
             b = prepare_body(body)
             if not b:
                 continue
-            if len(b) > MAX_TEXT:
-                raise TerminalCoreError(E_TOO_LONG, "导入条目过长")
+            check_length(len(b))
             total_bytes += len(b.encode("utf-8"))
             if total_bytes > MAX_IMPORT_BYTES:
                 raise TerminalCoreError(

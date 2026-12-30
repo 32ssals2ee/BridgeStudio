@@ -25,7 +25,7 @@ EVENT = "/v1/event"
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_B64 = 4 * ((MAX_IMAGE + 2) // 3)
 MAX_JSON = 12 * 1024 * 1024
-MAX_TEXT = 16 * 1024
+MAX_TEXT = 1_000_000
 HEX32 = re.compile(r"[0-9a-f]{32}")
 DATA_IMAGE = re.compile(r"data:image/(?:png|jpe?g|webp);base64,", re.I)
 

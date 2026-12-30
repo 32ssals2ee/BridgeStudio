@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 
+MAX_PROMPT_CHARS = 1_000_000
 _SITES = ('civitai.com', 'civitai.red')
 _UNSAFE = re.compile(r'(?i)[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]|://|\b(?:file:|data:|bearer\s|[a-z]:[\\/])|\\\\')
 _LORA = re.compile(r'<lora:([^<>:\r\n]{1,256}):([^<>:\s]{1,32})(?::([^<>:\s]{1,32}))?>', re.I)
@@ -68,7 +69,10 @@ def _groups(positive, meta):
 
 def prompt(meta):
     meta = meta if isinstance(meta, dict) else {}
-    positive = text(meta.get('prompt'), 16384)
+    positive, negative = meta.get('prompt'), meta.get('negativePrompt', meta.get('negative'))
+    if any(isinstance(v, str) and len(v) > MAX_PROMPT_CHARS for v in (positive, negative)):
+        return {'warning': f'提示词超过 {MAX_PROMPT_CHARS:,} 字符，无法完整提取。', 'positive': ''}
+    positive = text(positive, MAX_PROMPT_CHARS)
     sampler = {}
     seed = meta.get('seed_text', meta.get('seed'))
     if isinstance(seed, str) and re.fullmatch('-?[0-9]{1,20}', seed):
@@ -83,7 +87,7 @@ def prompt(meta):
     for field in ('sampler', 'scheduler'):
         if value := text(meta.get(field)):
             sampler[field] = value
-    return {'positive': positive, 'negative': text(meta.get('negativePrompt', meta.get('negative')), 16384),
+    return {'positive': positive, 'negative': text(negative, MAX_PROMPT_CHARS),
             'model': text(meta.get('Model', meta.get('model'))), 'sampler': sampler,
             'groups': _groups(positive, meta)}
 

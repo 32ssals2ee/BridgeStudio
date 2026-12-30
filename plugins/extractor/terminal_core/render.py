@@ -21,10 +21,14 @@ from .errors import (
     TerminalCoreError,
 )
 
-MAX_TEXT = 200_000
+MAX_TEXT = 1_000_000
 
-_CHARACTER = re.compile(r"\[CHARACTER\]")
 _SLOT = re.compile(r"\{\{\s*([A-Za-z0-9_.\-]{1,64})\s*\}\}")
+
+
+def check_length(length: int) -> None:
+    if length > MAX_TEXT:
+        raise TerminalCoreError(E_TOO_LONG, f"正文过长：{length:,} 字符（上限 {MAX_TEXT:,}）")
 
 
 def _pick(slot_name: str, candidates: list[str], seed: int) -> str:
@@ -49,6 +53,7 @@ def render_entry(
     if not isinstance(text, str):
         raise TerminalCoreError(E_BAD_TEXT, "正文必须是字符串")
 
+    expanded = 0
     profiles: dict = {}
     if isinstance(slots, dict):
         raw_profiles = slots.get("profiles")
@@ -56,6 +61,7 @@ def render_entry(
             profiles = raw_profiles
 
     def repl(match: re.Match) -> str:
+        nonlocal expanded
         name = match.group(1)
         profile = profiles.get(slot_profile)
         if not isinstance(profile, dict):
@@ -69,14 +75,17 @@ def render_entry(
         candidates = [c for c in raw if isinstance(c, str) and c.strip()]
         if not candidates:
             raise TerminalCoreError(E_PLACEHOLDER, f"槽位 {name} 没有可用候选")
-        return _pick(name, candidates, slot_seed)
+        value = _pick(name, candidates, slot_seed)
+        expanded += len(value)
+        check_length(expanded)
+        return value
 
     out = _SLOT.sub(repl, text)
 
     char = (character or "").strip() if isinstance(character, str) else ""
-    if char:
-        out = _CHARACTER.sub(char, out)
-    return out
+    count = out.count("[CHARACTER]") if char else 0
+    check_length(len(out) + count * (len(char) - len("[CHARACTER]")))
+    return out.replace("[CHARACTER]", char) if count else out
 
 
 def validate_prompt(text: str, aspect: Any = None, aspects: Any = None) -> bool:
@@ -86,12 +95,8 @@ def validate_prompt(text: str, aspect: Any = None, aspects: Any = None) -> bool:
     stripped = text.strip()
     if not stripped:
         raise TerminalCoreError(E_EMPTY, "正文为空")
-    if len(text) > MAX_TEXT:
-        raise TerminalCoreError(
-            E_TOO_LONG,
-            f"正文过长：{len(text)} 字符（上限 {MAX_TEXT}）",
-        )
-    if "{{" in text or "}}" in text or _CHARACTER.search(text):
+    check_length(len(text))
+    if "{{" in text or "}}" in text or "[CHARACTER]" in text:
         raise TerminalCoreError(E_PLACEHOLDER, "正文仍有占位符（{{slot}} 或 [CHARACTER]）")
     if aspect is not None and aspects is not None:
         allowed = [str(a) for a in aspects]

@@ -60,7 +60,7 @@ class Creative(unittest.TestCase):
         self.assertEqual(self.store.state()['rev'],1)
 
     def test_oversized_revision_is_not_saved(self):
-        self.pg['pending']=[dict(section=self.sec['id'],title='x',original='',text='a'*32001)]
+        self.pg['pending']=[dict(section=self.sec['id'],title='x',original='',text='a'*1_000_001)]
         with self.assertRaises(CliError):
             self.store.save(self.state)
         self.assertEqual(self.store.state()['rev'],1)
@@ -106,10 +106,19 @@ class Creative(unittest.TestCase):
             self.assertNotIn(('creative_studio',name),gateway.POLICY)
 
     def test_job_once(self):
+        jobs.registry.get.return_value['fields'].append({'key':'negative'})
+        self.plan.update(params={'negative': '雾' * 1_000_000}, prompt='🌟' * 1_000_000)
         with patch.object(jobs.plugins,'call_capability',return_value=dict(result=dict(prompt_id='pid'))) as fn:
             self.assertEqual(self.service.submit(self.plan)['prompt_id'],'pid')
             self.assertEqual(self.service.submit(self.plan)['prompt_id'],'pid')
             fn.assert_called_once()
+            self.service.submit(dict(self.plan, id='second'))
+        recent = self.service.list({})
+        self.assertEqual([job['id'] for job in recent['items']], ['second'])
+        earlier = self.service.list(dict(offset=recent['next']))
+        self.assertIsNone(earlier['next'])
+        self.assertEqual(earlier['items'][0]['text'], self.plan['prompt'])
+        self.assertEqual(earlier['items'][0]['params']['negative'], self.plan['params']['negative'])
 
     def test_unknown(self):
         with patch.object(jobs.plugins,'call_capability',side_effect=TimeoutError):
@@ -431,9 +440,12 @@ class Creative(unittest.TestCase):
         buff = io.BytesIO()
         info = PngImagePlugin.PngInfo()
         info.add_text('parameters','rain')
+        info.add_itxt('Description', '云' * 400_000, zip=True)
         Image.new('RGB',(32,32)).save(buff,'PNG',pnginfo=info)
         data = 'data:image/png;base64,'+base64.b64encode(buff.getvalue()).decode()
-        self.assertEqual(vision.inspect(self.store.base,{'image':data})['metadata']['parameters'],'rain')
+        meta = vision.inspect(self.store.base,{'image':data})['metadata']
+        self.assertEqual(meta['parameters'], 'rain')
+        self.assertEqual(len(meta['Description']), 400_000)
 
     def test_layout_switch_persists_and_prefix_stays_blocked(self):
         self.pg['autoSpatial'] = True

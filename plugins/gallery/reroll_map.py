@@ -16,7 +16,7 @@ import secrets
 from pathlib import Path
 from decimal import Decimal
 
-from agentbridge import registry
+from agentbridge import MAX_PROMPT_CHARS, registry
 from agentbridge.output import CliError
 from . import metadata
 
@@ -216,7 +216,7 @@ def _value(f, v):
     typ = f['type']
     error = '请检查字段类型、范围与可选值：' + f['key']
     if typ == 'text':
-        _require(isinstance(v, str) and len(v) <= 16384 and chr(0) not in v and not _path(v), error)
+        _require(isinstance(v, str) and len(v) <= MAX_PROMPT_CHARS and chr(0) not in v and not _path(v), error)
         v.encode('utf8')
         return v
     if typ == 'bool':

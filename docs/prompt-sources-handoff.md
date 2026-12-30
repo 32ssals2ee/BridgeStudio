@@ -7,7 +7,7 @@
 - 进入「素材 → 提示词工作台 → 智能搭配」，选择「原生搭配」，开启微调、单抽。创作中心随机搭配也使用同一份单抽来源描述。`.\bin\comfyctl.cmd prompt sources` 和 `POST /api/prompt/v1/sources`（空对象）只读取描述，不访问衣橱。响应保留 `pools` 并增加 `sources[]`，每项含 `id/label/hint/status/capabilities`。只有显式传 `{"check":"wardrobe"}` 才检查 health、contract 和 roll-options；普通目录、缩略图和抽取仍按需访问。目录 `directory_id` 关联本机实例、地址和版本；新面板随选择发送，旧调用可省略。
 - `prompt_native.py` 独立示例词库，9 字段、4 组、按字段种子和出现概率生成英文正向文本，支持基础室内/天气冲突处理。`SOURCES` 负责处理函数与允许字段，`_DESCRIPTORS` 声明展示和能力，索引仍走原接口。尚非运行时第三方插件注册。
 
-- [服务](../py/agentbridge/services/prompt_sources.py) 中的 SOURCES 将来源 ID 映射到抽取函数和允许的附加参数。pool 复用 prompt.random_scene。wardrobe 经 ComfyClient 访问当前实例，只允许回环地址，关闭代理与重定向，单次响应上限 512 KiB。按上游 [V6 接口](https://github.com/lingdongbudong/Comfyui-Anima-Wardrobe-V6/blob/5b9ada45489056d6d0c971c9ec4228e38b9e17f2/__init__.py) 先查 health，再调用 roll。仅请求 sfw，关闭自动选角和场景，实际分级必须是整数 0。仍须人工审阅。
+- [服务](../py/agentbridge/services/prompt_sources.py) 中的 SOURCES 将来源 ID 映射到抽取函数和允许的附加参数。pool 复用 prompt.random_scene。wardrobe 经 ComfyClient 访问当前实例，只允许回环地址，关闭代理与重定向，抽词 `/roll` 单次响应上限 8 MiB。按上游 [V6 接口](https://github.com/lingdongbudong/Comfyui-Anima-Wardrobe-V6/blob/5b9ada45489056d6d0c971c9ec4228e38b9e17f2/__init__.py) 先查 health，再调用 roll。仅请求 sfw，关闭自动选角和场景，实际分级必须是整数 0。仍须人工审阅。
 - [Web 路由](../plugins/prompt/plugin.py) 仅本机管理员同源访问，成功响应 no-store。不对 Agent 网关开放。POST /api/prompt/v1/sources 返回 pools 列表，POST /api/prompt/v1/preview 接收下方任一对象。CLI 与 Web 共用 preview，返回 source、seed、text、summary，衣橱另有 version 和 real_level。
 - [界面](../plugins/creative_studio/static/library.js) 的 promptPreview 负责来源选择和迟到响应检查。保留原有 prompt random、prompt gen、batch gen 入口和基础工作流。后两者仍需另装旧引擎，不会自动改用本次适配器。
 
@@ -51,14 +51,14 @@
 
 本地池用 source=pool 并加 pool 字段。预览返回 jobs 与一次性 preview_id。提交仅传 preview_id 和 confirm=true，需用户确认。抽取种子与采样种子独立。选去重时跳过合并画风前正文相同的条目，尝试次数和时间有限，未抽满时整批拒绝。预览阶段不会排队。
 
-- 抽取正文和来源保存在进程内，最多保留 16 批生成预览，每批抽词 JSON 上限 1 MiB，15 分钟过期。提交复用原抽取结果，复算画风与工作流，检查摘要与活动实例，再走原有整批预检和逐项排队。历史仍记录已尝试的任务与预检失败项。中途失败应先核对队列，没有自动重试或持久化待提交任务。
+- 抽取正文和来源保存在进程内，最多保留 16 批生成预览，每批抽词 JSON 上限 4 MiB，15 分钟过期。提交复用原抽取结果，复算画风与工作流，检查摘要与活动实例，再走原有整批预检和逐项排队。历史仍记录已尝试的任务与预检失败项。中途失败应先核对队列，没有自动重试或持久化待提交任务。
 
 - `POST /api/extractor/v1/mix/draw-edit` 限本机管理员，同源。只接受 `{preview_id, action, indices}`，下标从 0 开始；动作 `prompt/style/lock/unlock/copy/remove/keep`，`discard` 仅用空数组。只编辑生成来源的快照，索引批次不可交叉使用。替换正文保留画风与采样种子；复制需允许重复，锁定只防止重抽。旧票据在成功交换后立即失效，操作失败不签发新票据，过期或并发消费后须重新预览。改设置或关闭面板时尝试撤销，网络断开仍依赖服务端过期。勾选部分行后先 keep，再明确 draw-submit；提交不重抽，保留整批预检、目标和图摘要检查，不自动补投。
 
 ## 保存、恢复与创作中心
 
 - [mix.py](../plugins/extractor/mix.py) 的 POST `/api/extractor/v1/mix/draw-drafts` 限本机管理员同源。动作 list 只读摘要，save 接受 preview_id 和 indices（零起始，空数组表示整批），restore、texts、remove 只接受 action 和 id。由服务端从仍有效的生成预览取值，检查实例、摘要、行号及来源。统一索引仍用旧接口。已提交的历史记录不自动变成草稿。
-- [mix_drafts.py](../plugins/extractor/mix_drafts.py) 用当前实例目录的 `extractor/mix-drafts.sqlite3` 保存原抽取、采样种子、画风标识、锁定状态、组合设置、最终正文及摘要。按实例和地址隔离，每目标最多 32 批，每份最多 3 MiB。显式保存，不写入临时微调令牌或预览票据，不自动删除旧草稿。草稿含私人正文，仅在本机管理。
+- [mix_drafts.py](../plugins/extractor/mix_drafts.py) 用当前实例目录的 `extractor/mix-drafts.sqlite3` 保存原抽取、采样种子、画风标识、锁定状态、组合设置、最终正文及摘要。按实例和地址隔离，每目标最多 32 批，每份最多 8 MiB。显式保存，不写入临时微调令牌或预览票据，不自动删除旧草稿。草稿含私人正文，仅在本机管理。
 - 恢复重算工作流与画风并比较原摘要，颁发新票据。恢复不重抽、不排队。原有字段锁令牌不可恢复，这类草稿禁用换正文。用户确认后仍走一次性 draw-submit、整批预检和最终图校验。草稿可重复恢复，重投前务必检查历史和实际队列。
 - 创作中心「资料库 → 素材 → 批次草稿」从 texts 读取已保存的正向正文，勾选后按原顺序追加段落或逐条新建页面。即使画风或工作流变化也可取回文字。检查页数、段落数、工程大小、目标页及迟到响应，原稿保留，沿用现有版本与自动保存机制。
 

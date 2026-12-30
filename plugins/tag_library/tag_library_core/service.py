@@ -696,7 +696,6 @@ class TagLibraryService:
                 "empty": "没有可发送的标签",
                 "too_many": "标签过多（最多 200 个）",
                 "too_long_item": "单个标签过长（最多 256 字符）",
-                "too_long_total": "标签总长度超过 200000 字符",
             }
             raise TagLibraryError("bad_param", messages.get(error, "标签列表不合法"))
         clean_tags = normalized["tags"]

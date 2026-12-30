@@ -384,6 +384,19 @@ class InspectorTests(unittest.TestCase):
         with Image.open(next(root.glob('*.png'))) as img:
             self.assertFalse(img.text)
 
+    def test_share_long_string_chain(self):
+        _, _, _, graph, _ = self._saver()
+        text = '云' * 750_000
+        graph['5'] = dict(class_type='PrimitiveString', inputs=dict(value=text))
+        for i, suffix in enumerate('bc', 6):
+            graph[str(i)] = dict(class_type='StringConcatenate', inputs=dict(string_a=[str(i-1), 0], string_b=suffix))
+        graph['1']['inputs']['text'] = ['7', 0]
+        prompt, error = self.node.P.share_positive(graph)
+        self.assertFalse(error)
+        self.assertTrue(prompt == text + 'bc')
+        with patch.object(self.node.P, 'MAX_PNG_TEXT_BYTES', len(text)):
+            self.assertIn('预算', self.node.P.share_positive(graph)[1])
+
     def test_share_length_guard_at_both_exits(self):
         saver, root, batch, graph, _ = self._saver()
         limit = self.node.bridge_share.MAX_EXPORT_CHARS
@@ -399,9 +412,9 @@ class InspectorTests(unittest.TestCase):
                 original = self._write_graph(graph)
                 status, data = self.route('share', dict(image=NAME, action='encrypted'))
                 self.assertEqual(status, 409)
-                self.assertRegex(data['error'], '16,385.*16,384')
+                self.assertRegex(data['error'], '1,000,001.*1,000,000')
                 self.assertEqual(self.picture.read_bytes(), original)
-                with self.assertRaisesRegex(ValueError, '未保存任何图片.*16,385'):
+                with self.assertRaisesRegex(ValueError, '未保存任何图片.*1,000,001'):
                     saver.save_images(batch, mode='加密源文件', prompt=graph, unique_id='4')
                 self.assertFalse(list(root.rglob('*.png')))
                 graph[key]['inputs'][field] = graph[key]['inputs'][field][:-1]
@@ -414,11 +427,11 @@ class InspectorTests(unittest.TestCase):
     def test_negative_json_length_checked_before_wrapper_extraction(self):
         _, _, _, graph, _ = self._saver()
         graph['2']['inputs']['negative'] = ['5', 0]
-        raw = json.dumps({'negative': 'fog', 'extra': 'x' * 16384})
+        raw = json.dumps({'negative': 'fog', 'extra': 'x' * 1_000_000})
         graph['6'] = {'class_type': 'PrimitiveString', 'inputs': {'value': raw}}
         for value in (raw, ['6', 0]):
             graph['5'] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': value}}
-            with self.assertRaisesRegex(ValueError, '独立负向条件.*16,384'):
+            with self.assertRaisesRegex(ValueError, '独立负向条件.*1,000,000'):
                 self.node.P.save_positive(graph, '4')
 
     def test_failed_batch_keeps_ordinary_files(self):
@@ -430,8 +443,8 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in root.rglob('*_encrypted.png')], [b'sealed'])
 
     def _write_graph(self, graph):
-        text = b"prompt\0" + json.dumps(graph).encode()
-        block = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+        text = b"prompt\0\0\0\0\0" + json.dumps(graph, ensure_ascii=False).encode()
+        block = struct.pack(">I", len(text)) + b"iTXt" + text + struct.pack(">I", zlib.crc32(b"iTXt" + text))
         raw = self.raw[:33] + block + self.raw[33:]
         write_bytes(self.picture, raw)
         return raw

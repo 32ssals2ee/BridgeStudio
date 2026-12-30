@@ -133,8 +133,9 @@ async function sendCurrent() {
   if (!S.canWrite) { toast(S.mode === 'offline' ? '离线模式不能发送' : '只读账号不能发送'); return; }
   if (S.sending) { toast('正在提交，请稍候'); return; }
 
-  var values = readParamValues();
-  var params = C.collectParams(wf, values);
+  var params;
+  try { params = C.collectParams(wf, readParamValues()); }
+  catch (e) { toast(e.message); return; }
   var target = C.resolveAspect(S.options, wf);
   var aspect = readAspectValue();
   var aspectPatch = C.aspectParams(target, aspect, S.options);

@@ -206,6 +206,7 @@ async function exportLibrary() {
       entries: entries
     };
     var blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+    if (blob.size > 8 * 1024 * 1024) throw Error('导出超过 8 MiB，请减少所选词库');
     var a = el('a', { href: URL.createObjectURL(blob), download: 'extractor-export-' + new Date().toISOString().slice(0, 10) + '.json' });
     document.body.appendChild(a);
     a.click();
@@ -232,21 +233,19 @@ async function exportCollect() {
     cursor = page && page.next_cursor;
     setStatus('导出中：已收集 ' + all.length + ' 条');
   }
-  if (all.length > 800) all = all.slice(0, 800);
+  if (cursor || all.length > 800) throw Error('一次最多导出 800 条，请减少所选词库');
   var out = [];
   var bytes = 0;
   for (var i = 0; i < all.length; i++) {
     var e = all[i];
     var text = S.textCache[e.id];
     if (typeof text !== 'string') {
-      try {
-        var data = await request('entry?library=' + encodeURIComponent(entryLib(e)) + '&id=' + encodeURIComponent(e.id));
-        text = data && typeof data.text === 'string' ? data.text : '';
-        S.textCache[e.id] = text;
-      } catch (err) { text = ''; }
+      var data = await request('entry?library=' + encodeURIComponent(entryLib(e)) + '&id=' + encodeURIComponent(e.id));
+      if (typeof data?.text !== 'string') throw Error('词条正文读取失败');
+      text = data.text;
     }
-    bytes += text.length;
-    if (bytes > 3 * 1024 * 1024) break;
+    bytes += new Blob([text]).size;
+    if (bytes > 8 * 1024 * 1024) throw Error('导出超过 8 MiB，请减少所选词库');
     out.push({ id: e.id, library_id: entryLib(e), name: e.name || '', tag: e.tag || '', text: text });
   }
   return out;

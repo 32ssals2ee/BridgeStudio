@@ -390,6 +390,15 @@ class MixTests(unittest.TestCase):
     def draft(self, action, **extra):
         return self.call('extractor/v1/mix/draw-drafts', dict(action=action, **extra))
 
+    def test_long_draw_and_draft(self):
+        text = '🌟' * 999_999 + '尾'
+        item = dict(self.draw_item({'source': 'wardrobe', 'seed': 1}), text=text)
+        with patch.object(self.mix.prompt_sources, 'preview', return_value=item):
+            batch = self.draw_preview(count=1, no_style=True)
+        self.assertEqual(batch['jobs'][0]['params']['caption'], text)
+        saved = self.draft('save', preview_id=batch['preview_id'], indices=[])
+        self.assertEqual(self.draft('texts', **saved)['texts'], [text])
+
     def test_draft_restart_restore_without_redraw_or_queue(self):
         batch = self.draw_preview(source='native', recipe='_all', picks={'subject': 'o1'}, count=3)
         batch = self.edit_draw(batch, 'lock', [1])
@@ -590,6 +599,21 @@ class MixTests(unittest.TestCase):
         self.records[last]['style']['sampler']['steps'] = 51
         self.rejected(self.preview(), 'steps', 2)
 
+    def test_long_batch_survives_history_rotation(self):
+        text = '云' * 800_000
+        self.records[1]['prompt']['positive'] = text
+        self.client.submit.side_effect = ['first', 'second', 'third']
+        with self.assertRaisesRegex(self.error, '32 MiB'):
+            self.preview(count=8, unique=False, include_style_text=False)
+        self.client.submit.assert_not_called()
+        sent = self.send(self.preview(count=3, unique=False, include_style_text=False))
+        rows = self.history(batch=sent['batch'])
+        self.assertEqual([row['prompt_id'] for row in rows], ['third', 'second', 'first'])
+        self.assertTrue(all(row['positive'] == row['params']['caption'] == text for row in rows))
+        self.client.submit.side_effect = ['fourth']
+        self.send(self.preview(count=1, include_style_text=False))
+        self.assertEqual([row['position'] for row in self.history(batch=sent['batch'])], [3, 2, 1])
+
     def test_submit_failure_and_read_history(self):
         batch = self.preview()
         self.client.submit.side_effect = ['first', self.error('comfy_http', 'upstream stopped')]
@@ -607,9 +631,11 @@ class MixTests(unittest.TestCase):
         self.assertEqual(self.history(limit=1), rows[:1])
         self.assertEqual(self.history(batch='another'), [])
         log = self.home / '.state/extractor/mix-history.jsonl'
+        log.replace(log.with_name(log.name + '.1'))
         with log.open('ab') as stream:
             stream.write(b'not JSON\n{"batch":"old","position":1,"status":"queued"}\n\xff')
         self.assertEqual(self.history()[0]['batch'], 'old')
+        self.assertEqual(self.history(batch=sent['batch']), rows)
         with self.plugins.request_context('viewer', '127.0.0.1'), self.assertRaisesRegex(self.error, '管理员'):
             self.history()
 

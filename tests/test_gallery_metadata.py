@@ -158,7 +158,7 @@ class GalleryMetadataTests(unittest.TestCase):
         result = media.inspect_media(path)
         self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
         self.assertEqual(path.read_bytes(), data)
-        self.assertLessEqual(set(result), {'source', 'positive', 'negative', 'settings', 'model', 'loras'})
+        self.assertLessEqual(set(result), {'source', 'positive', 'negative', 'settings', 'model', 'loras', 'warning'})
         for key in ('positive', 'negative', 'source'):
             self.assertIsInstance(result[key], str)
         self.assertLessEqual(set(result['settings']), {'seed', 'width', 'height', 'cfg', 'steps', 'denoise',
@@ -193,11 +193,20 @@ class GalleryMetadataTests(unittest.TestCase):
         result = self.inspect(png(tag('Software', 'NovelAI'), tag('Comment', '{broken')))
         self.assertEqual(result, dict(source='novelai', positive='', negative='', settings={'width': 32, 'height': 16}))
 
+    def test_a1111_full_prompt_lengths_exclude_separators(self):
+        positive, negative = '光' * 999_999 + '🌟', '雾' * 999_999 + '尾'
+        params = f'{positive}\nNegative prompt: {negative}\nSteps: 25, Seed: 0'
+        result = self.inspect(png(tag('parameters', params, b'iTXt')))
+        self.assertEqual(result['positive'], positive)
+        self.assertEqual(result['negative'], negative)
+
     def test_invalid_settings_and_text_are_filtered(self):
-        obj = dict(seed=1.5, steps=True, scale=1e300, sampler='\x00', uc='x' * 17000,
+        obj = dict(seed=1.5, steps=True, scale=1e300, sampler='\x00', uc='x' * 1_000_001,
                    prompt='ok', noise_schedule=['bad'], width=-1, height=10**30)
         result = self.inspect(png(tag('Software', 'NovelAI'), tag('Comment', obj)))
-        self.assertEqual(result['negative'], '')
+        self.assertIn('1,000,000', result['warning'])
+        obj['uc'] = ''
+        result = self.inspect(png(tag('Software', 'NovelAI'), tag('Comment', obj)))
         self.assertEqual(result['settings'], {'width': 32, 'height': 16})
         text = b'{"prompt":"ok","uc":"\\ud800","seed":1e999,"scale":NaN}'
         result = self.inspect(png(tag('Software', 'NovelAI'), tag('Comment', text)))
@@ -344,6 +353,21 @@ class GalleryMetadataTests(unittest.TestCase):
         data['11'] = node('easy blocker', **{'continue': False, 'in': ['5', 0]})
         self.assertEqual(self.inspect(png(tag('prompt', data))), EMPTY)
 
+    def test_rerun_counts_string_edges_and_delimiters(self):
+        data, path = graph(), self.directory / 'joined.png'
+        text = '云' * 400_000
+        data['8'] = node('PrimitiveString', value=text)
+        data['9'] = node('JoinStringMulti', string_1=['8', 0], string_2=['8', 0], delimiter='-')
+        data['10'] = node('StringConcatenate', string_a=['9', 0], string_b=' 尾')
+        data['3']['inputs']['text'] = ['10', 0]
+        path.write_bytes(png(tag('prompt', data)))
+        result = media.inspect_evidence(path, verify=lambda st: None)
+        self.assertFalse(result['blocked'])
+        self.assertTrue(result['parsed']['positive'] == text + '-' + text + ' 尾')
+        data['8']['inputs']['value'] = '🌟' * 500_000
+        path.write_bytes(png(tag('prompt', data)))
+        self.assertIn('1,000,000', media.inspect_evidence(path, verify=lambda st: None)['blocked'])
+
     def test_cycles_repeated_joins_and_unconnected_notes(self):
         data = graph()
         data['3'] = node('JoinStringMulti', string_2='云', string_1='山', delimiter='、')
@@ -423,7 +447,7 @@ class GalleryMetadataTests(unittest.TestCase):
             self.assertEqual(media.inspect_media(path), EMPTY)
 
     def test_limits_for_compression_chunks_and_graph(self):
-        block = b' ' * (1024 * 1024)
+        block = b' ' * media._MAX_TAG
         prompt = tag('prompt', graph())
         packed = zlib.compress(b'{}')
         for raw in (png(tag('workflow', block + b'x', b'zTXt'), prompt),

@@ -809,7 +809,7 @@
     if (models) modelInfo.append(node('span','',models));
     if (workflow) modelInfo.append(node('span','',(item.workflow_name ? '工作流 · ' : '匹配 · ') + workflow));
     modelInfo.hidden = false;
-    el('shelfDetailSource').textContent = item.auto?.source || item.source || '未识别来源';
+    el('shelfDetailSource').textContent = item.auto?.warning || item.auto?.source || item.source || '未识别来源';
     for (const name of ['positive','negative']) {
       const text = effective(item, name), automatic = item.auto ? item.auto[name] : item[name];
       highlight(el('shelf-' + name), text || '（空）');

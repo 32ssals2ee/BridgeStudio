@@ -145,6 +145,17 @@ class Mapping(unittest.TestCase):
             self.assertEqual(result['5']['inputs']['steps'], 42)
             self.assertEqual(v['warnings'], changed['warnings'])
 
+    def test_long_prompt_survives_exact_reroll(self):
+        text = '[星]' * 333_333 + '🌟'
+        self.origin['3']['inputs']['text'] = text
+        self.media()
+        view, graph, _ = self.roundtrip('exact')
+        self.assertEqual(view['params']['positive'], text)
+        self.assertEqual(graph['3']['inputs']['text'], text)
+        self.origin['3']['inputs']['text'] += '尾'
+        self.media()
+        self.assertIn('1,000,000', self.blocked('art')['blocked'])
+
     def test_exact_ignores_only_node_meta(self):
         self.origin['3']['_meta'] = {'title': 'do-not-copy'}
         self.media()
@@ -174,7 +185,7 @@ class Mapping(unittest.TestCase):
         for k in params:
             self.blocked('art', {a: b for a, b in params.items() if a != k})
         for k, values in {'seed': [0, True, '-1', '0001', str(SEED + 1), '１', '1e1', '1\n', '9' * 5000],
-                          'positive': [None, [], 'a\0', 'x' * 16385, 'file:///root'],
+                          'positive': [None, [], 'a\0', 'x' * 1_000_001, 'file:///root'],
                           'cfg': [False, '1', 6.54, float('inf'), float('nan')], 'ratio': [-.1, 1.1],
                           'width': [831, 1, 2049, 832.0], 'steps': [0, 101, True, '1'],
                           'unet': ['/tmp/m', 'other'], 'sampler': ['bad'], 'graph': [{}], 'batch': [64],

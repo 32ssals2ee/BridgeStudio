@@ -24,6 +24,7 @@ from agentbridge.services.gallery import MEDIA_EXT, VIDEO_EXT
 from .web_api import _root_scope
 
 
+MAX_JSON_BYTES = 16 * 1024 * 1024
 _LOCK = threading.RLock()
 # Prevent another operation on the same generation from keeping the file
 # open during a Windows rename. Unrelated files can still hash concurrently.
@@ -262,7 +263,7 @@ def _tree_entries(src, *, strict, fingerprints):
                         continue
                     if stat.S_ISDIR(st.st_mode):
                         stack.append(Path(entry.path))
-                    elif _regular(st) and (suffix in MEDIA_EXT or (suffix == '.json' and st.st_size <= 4194304)):
+                    elif _regular(st) and (suffix in MEDIA_EXT or (suffix == '.json' and st.st_size <= MAX_JSON_BYTES)):
                         version = version_for(st)
                         if fingerprints is not None:
                             rows.append((entry.name, version))

@@ -507,7 +507,7 @@ class Preview(unittest.TestCase):
 
     def test_invalid_results_rejected(self):
         calls, replies = self.start_server()
-        for text, level in [(" ", 0), ("x" * 32001, 0), ("a\0b", 0), ("x", 1),
+        for text, level in [(" ", 0), ("x" * 1_000_001, 0), ("a\0b", 0), ("x", 1),
                             ("x", False), ("x", None), ([], 0)]:
             replies["roll"] = (200, {"text": text, "report": {"real_level": level}})
             with self.assertRaises(CliError):

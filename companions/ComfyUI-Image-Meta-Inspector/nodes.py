@@ -215,7 +215,7 @@ FRAMEWORK_URL_ENV = "IMAGE_META_INSPECTOR_STUDIO_URL"
 FRAMEWORK_TIMEOUT = 60.0
 FRAMEWORK_PROBE_TIMEOUT = 6.0
 FRAMEWORK_UPLOAD_LIMIT = 11 * 1024 * 1024
-FRAMEWORK_RESPONSE_LIMIT = 4 * 1024 * 1024
+FRAMEWORK_RESPONSE_LIMIT = 16 * 1024 * 1024
 ALLOW_REMOTE_ENV = "IMAGE_META_INSPECTOR_ALLOW_REMOTE"
 REMOTE_TOKEN_ENV = "IMAGE_META_INSPECTOR_REMOTE_TOKEN"
 
@@ -1367,11 +1367,10 @@ class BridgeStudioSaveImage:
         metadata = PngInfo()
         if not args.disable_metadata:
             if prompt is not None:
-                graph = json.dumps(prompt)
-                metadata.add_text("prompt", graph)
+                metadata.add_itxt("prompt", json.dumps(prompt, ensure_ascii=False))
             for key, value in (extra_pnginfo or {}).items():
                 if key != "prompt":
-                    metadata.add_text(key, json.dumps(value))
+                    metadata.add_itxt(key, json.dumps(value, ensure_ascii=False))
 
         root = folder_paths.get_output_directory()
         prefix = filename_prefix.replace("\\", "/")

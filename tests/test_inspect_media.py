@@ -119,12 +119,12 @@ class TextTests(unittest.TestCase):
                         {'text': 'x', 'image_b64': ''}, {'image_b64': 'YQ==', 'manual': False},
                         {'image_b64': None}, {'image_b64': '☁'}, {'image_b64': 'AAAA\n'},
                         {'image_b64': 'data:image/png;base64,AAAA'}, {'text': 'x\0y'}, {'text': '\ud800'},
-                        {'text': '字' * 16385}, {'text': '<lora:l:1>' * 129}, {'text': 'Prompt: ' * 33},
+                        {'text': '字' * 1_000_001}, {'text': '<lora:l:1>' * 129}, {'text': 'Prompt: ' * 33},
                         {'text': 'x\nSteps: 1, CFG scale: NaN'}):
             with self.assertRaises(CliError) as error:
                 inspect_media(payload)
             self.assertEqual(error.exception.code, 'bad_param')
-        self.assertEqual(len(inspect_media({'text': '字' * 16384, 'manual': True})['positive']), 16384)
+        self.assertEqual(len(inspect_media({'text': '字' * 1_000_000, 'manual': True})['positive']), 1_000_000)
         self.assertFalse(inspect_media({'text': '<lora:a:' + '9' * 16000})['matched'])
 
     def test_missing_pillow_rejects_only_images(self):
@@ -156,11 +156,29 @@ class ImageTests(unittest.TestCase):
     def shared(self, graph, positive='公开正向'):
         from PIL.PngImagePlugin import PngInfo
         info = PngInfo()
-        info.add_text('prompt', json.dumps(graph))
+        info.add_itxt('prompt', json.dumps(graph, ensure_ascii=False))
         info.add_text('workflow', json.dumps({'nodes': []}))
         buf = io.BytesIO()
         self.Image.new('RGB', (320, 120)).save(buf, 'PNG', pnginfo=info)
         return encode(buf.getvalue(), positive)
+
+    def test_full_prompts_survive_png_and_share(self):
+        positive, negative = '星' * 999_999 + '🌟', '雾' * 999_999 + '尾'
+        graph = {'1': {'class_type': 'KSampler', 'inputs': {'positive': ['2', 0], 'negative': ['3', 0]}},
+                 '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': positive}},
+                 '3': {'class_type': 'CLIPTextEncode', 'inputs': {'text': negative}}}
+        for payload in (drawing(graph), image_payload(self.shared(graph, positive))):
+            result = inspect_media(payload)
+            self.assertEqual(result['positive'], positive)
+            self.assertEqual(result['negative'], negative)
+        graph['3']['inputs']['text'] += '尾'
+        with self.assertRaisesRegex(CliError, '1,000,000'):
+            inspect_media(drawing(graph))
+
+    def test_a1111_numeric_prompt_is_not_a_sampling_parameter(self):
+        text = '1' * 999_999 + '尾'
+        raw = png(chunk(b'zTXt', b'parameters\0\0' + zlib.compress((text + '\nSteps: 12, Seed: 1').encode())))
+        self.assertEqual(inspect_media(image_payload(raw))['positive'], text)
 
     def test_bridge_share_inspect_and_import_metadata(self):
         from tempfile import TemporaryDirectory
@@ -262,8 +280,8 @@ class ImageTests(unittest.TestCase):
         invalid = png(public, chunk(b'brSg', b'bad'), chunk(b'tEXt', b'parameters\0' + PARAMS.encode()))
         self.assertFalse(media.metadata.parse_bytes(invalid)['ok'])
         # Simulate a legacy writer without the current export cap; intake must still reject it.
-        with patch('agentbridge.bridge_share.MAX_EXPORT_CHARS', 16385):
-            oversized = self.shared(graph, 'x' * 16385)
+        with patch('agentbridge.bridge_share.MAX_EXPORT_CHARS', 1_000_001):
+            oversized = self.shared(graph, 'x' * 1_000_001)
         for raw in (invalid, oversized,
                     self.shared({str(i): graph['1'] for i in range(33)})):
             with self.assertRaises(CliError):
@@ -427,14 +445,14 @@ class ImageTests(unittest.TestCase):
     def test_compressed_budget_counts_discarded_chunks_and_after_idat(self):
         from PIL import PngImagePlugin
         settings = (self.Image.MAX_IMAGE_PIXELS, PngImagePlugin.MAX_TEXT_CHUNK, PngImagePlugin.MAX_TEXT_MEMORY)
-        block = zlib.compress(b'x' * (1024 * 1024))
+        block = zlib.compress(b'x' * (media.MAX_PNG_TEXT_BYTES // 2))
         ztxt = chunk(b'zTXt', b'Other\0\0' + block)
         itxt = chunk(b'iTXt', b'Other\0\1\0\0\0' + block)
         iccp = chunk(b'iCCP', b'profile\0\0' + zlib.compress(b'x'))
         self.preview(inspect_media(image_payload(png(ztxt, after=itxt))), (160, 60))
         with patch.object(media.metadata, 'parse_bytes') as parse, patch.object(self.Image, 'open') as opening:
             for data in (png(ztxt, itxt, after=iccp), png(iccp, ztxt, after=itxt),
-                         png(chunk(b'zTXt', b'parameters\0\0' + zlib.compress(b'x' * (2**21 + 1)))),
+                         png(chunk(b'zTXt', b'parameters\0\0' + zlib.compress(b'x' * (media.MAX_PNG_TEXT_BYTES + 1)))),
                          png(chunk(b'iTXt', b'k\0\1\0\0\0' + block[:-1])),
                          png(chunk(b'zTXt', b'k\0\0' + block + block)), png(chunk(b'iCCP', b'p\0\0bad'))):
                 with self.assertRaises(CliError):
@@ -587,8 +605,7 @@ class NovelAITests(unittest.TestCase):
                          v4_prompt={"caption": {"base_caption": 'x' * 20000, "char_captions": []}})
         raw = png(chunk(b'tEXt', b'Comment\0' + json.dumps(huge).encode()), size=(832, 1216))
         self.assertEqual(media.metadata.parse_bytes(raw)['positive'], 'x' * 20000)
-        with self.assertRaisesRegex(CliError, '16384'):
-            inspect_media(image_payload(raw))
+        self.assertEqual(inspect_media(image_payload(raw))['positive'], 'x' * 20000)
 
     def test_nai_empty_v4_negative_falls_back_to_uc(self):
         meta = self.meta(v4_negative_prompt={"caption": {"base_caption": "   ", "char_captions": []}},

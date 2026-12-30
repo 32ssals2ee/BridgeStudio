@@ -54,16 +54,14 @@ def inspect_image(raw: bytes) -> dict:
     if not isinstance(raw, (bytes, bytearray)) or not raw:
         raise CliError("bad_param", "图片为空。")
     encoded = base64.b64encode(bytes(raw)).decode("ascii")
-    result = _call("asset.inspect", {"image_b64": encoded}, INTAKE, "画风档案库")
-    return result if isinstance(result, dict) else {}
+    return _call("asset.inspect", {"image_b64": encoded}, INTAKE, "画风档案库")
 
 
 def inspect_text(text: str) -> dict:
     _require("asset.inspect", INTAKE, "画风档案库")
     if not isinstance(text, str):
         raise CliError("bad_param", "文字无效。")
-    result = _call("asset.inspect", {"text": text, "manual": False}, INTAKE, "画风档案库")
-    return result if isinstance(result, dict) else {}
+    return _call("asset.inspect", {"text": text, "manual": False}, INTAKE, "画风档案库")
 
 
 def libraries() -> dict:

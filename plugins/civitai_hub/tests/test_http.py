@@ -196,6 +196,14 @@ class HTTP(unittest.TestCase):
         self.assertNotIn('image.civitai.com', str(data))
         return data['items']
 
+    def test_oversize_negative_blocks_partial_card(self):
+        image = self.api.client.normalize.image(dict(id=22, meta=dict(prompt='cat', negativePrompt='x' * 1_000_001)))
+        result = dict(site='civitai.com', items=[image])
+        with patch.object(self.api.client, 'images', return_value=result):
+            card, = self.req('images', {})['items']
+        self.assertIn('1,000,000', card['warnings'][0])
+        self.req('contribute', dict(image_ticket=card['image_ticket'], confirm=True, targets=['s']), expected=400)
+
     def test_details_preview_and_expiry(self):
         first, second = self.cards()
         self.assertEqual(first['sampler']['seed_text'], str(2**64 - 1))

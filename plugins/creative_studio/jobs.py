@@ -3,7 +3,7 @@ import json
 import time
 from pathlib import Path
 
-from agentbridge import config, plugins, registry
+from agentbridge import MAX_PROMPT_CHARS, config, plugins, registry
 from agentbridge.comfy import ComfyClient
 from agentbridge.output import CliError
 from .workspace import encode, ident, require, text, find_page, positive
@@ -40,12 +40,12 @@ class Jobs:
             wf = text(p.get('workflow'), 256)
             spec = registry.get(wf)
             params = p.get('params')
-            require(isinstance(params, dict) and len(encode(params)) < 250000)
+            require(isinstance(params, dict) and len(encode(params).encode()) <= 8 * 1024 * 1024)
             active = {f['key'] for f in spec['fields'] if not f.get('hidden') and
                       registry.field_active(f, registry.variant_id(spec, params))}
             slot = spec.get('prompt_slot')
             require(slot in active, "当前工作流没有可写的正向提示词")
-            value = text(p.get('layout') or p.get('prompt') or positive(s, page), 100000)
+            value = text(p.get('layout') or p.get('prompt') or positive(s, page), MAX_PROMPT_CHARS)
             require(value.strip(), '提示词为空')
             if p.get('layout'):
                 params.pop('__studio_words', None)
@@ -89,11 +89,15 @@ class Jobs:
         return job
 
     def list(self, p):
+        offset = max(0, int(p.get('offset', 0)))
+        items, remaining = [], 8 * 1024 * 1024
         with self.store.db() as con:
-            items = [json.loads(x[0]) for x in con.execute(
-                "SELECT data FROM jobs ORDER BY rowid DESC LIMIT 100 OFFSET ?",
-                (max(0, int(p.get('offset', 0))),))]
-        return dict(items=items)
+            for data, in con.execute("SELECT data FROM jobs ORDER BY rowid DESC LIMIT 101 OFFSET ?", (offset,)):
+                remaining -= len(data.encode())
+                if items and (remaining < 0 or len(items) == 100):
+                    return dict(items=items, next=offset + len(items))
+                items.append(json.loads(data))
+        return dict(items=items, next=None)
 
     def refresh(self, p):
         with self.store.db() as con:

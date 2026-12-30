@@ -19,6 +19,8 @@ from agentbridge.services import prompt_sources, run_api, workflow as workflows
 from . import mix_drafts
 
 _LIMIT = 50
+_MAX_DRAW_BYTES = 4 * 1024 * 1024
+_MAX_BATCH_BYTES = 32 * 1024 * 1024
 _TTL = 900
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
 
@@ -199,6 +201,13 @@ def _origin(data, options, role):
     return source
 
 
+def _batch_size(job, used):
+    used += len(json.dumps(job, ensure_ascii=False).encode())
+    if used > _MAX_BATCH_BYTES:
+        raise CliError('bad_param', '整批预览超过 32 MiB，请减少张数。')
+    return used
+
+
 def _prepare(workflow, params):
     return run_api.prepare_submission(workflow, params, dry_run=True, remote=plugins.current_remote())
 
@@ -224,6 +233,7 @@ def _draw_prompts(options, exclude=()):
         raise CliError('bad_param', '当前来源不支持这些选项。')
     directory_cache = {}
     draws, seen = [], set(exclude)
+    remaining = _MAX_DRAW_BYTES
     # 限制重复抽取成本，特别是需要两次 HTTP 请求的衣橱。
     deadline = time.monotonic() + 25
     for attempt in range(count + min(3 * count, 50)):
@@ -240,10 +250,11 @@ def _draw_prompts(options, exclude=()):
         if key in exclude or (options.get('unique', True) and key in seen):
             continue
         seen.add(key)
+        remaining -= len(item['text'].encode())
+        if remaining < 0:
+            raise CliError('bad_param', '预览正文过大，请减少张数。')
         draws.append(item)
         if len(draws) == count:
-            if len(json.dumps(draws, ensure_ascii=False).encode()) > 1024 * 1024:
-                raise CliError('bad_param', '预览正文过大，请减少张数。')
             return draws
     raise CliError('empty_source', f'本次只抽到 {len(draws)} 条不同正文，请减少张数或允许重复。')
 
@@ -300,6 +311,7 @@ def _compose_draws(options, draws, prepared_jobs=None):
     rng = random.Random(options['seed'])
     styles, scope = ([], None) if options.get('no_style') else _pool(options, 'style')
     jobs, cache, seen = [], {}, set()
+    used = 0
     for item in draws:
         if '_sample' not in item:
             item.update(_style=rng.choice(styles) if styles else None, _sample=rng.randrange(2**32), _locked=False)
@@ -327,6 +339,7 @@ def _compose_draws(options, draws, prepared_jobs=None):
         jobs.append(dict(scope=scope, prompt_asset=None, style_asset=sid, sources=dict(prompt=origin, style=style),
                          locked=item['_locked'], duplicate=key in seen, sample_seed=item['_sample'],
                          positive=params[spec['prompt_slot']], params=params, graph_hash=_digest(prepared['graph'])))
+        used = _batch_size(jobs[-1], used)
         seen.add(key)
     return dict(workflow=workflow, seed=options['seed'], jobs=jobs)
 
@@ -342,6 +355,7 @@ def _compose(options, prepared_jobs=None):
     total = len(prompts) * len(styles)
     choices = _draw(options, rng, total, '种组合')
     jobs, cache = [], {}
+    used = 0
     for n in choices:
         p, s = divmod(n, len(styles))
         pid, sid = prompts[p], styles[s]
@@ -356,6 +370,7 @@ def _compose(options, prepared_jobs=None):
         sources = dict(prompt=_origin(cache[pid], options, 'prompt'), style=_origin(cache[sid], options, 'style'))
         jobs.append(dict(scope=scope, prompt_asset=pid, style_asset=sid, sources=sources, params=params,
                          positive=params[spec['prompt_slot']], graph_hash=_digest(prepared['graph'])))
+        used = _batch_size(jobs[-1], used)
     return {'workflow': workflow, 'seed': options['seed'], 'jobs': jobs, 'combinations': total}
 
 
@@ -469,6 +484,7 @@ def register(ctx):
     pending = {}
     guard = threading.Lock()
     history_guard = threading.Lock()
+    writing = set()
 
     def preview(payload, *, generated=False):
         options = deepcopy(payload)
@@ -499,7 +515,7 @@ def register(ctx):
     def issue(options, draws, result, target, previous=None):
         if target != run_api.submission_target():
             raise CliError('stale_preview', '当前实例已切换，请重新预览。')
-        if draws is not None and len(json.dumps(draws, ensure_ascii=False).encode()) > 1024 * 1024:
+        if draws is not None and len(json.dumps(draws, ensure_ascii=False).encode()) > _MAX_DRAW_BYTES:
             raise CliError('bad_param', '预览正文过大，请减少张数。')
         ticket = secrets.token_hex(16)
         digest = _digest(result)
@@ -609,15 +625,21 @@ def register(ctx):
     def save(row):
         # 单行追加；日志故障不能掩盖已入队的 prompt_id，也不能触发重投。
         try:
-            path = history_path()
-            line = (json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
             with history_guard:
-                if path.exists() and path.stat().st_size > 4 * 1024 * 1024:
+                # 逐项落盘，只在批次之间轮转；并发提交时等所有在写批次结束。
+                rotate = not writing
+                if row['status'] == 'queued' and row['position'] < row['total']:
+                    writing.add(row['batch'])
+                else:
+                    writing.discard(row['batch'])
+                path = history_path()
+                line = (json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+                if rotate and path.exists() and path.stat().st_size > 4 * 1024 * 1024:
                     path.replace(path.with_name(path.name + '.1'))
                 with path.open('ab', buffering=0) as out:
                     if out.write(line) != len(line):
                         row['history_error'] = True
-        except OSError:
+        except (OSError, ValueError, TypeError):
             row['history_error'] = True
 
     def history(query):
@@ -633,16 +655,19 @@ def register(ctx):
         batch = first('batch', '')
         rows = deque(maxlen=limit)
         try:
-            with history_path().open('rb') as stream:
-                for line in stream:
-                    try:
-                        row = json.loads(line)
-                    except (UnicodeError, ValueError):
+            path = history_path()
+            with history_guard:
+                for file in (path.with_name(path.name + '.1'), path):
+                    if not file.exists():
                         continue
-                    if isinstance(row, dict) and row.get('batch') and (not batch or batch == row['batch']):
-                        rows.append(row)
-        except FileNotFoundError:
-            pass
+                    with file.open('rb') as stream:
+                        for line in stream:
+                            try:
+                                row = json.loads(line)
+                            except (UnicodeError, ValueError):
+                                continue
+                            if isinstance(row, dict) and row.get('batch') and (not batch or batch == row['batch']):
+                                rows.append(row)
         except OSError as exc:
             raise CliError('history_unavailable', '批次历史暂时不可读。') from exc
         return {'items': list(reversed(rows))}

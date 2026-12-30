@@ -119,6 +119,12 @@ class MemoryTests(unittest.TestCase):
     def tasks(self):
         return queue_memory._load_tasks()
 
+    def test_long_prompt_survives_queue_cache(self):
+        text = '🌟' * 999_999 + '尾'
+        self.record('long', text)
+        task, = self.tasks()
+        self.assertEqual(task['prompt']['1']['inputs']['text'], text)
+
     def test_record_limit_eviction_clear_and_disabled(self):
         for i in range(105):
             self.record(f'p{i:03d}', f'prompt {i}')

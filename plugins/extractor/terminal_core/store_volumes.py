@@ -12,12 +12,11 @@ from .errors import (
     E_EMPTY,
     E_ENTRY_NOT_FOUND,
     E_NOT_FOUND,
-    E_TOO_LONG,
     TerminalCoreError,
 )
 from .jsonio import append_line, atomic_write_json, atomic_write_text, ensure_dir, read_json
 from .normalize import entry_id, has_blank_line, prepare_body
-from .render import MAX_TEXT
+from .render import check_length
 from .store_core import SCHEMA_VERSION, _now
 
 
@@ -53,8 +52,7 @@ class StoreVolumesMixin:
         body = prepare_body(text)
         if not body:
             raise TerminalCoreError(E_EMPTY, "正文为空")
-        if len(body) > MAX_TEXT:
-            raise TerminalCoreError(E_TOO_LONG, f"正文过长：{len(body)} 字符（上限 {MAX_TEXT}）")
+        check_length(len(body))
 
         with self._lock:
             self._ensure_layout()

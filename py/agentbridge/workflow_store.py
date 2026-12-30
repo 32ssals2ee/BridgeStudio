@@ -703,6 +703,8 @@ def _restore_files_from_snapshot(snap: dict) -> None:
 
 # ------------------------------------------------------------------ 写入
 def _validate_graph_shape(graph: Any) -> None:
+    from .registry import validate_workflow_value
+
     if not isinstance(graph, dict) or not graph:
         raise CliError(E_BAD_PARAM, "graph 必须是非空对象")
     for nid, node in graph.items():
@@ -715,6 +717,7 @@ def _validate_graph_shape(graph: Any) -> None:
         if not isinstance(inputs, dict):
             raise CliError(E_BAD_PARAM, f"节点 {nid} 的 inputs 不是对象")
         for name, value in inputs.items():
+            validate_workflow_value(value)
             if isinstance(value, (list, tuple)):
                 if not (len(value) == 2 and isinstance(value[1], int) and not isinstance(value[1], bool)):
                     raise CliError(E_BAD_PARAM, f"节点 {nid}.{name} 的 link 必须是 [node, slot]")
@@ -824,6 +827,8 @@ def mutate(wf_id: str, reason: str, *, mutate_spec: Callable | None = None,
                 mutate_graph(graph_data)
             if not isinstance(spec_data, dict):
                 raise CliError(E_BAD_PARAM, "spec 必须是对象")
+            registry.validate_workflow_value(spec_data.get("defaults"))
+            registry.validate_workflow_value(spec_data.get("fields"))
             _validate_graph_shape(graph_data)
             spec_data["id"] = wf_id
             spec_data["api_file"] = os.path.relpath(graph_path, spec_path.parent).replace("\\", "/")

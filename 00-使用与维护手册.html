@@ -165,7 +165,8 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <p>点「同步触发词」或「同步本组」可重新读取元数据。支持 LoraManager、同名 <code>.metadata.json</code>、<code>.civitai.info</code>、<code>.json</code> 文件，以及 LoRA 中心已按 SHA-256 匹配的 Civitai 来源。没有元数据时可手动编辑。存在同名模型时请使用完整相对路径。单条最多保留 128 个词，每个词不超过 256 字符。</p>
 <h3 id="use-14">工作流草稿和模型组件</h3>
 <p>新导入的工作流如有多个可调采样器，生成参数会按上游到下游显示 K1、K2 等按钮与节点编号。切换按钮只改变正在编辑的参数组，所有组的改动随本次任务一起提交。高级采样器使用 <code>noise_seed</code>。已连线的参数不直接覆盖，多个潜空间尺寸按节点分组。不能离线确定的分支可能同时列出，请按实际连线核对。既有登记保持原映射，想试用新推断可改名导入副本。</p>
-<p>本机管理员可在正文下方勾选「记住本工作流草稿」，等提示「草稿已保存」后刷新。每个工作流独立保存正反向、各段文字、参数、变体、LoRA 栈、逐词开关和模型组件。参考图只保存相对引用，绝对路径和图片内容不写入。默认仅在本页保留。存档位于数据目录的 <code>.state/studio/drafts.sqlite3</code>，含私人提示词，请勿公开。单个草稿上限 512 KiB。</p>
+<p>本机管理员可在正文下方勾选「记住本工作流草稿」，等提示「草稿已保存」后刷新。每个工作流独立保存正反向、各段文字、参数、变体、LoRA 栈、逐词开关和模型组件。参考图只保存相对引用，绝对路径和图片内容不写入。默认仅在本页保留。存档位于数据目录的 <code>.state/studio/drafts.sqlite3</code>，含私人提示词，请勿公开。单个草稿上限 8 MiB。</p>
+<p>工作流文本参数、提取器正文、图片采集、归库和图库重跑均按每个字段最多 100 万个 Unicode 码点计数。正向和负向分别计算，QQ 纯文本按单条消息计算。图片、配方文件和整批导入另有体积限制。旧版漏读的图库正文会从原图重新解析。已经以截短内容保存的记录，需要从完整原文或原图重新导入。</p>
 <p>「清除存档」关闭记忆并保留当前编辑。「恢复工作流默认」重置当前编辑，开启记忆时会保存重置后的状态。工作流图或字段发生变化时，旧草稿暂停恢复。点「恢复兼容字段」可取回提示词与仍适用的普通字段，核对后再勾选记忆。多窗口保存冲突时，先复制保留本窗口的改动，再刷新核对。</p>
 <p>连接目标 ComfyUI 后，在「生成参数 → 模型组件」按节点编号选择主模型、CLIP 或 VAE，确认后点「应用」。已映射字段与参数栏同步，未映射的组件只覆盖当前变体的本次提交。只显示支持的加载器和可选的文件输入，不会替换节点连线或改写工作流文件。</p>
 <h3 id="use-15">从旧图重抽并核对回执</h3>
@@ -253,11 +254,11 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 </ul>
 <h3 id="features-7">预览、编辑与保存批次</h3>
 <ul>
-<li><strong>批量跑图</strong>每次 1 至 50 张。池、原生搭配和衣橱可保留工作流默认画风，也可随机组合已入库画风。抽词种子从填写值逐次递增，留空自动生成，与采样种子独立。去重针对合并画风前的抽取正文。若不够、超时或结果过大，请减少张数或放宽去重条件。</li>
+<li><strong>批量跑图</strong>每次 1 至 50 张，整批预览数据最多 32 MiB。池、原生搭配和衣橱可保留工作流默认画风，也可随机组合已入库画风。抽词种子从填写值逐次递增，留空自动生成，与采样种子独立。去重针对合并画风前的抽取正文。若不够、超时或结果过大，请减少张数或放宽去重条件。</li>
 <li><strong>编辑批次</strong>：池、原生搭配和衣橱预览后勾选卡片，可保留画风重抽正文、保留正文换另一画风、锁定防止重抽、解锁或删除。关闭去重后可复制，副本使用新采样种子；重复正文会标注。仅用工作流默认画风时不显示换画风。只想提交部分结果时先点「仅保留所选」，再核对剩余列表并确认提交；不会自动跑图。要跨重启保留结果，请主动保存草稿。</li>
 <li><strong>批次草稿</strong>支持原生、本地池和衣橱。预览后点「保存整批为草稿」，也可勾选若干条后点「保存所选为草稿」。每个目标可保存 32 份，每份最多 3 MiB，含正文与生成设置。右栏可删除或恢复。恢复按原顺序保留画风和种子，重新检查工作流及资源，生成新的 15 分钟预览。原有锁定凭据不会保存，带字段锁的草稿不能重抽正文。恢复和保存均不排队，请先核对历史，避免重复提交。</li>
 <li><strong>导入多条正文</strong>请在「创作中心 → 资料库 → 素材 → 批次草稿」选批次，勾选后点「追加到本页」或「逐条新建页面」。仅导入预览中的正向正文，保留原稿及系列画风，沿用工程自动保存。工作流变化导致无法恢复批次时，仍可在此取回正文。</li>
-<li><strong>确认提交</strong>前请展开预览核对正文和参数。修改设置后须重新预览。池、原生搭配和衣橱的正文保存在服务端临时预览中，确认时不会重新抽取。预览最多保留 15 分钟，服务重启或预览过多会提前失效。确认后先预检整批，再逐项排队。中途出现提交失败时先查批次历史和队列，以免重复提交。</li>
+<li><strong>确认提交</strong>前请展开预览核对正文和参数。修改设置后须重新预览。池、原生搭配和衣橱的正文保存在服务端临时预览中，确认时不会重新抽取。预览最多保留 15 分钟，服务重启或预览过多会提前失效。确认后先预检整批，再逐项排队。中途出现提交失败时先查批次历史和队列，以免重复提交。历史面板显示最近 50 条，按批次轮转，长期保留请保存批次草稿。</li>
 </ul></section><section id="creative-studio"><a class="back" href="#home">回到首页 ↑</a><h2>创作中心 · 从系列文稿到选页出图</h2><div class="toc"><a href="#creative-studio-1">建立第一页</a><a href="#creative-studio-2">随机搭配</a><a href="#creative-studio-3">多条搭配入稿</a><a href="#creative-studio-4">角色、工程备份与反推</a><a href="#creative-studio-5">本地 WD14 打标</a><a href="#creative-studio-6">配置 AI 对话和长期偏好</a><a href="#creative-studio-7">查词、问卷、选段和采纳</a><a href="#creative-studio-8">内置 prompt-craft 提示词技能</a><a href="#creative-studio-9">区域与分镜</a><a href="#creative-studio-10">提交页面并核对回执</a><a href="#creative-studio-11">本地 AI 网关</a></div><p>在本机管理员面板打开「创作 → 创作中心」。首次设置可离线进入，写词、构图和排分镜可独立完成。需要生成时再选择 ComfyUI 工作流。</p>
 <h3 id="creative-studio-1">建立第一页</h3>
 <ol>
@@ -1008,7 +1009,7 @@ Set-Content -LiteralPath $sample -Encoding utf8 -Value &#x27;{&quot;positive&quo
 <h3 id="tag-library-6">发送到提示词工作台</h3>
 <ul>
 <li>从图鉴保存到词库。选中浮层「发送到抽取器」打开选择库对话框，POST <code>/send-to-extractor</code> 调用<code>extractor</code> 能力 <code>prompt.save</code>，显示「已保存条目 &lt;id&gt;」或「已存在，定位到 &lt;id&gt;」；选区保留。</li>
-<li>从提示词工作台填入草稿。工具栏「从图鉴加入」仅在插件模式且有写权限、检测到本插件面板时显示；打开同源 iframe <code>/plugin/tag_library/?picker=extractor&amp;ticket=...</code>（不使用 <code>srcdoc</code>），图鉴点击「加入抽取器」后经 <code>window.parent.postMessage</code> 回填 <code>#composeText</code>（已有内容前置 <code>, </code>），成功提示「已加入 N 个标签到编辑框」。消息校验 origin、source iframe、ticket、活动状态与 dialog 打开；非法消息丢弃；共享归一化规则：逐项 trim、去空、精确去重保序、1..200 项、每项 ≤256 字符、拼接 ≤200000 字符（按 Unicode code point 计数）。</li>
+<li>从提示词工作台填入草稿。工具栏「从图鉴加入」仅在插件模式且有写权限、检测到本插件面板时显示；打开同源 iframe <code>/plugin/tag_library/?picker=extractor&amp;ticket=...</code>（不使用 <code>srcdoc</code>），图鉴点击「加入抽取器」后经 <code>window.parent.postMessage</code> 回填 <code>#composeText</code>（已有内容前置 <code>, </code>），成功提示「已加入 N 个标签到编辑框」。消息校验 origin、source iframe、ticket、活动状态与 dialog 打开；非法消息丢弃；共享归一化规则：逐项 trim、去空、精确去重保序、1..200 项、每项 ≤256 字符（按 Unicode code point 计数）。</li>
 </ul>
 <h3 id="tag-library-7">路由、能力与 CLI</h3>
 <ul>
@@ -1147,14 +1148,14 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <tr><td>指定时间</td><td>选择最近 3 天、7 天、30 天或本月全量。想重新分析已保存图片时选「重查已有元数据」。</td></tr>
 <tr><td>自动增量</td><td>默认关闭，间隔 5 至 1,440 分钟。开启后等待一个间隔再首次执行。</td></tr>
 <tr><td>收集工作流</td><td>默认开启。收集图片内嵌的 ComfyUI <code>workflow</code>、<code>prompt</code>、<code>comment</code> 或 <code>description</code> 包装 JSON 和消息中的工作流 JSON。也可从「工作流」手动导入。要编辑生成参数请另行导入<a href="#workflow">工作流工具台</a>。</td></tr>
-<tr><td>收集零散提示词</td><td>默认关闭。对 8 至 16,384 字符的文本使用 <code>intake</code> 识别。配置关键词后，以「关键词:」开头的内容可强制收录。</td></tr>
+<tr><td>收集零散提示词</td><td>默认关闭。对 8 至 1,000,000 字符的文本使用 <code>intake</code> 识别。配置关键词后，以「关键词:」开头的内容可强制收录。</td></tr>
 <tr><td>黑名单 QQ</td><td>逗号分隔。采集跳过这些发送者的图片和文本，已有记录在图库、收藏、书签、配方、统计和待删中隐藏。</td></tr>
 <tr><td>特别关心 QQ</td><td>逗号分隔，与黑名单互斥。「特别关心」页显示这些发送者的图片，群文件可按上传者筛选。</td></tr>
 </table>
 <h3 id="qqcollect-5">为什么有些群图会被跳过</h3>
 <ul>
 <li>只处理 QCE 返回的普通图片（跳过 <code>picSubType</code> 1/7/11 表情包、路径含 <code>Emoji</code> 的图、长边 ≤768 的小图）。</li>
-<li>下载前先用前 128 KiB 做前缀筛查（PNG 看首个 IDAT 前是否有文本块，或是否带 stealth_pnginfo/stealth_pngcomp 最低位签名；其他格式看生成参数关键词），拿不准才完整下载。</li>
+<li>下载前先用前 128 KiB 做前缀筛查（PNG 检查文本块、分享块及隐写签名，必要时按块长度跳过像素数据，再读最多 128 KiB 确认后置元数据；其他格式看生成参数关键词），拿不准才完整下载。</li>
 <li>完整下载优先 QCE 本地缓存路径，否则用 OneBot rkey 从 QQ 图片源取图；单文件上限 8 MiB，仅接受 PNG / JPEG / WebP，按真实内容魔数决定格式。</li>
 <li>通过 <code>intake.asset.inspect</code> 复核，只有带生成数据（ComfyUI / A1111 / NovelAI V4–V5，含 stealth 隐藏元数据）才保留原图；无元数据、损坏或超限的临时文件立即丢弃，不入库、不进待删箱。NovelAI 的 Comment JSON 与 hidden stealth 文本会解析提示词、负向词、模型、步数/CFG/采样器/调度器/种子/尺寸与角色提示词，可像其他来源一样快捷入库或批量入库。</li>
 <li>保留的原图不改不缩放，存于状态目录 <code>images/&lt;群号&gt;/&lt;md5&gt;.&lt;ext&gt;</code>；缩略图为 480px JPEG（<code>thumbs/&lt;md5&gt;.jpg</code>）。</li>
@@ -1272,7 +1273,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <p>加密版用于分享生成配方，不是完整的 PNG 备份。只保留 API 图和已有的 UI 工作流等协议字段，不保留额外的作者备注、第三方参数等 PNG 文本。重要作品请启用元数据并选择「普通 + 加密」。仅加密模式失败时不会另存普通图。分享时请选 <code>_encrypted.png</code>。</p>
 <ul>
 <li><strong>下载普通源文件</strong>：原始字节，包含原有元数据；不做隐私清理。</li>
-<li><strong>下载加密源文件</strong>：点击直接下载新 PNG。对外发送前可单独点「预览配方」，核对断开节点、备注、资源名和自定义输入。不覆盖原图，不自动上传，不执行工作流。导出时也会检查嵌套 JSON 中的常见敏感字段，但不能保证识别所有隐私。普通图转分享时，必须有可识别的保存节点，且所有保存和预览输出都能追溯到同一活动采样器和实际提示词。若只有一个活动采样器，但存在无关预览分支，可在原工作流的目标 VAE 解码后使用 BridgeStudio 保存节点。多个活动采样器暂不支持加密，即使指定保存分支也请使用普通源文件。提示词和独立负向条件各限 16,384 字符，超限请保留普通图。仅有草稿、推测词或 UI 工作流不支持加密。</li>
+<li><strong>下载加密源文件</strong>：点击直接下载新 PNG。对外发送前可单独点「预览配方」，核对断开节点、备注、资源名和自定义输入。不覆盖原图，不自动上传，不执行工作流。导出时也会检查嵌套 JSON 中的常见敏感字段，但不能保证识别所有隐私。普通图转分享时，必须有可识别的保存节点，且所有保存和预览输出都能追溯到同一活动采样器和实际提示词。若只有一个活动采样器，但存在无关预览分支，可在原工作流的目标 VAE 解码后使用 BridgeStudio 保存节点。多个活动采样器暂不支持加密，即使指定保存分支也请使用普通源文件。提示词和独立负向条件各限 1,000,000 个 Unicode 码点。使用长提示词时，请同步更新 Bridge Studio 和 ComfyUI 配套节点。超限请保留普通图。仅有草稿、推测词或 UI 工作流不支持加密。</li>
 <li>字符串节点直连 CLIP 时，完整 JSON 与直接填写一样公开。拼接按输入次序保留重复引用。停用或状态不明的多行编辑器、列表输出和无法确认的拼接来源不支持加密。自定义采样器的种子、独立负向条件等可能无法自动填入画风库，需核对原始配方。</li>
 <li>已封装的图自动解析，只读查看配方。BS01/02 不是加密图。原图没有画布工作流时只还原 API 图。不要运行来源不明的工作流。</li>
 <li>手动收图可传 PNG 原图或文件；QQ 自动采集仅筛选图片消息，不采附件，跳过长边不超过 768 像素的图，另有图结构和元数据限制。截图、压缩、转码或清除元数据可能导致无法还原。</li>
@@ -1281,7 +1282,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <ul>
 <li>单帧 8 位 RGB/RGBA PNG，最多 16,000,000 像素、8 MiB、8192 块。源 <code>prompt</code> 和可选 <code>workflow</code> 为 JSON 对象，接受 tEXt、zTXt、iTXt。透明键、动画、ICC、显式色彩标记（如 gAMA、sRGB）、EXIF 等不支持。加密导出保留 IHDR、连续 IDAT、IEND，不重编码像素。</li>
 <li>IHDR 后、首个 IDAT 前存一个未压缩 iTXt（NL 为 <code>Positive Prompt</code>，JSON 为 <code>Prompt</code>，空语言及翻译关键字，UTF-8）及一个 <code>brSg</code> 块。不另写明文负向、LoRA、<code>prompt</code>、<code>workflow</code> 或 <code>parameters</code>。</li>
-<li><code>brSg</code> 负载：<code>BS03</code> 或 <code>BS04</code>（ASCII 4 字节）+ <code>key_id</code>（8 字节）+ 每次新生成的随机 nonce（12 字节）+ 密文 + GCM 标签（16 字节）。AES-256-GCM 的附加认证数据为前述 24 字节头 + 原始 IHDR 数据 13 字节 + 提示词 UTF-8 字节。密文对应单个 zlib 流；先验证再解压。负载 ≤ 1 MiB，展开 ≤ 2 MiB。未知标识、标签错误、拼接流或数据不一致均拒绝。</li>
+<li><code>brSg</code> 负载：<code>BS03</code> 或 <code>BS04</code>（ASCII 4 字节）+ <code>key_id</code>（8 字节）+ 每次新生成的随机 nonce（12 字节）+ 密文 + GCM 标签（16 字节）。AES-256-GCM 的附加认证数据为前述 24 字节头 + 原始 IHDR 数据 13 字节 + 提示词 UTF-8 字节。密文对应单个 zlib 流；先验证再解压。负载 ≤ 8 MiB，展开 ≤ 16 MiB，整个 PNG 仍须 ≤ 8 MiB。未知标识、标签错误、拼接流或数据不一致均拒绝。</li>
 <li>UTF-8 JSON：<code>prompt</code> 完整 API 图、<code>workflow</code> UI 图或 null、<code>pixels</code> 逐行 RGB/RGBA 原始字节 SHA-256 小写十六进制、<code>ihdr</code> 13 字节头数据的小写十六进制、BS03 的 <code>positive</code> 或 BS04 的 <code>prompt_text</code> 与公开提示词完全相同。节点最多 2048 个，拒绝重复键。</li>
 <li>兼容 BS02：版本 + 原始 JSON 的 SHA-256（32 字节）+ zlib 流。BS01 结构相似但 JSON 只有 <code>prompt</code>、<code>workflow</code>、<code>pixels</code>，公开正向须匹配一个 CLIPTextEncode 文本。</li>
 </ul>

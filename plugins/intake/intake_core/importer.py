@@ -24,7 +24,7 @@ from pathlib import Path
 # 本地等价实现。这里**不**改 sys.path——否则 standalone 会被悄悄切回框架默认值。
 from .errors import CliError, resolve_within
 
-from . import availability, libraries, metadata, thumbs
+from . import availability, libraries, thumbs
 
 __all__ = ["resolve_source", "import_image", "backfill", "last_import_targets"]
 
@@ -312,7 +312,7 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
         clean = inspect_media.validate_image_file(src)
     except Exception:  # noqa: BLE001 - 坏文件/超限统一按无元数据拒绝
         return {"results": [{"target": "*", "ok": False, "error": "no_metadata"}]}
-    meta = metadata.parse_bytes(clean)
+    meta = inspect_media.parse_checked(clean)
     if not meta.get("ok"):
         return {"results": [{"target": "*", "ok": False, "error": "no_metadata"}]}
 

@@ -309,7 +309,7 @@ class Store:
             total = db.execute("SELECT COUNT(*) " + base, args).fetchone()[0]
             rows = db.execute(
                 "SELECT i.md5,i.group_code,i.file,i.ext,i.size,i.width,i.height,i.msg_time,i.sender,i.sender_qq,"
-                "i.source,i.category,i.model,i.positive,i.negative,i.lora_text,i.ingested_asset_id,"
+                "i.source,i.category,i.model,substr(i.positive,1,160) AS positive,i.lora_text,i.ingested_asset_id,"
                 "i.created_at,COALESCE(m.favorite,0) AS favorite,COALESCE(m.bookmarked,0) AS bookmarked "
                 + base + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                 args + [int(limit), int(offset)],

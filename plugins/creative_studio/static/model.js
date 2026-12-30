@@ -5,10 +5,17 @@ const CreativeModel=(()=>{
   const page=(title='第 1 页')=>({id:id(),title,negative:'',sections:['主体','环境','镜头与光影'].map(t=>section(t)),boxes:[],panels:[]});
   const series=title=>({id:id(),title,pages:[page()],chats:[],notes:'',style:''});
   const positive=(s,p)=>[s.style,...p.sections.map(x=>x.text)].map(x=>x?.trim()).filter(Boolean).join('\n');
+  function validPrompt(text){
+    if(typeof text!=='string'||text.includes('\0'))return false;
+    if(text.length<=1000000)return true;
+    let count=0;
+    for(const point of text)if(++count>1000000)return false;
+    return true;
+  }
   function importPrompts(doc,s,pg,rows,asPages){
     if(!doc.series.includes(s)||!s.pages.includes(pg))throw Error('页面已变化，请重新打开草稿');
-    if(!rows.length||rows.length>50||rows.some(x=>typeof x.text!=='string'||!x.text.trim()||
-      x.text.includes('\0')||[...x.text].length>32000))throw Error('请选择有效正文，每条最多 32000 字');
+    if(!rows.length||rows.length>50||rows.some(x=>!validPrompt(x.text)||!x.text.trim()))
+      throw Error('请选择有效正文，每条最多 100 万字');
     const target=asPages?s.pages:pg.sections;
     if(target.length+rows.length>(asPages?500:250))throw Error('剩余页面或段落数不足，本次未导入');
     const added=rows.map(({position,text})=>{
@@ -171,6 +178,6 @@ const CreativeModel=(()=>{
     }
     return out;
   }
-  return {id,section,page,series,positive,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
+  return {id,section,page,series,positive,validPrompt,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
 })();
 if(typeof module!=='undefined') module.exports=CreativeModel;

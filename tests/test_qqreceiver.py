@@ -207,7 +207,7 @@ class ReceiverTests(unittest.TestCase):
 
     def test_text_image_and_json_inclusive_limits(self):
         self.start(callback=lambda data: {'accepted': False})
-        text = '文' * (16 * 1024)
+        text = '文' * 1_000_000
         self.assertEqual(self.post(dict(self.event, id='a' * 128, text=text))[0], 200)
         self.assertEqual(self.post(dict(self.event, text=text + '文'))[0], 413)
         # 8 MiB is 2 mod 3: removing its one padding character adds exactly one byte.
