@@ -11,7 +11,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Version 0.32.0](https://img.shields.io/badge/version-0.32.0-2ea44f?style=flat-square)](CHANGELOG.md)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-orange?style=flat-square&logo=creativecommons&logoColor=white)](LICENSE)
-[![tests: 1153 Python · 300 JS](https://img.shields.io/badge/tests-1153%20Python%20%C2%B7%20300%20JS-6f42c1?style=flat-square)](tests/run_release.py)
+[![tests: 1227 Python · 342 JS](https://img.shields.io/badge/tests-1227%20Python%20%C2%B7%20342%20JS-6f42c1?style=flat-square)](tests/run_release.py)
 [![34 plugins](https://img.shields.io/badge/plugins-34-8b5cf6?style=flat-square)](docs/features.md)
 [![Windows setup + portable | Web UI](https://img.shields.io/badge/Windows-setup%20%2B%20portable%20%7C%20Web%20UI-0078D6?style=flat-square&logo=windows&logoColor=white)](docs/quickstart.md)
 [![Download v0.32.0](https://img.shields.io/badge/download-v0.32.0-0969DA?style=flat-square&logo=github)](https://github.com/LeafOwO/BridgeStudio/releases/tag/v0.32.0)
@@ -73,7 +73,7 @@ Windows 安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需�
 
 - **使用内置模板**。`moss`、`anima`、`krea2` 和 `mimi_moss_k2_native` 使用 ComfyUI 核心节点。`mimi_moss_k2` 还需 KJNodes 和 Easy Use。按本机实际文件名选择模型，再预检。
 - **导入自己的工作流**。在工作流工具台选择或拖入 JSON。API 图可离线分析，UI 画布图需要从目标 ComfyUI 读取 `/object_info`。先预览，核对节点、文字段、图片输入和多阶段种子，确认后再写入。已有登记可改名导入副本做对照。[导入与诊断](plugins/toolflow/README.md) · [第三方节点适配](docs/workflow-adaptation.md)
-- **使用专属控制台**。本机管理员在「工作流 → 工作流工具台」拖入一张图片即可反查参数。可把 LoRA 组合存到指定空槽，或绑定本机 Agent 辅助调整界面。先预检，确认后再生成。[画风管理、AI 对话与布局](docs/workflow-adaptation.md)
+- **使用专属控制台**。本机管理员在「工作流 → 工作流工具台」拖入一张图片即可反查参数。点「调整布局」移动和缩放模块，点「创作中心」把草稿送去编辑。可把 LoRA 组合存到指定空槽，或绑定本机 Agent 辅助调整界面。先预检，确认后再生成。[画风管理、AI 对话与布局](docs/workflow-adaptation.md)
 - **比较 LoRA 权重**。在当前组启用一项 LoRA，点「权重对照」，给出 2 至 8 个不同的模型权重。核对预览后再整批预检并提交。可选两张比较，或选 2 至 4 张保存带标注的拼图。[操作与限制](docs/user.md)
 
 <a id="plugins"></a>
@@ -84,7 +84,7 @@ Windows 安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需�
 | 任务 | 入口 |
 |---|---|
 | 整理素材与词库 | [画风档案库](plugins/intake/README.md) · [提示词工作台与智能搭配](docs/features.md) · [画师与图鉴](plugins/tag_library/README.md) |
-| 保存生成设置 | [工作流配方](plugins/style/README.md) · [LoRA 中心](plugins/lora_hub/README.md) · [模型回收站](docs/user.md) |
+| 保存生成设置 | [工作流配方](plugins/style/README.md) · [LoRA 模型库](plugins/lora_hub/README.md) · [模型回收站](docs/user.md) |
 | 归档在线素材 | [Civitai 中心](plugins/civitai_hub/README.md) · [群聊采集器](plugins/qqcollect/README.md) · [AstrBot 采集箱](plugins/qqinbox/README.md) |
 | 管理或扩展插件 | [启停与恢复](docs/plugin-management.md) · [API 2 开发示例](docs/plugin-dev.md) · [独立进程](docs/workers.md) |
 

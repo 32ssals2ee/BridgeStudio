@@ -81,6 +81,40 @@ class WorkflowAdapter(unittest.TestCase):
         with patch.object(api.plugins, 'is_local_admin_context', return_value=True):
             self.assertIn('items', handler({}, {'op': 'list'}))
 
+    def test_uploaded_reference_rechecks_dynamic_image_list_without_resetting_draft(self):
+        graph = example()
+        graph['ref'] = dict(class_type='LoadImage', inputs=dict(image='old.png'))
+        with patch.dict(INFO, LoadImage={'input': {'required': {'image': [['old.png'], {'image_upload': True}]}}}):
+            data = self.load(graph)
+            field = next(f for f in data['fields'] if f['type'] == 'image')
+            self.assertEqual(field['options'], ['old.png'])
+            self.assertTrue(field.get('dynamic_image'))
+            self.client.object_info_for.reset_mock()
+            INFO['LoadImage']['input']['required']['image'][0].append('new.png')
+            steps = next(f for f in data['fields'] if f['type'] == 'int')
+            prepared = self.call('preview', edits={field['key']: 'new.png', steps['key']: '9'})
+            self.assertEqual(json.loads(prepared['graph'])['private-node']['inputs']['size'], 9)
+            self.assertEqual(json.loads(prepared['graph'])['ref']['inputs']['image'], 'new.png')
+            self.client.object_info_for.assert_any_call(['LoadImage'], refresh=True)
+            reopened = self.open()
+            self.assertEqual(next(f for f in reopened['fields'] if f['type'] == 'image')['options'],
+                             ['old.png', 'new.png'])
+            self.client.object_info_for.reset_mock()
+            self.call('preview', edits={field['key']: 'new.png'})
+            self.assertFalse(any(call.kwargs.get('refresh') for call in self.client.object_info_for.call_args_list))
+            with self.assertRaises(CliError):
+                self.call('preview', edits={field['key']: 'missing.png'})
+            original = self.call('preview')
+            self.assertEqual(json.loads(original['graph'])['ref']['inputs']['image'], 'old.png')
+            self.client.submit.assert_not_called()
+
+    def test_reference_upload_keeps_explicit_image_restrictions(self):
+        field = dict(key='ref', label='Image', type='image', options=['allowed.png'])
+        plan = dict(fields=[field], slots={})
+        with self.assertRaisesRegex(CliError, '不在可选范围内'):
+            adapter._execute({}, plan, {'styles': {}}, {'edits': {'ref': 'new.png'}}, None, self.client)
+        self.client.object_info_for.assert_not_called()
+
     def test_image_drop_single_batch_guards_final_graph_before_submit(self):
         graph = example()
         graph['private-node']['inputs']['batch_size'] = 5
@@ -229,7 +263,120 @@ class WorkflowAdapter(unittest.TestCase):
         self.assertNotIn('private', str(catalog))
         self.assertEqual(catalog['items'][0]['trigger_words'], ['sample-word'])
         rows = [ROW, dict(ROW, name='folder/sample.v2.safetensors'), dict(ROW, name='other/sample.v2')]
-        self.assertEqual(adapter._missing(rows, adapter._inventory(self.client)), [2])
+        self.assertEqual(adapter._resolve_rows(rows, adapter._inventory(self.client))['remapped'], {2: 'folder/sample.v2'})
+
+    def test_moved_manager_files_resolve_for_preview_and_submission_only(self):
+        graph = example()
+        rows = [dict(ROW, name=r'old\SAMPLE.v2', locked=True), dict(ROW, active=False, name='not-installed'),
+                dict(ROW, name='FOLDER/sample.v2.safetensors')]
+        graph['2']['inputs'].update(loras=rows, text='prefix ' + registry._loras_text(rows) + ' suffix')
+        self.load(graph)
+        saved = self.call('save_style', name='Moved', rows=rows)
+        style, = saved['styles']
+        self.assertEqual((style['active'], style['count'], style['missing'], style['ambiguous']), (2, 3, 0, 0))
+        self.open()
+        original = self.call('style', style=style['id'])
+        self.assertEqual(original['rows'], controls.normalize_rows(rows))
+        self.assertEqual(original['missing'], [])
+        preview = json.loads(self.call('preview')['graph'])
+        inputs = preview['2']['inputs']
+        resolved = inputs['loras']['__value__']
+        self.assertEqual([r['name'] for r in resolved], ['folder/sample.v2', 'not-installed', 'folder/sample.v2.safetensors'])
+        self.assertTrue(resolved[0]['locked'])
+        self.assertEqual(inputs['text'], 'prefix ' + registry._loras_text(resolved) + ' suffix')
+        self.call('submit', request_id=self.ident)
+        self.client.submit.assert_called_once_with(preview)
+        self.assertEqual(self.call('style', style=style['id']), original)
+        self.assertEqual(registry.load_graph(registry.get(self.ident))['2']['inputs']['loras']['__value__'], rows)
+
+    def test_ambiguous_names_require_a_path_and_never_guess(self):
+        self.client.get.return_value = ['one/sample.v2.pt', 'two/Sample.v2.safetensors']
+        data = self.load()
+        key = next(f['key'] for f in data['fields'] if f['type'] == 'loras')
+        rows = [ROW, dict(ROW, name='old/sample.v2'), dict(ROW, name='absent'), dict(ROW, active=False)]
+        style, = self.call('save_style', name='Mix', rows=rows)['styles']
+        self.assertEqual((style['ambiguous'], style['missing'], style['active'], style['count']), (2, 1, 3, 4))
+        self.open()
+        for name in ['sample.v2', 'old/sample.v2']:
+            with self.assertRaisesRegex(CliError, '同名'):
+                self.call('submit', edits={key:[dict(ROW, name=name)]}, request_id=self.ident)
+        self.client.submit.assert_not_called()
+        row = dict(ROW, name='TWO/sample.v2')
+        graph = json.loads(self.call('preview', edits={key:[row]})['graph'])
+        self.assertEqual(graph['2']['inputs']['loras']['__value__'][0]['name'], 'two/Sample.v2')
+        self.assertEqual(graph['2']['inputs']['text'], ['private-node', 0])
+        inv = dict(lora=[dict(rel=rel, name=lora.lora_stem(rel), stem=lora.lora_stem(rel))
+                         for rel in self.client.get.return_value])
+        self.assertEqual(assets.match('lora', row['name'], inv)['local_name'], r'two\Sample.v2.safetensors')
+        self.assertEqual(assets.match('lora', 'old/sample.v2', inv)['status'], 'ambiguous')
+
+    def test_lora_paths_prefer_real_folders_then_legacy_roots_and_correct_extensions(self):
+        index = assets.LoraIndex(['one/Dual.safetensors', 'two/Dual.safetensors', 'alt/Mix.pt', 'alt/Mix.bin'])
+        names = [r'models\loras\one\Dual.safetensors', 'LoRAs/two/Dual', 'one/Dual.pt', 'alt/mix.bin',
+                 'Dual', 'old/Dual.safetensors', 'alt/Mix', '../one/Dual.safetensors']
+        result = adapter._resolve_rows([dict(ROW, name=name) for name in names], index)
+        self.assertEqual(result['remapped'], {0: 'one/Dual.safetensors', 1: 'two/Dual',
+                                              2: 'one/Dual.safetensors', 3: 'alt/Mix.bin'})
+        self.assertEqual(result['ambiguous'], [4, 5, 6])
+        self.assertEqual(result['missing'], [7])
+        index = assets.LoraIndex(['loras/one/Dual.pt', 'one/Dual.pt'])
+        self.assertEqual(index.matches('loras/one/Dual.pt'), ['loras/one/Dual.pt'])
+
+    def test_manager_text_survives_remap_disable_and_explicit_stack_changes(self):
+        graph = example()
+        text = 'prefix\n<LoRA:old:0.750:-0.25>, middle\n<lora:other:1> suffix'
+        rows = [dict(ROW, name='old'), dict(ROW, name='other'), dict(ROW, name='old', active=False)]
+        inputs = graph['2']['inputs']
+        inputs.update(loras={'__value__': rows}, text=text)
+        items = [dict(row, status='remapped', local_name='folder/new') for row in rows]
+        items[1]['status'] = 'missing'
+        analysis = dict(lora=dict(stacks=[dict(node='2', items=items)]))
+        importer._apply_remaps(graph, analysis)
+        self.assertEqual(inputs['text'], text.replace('old', 'folder/new'))
+        self.assertEqual(rows[2]['name'], 'old')
+        importer.filter_missing_lora_graph(graph, analysis)
+        self.assertEqual(inputs['text'], text.replace('old', 'folder/new').replace('<lora:other:1>', ''))
+        spec = dict(fields=[dict(key='stack', type='loras', node='2', input='loras')])
+        replaced = registry.apply_values(graph, spec, {'stack': [ROW]})['2']['inputs']
+        self.assertEqual(replaced['text'], 'prefix\n<lora:sample.v2:0.75:-0.25>, middle\n suffix')
+        cleared = registry.apply_values(graph, spec, {'stack': []})['2']['inputs']
+        self.assertEqual(cleared['text'], 'prefix\n, middle\n suffix')
+        inputs['text'] = 'body only\n'
+        importer._apply_remaps(graph, analysis)
+        self.assertEqual(inputs['text'], 'body only\n')
+
+    def test_unverified_catalog_cannot_claim_missing_or_submit_active_rows(self):
+        self.client.get.return_value = []
+        data = self.load()
+        key = next(f['key'] for f in data['fields'] if f['type'] == 'loras')
+        style, = self.call('save_style', name='Mix', rows=[ROW, dict(ROW, active=False)])['styles']
+        self.assertEqual((style['unverified'], style['missing']), (1, 0))
+        self.open()
+        with patch.object(lora, 'scan_loras', return_value=[dict(name='sample.v2', rel='folder/sample.v2')]):
+            self.assertFalse(self.call('loras')['verified'])
+            self.client.get.return_value = ['../invalid']
+            self.assertFalse(self.call('loras')['verified'])
+            with self.assertRaisesRegex(CliError, '未核实'):
+                self.call('submit', request_id=self.ident)
+            self.client.submit.assert_not_called()
+            self.call('preview', edits={key:[dict(ROW, active=False)]})
+            self.client.get.return_value = [r'Folder\Sample.v2.pt']
+            catalog = self.call('loras')
+            self.assertTrue(catalog['verified'])
+            self.assertEqual([i['rel'] for i in catalog['items']], ['Folder/Sample.v2.pt'])
+            self.assertEqual(self.call('open', refresh=True)['styles'][0]['unverified'], 0)
+            self.client.get.side_effect = CliError('comfy_down', 'offline')
+            self.assertFalse(self.call('loras')['verified'])
+            with self.assertRaisesRegex(CliError, '未核实'):
+                self.call('preview')
+        with patch.object(lora, 'scan_loras', side_effect=OSError('private-dir')):
+            with self.assertRaisesRegex(CliError, '未核实'):
+                self.call('loras')
+            self.client.get.side_effect = None
+            catalog = self.call('loras')
+            self.assertTrue(catalog['verified'])
+            self.assertIn('详情', catalog['warning'])
+            self.assertNotIn('private-dir', str(catalog))
 
     def test_layout_revision_and_recovery(self):
         data = self.load()

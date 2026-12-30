@@ -29,7 +29,8 @@ os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT), INTA
                   INTAKE_REGISTRY=str(HOME / 'intake' / 'library-registry.json'),
                   INTAKE_VAULT=str(HOME / 'vault'), EXTRACTOR_HOME=str(HOME / 'extractor'))
 (HOME / 'config.json').write_text('{"lora_manager":false}', encoding='utf8')
-from agentbridge import plugins
+from agentbridge import config, plugins
+from agentbridge.services import lora
 from agentbridge.output import CliError
 from lora_hub import sites
 import server
@@ -136,7 +137,9 @@ class Host(unittest.TestCase):
             http.close()
 
     def complete(self, name, body):
-        key = self.request(name, body)['job']
+        return self.wait_job(self.request(name, body)['job'])
+
+    def wait_job(self, key):
         for _ in range(200):
             job = self.request('job', {'job': key})
             if job['state'] != 'running':
@@ -162,6 +165,56 @@ class Host(unittest.TestCase):
         with plugins.request_context('viewer', '127.0.0.1'):
             with self.assertRaises(CliError):
                 plugins.call_capability('lorahub.resolve', {}, plugin='lora_hub')
+
+    def test_background_scan_is_shared_and_tracks_the_configured_root(self):
+        self.request('scan', {'background': 1}, expected=400)
+        base = HOME / 'local-library'
+        first, second = base / 'first', base / 'comfy' / 'models' / 'loras'
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        model = first / 'ink.safetensors'
+        model.write_bytes(BLOB)
+        model.with_suffix('.metadata.json').write_text('{"model_name":"Wash"}', encoding='utf8')
+        started, release = threading.Event(), threading.Event()
+        read = lora._read_meta
+
+        def hold(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise AssertionError('scan was never released')
+            return read(*args, **kwargs)
+
+        cfg = dict(config.load(), data_dir=str(base), comfy_lora_dir=str(first))
+        with patch.object(config, 'load', return_value=cfg):
+            self.assertTrue(self.request('status')['configured'])
+            self.assertEqual(self.request('list', {})['total'], 0)
+            with patch.object(lora, '_read_meta', side_effect=hold):
+                job = self.request('scan', {'background': True})
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.assertEqual(self.request('scan', {}), job)
+                    self.assertEqual(self.request('list', {})['total'], 0)
+                finally:
+                    release.set()
+                result = self.wait_job(job['job'])
+            self.assertTrue(result['changed'])
+            self.assertEqual(self.request('scan', {'background': True}), job)
+            self.assertEqual(self.request('list', {'q': 'wash'})['revision'], result['revision'])
+            self.request('edit', {'id': SHA, 'favorite': True})
+            model.rename(first / 'moved.safetensors')
+            updated = self.complete('scan', {})
+            self.assertNotEqual(updated['revision'], result['revision'])
+            self.assertEqual(self.request('list', {'favorite': True})['items'][0]['rel'], 'moved.safetensors')
+            cfg.update(comfy_lora_dir=' ', comfy_dir=str(base / 'comfy'))
+            self.assertEqual(self.request('list', {})['total'], 0)
+            self.assertEqual(self.request('job', job, expected=400), 'stale')
+            (second / 'other.safetensors').write_bytes(BLOB)
+            second_scan = self.complete('scan', {'background': True})
+            self.assertNotEqual(second_scan['revision'], result['revision'])
+            self.assertEqual(self.request('list', {})['items'][0]['rel'], 'other.safetensors')
+            cfg['comfy_lora_dir'] = str(first)
+            page = self.request('list', {})
+            self.assertEqual((page['revision'], page['items'][0]['rel']), (updated['revision'], 'moved.safetensors'))
 
     def upload(self):
         uid = self.request('begin', {'name': 'ink.safetensors', 'size': len(BLOB)})['upload']

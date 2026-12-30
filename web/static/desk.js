@@ -103,6 +103,7 @@ const checkLabels={unknown_node:'节点未安装或已更名',broken_link:'上�
 $('#preflight').onclick=async()=>{
   if(!state.detail)return;
   const wf=state.wf, box=$('#validation');box.hidden=false;box.textContent='正在核对节点与输入…';
+  globalThis.ComposerLayout?.reveal('resultCard');
   $('#preflight').disabled=true;
   try{
     const report=await studio('check',{workflow:wf,params:collectParams(true)});

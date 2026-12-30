@@ -9,6 +9,7 @@
 <title>提示词工作台</title>
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
+<link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
 <div id="app" class="app">
@@ -172,8 +173,7 @@
       <div id="mixJobs"></div>
     </section>
     <section class="mix-history" aria-labelledby="mixHistoryTitle">
-      <div class="rowline"><h3>批次草稿</h3><button type="button" class="btn" id="draftRefresh">刷新草稿</button></div>
-      <p class="hint">在创作中心 → 资料库 → 素材 → 批次草稿中，可将多条结果分段或分页导入。恢复只生成预览。</p>
+      <div class="rowline"><h3>批次草稿 <button type="button" class="fieldHelp" aria-label="批次草稿说明" data-help="点「恢复预览」只会重新打开预览。想分段或分页使用多条结果，可在创作中心的资料库中打开「素材」，再选择「批次草稿」。">?</button></h3><button type="button" class="btn" id="draftRefresh">刷新草稿</button></div>
       <div id="mixDrafts"></div>
       <div class="rowline mix-section">
         <h3 id="mixHistoryTitle">批次历史</h3>
@@ -212,9 +212,8 @@
     </div>
     <div class="modalbody">
       <section class="block">
-        <h3>保存目录（数据根）</h3>
+        <h3>保存目录（数据根） <button type="button" class="fieldHelp" aria-label="数据根目录说明" data-help="新库、分卷、索引和设置都写入这个目录。需要更换位置时，请填写绝对路径并保存。">?</button></h3>
         <div id="dataRootBox" class="muted"></div>
-        <div class="hint">保存目录 = 数据根：新库、分卷、索引、设置都写在这里。</div>
         <label class="fieldlabel" for="dataRootInput">切换到别处（绝对路径，留空不改）</label>
         <input id="dataRootInput" type="text" placeholder="例如 /data/extractor（绝对路径）">
         <div class="rowline" style="margin-top:8px">
@@ -277,8 +276,8 @@
       <label class="fieldlabel" for="importLibrary">目标库</label>
       <select id="importLibrary"></select>
       <section class="block" id="scanBlock">
-        <h3>扫描提示词库目录</h3>
-        <div class="hint" id="scanHint">默认扫描提示词库目录 + intake 多库目录 + 设置里的扫描目录。</div>
+        <h3>扫描提示词库目录 <button type="button" class="fieldHelp" aria-label="扫描提示词库目录说明" data-help="默认扫描提示词库目录、画风档案库登记的多库目录和设置中指定的扫描目录。可按文件名或路径筛选结果。">?</button></h3>
+        <div class="hint" id="scanHint" role="status"></div>
         <input id="scanFilter" type="search" placeholder="筛选文件名 / 路径" autocomplete="off" spellcheck="false">
         <div class="rowline"><button type="button" class="btn" data-act="scan-dirs">重新扫描</button></div>
         <ul id="scanList" class="scanlist"></ul>
@@ -313,6 +312,7 @@
 
 <script src="/plugin/annotations/annotations.js"></script>
 <script src="/static/bridge-sdk.js"></script>
+<script src="/static/help.js"></script>
 <script src="core.js"></script>
 <script src="app-core.js"></script>
 <script src="app-render.js"></script>

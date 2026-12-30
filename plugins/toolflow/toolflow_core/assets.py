@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentbridge import config
-from agentbridge.services.lora import lora_stem
+from agentbridge import config, registry
+from agentbridge.services.lora import LORA_EXTS, lora_stem
 
 FOLDERS = {
     "checkpoint": ("checkpoints",),
@@ -22,6 +22,66 @@ EXTS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin"}
 
 def _norm(raw: str) -> str:
     return str(raw or "").replace("\\", "/").strip()
+
+
+def lora_key(name: str) -> str:
+    path = _norm(name)
+    return path.rsplit('.', 1)[0] if path.lower().endswith(LORA_EXTS) else path
+
+
+def relative_lora(path: str) -> bool:
+    return (isinstance(path, str) and ':' not in path and path.isprintable()
+            and all(part not in ('', '.', '..') for part in _norm(path).split('/')))
+
+
+class LoraIndex:
+    """Prefer a complete Manager path. Relocated files need a unique filename."""
+    def __init__(self, files):
+        self.files = list(dict.fromkeys(_norm(p) for p in files if relative_lora(p)))
+        self.paths = {}
+        self.names = {}
+        for path in self.files:
+            key = lora_key(path).lower()
+            self.paths.setdefault(key, []).append(path)
+            self.names.setdefault(key.rsplit('/', 1)[-1], []).append(path)
+
+    def matches(self, name):
+        if not relative_lora(name):
+            return []
+        path = _norm(name).lower()
+        key = lora_key(path)
+        if '/' in key:
+            for prefix in ('', 'models/loras/', 'loras/'):
+                if not key.startswith(prefix):
+                    continue
+                paths = self.paths.get(key[len(prefix):])
+                if paths:
+                    exact = [p for p in paths if p.lower() == path[len(prefix):]]
+                    return exact or paths
+        return self.names.get(key.rsplit('/', 1)[-1], [])
+
+
+def remap_lora_tags(text: str, replacements: dict[str, str]) -> str:
+    """Change only the model name in each matching tag. An empty replacement removes the tag."""
+    by_key = {}
+    for old, new in replacements.items():
+        by_key.setdefault(lora_key(old).lower(), set()).add(new)
+
+    def replace(match):
+        name = match[1]
+        if name in replacements:
+            target = replacements[name]
+        else:
+            targets = by_key.get(lora_key(name).lower(), set())
+            if len(targets) != 1:
+                return match[0]
+            target, = targets
+        if not target:
+            return ''
+        start = match.start(1) - match.start()
+        return match[0][:start] + target + match[0][start + len(name):]
+
+    return registry._LORA_TAG.sub(replace, text)
 
 
 def _candidates_fs() -> dict[str, list[dict]]:
@@ -109,38 +169,40 @@ def inventory() -> dict[str, list[dict]]:
     return out
 
 
-def match(kind: str, value: str, inv: dict | None = None) -> dict:
+def match(kind: str, value: str, inv: dict | None = None, *, loras: LoraIndex | None = None) -> dict:
     value = _norm(value)
     rows = (inv or inventory()).get(kind) or []
     if not value:
         return {"status": "missing", "local_name": "", "candidates": []}
     vbase = value.rsplit("/", 1)[-1]
     vstem = lora_stem(vbase) if kind == "lora" else vbase.rsplit(".", 1)[0]
-    tiers: list[tuple[str, list[dict]]] = [
-        ("exact_rel", [r for r in rows if _norm(r["rel"]).casefold() == value.casefold()]),
-        ("exact_base", [r for r in rows if _norm(r["name"]).casefold() == vbase.casefold()]),
-        ("ci_stem", [r for r in rows if str(r["stem"]).casefold() == vstem.casefold()]),
-    ]
+    if kind == "lora":
+        index = loras or LoraIndex(r["rel"] for r in rows)
+        matches = index.matches(value)
+    else:
+        matches = ([r["rel"] for r in rows if _norm(r["rel"]).casefold() == value.casefold()]
+                   or [r["rel"] for r in rows if _norm(r["name"]).casefold() == vbase.casefold()]
+                   or [r["rel"] for r in rows if str(r["stem"]).casefold() == vstem.casefold()])
+    if len(matches) == 1:
+        local = str(matches[0]).replace("/", chr(92))
+        exact = _norm(local) == value if kind == "lora" else _norm(local).casefold() == value.casefold()
+        return {"status": "ok" if exact else "remapped", "local_name": local, "candidates": []}
+    if matches:
+        return {"status": "ambiguous", "local_name": "", "candidates": matches[:8]}
     fuzzy = [r for r in rows if vstem.casefold() in str(r["stem"]).casefold()
              or str(r["stem"]).casefold() in vstem.casefold()]
-    for _tier, hit in tiers:
-        if len(hit) == 1:
-            local = str(hit[0]["rel"]).replace("/", chr(92))
-            return {"status": "remapped" if _norm(hit[0]["rel"]).casefold() != value.casefold() else "ok",
-                    "local_name": local, "candidates": []}
-        if len(hit) > 1:
-            return {"status": "ambiguous", "local_name": "", "candidates": [r["rel"] for r in hit[:8]]}
     return {"status": "missing", "local_name": "", "candidates": [r["rel"] for r in fuzzy[:8]]}
 
 
 def resolve_analysis(analysis: dict) -> dict:
     inv = inventory()
+    loras = LoraIndex(r["rel"] for r in inv.get("lora", []))
     for asset in analysis.get("assets") or []:
-        m = match(str(asset.get("kind")), str(asset.get("value")), inv)
+        m = match(str(asset.get("kind")), str(asset.get("value")), inv, loras=loras)
         asset.update(m)
     for stack in (analysis.get("lora") or {}).get("stacks") or []:
         for item in stack.get("items") or []:
-            m = match("lora", str(item.get("name")), inv)
+            m = match("lora", str(item.get("name")), inv, loras=loras)
             item.update({
                 "status": m["status"], "local_name": m["local_name"],
                 "candidates": m["candidates"], "local": m["status"] in ("ok", "remapped"),

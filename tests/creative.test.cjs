@@ -1,6 +1,86 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const m=require('../plugins/creative_studio/static/model.js');
 const {directory}=require('../web/static/workspaces.js');
+test('console and workshop exchange only with the active local frame and restore a draft once on its own workflow',()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  let panel='toolflow',admin=true,gen=1;
+  const frame={};
+  function open(id){
+    window.BridgeWorkshop?.workflow.beforeOpen(id);
+    panel=id;gen++;
+    frame.contentDocument={location:{pathname:'/plugin/'+id+'/'}};
+    frame.contentWindow={};
+    return true;
+  }
+  const window={addEventListener(){},agentBridgePanels:{open,current:()=>panel,generation:()=>gen,
+    localAdmin:()=>admin,list:()=>[{id:'toolflow'},{id:'creative_studio'}]}};
+  open(panel);
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/static/creative-bridge.js'),'utf8'),
+    {window,document:{getElementById:()=>frame},structuredClone});
+  const link=window.BridgeWorkshop.workflow;
+  const first=frame.contentDocument;
+  admin=false;
+  assert.equal(link.available(first),false);
+  admin=true;
+  const draft={edits:{steps:4}};
+  frame.contentWindow.ToolflowCreative={snapshot:()=>({workflow:'a',draft})};
+  link.send(first,{workflow:'a',positive:'sample'});
+  draft.edits.steps=7;
+  assert.equal(panel,'creative_studio');
+  assert.throws(()=>link.send(first,{workflow:'b'}));
+  const creative=frame.contentDocument;
+  assert.equal(link.take(first),null);
+  assert.equal(link.take(creative).positive,'sample');
+  assert.equal(link.take(creative),null);
+  link.send(creative,{workflow:'b',positive:'other'});
+  assert.equal(link.take(frame.contentDocument).workflow,'b');
+  assert.equal(link.restore(frame.contentDocument,'b'),null);
+  assert.equal(link.restore(frame.contentDocument,'a').edits.steps,4);
+  assert.equal(link.restore(frame.contentDocument,'a'),null);
+  frame.contentWindow.ToolflowCreative={snapshot:()=>({workflow:'c',draft})};
+  open('creative_studio');
+  assert.equal(link.cursor(frame.contentDocument).workflow,'c');
+  assert.equal(link.take(frame.contentDocument),null);
+  open('toolflow');
+  assert.equal(link.restore(frame.contentDocument,'c').edits.steps,7);
+  link.send(frame.contentDocument,{workflow:'a',positive:'late'});
+  open('other');open('creative_studio');
+  assert.equal(link.take(frame.contentDocument),null);
+});
+test('workshop review uses the visible prompt slot and compatible parameters only',()=>{
+  const {review}=require('../plugins/toolflow/static/creative.js');
+  const fields=[{key:'body',type:'textarea'},{key:'negative',type:'textarea'},
+    {key:'seed',type:'seed'},{key:'steps',type:'int',min:1,max:50},{key:'cfg',type:'float'},
+    {key:'ref',type:'image'},{key:'path',type:'text'},{key:'batch',type:'int'}];
+  const current={kind:'generic',prompt_slot:'body',fields};
+  const data={positive:'cloud',negative:'',params:{seed:'18446744073709551615',steps:72,cfg:0,ref:'raw',path:'out',batch:500}};
+  const result=review(current,fields,()=>'',data);
+  assert.deepEqual(Object.assign({},...result.changes.map(x=>x.edits)),{body:'cloud',seed:data.params.seed,cfg:0});
+  assert.equal(result.changes.filter(x=>x.checked).length,1);
+  assert.deepEqual(review(current,fields.slice(1),()=>'',{positive:'other'}).changes,[]);
+});
+test('workshop MOSS region centers convert to xyxy and respect the current sampling branch',()=>{
+  const {review}=require('../plugins/toolflow/static/creative.js');
+  const fields=['76.value','26.text','454.text','layout_json','use_layout','on475','on474'].map(key=>({key,type:'textarea'}));
+  const current={kind:'mimi',fields};
+  const s=m.series('example'),p=s.pages[0];p.boxes=[{...m.rect(.25,.25,.5,.5),text:'center'}];
+  p.sections[0].text='sky';
+  const data={positive:'sky',negative:'rain',layout:m.layout(s,p)};
+  const testMode=mode=>Object.assign({},...review(current,fields,k=>k==='mode'?mode:false,data).changes.map(x=>x.edits));
+  const both=testMode('双采');
+  assert.deepEqual(JSON.parse(both.layout_json).items[0].bbox,[256,384,768,1152]);
+  const {changes}=review(current,fields,k=>k==='mode'?'双采':false,data);
+  const region=changes.find(item=>item.edits.layout_json);
+  assert.equal(JSON.parse(region.edits.layout_json).summary.caption,'sky');
+  changes.find(item=>item.edits['76.value']).checked=false;
+  assert.equal(JSON.parse(region.edits.layout_json).summary.caption,'');
+  assert.equal(both.use_layout,true);
+  assert.equal(both['26.text'],'rain');assert.equal(both.on475,false);
+  assert.equal(both['454.text'],'rain');assert.equal(both.on474,false);
+  const k2=testMode('K2 单采');
+  assert.equal(k2['76.value'],'sky');assert.equal(k2['26.text'],undefined);
+  assert.equal(k2.layout_json,undefined);assert.equal(k2.use_layout,undefined);
+});
 test('draft import appends selected sections or independent pages without changing locked content',()=>{
   const s=m.series('demo'),doc={series:[s]},pg=s.pages[0];
   pg.sections[0].text='original';pg.sections[0].locked=true;
@@ -62,11 +142,12 @@ test('grouped navigation keeps plugins independent',()=>{
   assert.equal(directory(src.slice(1))[0].list.some(x=>x.key==='previz'),true);
 });
 
-async function studioHarness(state={}){
+async function studioHarness(state={},workflow){
   const fs=require('node:fs'),vm=require('node:vm'),nodes=new Map();
   const node=tag=>({
     tag,children:[],classList:{contains(){return false;},toggle(){}},
-    setAttribute(){},before(){},after(){},showModal(){this.open=true;},
+    isConnected:true,setAttribute(){},before(){},after(){},showModal(){this.open=true;},close(){this.open=false;},
+    prepend(...items){this.children.unshift(...items);},
     append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;}
   });
   const get=id=>{
@@ -79,7 +160,8 @@ async function studioHarness(state={}){
   const h={get,text,button,calls:[],items:[],payloads:[],available:state.runAvailable};
   const ctx=vm.createContext({
     document:{body:node('body'),getElementById:get,createElement:node},
-    window:{parent:{},addEventListener(){}},CreativeModel:m,StudioIcons:{},structuredClone,
+    window:{parent:{BridgeWorkshop:{workflow}},BridgeHelp:{button:()=>node('help')},addEventListener(){}},
+    CreativeModel:m,StudioIcons:{},structuredClone,TextEncoder,
     settingsView(){},library(){},assistant(){},setTimeout(){},clearTimeout(){},confirm:()=>true,
     BridgeSDK:{
       BridgeChannel:class {
@@ -94,6 +176,7 @@ async function studioHarness(state={}){
         h.calls.push(op);
         if(op==='settings')return {};
         if(op==='state')return {rev:1,doc:{series:[s]},...state};
+        if(op==='adapt')return workflow.list();
         if(op==='save')return {rev:JSON.parse(opts.body).rev+1};
         if(path==='/api/plugins')return {plugins:[{panels:[{id:'previz'}]}]};
         if(op==='availability')return {runAvailable:h.available};
@@ -103,13 +186,38 @@ async function studioHarness(state={}){
       }
     }
   });
-  for(const name of ['studio-tools.js','app.js']){
+  for(const name of ['studio-tools.js','workflow.js','app.js']){
     vm.runInContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/'+name),'utf8'),ctx);
   }
   await new Promise(setImmediate);
   assert.ok(h.calls.includes('creative.ready'),text(get('editor')));
   return Object.assign(h,{ctx,S:vm.runInContext('S',ctx)});
 }
+
+test('workshop previews incoming content, preserves locked originals and sends the latest edit to the selected console',async()=>{
+  let sent,finish;
+  const workflow={available:()=>true,cursor:()=>null,take:()=>({title:'console A',workflow:'a',positive:'sun',negative:'red',
+    params:{width:{name:'width',value:1024}}}),list:()=>new Promise(done=>finish=done),send:(doc,data)=>{sent=data;}};
+  const h=await studioHarness({previzAvailable:false},workflow);
+  const original=h.S.p;original.sections[0].locked=true;
+  assert.equal(h.S.doc.series.length,1);
+  const action=label=>h.get('body').children.flatMap(n=>n.children||[]).find(n=>n.tag==='button'&&h.text(n)===label);
+  await action('新建系列').onclick();
+  assert.equal(h.S.doc.series.length,2);
+  assert.equal(original.sections[0].text,'sky');
+  assert.equal(h.S.p.width,1024);
+  assert.equal(h.S.p.negative,'red');
+  const pending=h.button('actions','发到工作流').onclick();
+  h.S.p.negative='blue';
+  finish({items:[{id:'a',name:'A'},{id:'b',name:'B'}]});
+  await pending;
+  const select=h.get('body').children.find(n=>n.tag==='select');
+  assert.equal(select.value,'a');
+  select.value='b';
+  await action('预览回填').onclick();
+  assert.equal(sent.workflow,'b');assert.equal(sent.negative,'blue');assert.equal(sent.positive,'sun');
+  assert.equal(h.payloads.length,0);
+});
 
 test('studio boot uses either boolean panel flag and only queries the catalog on older hosts',async()=>{
   for(const previzAvailable of [true,false,undefined]){
@@ -363,17 +471,17 @@ test('character aliases match whole English words and at most three cards',()=>{
 function previewHarness(){
   const fs=require('node:fs'),vm=require('node:vm'),buttons={},calls=[],added=[];
   const modal={open:false,close(){this.open=false;}};
-  const ctx={S:{p:{sections:[]}},modal,window:{addEventListener(){}},
+  const ctx={S:{p:{sections:[]}},modal,window:{addEventListener(){},BridgeHelp:{button:()=>({dataset:{}})}},
     BridgeSDK:{api:async(path,options)=>{
       calls.push([path,JSON.parse(options.body)]);
       if(path.endsWith('/sources'))return ctx.catalog||{pools:[{id:'local',label:'Local'}]};
       return ctx.reply();
     }},
     btn:(label,click)=>buttons[label]={click,isConnected:true},hint:()=>({setAttribute(){}}),
-    area:()=>({}),row:()=>{},select:(opts,value,change)=>({value,change}),
+    area:()=>({}),row:(...items)=>items,select:(opts,value,change)=>({value,change}),
     field:(value,title,change)=>({value,change}),
-    dialog:(title,source,info,seed,actions,status,text)=>{
-      modal.open=true;Object.assign(ctx,{source,seed,status,text});
+    dialog:(title,[source,info],seed,actions,status,text)=>{
+      modal.open=true;Object.assign(ctx,{source,info,seed,status,text});
     },addText:t=>added.push(t)};
   vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/library.js'),'utf8'),ctx);
   return {ctx,buttons,calls,added};
@@ -429,6 +537,7 @@ test('creative preview uses declared single-draw sources without an installed wa
     {id:'native',label:'原生搭配',hint:'本机',capabilities:{single:true}}]};
   await ctx.promptPreview();
   assert.equal(ctx.source.value,'native');
+  assert.match(ctx.info.dataset.help,/本机/);
   ctx.reply=()=>({source:'native',seed:1,text:'a traveler'});
   await buttons['抽取预览'].click();
   assert.deepEqual(calls[1][1],{source:'native'});
@@ -489,7 +598,7 @@ test('workflow chat locks changes while binding and drops a closed turn before i
       default:throw Error('unexpected '+path);
     }
   };
-  const window={BridgeSDK:{api}};
+  const window={BridgeSDK:{api},BridgeHelp:{button:()=>el('button','fieldHelp','?')}};
   const ctx=vm.createContext({window,document,URL,confirm:()=>true,Option:class {
     constructor(label,value){this.value=value;this.label=label;}
   }});

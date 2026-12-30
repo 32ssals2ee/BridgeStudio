@@ -8,6 +8,7 @@
   const state = {
     page: 'library', mode: 'auto', offset: 0, rows: [], selected: new Map(), stack: [],
     target: null, status: null, synced: '', stale: false, managing: false,
+    revision: null, query: null,
     styleOffset: 0, styles: [], file: null, session: null, sending: null
   };
   const versions = new Map();
@@ -116,6 +117,7 @@
       if (b.dataset.page === name) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
+    if (name === 'library') updateLibrary(true);
     if (name === 'styles' && !state.styles.length) loadStyles(0);
     if (name === 'sites') drawTarget();
     window.scrollTo(0, 0);
@@ -192,7 +194,7 @@
   }
   function modelCard(row, readOnly) {
     const card = node('article', 'model');
-    const label = row.name || row.rel || '未命名模型';
+    const label = row.model_name || row.name || row.rel || '未命名模型';
     if (!readOnly) {
       const choose = node('input');
       choose.type = 'checkbox';
@@ -226,7 +228,8 @@
     if (row.locations?.length > 1) meta.append(tag(`${row.locations.length} 个位置`, 'warn'));
     if (L.sha(row.id)) meta.append(node('code', 'path', row.id.slice(0, 10)));
     if (!readOnly) meta.append(node('span', '', size(row.size)));
-    for (const item of array(row.tags).slice(0, 3)) meta.append(tag(item, 'neutral'));
+    const tags = new Set([...array(row.tags), ...array(row.sidecar_tags)]);
+    for (const item of [...tags].slice(0, 3)) meta.append(tag(item, 'neutral'));
     summary.append(title, path, meta);
     card.append(summary);
     const actions = node('div', 'actions');
@@ -254,19 +257,37 @@
       managerReady() ? '按 SHA-256 合并位置，叠加已同步的管理器信息。' :
       state.stale ? '快照已失效，当前显示本地索引。请手动重新同步。' : '按 SHA-256 合并重复位置。同步管理器后可查看匹配信息。';
   }
-  async function list(offset = 0) {
-    const current = next('list');
+  function clearPreviews() {
     for (const cover of $('results').querySelectorAll('[data-preview]')) {
       observer.unobserve(cover);
       pending.delete(cover);
     }
+  }
+  function visibleCard() {
+    if (state.page !== 'library' || !visible || !window.scrollY) return null;
+    const header = document.querySelector('.topbar').getBoundingClientRect();
+    for (const card of $('results').querySelectorAll('[data-sha]')) {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > header.bottom && rect.top < window.innerHeight) {
+        return {id: card.dataset.sha, top: rect.top};
+      }
+    }
+    return null;
+  }
+  async function list(offset = 0, keepPage = false) {
+    const current = next('list');
     state.offset = offset;
-    const query = L.listQuery(filters(), offset);
+    // Refresh the submitted filters, leaving any new text in the search box alone.
+    const query = L.listQuery(keepPage && state.query ? state.query : filters(), offset);
+    state.query = query;
     paintModes();
-    $('pager').replaceChildren();
-    $('results').replaceChildren(hint('正在读取索引…'));
-    state.rows = [];
-    drawSelection();
+    if (!keepPage) {
+      clearPreviews();
+      $('pager').replaceChildren();
+      $('results').replaceChildren(hint('正在读取索引…'));
+      state.rows = [];
+      drawSelection();
+    }
     if (state.mode === 'manager' && !managerReady()) {
       $('total').textContent = '—';
       $('results').replaceChildren(empty('没有可用的管理器快照', '同步后再浏览，或切换到本地模式。', button('前往管理器', () => page('manager'))));
@@ -280,6 +301,12 @@
         invalidateManager();
         if (query.mode === 'manager') return list(0);
       }
+      if (offset > 0 && offset >= data.total) {
+        return list(Math.max(0, Math.ceil(data.total / query.limit) - 1) * query.limit, keepPage);
+      }
+      const anchor = keepPage && visibleCard();
+      if (keepPage) clearPreviews();
+      if (query.mode !== 'manager') state.revision = data.revision;
       state.rows = data.items;
       $('total').textContent = data.total.toLocaleString();
       const categories = new Set(array(data.categories).filter(Boolean));
@@ -298,15 +325,20 @@
         const filtered = query.q || query.category || query.duplicates || query.favorite || query.missing || offset;
         const msg = filtered ? empty('没有匹配的模型', '换个关键词或放宽筛选条件。', button('清空筛选', reset)) :
           query.mode === 'manager' ? empty('管理器清单为空', '可在管理器页手动同步。') :
-          empty('还没有模型', '扫描已有目录，或选择一个 safetensors 文件安装。', button('扫描目录', () => $('scan').click(), 'accent'));
+          empty('模型库为空', '可以在设置中指定模型目录，或直接安装本地模型。', button('安装模型', () => page('install'), 'accent'));
         $('results').append(msg);
       }
       pager($('pager'), offset, query.limit, data.total, list);
       drawSelection();
+      if (anchor) {
+        const card = $('results').querySelector('[data-sha="' + anchor.id + '"]');
+        if (card) window.scrollBy(0, card.getBoundingClientRect().top - anchor.top);
+      }
     } catch (error) {
       if (!current()) return;
-      $('total').textContent = '—';
       if (error.code === 'stale') invalidateManager();
+      if (keepPage) throw error;
+      $('total').textContent = '—';
       $('results').replaceChildren(empty('清单暂不可用', error.message,
         button('查看本地索引', () => mode('local'))));
       if (error.code === 'forbidden') report(error);
@@ -337,14 +369,62 @@
   });
   click('unselect', () => { state.selected.clear(); drawSelection(); });
   click('addSelected', () => { addLocal([...state.selected.values()]); state.selected.clear(); drawSelection(); });
-  click('scan', () => busy($('scan'), '扫描中…', async () => {
-    if (!confirm('扫描本机已配置的模型目录并更新索引？不删除源文件。')) return;
-    await api.run('scan');
-    state.selected.clear();
-    state.target = null;
-    toast('本地扫描完成');
-    await refresh(true);
-  }));
+  // The host caches hidden iframes, so document.hidden alone cannot determine panel visibility.
+  const scanInterval = 60_000;
+  const idleLimit = 5 * 60_000;
+  const retryable = new Set(['network', 'timeout', 'busy', 'stale', 'missing']);
+  let visible = false, ready = false, lastActivity = Date.now(), nextScan = 0;
+  function indexStatus(message) {
+    $('indexStatus').textContent = message;
+    $('indexStatus').hidden = !message;
+    $('libraryHint').hidden = !!message;
+  }
+  function updateLibrary(background) {
+    const now = Date.now();
+    if (background && (!ready || !visible || document.hidden || state.page !== 'library' || state.mode === 'manager' ||
+        now < nextScan || now - lastActivity >= idleLimit)) return;
+    return busy($('scan'), '更新中…', async () => {
+      try {
+        if (!background || nextScan || !state.status) await status();
+        if (background && !state.status?.configured && !state.rows.length) {
+          nextScan = Date.now() + scanInterval;
+          return;
+        }
+        indexStatus(state.rows.length ? '正在检查本地模型变化…' : '正在检查模型目录…');
+        const result = await api.run('scan', background ? {background: true} : {});
+        check(typeof result?.revision === 'string' && result.revision, '未收到更新后的模型库版本');
+        if (!background || (state.mode !== 'manager' && state.revision !== result.revision)) {
+          await list(state.offset, true);
+        }
+        nextScan = Date.now() + scanInterval;
+        indexStatus(result.skipped ? '已跳过 ' + result.skipped + ' 个无效文件。' : '');
+        if (!background) toast('本地模型库已刷新');
+      } catch (error) {
+        const retry = retryable.has(error.code);
+        nextScan = retry ? Date.now() + scanInterval : Infinity;
+        const reason = error.code === 'timeout' ? '本地更新等待超时。' : error.message;
+        indexStatus(reason + (retry ? ' 浏览时将自动重新检查。' : ' 请手动刷新模型库。'));
+        if (!background || error.code === 'forbidden') report(error);
+      }
+    });
+  }
+  function resume() {
+    lastActivity = Date.now();
+    updateLibrary(true);
+  }
+  const panelObserver = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    if (visible) resume();
+  });
+  panelObserver.observe(document.body);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+  for (const type of ['pointerdown', 'keydown', 'scroll']) {
+    document.addEventListener(type, e => {
+      if (Date.now() - lastActivity >= idleLimit && !e.target.closest?.('#scan')) resume();
+      else lastActivity = Date.now();
+    }, {passive: true});
+  }
+  click('scan', () => updateLibrary(false));
 
   // Details are text only. Preview URLs are restricted to local data images.
   function info(entries) {
@@ -382,11 +462,13 @@
   function showDetail(row, readOnly) {
     const dialog = $('detail'), body = $('detailBody');
     const current = next('preview');
-    $('detailTitle').textContent = row.name || row.rel || '模型详情';
+    $('detailTitle').textContent = row.model_name || row.name || row.rel || '模型详情';
     const preview = node('div');
     body.replaceChildren(preview, info([
       ['SHA-256', row.id], ['相对名', row.rel], ['文件大小', readOnly ? '' : size(row.size)],
-      ['底模', row.base_model || row.manager?.base_model], ['触发词', array(row.words || row.manager?.words).join(', ')],
+      ['底模', row.base_model || row.manager?.base_model],
+      ['触发词', [...new Set([...array(row.words), ...array(row.manager?.words)])].join(', ')],
+      ['文件标签', array(row.sidecar_tags).join(' · ')],
       ['管理器标签', array(readOnly ? row.tags : row.manager?.tags).join(' · ')], ['模型 ID', row.model_id], ['版本 ID', row.version_id]
     ]));
     if (readOnly) {
@@ -602,7 +684,7 @@
         card.append(name, choose);
         box.append(card);
       }
-      if (!box.childElementCount) box.append(hint('没有候选，请更换关键词或先扫描本地目录。'));
+      if (!box.childElementCount) box.append(hint('没有候选，请更换关键词或刷新模型库。'));
       pager($('pickPager'), offset, limit, data.total, loadPicker);
     } catch (e) { if (current()) box.replaceChildren(hint(e.message)); }
   }
@@ -839,14 +921,16 @@
       $('connection').textContent = '状态读取失败';
       $('notice').textContent = e.message;
       $('notice').hidden = false;
-      if (e.code === 'forbidden' || e.code === 'unauthorized') return;
+      if (e.code === 'forbidden' || e.code === 'unauthorized') {
+        nextScan = Infinity;
+        return;
+      }
     }
     if (local) { state.mode = 'local'; await reset(); }
     else await list(state.offset);
     if (state.page === 'styles') await loadStyles(state.styleOffset);
     if (state.page === 'sites') drawTarget();
   }
-  click('reload', () => refresh());
   click('embed', () => $('frameHost').childElementCount ? closeFrame() : openFrame());
   click('reloadFrame', openFrame);
   click('browseManager', () => { page('library'); return mode('manager'); });
@@ -995,5 +1079,8 @@
   drawStack();
   drawManager();
   uploadControls();
-  refresh().catch(report);
+  refresh().then(() => {
+    ready = true;
+    window.BridgeSDK.createPoller(() => updateLibrary(true), {interval: scanInterval});
+  }).catch(report);
 })();

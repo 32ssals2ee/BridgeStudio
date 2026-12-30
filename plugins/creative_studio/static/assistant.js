@@ -142,7 +142,8 @@ async function settingsView(){
     S.binding=pending;
     assistant();
   });
-  dialog('AI 设置',bindings,el('strong','','兼容接口与后备顺序'),
+  dialog('AI 设置',bindings,row(el('strong','','兼容接口与后备顺序'),window.BridgeHelp.button(
+    '填入服务根地址、模型名和服务需要的密钥，添加后在对话框选择模型。开启「失败时切换接口模型」后，首选接口没有输出时会按顺序尝试后备接口。','模型设置')),
     ...c.models.filter(m=>!m.agent).map(m=>div(row(el('span','grow',m.model+' · '+m.url+(m.keyed?' · 已设密钥':'')),
       btn('移除',()=>confirm('移除此模型及本地密钥？')&&config({remove:m.id}),'danger')),
       check('通用接口关闭思考时传 chat_template_kwargs',m.template,
@@ -209,7 +210,10 @@ function assistant(){
     const block=el('div','message '+m.role,el('strong','',m.role==='user'?'我':m.model||'助手'),
       replyInfo.has(m)?trace(replyInfo.get(m)):null,body);
     if(card)block.append(optionCard(card,c,m));
-    else if(m.role==='assistant'&&!m.failed&&!structured)block.append(btn('追加到正文',()=>addText(m.content,'AI 草稿')));
+    else if(m.role==='assistant'&&!m.failed&&!structured){
+      block.append(btn('追加到正文',()=>addText(m.content,'AI 草稿')));
+      if(workflowEnabled())block.append(btn('发到工作流',()=>workflowDestination({title:'AI 草稿',positive:m.content})));
+    }
     if(m.role==='assistant'&&['edit','layout','manga'].includes(m.retry)&&m.page===S.p.id&&m===c.messages.at(-1)&&!S.task)
       block.append(btn('重试格式化',()=>ask(m.retry,'请按要求重新整理上一条回复的格式，保留原意。',undefined,m.targets)));
     if(m.role==='user')block.append(btn('记住偏好',async()=>{
@@ -257,6 +261,7 @@ function assistant(){
   const newButton=btn('＋',newChat,'iconOnly','新对话');
   newButton.replaceChildren(glyph('pen-line'));newButton.setAttribute('aria-label','新对话');
   root.replaceChildren(el('div','chatHead',el('strong','','AI 对话'),
+    window.BridgeHelp.button('直接发送可讨论当前页。「先提问」让助手先列选项，「改稿」会生成待审建议，采纳后写入。点「选项」可设置写作预设、查词和模型。','创作助手'),
     c?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.chat[S.s.id]=id;assistant();},'会话'):null,
     count?btn('待审 '+count,jump,'active'):null,newButton),
     messages,...(effort?[effort]:[]),compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),options));

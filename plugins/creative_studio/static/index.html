@@ -8,7 +8,9 @@
 <title>创作中心 · Bridge Studio</title>
 <link rel="stylesheet" href="studio.css">
 <link rel="stylesheet" href="studio-ui.css">
+<link rel="stylesheet" href="/static/help.css">
 <script defer src="/static/bridge-sdk.js"></script>
+<script defer src="/static/help.js"></script>
 <script defer src="/static/agent-bindings.js"></script>
 <script defer src="icons.js"></script>
 <script defer src="model.js"></script>
@@ -17,10 +19,11 @@
 <script defer src="assistant.js"></script>
 <script defer src="library.js"></script>
 <script defer src="studio-tools.js"></script>
+<script defer src="/plugin/creative_studio/workflow.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
-<header><strong>创作中心</strong><nav id="modes"></nav><span id="status">读取中</span><div id="commands"></div></header>
+<header><strong>创作中心</strong><nav id="modes"></nav> <button type="button" class="fieldHelp" aria-label="创作中心说明" data-help="从资料库选系列和页面，在「写词」中分段编辑。用「区域」标出主体位置，或用「分镜」安排镜头。底部预览随当前模式变化，可复制或导出。">?</button><span id="status">读取中</span><div id="commands"></div></header>
 <div id="shell">
   <aside id="left"><div id="library"></div></aside>
   <main>

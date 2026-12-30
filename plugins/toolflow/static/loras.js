@@ -2,33 +2,63 @@
   'use strict';
   function connect({call, post, el, line, button, input, guard}) {
     const relative = name => name.trim().replaceAll('\\', '/');
-    const stem = name => relative(name).split('/').pop().replace(/\.(safetensors|pt|ckpt|bin)$/i, '');
+    const modelKey = name => relative(name).replace(/\.(safetensors|pt|ckpt|bin)$/i, '');
     const text = value => Array.isArray(value) ? value.join(' · ') : String(value || '');
     let catalog;
     function inventory() {
-      if (!catalog) catalog = call('loras').then(({items, verified}) => {
+      if (catalog) return catalog;
+      const pending = call('loras').then(({items, verified, warning}) => {
         const paths = new Map(), names = new Map();
+        function add(index, key, item) {
+          if (!index.has(key)) index.set(key, []);
+          index.get(key).push(item);
+        }
         for (const item of items) {
-          paths.set(item.rel, item);
-          const matches = names.get(item.name) || [];
-          matches.push(item);
-          names.set(item.name, matches);
           item.query = [item.rel, item.model_name, item.tags, item.base_model, item.trigger_words]
             .map(text).join(' ').toLowerCase();
-          item.warning = verified && !item.available ? '当前实例缺失' : '';
+          item.warning = !verified ? '清单未核实' : item.available ? '' : '当前实例缺失';
+          if (verified && !item.available) continue;
+          const key = modelKey(item.rel).toLowerCase();
+          add(paths, key, item);
+          add(names, key.split('/').pop(), item);
         }
         function lookup(name) {
-          const rel = relative(name);
-          const exact = paths.get(rel) || paths.get(rel + '.safetensors');
-          if (exact) return exact;
-          const matches = rel.includes('/') ? [] : names.get(stem(rel)) || [];
+          const key = modelKey(name).toLowerCase();
+          const invalid = key.includes(':') || key.split('/').some(part => !part || part === '.' || part === '..');
+          if (invalid) return {name, warning:'请填写相对文件名'};
+          let matches;
+          if (key.includes('/')) {
+            const path = relative(name).toLowerCase();
+            for (const prefix of ['', 'models/loras/', 'loras/']) {
+              if (!key.startsWith(prefix)) continue;
+              matches = paths.get(key.slice(prefix.length));
+              if (!matches) continue;
+              const exact = matches.filter(item => item.rel.toLowerCase() === path.slice(prefix.length));
+              if (exact.length) matches = exact;
+              break;
+            }
+          }
+          matches ??= names.get(key.split('/').pop()) || [];
           if (matches.length === 1) return matches[0];
-          const warning = matches.length ? '同名，请选完整路径' : verified ? '缺失' : '清单未核实';
-          return {name, warning};
+          if (!verified) return {name, warning:'清单未核实'};
+          return {name, warning:matches.length ? '同名，请选完整路径' : '当前实例缺失'};
         }
-        return {items, lookup};
-      }).catch(error => { catalog = null; throw error; });
+        return {items, lookup, warning};
+      }).catch(error => {
+        if (catalog === pending) catalog = null;
+        throw error;
+      });
+      catalog = pending;
       return catalog;
+    }
+    async function tags(rows) {
+      const index = await inventory();
+      return rows.filter(row => row.active !== false).map(row => {
+        const item = index.lookup(row.name);
+        const name = item.available ? modelKey(item.rel) : row.name;
+        const clip = row.clipStrength ?? row.strength;
+        return '<lora:' + name + ':' + row.strength + (String(clip) !== String(row.strength) ? ':' + clip : '') + '>';
+      }).join(' ');
     }
 
     // Limit sidecar decodes while scrolling through a large collection.
@@ -98,7 +128,10 @@
       function display(model) {
         const title = el('span', 'ac-model', row.name || '未命名 LoRA');
         if (model.model_name && model.model_name !== row.name) title.append(el('small', '', model.model_name));
-        if (model.warning) title.append(el('small', 'bad', model.warning));
+        if (model.available && modelKey(row.name) !== modelKey(model.rel)) {
+          title.append(el('small', '', '匹配到 ' + model.rel));
+        }
+        if (model.warning && row.active !== false) title.append(el('small', 'bad', model.warning));
         const open = button('', () => detail(model), 'ac-model-link');
         open.title = '查看 LoRA 详情';
         open.append(cover(model), title, el('small', '', '详情'));
@@ -155,6 +188,7 @@
         if (seq !== sequence) return;
         const found = index.items.filter(item => item.query.includes(query));
         matches.replaceChildren();
+        if (index.warning) matches.append(el('small', 'bad', index.warning));
         if (!found.length) matches.append(el('small', '', '没有匹配的本机 LoRA'));
         const page = 20;
         for (const item of found.slice(offset, offset + page)) {
@@ -211,7 +245,7 @@
       return [line(find, button('搜索本机', () => search()), button('添加一行', () => choose(''))),
         line(status, cancel), matches, list];
     }
-    return {editor, preview, refresh() { catalog = null; thumbs.clear(); }};
+    return {editor, preview, tags, refresh() { catalog = null; thumbs.clear(); }};
   }
   window.ToolflowLoras = {connect};
 })();

@@ -8,7 +8,9 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src http:; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>LoRA 中心 · Bridge Studio</title>
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="/static/help.css">
   <script defer src="/static/bridge-sdk.js"></script>
+  <script defer src="/static/help.js"></script>
   <script defer src="logic.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -27,8 +29,7 @@
   <header class="topbar">
     <div class="brand"><span class="mark"><svg><use href="#layers"/></svg></span><h1>LoRA 中心</h1></div>
     <div class="grow status" id="connection" role="status">读取本地状态中…</div>
-    <button id="reload" class="quiet">刷新</button>
-    <button id="scan"><svg><use href="#scanIcon"/></svg>扫描目录</button>
+    <button id="scan"><svg><use href="#scanIcon"/></svg>刷新模型库</button>
     <button id="openInstall" class="primary"><svg><use href="#uploadIcon"/></svg>安装模型</button>
   </header>
   <div id="notice" class="notice" role="alert" hidden></div>
@@ -43,7 +44,7 @@
       </nav>
       <section id="library" class="page">
         <div class="row heading">
-          <h2>模型库 <span class="count" id="total">—</span></h2>
+          <h2>模型库 <span class="count" id="total">—</span><button class="fieldHelp" type="button" data-help="打开时先显示上次保存的模型，再自动检查本地目录。新增或移动文件后也可点「刷新模型库」。管理器清单可在「管理器」页手动同步。" aria-label="模型库刷新说明">?</button></h2>
           <div class="segments" id="modes" aria-label="清单来源">
             <button data-mode="auto" aria-pressed="true">自动</button>
             <button data-mode="local" aria-pressed="false">本地</button>
@@ -51,7 +52,7 @@
           </div>
         </div>
         <form id="find" class="row">
-          <label class="search grow"><svg><use href="#lens"/></svg><input type="search" id="q" placeholder="搜索模型名、标签或 SHA-256" aria-label="搜索模型" maxlength="200"></label>
+          <label class="search grow"><svg><use href="#lens"/></svg><input type="search" id="q" placeholder="搜索模型名、标签、触发词或 SHA-256" aria-label="搜索模型" maxlength="200"></label>
           <button type="submit">搜索</button>
         </form>
         <div class="row filters">
@@ -62,6 +63,7 @@
           <button id="reset" class="quiet">重置</button>
         </div>
         <p id="libraryHint" class="hint"></p>
+        <p id="indexStatus" class="hint" role="status" hidden></p>
         <div id="selection" class="row selection">
           <label><input id="all" type="checkbox">本页全选</label>
           <span id="selected" class="grow">已选 0</span>
@@ -118,7 +120,7 @@
       </section>
     </main>
     <aside id="stack" aria-label="组合栈">
-      <div class="row heading"><h2><svg><use href="#layers"/></svg>组合栈 <span class="count" id="stackCount">0</span></h2><button id="clear" class="quiet" disabled>清空</button></div>
+      <div class="row heading"><h2><svg><use href="#layers"/></svg>组合栈 <span class="count" id="stackCount">0</span><button class="fieldHelp" type="button" data-help="在这里排列模型、调整权重。发送到草稿后仅用于本次出图，发送到总控后可选工作流并保存为画风。" aria-label="组合栈说明">?</button></h2><button id="clear" class="quiet" disabled>清空</button></div>
       <div id="stackRows"></div>
       <div class="sendbox flow">
         <div class="row"><button id="copy" class="grow" disabled>复制 JSON</button><button id="export" class="grow" disabled>导出组合</button></div>

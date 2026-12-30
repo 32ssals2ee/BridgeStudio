@@ -8,6 +8,8 @@ function chipHtml(w){
        + `${esc(w.name||w.id)}${badge}</button>`;
 }
 let workflowListSeq = 0;
+// A direct LoRA chip choice wins over an older workflow detail response.
+let loraChoiceSeq = 0;
 async function loadWorkflows(preferred, keepSelection=false){
   const seq = ++workflowListSeq;
   const r = await api('/api/workflows');
@@ -26,13 +28,28 @@ async function loadWorkflows(preferred, keepSelection=false){
     $('#activeName').textContent='还未选择工作流';
     $('#wfDesc').textContent = '';
     $('#params').replaceChildren();
+    globalThis.ComposerLayout?.sync();
     updateSubmit();
   }
-  $('#loraWfChips').innerHTML = list.map(w=>
+  const editable = list.filter(w=>w.has_default_lora);
+  state.defaultLoraWorkflows = new Map(editable.map(w=>[w.id, w.name || w.id]));
+  const tab = $('#defaultLoraTab');
+  if(tab.hidden !== !editable.length){
+    tab.hidden = !editable.length;
+    globalThis.BridgeDirectory?.refreshTabs();
+  }
+  if(!state.defaultLoraWorkflows.has(state.loraWf)) state.loraWf = null;
+  $('#loraWfChips').innerHTML = editable.map(w=>
     `<button class="chip" data-id="${esc(w.id)}">${esc(w.name||w.id)}</button>`).join('');
   $('#loraWfChips').querySelectorAll('.chip').forEach(c=>{
-    c.onclick = ()=>loadStack(c.dataset.id);
+    c.onclick = ()=>{
+      loraChoiceSeq++;
+      return loadStack(c.dataset.id);
+    };
   });
+  if(!state.loraWf && $('#tab-lora').classList.contains('active') && (!list.length || keepSelection)){
+    openDefaultLora();
+  }
   // A tool panel may have imported a workflow while the editor holds unsaved changes.
   if(keepSelection && list.some(w=>w.id===state.wf)){
     for(const [selector,id] of [['#wfChips',state.wf],['#loraWfChips',state.loraWf]]){
@@ -49,6 +66,7 @@ async function loadWorkflows(preferred, keepSelection=false){
 let selection = 0;
 async function selectWf(id){
   const request = ++selection;
+  const loraChoice = loraChoiceSeq;
   const caption=$('#flowTitle');
   if(caption) caption.textContent='正在加载工作流…';
   state.loading = true;
@@ -81,8 +99,11 @@ async function selectWf(id){
     globalThis.StudioEdits?.enter(record,id);
     $('#activeName').textContent = d.name || id;
     $('#validation').hidden = true;
-    if($('#tab-lora').classList.contains('active')) loadStack(id);
-    else state.loraWf=null;
+    globalThis.ComposerLayout?.sync();
+    if(loraChoice === loraChoiceSeq){
+      state.loraWf=null;
+      if($('#tab-lora').classList.contains('active')) openDefaultLora();
+    }
   }catch(e){ if(request===selection){ if(caption) caption.textContent=state.detail?.name || '选择工作流';toast(e.message); } }
   finally{ if(request===selection){ state.loading=false; updateSubmit(); } }
 }
@@ -186,44 +207,6 @@ async function imageThumbnail(file){
   }finally{bitmap.close();}
 }
 
-const fieldHelp={
-  steps:'采样迭代次数。步数越多通常越慢，优先使用模型推荐值。',
-  cfg:'控制提示词对画面的影响。太高可能过饱和或失真，Turbo 模型通常用较低值。',
-  sampler_name:'每一步如何去噪。对比不同算法时固定种子，配合模型推荐的调度器。',
-  scheduler:'决定各步的噪声分布。即使步数和种子相同，改变调度器也会影响细节。',
-  seed:'控制初始噪声。固定种子和其他参数便于对比，想探索不同构图可改成随机种子。',
-  denoise:'去噪强度越高，重绘时越容易偏离原图。想保留原构图可先尝试较低值。',
-  batch_size:'每个任务同时生成的张数。调高会增加显存占用，显存紧张时可用多次生成。',
-  filename_prefix:'保存文件时使用的名称前缀。可用子目录名加斜杠分组，例如 sketch/tea。',
-  unet_name:'负责生成画面的扩散模型。请选与工作流、文本编码器和 VAE 匹配的版本。',
-  ckpt_name:'主模型检查点，可能自带文本编码器和 VAE。不同模型架构通常不能混用。',
-  clip_name:'把提示词编码为模型能理解的条件。请选择匹配主模型的编码器。',
-  vae_name:'负责图像和潜空间之间的转换。版本不兼容可能导致偏色或解码失败。'
-};
-function helpButton(text){
-  const button=document.createElement('button');
-  button.type='button';button.className='fieldHelp';button.textContent='?';
-  button.setAttribute('aria-label',text);
-  let tip;
-  function hide(){
-    if(!tip)return;
-    tip.remove();tip=null;
-    document.removeEventListener('scroll',hide,true);
-  }
-  function show(){
-    if(tip)return;
-    tip=document.createElement('div');tip.className='fieldTip';tip.textContent=text;
-    document.body.append(tip);
-    document.addEventListener('scroll',hide,true);
-    const r=button.getBoundingClientRect();
-    tip.style.left=Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,r.left-12))+'px';
-    tip.style.top=(r.top>tip.offsetHeight+14?r.top-tip.offsetHeight-6:r.bottom+6)+'px';
-  }
-  button.onmouseenter=button.onfocus=button.onclick=show;
-  button.onmouseleave=button.onblur=hide;
-  button.onkeydown=e=>{if(e.key==='Escape')hide();};
-  return button;
-}
 // Preserve the graph or draft value even when the browser would select option 0.
 function setLookupValue(control,value){
   const v=String(value??'');
@@ -319,8 +302,6 @@ function makeParamField(f, d){
   }else{
     wrap.innerHTML = label + `<input data-k="${esc(f.key)}" value="${esc(val)}">`;
   }
-  // 描述文件里的 hint 直接显示在控件下面，否则只有 agent 读得到，人用面板时全靠猜
-  if(f.hint) wrap.insertAdjacentHTML('beforeend', `<div class="hint">${esc(f.hint)}</div>`);
   const control=wrap.querySelector('[data-k]');
   control.setAttribute('aria-label',f.label||f.key);
   if(f.sampler_index&&f.default_source==='graph'){
@@ -340,9 +321,8 @@ function makeParamField(f, d){
     if(val!=='')setLookupValue(control,val);
     else control.onchange();
   }
-  const key=String(f.input||f.key).replace(/^clip_name\d+$/,'clip_name');
-  const help=fieldHelp[key]||fieldHelp[f.type]||fieldHelp[f.key];
-  if(typeof help==='string')wrap.querySelector('label').after(helpButton(help));
+  const help=window.BridgeHelp.field(f);
+  if(help)wrap.querySelector('label').after(help);
   return wrap;
 }
 
@@ -756,6 +736,18 @@ function renderLoraEditor(){
   globalThis.StudioEdits?.render();
 }
 
+function loraSearchName(item){
+  return (item.rel || item.file || item.name).replaceAll('\\', '/');
+}
+
+function loraSearchKeys(stack){
+  const names = new Set((stack || []).map(item => item.name.trim().replaceAll('\\', '/').toLowerCase()));
+  return name => {
+    const path = name.toLowerCase();
+    return names.has(path) || names.has(path.replace(/\.(safetensors|pt|ckpt|bin)$/i, ''));
+  };
+}
+
 let loraAddSearchSeq = 0;
 function loraPages(box, count, offset, limit, load){
   if(count<=limit && !offset) return;
@@ -784,23 +776,21 @@ async function searchLoraToAdd(offset=0){
     try {if(!fullName) d=await api('/api/lora-list?grep=' + encodeURIComponent(g)+'&offset='+offset+'&limit=40&favorites='+($('#loraFavOnly')?.checked?'1':'0'));}
     catch(e){note=e.message;}
     if(seq !== loraAddSearchSeq) return;
-    const inStack = new Set((state.loraStack||[]).map(x => x.name.toLowerCase()));
+    const inStack = loraSearchKeys(state.loraStack);
     const items=(d.items||[]).filter(i=>!$('#loraFavOnly')?.checked || i.favorite).slice(0, 40);
-    const native=state.loraFields?.find(f=>f.key===state.loraActiveKey);
-    const which=i=>(native?.virtual || native?.input==='lora_name' ? (i.rel||i.file||i.name) : i.name).replaceAll('\\','/');
-    for(const item of items) loraInfo.set(which(item),item);
+    for(const item of items) loraInfo.set(loraSearchName(item),item);
     if(!items.length && !$('#loraFavOnly')?.checked && validLoraName(g) && /\.(safetensors|ckpt|pt)$/i.test(g)){
       items.push({name:g,dir:'按文件名添加'});
     }
     box.innerHTML = items.map(i => {
-      const has = inStack.has(which(i).toLowerCase());
+      const has = inStack(loraSearchName(i));
       const base = i.base_model ? ` · ${esc(i.base_model)}` : '';
       const words = [].concat(i.trigger_words||[]).join(', ');
       return `<div class="loraitem">${loraCover(i)}<span class="nm" title="${esc(i.note||'')}">${i.favorite?'★ ':''}${esc(i.name)}<div class="hint">${esc(i.dir||'')}${base}</div>
         <div class="hint">${esc((i.tags||[]).slice(0,6).join(' · '))}</div>
         ${words?'<div class="hint" title="'+esc(words)+'">触发词 · '+esc(words.slice(0,80))+'</div>':''}</span>
         ${words?`<button data-words="${esc(words)}" title="${esc(words)}">复制触发词</button>`:''}` + `
-        <button data-name="${esc(which(i))}" ${has?'disabled':''}>${has?'已添加':'添加'}</button></div>`;
+        <button data-name="${esc(loraSearchName(i))}" ${has?'disabled':''}>${has?'已添加':'添加'}</button></div>`;
     }).join('') || '<div class="hint">'+esc(note || '没有匹配的 LoRA')+'</div>';
     loraPages(box,d.count||0,offset,40,searchLoraToAdd);
     box.querySelectorAll('button[data-words]').forEach(b=>b.onclick=async()=>{
@@ -813,8 +803,9 @@ async function searchLoraToAdd(offset=0){
         if((state.loraStack||[]).length>=128) return toast('每组最多 128 条 LoRA');
         state.loraStack = state.loraStack || [];
         const row={name:b.dataset.name, strength:0.7, clipStrength:0.7, active:true};
-        const metadata=items.find(x=>which(x)===row.name);
-        if(metadata?.trigger_words?.length && items.filter(x=>which(x)===row.name).length===1)
+        const matches=items.filter(x=>loraSearchName(x)===row.name);
+        const metadata=matches[0];
+        if(metadata?.trigger_words?.length && matches.length===1)
           globalThis.StudioEdits?.seed(row,metadata.trigger_words);
         state.loraStack.push(row);
         state.loraDirty = true; renderLoraEditor();

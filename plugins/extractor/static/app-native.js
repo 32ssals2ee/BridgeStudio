@@ -116,8 +116,9 @@ function bindNative(api, changed) {
       active=fields[0].key; render();
     }));
     body.append(grid(input('字段名',f,'label'),input('分组',f,'group'),input('出现权重',f,'weight',3)),
-      hint('字段权重 1 表示 80% 出现，0 关闭随机抽取。选项按相对权重抽取，0 停用。指定和固定值优先。'),
-      bar(el('strong',{text:'选项 · '+f.options.length}), button('添加选项', () => {
+      bar(el('strong',{text:'选项 · '+f.options.length}), window.BridgeHelp.button(
+        '字段权重 1 表示 80% 出现，0 关闭随机抽取。选项按相对权重抽取，0 停用。指定和固定值优先。','字段及选项权重'),
+      button('添加选项', () => {
         f.options.push(option()); render();
         body.querySelector('.native-option:last-child input')?.focus();
       }, {disabled:f.options.length>=256})));
@@ -131,11 +132,11 @@ function bindNative(api, changed) {
     }
   }
   function editRules() {
-    body.append(hint('当指定选项出现时，目标必须匹配或必须排除。任意值指该字段有内容。所有规则同时生效。'),
-      bar(button('添加规则',() => {
+    body.append(bar(button('添加规则',() => {
         draft.rules.push({field:draft.fields[0].key, option:'', kind:'require', target:draft.fields[1].key, value:''});
         render(); body.scrollTop=body.scrollHeight;
-      },{disabled:draft.rules.length>=128})));
+      },{disabled:draft.rules.length>=128}), window.BridgeHelp.button(
+        '当指定选项出现时，目标必须匹配或必须排除。「任意值」指该字段有内容。所有规则同时生效。','搭配规则')));
     for (const r of draft.rules) {
       const side = (label,name,opt) => grid(select(label, fieldChoices(), r[name], v => {
         r[name]=v; r[opt]=''; render();
@@ -158,7 +159,7 @@ function bindNative(api, changed) {
     if (!r) return;
     body.append(grid(input('配方名称',r,'label'),select('分隔符',[[', ','逗号'],['\n','换行'],[' · ','间隔号'],[' ','空格']],
       r.separator,v => { r.separator=v; })),grid(input('前缀',r,'prefix',160),input('后缀',r,'suffix',160)),
-      hint('按槽位顺序拼接非空内容。固定选项会覆盖字段出现概率。配方键 '+r.key));
+      bar(hint('配方键 '+r.key),window.BridgeHelp.button('按槽位顺序拼接非空内容。固定选项会覆盖字段出现概率。','模板配方')));
     const available = fieldChoices().filter(([k]) => !r.slots.some(s => s.key===k));
     if (available.length) body.append(select('添加槽位',[['','选择字段…'],...available],'',v => {
       if (v) { r.slots.push({key:v,fixed:''}); render(); }

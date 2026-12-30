@@ -5,7 +5,7 @@
     ['创作','gen',['creative_studio','gen','previz']],
     ['工作流','toolflow',['workflow','toolflow','style']],
     ['素材','gal',['gal','intake','extractor','tag_library','annotations']],
-    ['模型','lora',['lora','lora_hub','civitai_hub']],
+    ['模型','lora',['lora_hub','lora','civitai_hub']],
     ['采集','qqinbox',['qqcollect','qqinbox']],
     ['运行','stat',['queue','stat']],
     ['更多','panel',[]]
@@ -13,16 +13,16 @@
   const names=new Map(Object.entries({
     gen:'出图参数',creative_studio:'创作中心',previz:'构图预演',workflow:'工作流列表',toolflow:'工作流工具台',
     style:'参数配方',gal:'本地图库',tag_library:'画师与图鉴',extractor:'提示词工作台',intake:'画风档案',
-    annotations:'收藏与标记',lora:'默认 LoRA 与预设',lora_hub:'LoRA 模型库',civitai_hub:'Civitai',
+    annotations:'收藏与标记',lora:'工作流默认 LoRA',lora_hub:'LoRA 模型库',civitai_hub:'Civitai',
     qqcollect:'群聊采集器',qqinbox:'AstrBot 收件箱',queue:'任务中心',stat:'运行状态'
   }));
-  const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',gal:'图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',qqcollect:'独立采集 QCE QQ',extractor:'抽取器 提示词提取 智能搭配 随机跑图 衣橱',lora:'预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
+  const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',gal:'图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',qqcollect:'独立采集 QCE QQ',extractor:'抽取器 提示词提取 智能搭配 随机跑图 衣橱',lora:'默认 LoRA 与预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
   function directory(records,query=''){
     const ids=new Set(records.map(x=>x.key));
     const search=query.trim().toLowerCase();
     return sets.map(([title,icon,keys])=>{
       const list=records.filter(x=>{
-        if(x.key==='previz' && ids.has('creative_studio')&&!search)return false;
+        if(!search && (x.button?.hidden || (x.key==='previz' && ids.has('creative_studio'))))return false;
         const belongs=keys.length?keys.includes(x.key):!sets.some(group=>group[2].includes(x.key));
         return belongs&&[title,x.title,names.get(x.key),x.key,words[x.key]].join(' ').toLowerCase().includes(search);
       }).sort((a,b)=>keys.indexOf(a.key)-keys.indexOf(b.key));
@@ -37,7 +37,8 @@
     svg.setAttribute('class','ico');svg.setAttribute('aria-hidden','true');use.setAttribute('href',name==='search'?'#st-search':'#bi-'+name);svg.append(use);return svg;
   };
   let nav,list,search,menu,expanded,phone,filter,opener,options=[],current;
-  const small=()=>root.matchMedia('(max-width:760px)').matches;
+  const compactNav=root.matchMedia('(max-width:900px)');
+  const small=()=>compactNav.matches;
   function mount(){
     nav=document.querySelector('nav');
     if(!nav||!nav.append)return false;
@@ -61,7 +62,7 @@
         e.preventDefault();list.querySelector('button')?.focus();
       }
     });
-    root.matchMedia('(max-width:760px)').addEventListener('change',()=>{close();paint();dock();});
+    compactNav.addEventListener('change',()=>{close();paint();dock();});
     return true;
   }
   function close(){
@@ -174,7 +175,7 @@
   root.BridgeDirectory=function(panels,active,local){
     if(!nav&&!mount())return;
     const restoreFocus=nav.contains(document.activeElement);
-    options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim()}));
+    options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim(),button:b}));
     for(const p of panels){
       if(p.id==='creative_studio'&&!local)continue;
       options.push({key:p.id,title:p.title});
@@ -186,5 +187,8 @@
       const target=small()?phone.querySelector('.selected'):list.querySelector('[aria-current=page]');
       target?.focus({preventScroll:true});
     }
+  };
+  root.BridgeDirectory.refreshTabs=()=>{
+    if(nav){paint();dock();}
   };
 })(typeof window==='undefined'?null:window);

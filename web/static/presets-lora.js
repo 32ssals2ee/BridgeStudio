@@ -5,40 +5,65 @@ function loraWeightValue(value, fallback=0){
   return Number.isFinite(n) ? n : fallback;
 }
 
+function openDefaultLora(){
+  return loadStack(state.defaultLoraWorkflows.has(state.wf) ? state.wf : null);
+}
+
+function showDefaultLoraEditor(visible){
+  $('#defaultLoraEditor').hidden = !visible;
+  $('#loraPresetApply').hidden = $('#loraPresetSave').hidden = !visible;
+  $('#loraPresetApply').disabled = $('#loraPresetDel').disabled = true;
+  $('#loraPresetSel').replaceChildren();
+}
+
+let stackRequest = 0;
 async function loadStack(wf){
-  const jump=$('#jumpInlineLora');
-  const setEditable=ok=>{
-    if(!jump?.closest) return;
-    const card=jump.closest('.card');
-    if(!card) return;
-    for(let s=card.nextElementSibling; s; s=s.nextElementSibling) s.hidden=!ok;
-    jump.hidden=ok;
-    $('#savedState').textContent=ok?'修改后自动保存':'';
-  };
-  setEditable(false);
-  if(jump) jump.onclick=async()=>{
-    window.agentBridgePanels.openTab('gen');
-    if(state.wf!==wf) await selectWf(wf);
-    if(state.wf===wf) document.querySelector('[data-jump="loraCard"]')?.click();
-  };
+  const request = ++stackRequest;
+  const current = () => request === stackRequest && wf === state.loraWf;
+  const hint = $('#defaultLoraHint');
+  const jump = $('#jumpInlineLora');
   state.loraWf = wf;
-  if(!Array.isArray(state.stack)) state.stack = [];
+  state.stack = [];
+  loraSearchSeq++;
+  loraPresetRequest++;
+  showDefaultLoraEditor(false);
+  $('#loraResults').replaceChildren();
   $('#stack').replaceChildren();
+  jump.hidden = !!wf;
+  jump.onclick = () => {
+    window.agentBridgePanels.openTab('gen');
+    document.querySelector('[data-jump="loraCard"]')?.click();
+  };
+  document.querySelectorAll('#loraWfChips .chip').forEach(c=>{
+    c.classList.toggle('active', c.dataset.id === wf);
+    c.setAttribute('aria-pressed', String(c.dataset.id === wf));
+  });
+  if(!wf){
+    hint.textContent = state.defaultLoraWorkflows.size
+      ? '请选择要保存默认 LoRA 的工作流。'
+      : '当前工作流仅支持在出图参数中临时调整 LoRA。已有预设可在下方管理。';
+    if(!state.wf) hint.textContent = '添加支持默认 LoRA 的工作流后即可应用预设。';
+    return loadPresets('lora', null);
+  }
+  const target = state.defaultLoraWorkflows?.get(wf) || wf;
+  hint.textContent = '正在读取「' + target + '」的默认 LoRA…';
   await writes;
-  if(wf!==state.loraWf) return;
-  document.querySelectorAll('#loraWfChips .chip').forEach(c=>c.classList.toggle('active', c.dataset.id===wf));
+  if(!current()) return;
   let d;
   try{
     d = await api('/api/lora?wf=' + encodeURIComponent(wf));
   }catch(e){
-    if(wf!==state.loraWf) return;
-    state.stack = [];
-    $('#stackCount').textContent = '—';
-    $('#stack').textContent = /LoRA 字段|lora_stack|没有.*LoRA/i.test(e.message) ? '此工作流没有可编辑的默认 LoRA' : e.message;
-    return;
+    if(!current()) return;
+    state.loraWf = null;
+    hint.textContent = e.message;
+    return loadPresets('lora', null);
   }
-  if(wf!==state.loraWf) return;
-  setEditable(true);
+  if(!current()) return;
+  writes = Promise.resolve(true);
+  hint.textContent = '';
+  $('#loraTargetName').textContent = target;
+  $('#savedState').textContent = '修改后自动保存到此工作流';
+  showDefaultLoraEditor(true);
   state.stack = (d.items||[]).map(x => {
     const strength = loraWeightValue(x.strength, 0);
     const clipSource = x.clipStrength !== undefined && x.clipStrength !== null ? x.clipStrength : x.strength;
@@ -50,14 +75,14 @@ async function loadStack(wf){
     };
   });
   renderStack();
-  loadPresets('lora', wf);
+  return loadPresets('lora', wf);
 }
 
 function renderStack(){
   const host = $('#stack');
   if(!Array.isArray(state.stack)) state.stack = [];
   $('#stackCount').textContent = state.stack.length + ' 个';
-  if(!state.stack.length){ host.innerHTML = '<div class="hint">空栈</div>'; return; }
+  if(!state.stack.length){ host.innerHTML = '<div class="hint">尚未添加默认 LoRA</div>'; return; }
   host.innerHTML = state.stack.map((it,i) =>
     `<div class="loraitem" draggable="true" data-i="${i}">
        <span class="drag" style="cursor:grab;color:var(--dim);padding:0 2px">⠿</span>
@@ -124,7 +149,7 @@ function setStackWeight(i, role, raw){
   return true;
 }
 
-let writes = Promise.resolve();
+let writes = Promise.resolve(true);
 function saveStack(){
   const workflow = state.loraWf;
   if(!workflow) return Promise.resolve();
@@ -134,18 +159,22 @@ function saveStack(){
   }catch(e){
     $('#savedState').textContent = '未保存';
     toast(e.message);
-    return Promise.resolve();
+    writes = writes.then(() => false);
+    return writes;
   }
   const body = JSON.stringify({workflow, action:'stack', items});
   $('#savedState').textContent = '保存中…';
   const pending = writes.then(()=>api('/api/lora', {method:'POST', body}));
   const settled = pending.then(()=>{
-    if(writes!==settled) return;
-    $('#savedState').textContent = '已保存';
-    if(workflow===state.wf && !state.loraDirty) refreshWfDetail();
+    if(writes===settled && workflow===state.loraWf){
+      $('#savedState').textContent = '已保存';
+      if(workflow===state.wf && !state.loraDirty) refreshWfDetail();
+    }
+    return true;
   }, error=>{
-    if(writes===settled) $('#savedState').textContent = '未保存';
+    if(writes===settled && workflow===state.loraWf) $('#savedState').textContent = '未保存';
     toast(error.message);
+    return false;
   });
   writes = settled;
   return settled;
@@ -164,22 +193,28 @@ async function searchLora(offset=0){
     return;
   }
   if(seq !== loraSearchSeq) return;
-  const inStack = new Set((state.stack||[]).map(x => x.name.toLowerCase()));
+  const inStack = loraSearchKeys(state.stack);
   const items = (d.items||[]).slice(0, 80);
   $('#loraResults').innerHTML = items.map(i => {
-    const has = inStack.has(i.name.toLowerCase());
+    const name = loraSearchName(i);
+    const has = inStack(name);
     return `<div class="loraitem">
       <span class="nm">${esc(i.name)}<div class="hint">${esc(i.dir||'')}</div></span>
-      <button data-name="${esc(i.name)}" ${has?'disabled':''}>${has?'已在栈':'添加'}</button>
+      <button data-name="${esc(name)}" ${has?'disabled':''}>${has?'已在栈':'添加'}</button>
     </div>`;
   }).join('') || '<div class="hint">没找到</div>';
   loraPages($('#loraResults'),d.count||0,offset,80,searchLora);
   $('#loraResults').querySelectorAll('button[data-name]').forEach(b => {
     b.onclick = async () => {
-      if(!Array.isArray(state.stack)) state.stack = [];
+      if(seq !== loraSearchSeq || !state.loraWf || b.disabled) return;
+      if(state.stack.length >= 128) return toast('每组最多 128 条 LoRA');
+      b.disabled = true;
       state.stack.push({name: b.dataset.name, strength: 0.7, clipStrength: 0.7, active: true});
-      renderStack(); await saveStack(); await searchLora();
-      toast('已添加 ' + b.dataset.name);
+      renderStack();
+      const saved = await saveStack();
+      if(seq !== loraSearchSeq) return;
+      if(saved) toast('已添加 ' + b.dataset.name);
+      await searchLora(offset);
     };
   });
 }
@@ -223,6 +258,7 @@ function attachPromptTools(items){
     else {
       const details=select.closest('details');
       if(details) details.open=true;
+      globalThis.ComposerLayout?.reveal('promptPresets');
       select.scrollIntoView({block:'center'});select.focus();
     }
   }
@@ -248,17 +284,40 @@ async function loadPresets(kind, wf){
         : !!wf;
       applyBtn.disabled = !items.length || !hasWf;
     }
+    if(kind==='lora') $('#loraPresetDel').disabled = !items.length;
     if(kind==='prompt') attachPromptTools(items);
   }catch(e){
     if(!current()) return;
     $(sel).innerHTML = '<option value="">（加载失败）</option>';
     const applyBtn = $(applySel);
     if(applyBtn) applyBtn.disabled = true;
+    if(kind==='lora') $('#loraPresetDel').disabled = true;
     if(kind==='prompt' && $('#promptNotes')) $('#promptNotes').replaceChildren();
   }
 }
 
 function currentWf(kind){ return kind === 'lora' ? state.loraWf : state.wf; }
+
+async function writePreset(body){
+  const post = () => api('/api/presets', {method:'POST', body:JSON.stringify(body)});
+  if(body.type !== 'lora') return post();
+  const editor = $('#defaultLoraEditor'), presets = $('#loraPresets');
+  if(presets.inert) return;
+  const request = stackRequest;
+  editor.inert = presets.inert = true;
+  try{
+    // Both operations use the persisted stack, so wait for the last edit to reach the server.
+    const saved = await writes;
+    if(request !== stackRequest || body.workflow !== state.loraWf) return;
+    if(!saved){
+      toast('默认 LoRA 尚未保存，请重试修改或重新加载');
+      return;
+    }
+    return await post();
+  }finally{
+    editor.inert = presets.inert = false;
+  }
+}
 
 async function savePreset(kind){
   const wf = currentWf(kind);
@@ -282,7 +341,7 @@ async function savePreset(kind){
     }
     body.params = p;
   }
-  await api('/api/presets', {method:'POST', body: JSON.stringify(body)});
+  if(!await writePreset(body)) return;
   toast('已保存预设 ' + name + (temporaryLora ? ' · 未包含本次出图的临时 LoRA' : ''));
   await loadPresets(kind, currentWf(kind));
 }
@@ -293,10 +352,11 @@ async function applyPreset(kind){
   if(!name) return toast('没有可用的预设');
   const wf = currentWf(kind);
   if(!wf) return toast('先选工作流');
-  const r = await api('/api/presets', {method:'POST', body: JSON.stringify({type:kind, action:'apply', name, workflow:wf})});
+  const r = await writePreset({type:kind, action:'apply', name, workflow:wf});
+  if(!r) return;
   let warning = '';
   if(kind === 'lora'){
-    await loadStack(wf);
+    if(state.loraWf===wf) await loadStack(wf);
     if(state.wf === wf){
       try{ await refreshWfDetail(); }catch(e){ /* 已应用；详情刷新失败不阻断 */ }
     }

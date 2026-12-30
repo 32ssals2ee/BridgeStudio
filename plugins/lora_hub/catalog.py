@@ -18,10 +18,18 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from agentbridge.output import CliError
+from agentbridge.services import lora
+from . import sites
 
 _APP_ID = int.from_bytes(b'ABLH', 'big')
 _VERSION = 1
 _EXT = '.safetensors'
+_PREVIEWS = tuple(prefix + ext for prefix in ('.preview', '') for ext in ('.webp', '.png', '.jpg', '.jpeg'))
+_SIDECARS = lora.META_SUFFIXES + _PREVIEWS
+_SIDECAR_TABLE = '''CREATE TABLE sidecars (
+    root TEXT NOT NULL, rel TEXT NOT NULL, sha TEXT NOT NULL, stamp TEXT NOT NULL,
+    payload TEXT NOT NULL, searchable TEXT NOT NULL, PRIMARY KEY(root,rel,sha),
+    FOREIGN KEY(root,rel,sha) REFERENCES locations(root,rel,sha))'''
 _DEVICE = re.compile(r'(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])', re.I)
 _BAD_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff<>:"\\|?*]')
 _SCHEMA = (
@@ -119,6 +127,18 @@ def _location(root, rel, sha, size):
     return rel, sha, size, _stamp(info)
 
 
+def _metadata(path, sidecars):
+    suffixes = [suffix for suffix, _ in sidecars if suffix in lora.META_SUFFIXES]
+    if not suffixes:
+        return {}
+    for suffix in suffixes:
+        _check_path(path.with_suffix(suffix))
+    raw = lora._read_meta(path, suffixes=suffixes, strict=True)
+    result = dict(model_name=sites._text(raw['model_name']), base_model=sites._text(raw['base_model']),
+                  sidecar_tags=sites._strings(raw['tags']), words=sites._strings(raw['trigger_words']))
+    return {key: value for key, value in result.items() if value}
+
+
 def _thumbnail(path):
     # Bounded, local, single-frame input. Never serve the original bytes or image metadata.
     from PIL import Image
@@ -146,6 +166,8 @@ class Catalog:
         self.database = Path(state).absolute() / 'catalog.sqlite3'
         self.root = Path(root).absolute()
         self._key = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
+        scope = os.path.normcase(str(self.database)) + self._key
+        self._scope = hashlib.sha256(os.fsencode(scope)).hexdigest()[:20]
         self._preview_cache: OrderedDict[tuple, str] = OrderedDict()
         self._preview_lock = threading.Lock()
 
@@ -183,6 +205,13 @@ class Catalog:
                         db.execute(f'PRAGMA user_version={_VERSION}')
                     elif (app, version) != (_APP_ID, _VERSION):
                         raise CliError('wrong_index', '不支持此索引或版本，未执行迁移。')
+                    # The original v1 catalog has no sidecar cache. Keep existing snapshots
+                    # readable before the first scan and preserve compatibility with v1 writers.
+                    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sidecars'").fetchone():
+                        if create:
+                            db.execute(_SIDECAR_TABLE)
+                        else:
+                            db.execute('CREATE TEMP TABLE sidecars (root,rel,sha,stamp,payload,searchable)')
                     yield db
                     if check:
                         check()
@@ -200,6 +229,9 @@ class Catalog:
     def _snapshot(self, db):
         row = db.execute('SELECT revision,last_scan FROM roots WHERE root=?', (self._key,)).fetchone() if db else None
         return tuple(row) if row else (0, None)
+
+    def _revision(self, revision):
+        return f'{self._scope}-{revision}'
 
     def _put(self, db, entry, generation):
         rel, sha, size, stamp = entry
@@ -227,6 +259,7 @@ class Catalog:
             check()
             folder = pending.pop()
             directory = safe_path(self.root, folder) if folder else _check_path(self.root)
+            models, adjacent = [], {}
             with os.scandir(directory) as children:
                 for child in children:
                     check()
@@ -236,82 +269,104 @@ class Catalog:
                         continue
                     if stat.S_ISDIR(info.st_mode):
                         pending.append(_relative(rel))
-                    elif stat.S_ISREG(info.st_mode) and child.name.lower().endswith(_EXT):
-                        # Windows DirEntry.stat() can omit the volume and file IDs returned by lstat().
-                        yield rel, _stamp(Path(child.path).lstat())
+                    elif stat.S_ISREG(info.st_mode):
+                        name = os.path.normcase(child.name)
+                        if name.lower().endswith(_EXT):
+                            models.append((rel, name[:-len(_EXT)]))
+                        elif name.endswith(_SIDECARS):
+                            adjacent[name] = _stamp(info)
+            for rel, stem in models:
+                companions = [(suffix, adjacent[stem + suffix]) for suffix in _SIDECARS if stem + suffix in adjacent]
+                # Windows DirEntry.stat() can omit the volume and file IDs returned by lstat().
+                yield rel, _stamp((self.root / rel).lstat()), companions
 
-    def scan(self, check):
+    def scan(self, check, *, tick=None):
         from .files import inspect_file
 
         check()
+        tick = tick or check
         with self._db() as db:
-            revision, _ = self._snapshot(db)
-            known: dict[str, tuple] = {}
+            revision, last_scan = self._snapshot(db)
+            known = {}
             if db:
-                for row in db.execute('''SELECT l.rel,l.sha,m.size,l.stamp FROM locations l
-                                         JOIN models m USING(sha)
+                for row in db.execute('''SELECT l.rel,l.sha,l.stamp,s.stamp AS sidecars FROM locations l
+                                         LEFT JOIN sidecars s USING(root,rel,sha)
                                          WHERE l.root=? AND l.present=1''', (self._key,)):
-                    known[row['rel']] = (row['sha'], row['size'], row['stamp'])
+                    known[row['rel']] = row
         # Hash outside the write lock. An install or a newer scan fences off an old snapshot.
-        entries = []
+        updates = []
+        sidecar_updates = []
+        retired = set(known)
+        unique = set()
         skipped = 0
         reused = 0
         try:
-            for rel, before in self._walk(check):
+            for rel, before, companions in self._walk(tick):
                 previous = known.get(rel)
-                if previous and previous[2] == before:
-                    # 文件身份/大小/mtime/ctime 完全未变：直接复用已校验的 sha，不再读全文哈希。
-                    entries.append((rel, previous[0], previous[1], before))
+                sidecar_stamp = json.dumps(companions) if companions else None
+                if previous and previous['stamp'] == before:
+                    retired.remove(rel)
+                    sha = previous['sha']
+                    unique.add(sha)
                     reused += 1
-                    continue
-                path = safe_path(self.root, rel)
-                try:
-                    result = inspect_file(path, check)
-                except CliError as error:
-                    if error.code not in ('bad_param', 'invalid_file', 'invalid_lora', 'invalid_safetensors'):
-                        raise
-                    check()
-                    skipped += 1
-                    continue
-                entry = _location(self.root, rel, result['id'], result['size'])
-                if before != entry[3]:
-                    raise CliError('stale', '模型在扫描期间发生了变化，请重新扫描。')
-                entries.append(entry)
+                    if sidecar_stamp == previous['sidecars']:
+                        continue
+                else:
+                    path = safe_path(self.root, rel)
+                    try:
+                        result = inspect_file(path, tick)
+                    except CliError as error:
+                        if error.code not in ('bad_param', 'invalid_file', 'invalid_lora', 'invalid_safetensors'):
+                            raise
+                        tick()
+                        skipped += 1
+                        continue
+                    sha = result['id']
+                    entry = _location(self.root, rel, sha, result['size'])
+                    if before != entry[3]:
+                        raise CliError('stale', '模型在扫描期间发生了变化，请重新扫描。')
+                    unique.add(sha)
+                    updates.append(entry)
+                if companions or last_scan is not None:
+                    details = _metadata(self.root / rel, companions)
+                    sidecar_updates.append((self._key, rel, sha, sidecar_stamp, details))
         except OSError:
             raise CliError('missing', '模型目录或文件不可读，保留上次扫描结果。') from None
         check()
+        changed = bool(updates or sidecar_updates or retired or last_scan is None)
+        generation = revision + int(changed)
         with self._db(write=True, create=True, check=check) as db:
-            check()
             if self._snapshot(db)[0] != revision:
                 raise CliError('stale', '扫描期间索引已更新，请重新扫描。')
             now = int(time.time())
-            db.execute('INSERT OR IGNORE INTO roots(root) VALUES(?)', (self._key,))
-            db.execute('UPDATE roots SET revision=revision+1,last_scan=? WHERE root=?', (now, self._key))
-            db.execute('UPDATE locations SET present=0 WHERE root=? AND present=1', (self._key,))
-            for entry in entries:
-                check()
-                self._put(db, entry, revision + 1)
+            db.execute('''INSERT INTO roots(root,revision,last_scan) VALUES(?,?,?)
+                          ON CONFLICT(root) DO UPDATE SET revision=excluded.revision,last_scan=excluded.last_scan''',
+                       (self._key, generation, now))
+            db.executemany('UPDATE locations SET present=0 WHERE root=? AND rel=? AND present=1',
+                           ((self._key, rel) for rel in retired))
+            for entry in updates:
+                tick()
+                self._put(db, entry, generation)
+            for root, rel, sha, stamp, details in sidecar_updates:
+                if stamp:
+                    payload = json.dumps(details, ensure_ascii=False)
+                    searchable = _fold(' '.join(str(value) for value in details.values()))
+                    db.execute('INSERT OR REPLACE INTO sidecars VALUES(?,?,?,?,?,?)',
+                               (root, rel, sha, stamp, payload, searchable))
+                else:
+                    db.execute('DELETE FROM sidecars WHERE root=? AND rel=? AND sha=?', (root, rel, sha))
             missing = db.execute('''SELECT count(*) FROM (SELECT sha FROM locations WHERE root=?
                                     GROUP BY sha HAVING max(present)=0)''', (self._key,)).fetchone()[0]
-        unique = len({e[1] for e in entries})
-        return dict(scanned=len(entries) + skipped, indexed=len(entries), total=unique,
-                    duplicates=len(entries) - unique, missing=missing, skipped=skipped,
-                    reused=reused, last_scan=now)
+        indexed = reused + len(updates)
+        return dict(scanned=indexed + skipped, indexed=indexed, total=len(unique),
+                    duplicates=indexed - len(unique), missing=missing, skipped=skipped,
+                    reused=reused, last_scan=now, changed=changed, revision=self._revision(generation))
 
     def _item(self, db, sha, preferred=None):
         _digest(sha)
-        model = db.execute('SELECT * FROM models WHERE sha=?', (sha,)).fetchone() if db else None
-        locations = db.execute('''SELECT rel,present FROM locations WHERE root=? AND sha=?
-                                  ORDER BY present DESC,seen DESC,rel''', (self._key, sha)).fetchall() if model else []
-        if not locations:
+        if not db:
             raise CliError('missing', '当前目录没有该模型记录。')
-        live = sorted(row['rel'] for row in locations if row['present'])
-        rel = preferred or (live[0] if live else locations[0]['rel'])
-        sources = db.execute('SELECT payload FROM sources WHERE sha=? ORDER BY provider,matched_by,url', (sha,))
-        return dict(id=sha, name=Path(rel).stem, rel=rel, locations=live or [r['rel'] for r in locations],
-                    size=model['size'], category=model['category'], tags=json.loads(model['tags']),
-                    favorite=bool(model['favorite']), note=model['note'], missing=not live,
-                    sources=[json.loads(row[0]) for row in sources])
+        return self._items(db, [sha], preferred)[0]
 
     def get(self, sha):
         with self._db() as db:
@@ -326,15 +381,14 @@ class Catalog:
             for rel, stamp in rows:
                 try:
                     if _stamp(safe_path(self.root, rel).lstat()) == stamp:
-                        item['rel'], item['name'] = rel, Path(rel).stem
-                        return item
+                        return item if item['rel'] == rel else self._item(db, sha, rel)
                 except FileNotFoundError:
                     continue
                 except OSError:
                     raise CliError('missing', '无法读取模型，请检查目录后重新扫描。') from None
         raise CliError('missing', '本地 LoRA 已失联或发生变化，请重新扫描。')
 
-    def _items(self, db, shas):
+    def _items(self, db, shas, preferred=None):
         shas = list(shas)
         if not shas:
             return []
@@ -343,8 +397,8 @@ class Catalog:
             f'SELECT * FROM models WHERE sha IN ({marks})', shas)}
         locations: dict[str, list] = {}
         for row in db.execute(
-                f'SELECT sha,rel,present FROM locations WHERE root=? AND sha IN ({marks}) '
-                'ORDER BY sha,present DESC,seen DESC,rel', (self._key, *shas)):
+                f'SELECT l.sha,l.rel,l.present,s.payload FROM locations l LEFT JOIN sidecars s USING(root,rel,sha) '
+                f'WHERE l.root=? AND l.sha IN ({marks}) ORDER BY l.sha,present DESC,seen DESC,l.rel', (self._key, *shas)):
             locations.setdefault(row['sha'], []).append(row)
         sources: dict[str, list] = {}
         for row in db.execute(
@@ -358,8 +412,9 @@ class Catalog:
             if not model or not rows:
                 raise CliError('missing', '当前目录没有该模型记录。')
             live = sorted(row['rel'] for row in rows if row['present'])
-            rel = live[0] if live else rows[0]['rel']
-            items.append(dict(id=sha, name=Path(rel).stem, rel=rel,
+            rel = preferred or (live[0] if live else rows[0]['rel'])
+            metadata = next((json.loads(row['payload']) for row in rows if row['rel'] == rel and row['payload']), {})
+            items.append(dict(id=sha, name=Path(rel).stem, rel=rel, **metadata,
                               locations=live or [r['rel'] for r in rows],
                               size=model['size'], category=model['category'],
                               tags=json.loads(model['tags']), favorite=bool(model['favorite']),
@@ -371,11 +426,12 @@ class Catalog:
                 or any(type(v) is not bool for v in (favorite, duplicates, missing))):
             raise CliError('bad_param', '筛选条件或分页参数无效。')
         q, category = _fold(_text(q, 512)), _text(category, 80)
-        page = dict(items=[], total=0, categories=[], offset=offset, limit=limit, last_scan=None)
         with self._db() as db:
+            revision, last_scan = self._snapshot(db)
+            page = dict(items=[], total=0, categories=[], offset=offset, limit=limit,
+                        last_scan=last_scan, revision=self._revision(revision))
             if db is None:
                 return page
-            page['last_scan'] = self._snapshot(db)[1]
             page['categories'] = [r[0] for r in db.execute('''SELECT DISTINCT m.category FROM locations l
                 JOIN models m USING(sha) WHERE l.root=? AND m.category!='' ORDER BY m.category''', (self._key,))]
             # Filter folded identities, not individual locations. Search must not reduce duplicate counts.
@@ -388,8 +444,9 @@ class Catalog:
                 AND (:category='' OR m.category=:category)'''
             if q:
                 sql += ''' AND (instr(g.sha,:q) OR instr(fold(m.category),:q) OR instr(fold(m.note),:q)
-                    OR instr(fold(m.tags),:q) OR EXISTS (SELECT 1 FROM locations l WHERE l.root=:root
-                    AND l.sha=g.sha AND l.present=:live AND instr(l.rel_key,:q))
+                    OR instr(fold(m.tags),:q) OR EXISTS (SELECT 1 FROM locations l LEFT JOIN sidecars s USING(root,rel,sha)
+                    WHERE l.root=:root AND l.sha=g.sha AND l.present=:live
+                    AND (instr(l.rel_key,:q) OR instr(s.searchable,:q)))
                     OR EXISTS (SELECT 1 FROM sources s WHERE s.sha=g.sha AND instr(s.searchable,:q)))'''
             args = dict(root=self._key, live=not missing, duplicates=duplicates, favorite=favorite,
                         category=category, q=q, limit=limit, offset=offset)
@@ -502,32 +559,31 @@ class Catalog:
                 model = safe_path(self.root, rel)
                 if _stamp(model.lstat()) != stamp:
                     continue
-                for prefix in ('.preview', ''):
-                    for ext in ('.webp', '.png', '.jpg', '.jpeg'):
-                        try:
-                            candidate = safe_path(self.root, rel[:-len(model.suffix)] + prefix + ext)
-                            info = candidate.lstat()
-                            if _reparse(info) or not stat.S_ISREG(info.st_mode):
-                                continue
-                            key = (self._key, sha, rel, stamp, str(candidate), _stamp(info))
-                            with self._preview_lock:
-                                hit = self._preview_cache.get(key)
-                                if hit is not None:
-                                    self._preview_cache.move_to_end(key)
-                            if hit is not None:
-                                if _stamp(safe_path(self.root, rel).lstat()) == stamp:
-                                    return {'image': hit}
-                                continue
-                            image = _thumbnail(candidate)
-                            if image and _stamp(safe_path(self.root, rel).lstat()) == stamp:
-                                with self._preview_lock:
-                                    self._preview_cache[key] = image
-                                    self._preview_cache.move_to_end(key)
-                                    while len(self._preview_cache) > 64:
-                                        self._preview_cache.popitem(last=False)
-                                return {'image': image}
-                        except (OSError, ImportError, ValueError, SyntaxError, CliError):
+                for suffix in _PREVIEWS:
+                    try:
+                        candidate = safe_path(self.root, rel[:-len(model.suffix)] + suffix)
+                        info = candidate.lstat()
+                        if _reparse(info) or not stat.S_ISREG(info.st_mode):
                             continue
+                        key = (self._key, sha, rel, stamp, str(candidate), _stamp(info))
+                        with self._preview_lock:
+                            hit = self._preview_cache.get(key)
+                            if hit is not None:
+                                self._preview_cache.move_to_end(key)
+                        if hit is not None:
+                            if _stamp(safe_path(self.root, rel).lstat()) == stamp:
+                                return {'image': hit}
+                            continue
+                        image = _thumbnail(candidate)
+                        if image and _stamp(safe_path(self.root, rel).lstat()) == stamp:
+                            with self._preview_lock:
+                                self._preview_cache[key] = image
+                                self._preview_cache.move_to_end(key)
+                                while len(self._preview_cache) > 64:
+                                    self._preview_cache.popitem(last=False)
+                            return {'image': image}
+                    except (OSError, ImportError, ValueError, SyntaxError, CliError):
+                        continue
             except (OSError, CliError):
                 continue
         return {'image': ''}

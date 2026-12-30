@@ -127,7 +127,6 @@
       }
       function draw() {
         feed.replaceChildren();
-        if (!chat.length) feed.append(el('small','','对话仅保留在当前页面。切换模型时分别保存记录。'));
         for (const msg of chat) post(msg.role,msg.content,msg.extra);
         feed.scrollTop = feed.scrollHeight;
         scope();
@@ -214,7 +213,9 @@
       };
       modal.oncancel = stop;
       modal.onclose = () => { if (!modal.open) stop(); };
-      modal.replaceChildren(header, line(choose), connections.bindings, feed, line(attach), details, input, actions);
+      const help = window.BridgeHelp.button(
+        '对话只保留在当前页面，按工作流和模型分别记录。需要分析节点时，勾选附带结构并核对内容。发送时最多附带最近 16 条消息。「新对话」清空当前记录。', '工作流对话');
+      modal.replaceChildren(header, line(choose, help), connections.bindings, feed, line(attach), details, input, actions);
       modal.showModal();
       modal.scrollTop = 0;
       input.focus();

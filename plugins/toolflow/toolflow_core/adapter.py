@@ -13,7 +13,7 @@ from agentbridge.comfy import ComfyClient
 from agentbridge.filelock import FileLock, atomic_write_json
 from agentbridge.output import CliError
 from agentbridge.services import lora, run_api
-from . import controls, mimi
+from . import assets, controls, mimi
 from .controls import require
 
 PROVIDERS = (mimi,)
@@ -22,48 +22,73 @@ _GUARD = threading.Lock()
 _SUBMISSIONS = {}
 
 
-def _model_key(path):
-    relative = path.replace('\\', '/')
-    return relative.rsplit('.', 1)[0] if relative.lower().endswith(lora.LORA_EXTS) else relative
-
-
 def _inventory(client):
-    files = client.get('/models/loras')
-    require(isinstance(files, list) and all(isinstance(x, str) for x in files), '无法读取 LoRA 清单')
-    return {_model_key(path) for path in files} | {lora.lora_stem(path) for path in files}
+    try:
+        files = client.get('/models/loras')
+    except CliError as exc:
+        raise CliError(exc.code, '当前实例 LoRA 清单未核实，请检查连接后刷新') from exc
+    require(isinstance(files, list) and files and all(map(assets.relative_lora, files)),
+            '当前实例 LoRA 清单未核实，请确认扫描完成后刷新')
+    return assets.LoraIndex(files)
 
 
 def _catalog(client):
-    """Combine local and Manager metadata with the list exposed by this Comfy instance."""
+    """Only the target instance confirms availability. Local scans supply details."""
     try:
-        files = client.get('/models/loras')
-        if not isinstance(files, list) or not all(isinstance(x, str) for x in files):
-            files = None
+        index = _inventory(client)
     except CliError:
-        files = None
+        index = None
+    warning = ''
     try:
         scanned = lora.scan_loras(with_meta=True)
-    except (OSError, CliError):
+    except (OSError, CliError) as exc:
+        if index is None:
+            raise CliError('bad_param', 'LoRA 清单未核实，本机详情读取失败，请刷新重试') from exc
+        warning = '本机 LoRA 详情读取失败，仅显示当前实例文件名'
         scanned = []
-    keys = ('name', 'model_name', 'base_model', 'tags', 'trigger_words', 'preview', 'size', 'note', 'favorite')
+    keys = ('model_name', 'base_model', 'tags', 'trigger_words', 'preview', 'size', 'note', 'favorite')
     items = {}
+    if index:
+        for rel in index.files:
+            items[rel] = dict(name=lora.lora_stem(rel), rel=rel, available=True)
     for entry in scanned:
-        rel = entry['rel'].replace('\\', '/')
-        items[rel] = dict(rel=rel, **{k: entry[k] for k in keys if entry.get(k)})
-    for path in files or []:
-        rel = path.replace('\\', '/')
-        stem = _model_key(rel)
-        if stem != rel and rel not in items and stem in items:
-            items[rel] = dict(items.pop(stem), rel=rel)
-        items.setdefault(rel, dict(name=lora.lora_stem(rel), rel=rel))['available'] = True
-    return dict(items=list(items.values()), verified=files is not None)
+        if not assets.relative_lora(entry.get('rel')):
+            continue
+        rel = entry['rel'].strip().replace('\\', '/')
+        if index and rel not in items:
+            candidates = index.paths.get(assets.lora_key(rel).lower(), [])
+            if len(candidates) == 1 and (rel.lower() == candidates[0].lower() or rel == assets.lora_key(rel)):
+                rel = candidates[0]
+        item = items.setdefault(rel, dict(name=lora.lora_stem(rel), rel=rel))
+        item.update({k: entry[k] for k in keys if entry.get(k)})
+    return dict(items=list(items.values()), verified=index is not None, warning=warning)
 
 
-def _missing(rows, available):
-    if available is None:
-        return []
-    return [i for i, row in enumerate(rows) if row.get('active', True)
-            and _model_key(row['name']) not in available]
+def _resolve_rows(rows, index):
+    result = dict(missing=[], ambiguous=[], unverified=[], remapped={})
+    for i, row in enumerate(rows):
+        if not row.get('active', True):
+            continue
+        if index is None:
+            result['unverified'].append(i)
+            continue
+        name = row['name']
+        matches = index.matches(name)
+        if not matches:
+            result['missing'].append(i)
+        elif len(matches) > 1:
+            result['ambiguous'].append(i)
+        else:
+            key = assets.lora_key(name)
+            path = matches[0]
+            # Keep unambiguous bare names and the Manager's optional extension.
+            has_ext = name.strip().lower().endswith(lora.LORA_EXTS)
+            target = path if has_ext else assets.lora_key(path)
+            if key == lora.lora_stem(path) and '/' not in key:
+                target = target.rsplit('/', 1)[-1]
+            if name.replace('\\', '/') != target:
+                result['remapped'][i] = target
+    return result
 
 
 def _check_managers(graph, client):
@@ -71,15 +96,31 @@ def _check_managers(graph, client):
     for key, node in graph.items():
         if node['class_type'] != controls.MANAGER:
             continue
-        value = node['inputs'].get('loras')
+        inputs = node['inputs']
+        value = inputs.get('loras')
         if not isinstance(value, dict) or not value.get('__value__'):
+            continue
+        rows = registry.parse_lora_specs(value)
+        if not any(row['active'] for row in rows):
             continue
         if available is None:
             available = _inventory(client)
-        missing = _missing(registry.parse_lora_specs(value), available)
-        if missing:
-            indexes = '、'.join(str(i + 1) for i in missing[:15])
-            raise CliError('bad_param', f'管理器 #{key} 缺少 {len(missing)} 条 LoRA（第 {indexes} 行），请替换或停用')
+        result = _resolve_rows(rows, available)
+        for issue, label, action in [('missing', '缺少', '请替换或停用'), ('ambiguous', '同名', '请选择完整相对路径')]:
+            failed = result[issue]
+            if failed:
+                indexes = '、'.join(str(i + 1) for i in failed[:15])
+                raise CliError('bad_param', f'管理器 #{key} {label} {len(failed)} 条 LoRA（第 {indexes} 行），{action}')
+        if result['remapped']:
+            # MIMI builds nodes with rows shared by the cached source and saved styles.
+            raw = value['__value__']
+            resolved = list(raw) if isinstance(raw, list) and all(isinstance(r, dict) for r in raw) else list(rows)
+            for i, name in result['remapped'].items():
+                resolved[i] = dict(resolved[i], name=name)
+            inputs['loras'] = dict(value, __value__=resolved)
+            if isinstance(inputs.get('text'), str):
+                names = {rows[i]['name']: name for i, name in result['remapped'].items()}
+                inputs['text'] = assets.remap_lora_tags(inputs['text'], names)
 
 
 def _digest(value):
@@ -242,8 +283,10 @@ def _styles(plan, state):
     items = []
     for key, item in _library(plan, state).items():
         rows = item['rows']
+        result = _resolve_rows(rows, plan['available'])
         items.append(dict(id=key, name=item['name'], bank=item['bank'], count=len(rows),
-                          origin=item.get('origin', key), missing=len(_missing(rows, plan['available'])),
+                          origin=item.get('origin', key), missing=len(result['missing']),
+                          ambiguous=len(result['ambiguous']), unverified=len(result['unverified']),
                           active=sum(1 for row in rows if row.get('active', True)), edited=key in state['styles']))
     defaults = {f['key']: f['default'] for f in _fields(plan, state) if f['type'] in ('slot', 'loras')}
     return dict(styles=items, revision=state['revision'], slot_defaults=defaults,
@@ -268,7 +311,8 @@ def _public(plan, state):
     fields = []
     for f in _fields(plan, state):
         item = {k: f[k] for k in ('key', 'label', 'section', 'type', 'default', 'advanced', 'hidden',
-                'options', 'choices', 'hint', 'when', 'bank', 'input', 'min', 'max', 'step', 'variant_defaults') if k in f}
+                'options', 'choices', 'hint', 'when', 'bank', 'input', 'min', 'max', 'step', 'variant_defaults',
+                'dynamic_image') if k in f}
         if item['type'] == 'seed':
             item['default'] = str(item.get('default', -1))
             if 'variant_defaults' in item:
@@ -331,8 +375,26 @@ def _save(plan, state, payload):
     return dict(style=key)
 
 
+def _refresh_image_options(plan, edits, client):
+    # Uploads can add an input while both the adapter and object_info still hold the old list.
+    changed = [f for f in plan['fields'] if f.get('dynamic_image') and f['key'] in edits
+               and edits[f['key']] not in f['options']]
+    if not changed:
+        return
+    classes = sorted({f['cls'] for f in changed})
+    info = client.object_info_for(classes, refresh=True)
+    options = {cls: controls.literal(info, cls, 'image', None, '', '', '')['options'] for cls in classes}
+    for f in changed:
+        require(edits[f['key']] in options[f['cls']], f"{f['label']} 未在当前实例找到，请重新选择图片")
+    with _GUARD:
+        plan['fields'] = [dict(f, options=options[f['cls']]) if f.get('dynamic_image') and f['cls'] in options else f
+                          for f in plan['fields']]
+
+
 def _execute(spec, plan, state, payload, target, client):
     edits = payload.get('edits', {})
+    if isinstance(edits, dict):
+        _refresh_image_options(plan, edits, client)
     fields = _fields(plan, state)
     values = controls.values_for(fields, edits)
     submit = payload['op'] == 'submit'
@@ -434,7 +496,7 @@ def dispatch(payload):
             library = _library(plan, state)
             require(isinstance(key, str) and key in library, '画风不存在')
             rows = library[key]['rows']
-            return dict(rows=rows, name=library[key]['name'], missing=_missing(rows, plan['available']))
+            return dict(rows=rows, name=library[key]['name'], **_resolve_rows(rows, plan['available']))
         if op == 'check':
             return dict(layout=check_layout(plan, payload.get('layout')))
         if op not in ('preview', 'submit'):

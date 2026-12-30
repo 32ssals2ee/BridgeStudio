@@ -56,8 +56,7 @@ async function loadExtras(snapshot){
   try{
     const n=await api('/api/net');
     if(seq!==extrasSeq)return;
-    $('#netBox').innerHTML=`<div class="kv"><span>手机地址</span><span>${esc(n.url)}</span></div>
-      <div class="hint">点右上角 📱 出二维码，手机扫码直接进（一次性配对，2 分钟有效）。</div>`;
+    $('#netBox').innerHTML=`<div class="kv"><span>手机地址</span><span>${esc(n.url)}</span></div>`;
   }catch(e){}
 }
 
@@ -103,7 +102,7 @@ function renderUpdate(d){
   if(!d || typeof d !== 'object') return;
   const status = d.status || 'idle';
   let latest = '尚未检查';
-  let hint = '启动时会自动检查一次；结果只在这里显示，不会弹出提示。';
+  let hint = '';
   if(status === 'checking'){
     latest = '检查中…';
     hint = '正在检查更新…';
@@ -268,9 +267,7 @@ async function loadConfig(){
         + `</option>`).join('') +
       (cur && !(r.workflows || []).some(w => w.id === cur)
         ? `<option value="${esc(cur)}" selected>${esc(cur)} · 当前配置（未列出）</option>` : '');
-    $('#defWfHint').innerHTML = cur
-      ? `当前默认：<b>${esc(cur)}</b>。自定义工作流描述可放在 <code>workflows/custom/</code>，同名 id 会覆盖内置/用户层（优先级最高）。`
-      : `打开面板时默认选它。公开包内置 MOSS / Anima / Krea 2 基础工作流，也可导入或注册工作流；自定义可放在 <code>workflows/custom/</code>。`;
+    $('#defWfHint').textContent = cur ? '当前默认 · ' + cur : '未设置默认工作流';
   }catch(e){}
 }
 

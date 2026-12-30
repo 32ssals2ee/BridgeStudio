@@ -1,13 +1,14 @@
-/* Creation workspace: editor, preview and jump links. */
+/* Keep the jump rail outside the editable cards and their scroll paths. */
 #tab-gen.active {
+  container:composer / inline-size;
   grid-template-columns:minmax(0,1fr) 60px;
-  grid-template-areas:"strip jump" "flow jump" "text jump" "options jump" "result jump" "tasks jump";
+  grid-template-areas:"strip jump" "flow jump" "modules jump";
 }
 #tab-gen > .workstrip {grid-area:strip; min-height:38px}
-#tab-gen > .editor {grid-area:text; gap:0}
-#tab-gen > .options {grid-area:options}
-#tab-gen > #monitorCard {grid-area:tasks}
-#tab-gen > #resultCard {grid-area:result}
+#composerGrid {grid-area:modules}
+#composerGrid .card {container-type:inline-size; background:var(--card)}
+#composerTools {max-width:100%}
+#tab-gen > .card:not(#flowBar) {grid-column:1}
 #tab-gen .row {gap:7px}
 #tab-gen :is(button,input,select,textarea) {font-size:13px}
 #tab-gen button {padding:6px 10px; min-height:33px; font-weight:520}
@@ -66,7 +67,7 @@
 #quickSections {
   grid-area:jump; position:sticky; top:0; display:flex; flex-direction:column; gap:5px; padding:4px;
   max-height:calc(100dvh - 165px); overflow:auto; scrollbar-width:thin; z-index:4;
-  border-radius:14px; background:var(--glass); border:1px solid var(--rim);
+  border-radius:14px; background:var(--panel); border:1px solid var(--rim);
 }
 #quickSections button {flex-direction:column; gap:5px; padding:8px 2px; flex:none; border:0; background:transparent; color:var(--dim); font-size:11px}
 #quickSections button .ico {width:18px; height:18px; transition:transform .22s var(--ease)}
@@ -80,12 +81,11 @@
 #promptTarget, #tab-gen #negativeLabel {font-size:13px; color:var(--dim); margin:9px 0 6px}
 #promptParts textarea {min-height:84px; line-height:1.55; resize:vertical; width:100%}
 #promptParts .wide {min-width:0}
-#tab-gen #promptBox {border-radius:var(--r) var(--r) 0 0; border-bottom:none; box-shadow:none; padding-bottom:12px}
 #tab-gen #positive {font-size:15px; min-height:clamp(126px,16dvh,220px); line-height:1.65; margin-top:7px}
 #tab-gen #negative {min-height:66px; line-height:1.55; font-size:14px}
-#tab-gen .editor .card:nth-child(2) {border-radius:0 0 var(--r) var(--r); padding:11px 16px; font-size:13px}
-#tab-gen .editor .card:nth-child(2) summary {font-size:14px; color:var(--dim)}
-#tab-gen .editor .card summary:hover {color:var(--accent)}
+#promptPresets {padding:11px 16px; font-size:13px}
+#promptPresets summary {font-size:14px; color:var(--dim)}
+#promptPresets summary:hover {color:var(--accent)}
 #tab-gen #clearDraft {background:transparent; color:var(--dim); border-color:transparent; padding-inline:6px}
 #tab-gen #clearDraft:hover {color:var(--err)}
 #tab-gen #renderState {margin-left:3px; font-size:12px; color:var(--dim)}
@@ -99,6 +99,10 @@
 #tab-gen .empty-stack {width:100%;background:var(--field);border:1px dashed var(--line);color:var(--dim);margin-top:8px;min-height:42px}
 #tab-gen #modelBrowser:not([hidden]) ~ #loraMini .empty-stack {display:none}
 #tab-gen .empty-stack:hover {color:var(--accent);border-color:currentColor}
+#loraMini {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); column-gap:18px;
+  max-height:clamp(270px,42dvh,620px); overflow:auto; scrollbar-width:thin;
+}
 #loraMini .loraitem {display:block;min-width:0;padding:12px 0;font-size:13px}
 #loraMini .lm-top {display:flex;align-items:center;gap:5px;min-width:0}
 #loraMini .nm {flex:1;min-width:0;font-weight:600}
@@ -116,7 +120,7 @@
 .lm-weights input[type=range] {padding:0;margin:0;width:100%;min-width:0;min-height:24px;cursor:ew-resize;accent-color:var(--accent)}
 .lm-weights label:nth-child(2) input {accent-color:var(--accent2)}
 .lm-weights input[type=number] {padding:3px 6px;min-height:28px;text-align:center;font-variant-numeric:tabular-nums}
-#tab-gen #loraBatch {gap:4px;justify-content:flex-start;flex-wrap:wrap}
+#tab-gen #loraBatch {gap:4px;justify-content:flex-start;flex-wrap:wrap;margin-top:8px}
 #tab-gen #loraBatch button {border:0;color:var(--dim);background:transparent;min-height:26px;font-size:12px;padding:4px}
 #tab-gen #loraBatch button:hover {color:var(--accent)}
 #loraBatch button>* {pointer-events:none}
@@ -135,51 +139,67 @@
 #dimensions [data-ratio="16:9"] i {width:14px;height:8px}
 #tab-gen #params .f {font-size:12px;margin:7px 0 4px}
 #tab-gen #params :is(input,select) {padding:7px 9px;min-height:35px}
-@media(min-width:1020px) {
-  #tab-gen.active {
-    grid-template-columns:minmax(360px,1fr) minmax(0,1.05fr) 60px;
-    grid-template-areas:"strip strip jump" "flow flow jump" "text result jump" "options result jump" "tasks tasks jump";
-  }
-  #tab-gen > #resultCard {position:sticky; top:0}
+#monitor .mon-imgs {grid-template-columns:repeat(auto-fill,minmax(min(100%,max(102px,18%)),1fr))}
+@container (max-width:310px) {
+  #tab-gen #promptBox > .row {gap:3px}
+  #tab-gen #undoDraft {font-size:12px; padding-inline:5px}
+  #undoDraft .ico {display:none}
+  #monitor .mon-key {flex-basis:44px}
+  #tab-gen #dimensions button {padding-inline:5px}
+  #tab-gen .lm-find {flex-wrap:wrap}
+  #tab-gen .lm-find > input {flex-basis:100%}
+  #tab-gen .imgpick {flex-wrap:wrap}
+  #tab-gen .imgpick input {flex-basis:60%}
+}
+@container (max-width:260px) {
+  #tab-gen :is(#promptBox,#renderOptions,#loraCard) > .row:first-child h2 {flex-basis:100%}
+  #tab-gen :is(#promptBox,#renderOptions) > .row:first-child .link {margin-left:0;padding-left:0}
+  #tab-gen .lora-head > button {flex:1}
+  #renderOptions .grid2 {grid-template-columns:minmax(0,1fr)}
+  #tab-gen #renderState {order:1;flex-basis:100%}
+  #loraMini .lm-top {flex-wrap:wrap}
+  #loraMini .nm {flex-basis:calc(100% - 44px)}
+  #loraMini .lm-top button:first-of-type {margin-left:auto}
 }
 @media(min-width:1640px) {
-  #tab-gen.active {
-    grid-template-columns:minmax(0,1fr) minmax(375px,1fr) minmax(0,1.13fr) 60px;
-    grid-template-areas:"strip strip strip jump" "flow flow flow jump" "text options result jump" "tasks tasks tasks jump";
-  }
-  #tab-gen > .editor:not(:has(#promptParts:not(:empty))) {position:sticky; top:0}
   #tab-gen #positive {min-height:clamp(200px,28dvh,420px)}
 }
 @media(max-width:760px) {
-  #tab-gen.active {grid-template-columns:minmax(0,1fr); grid-template-areas:"strip" "jump" "flow" "text" "options" "result" "tasks"}
-  #quickSections {flex-direction:row; justify-content:space-between; max-height:none; gap:1px; background:var(--panel)}
+  #tab-gen.active {grid-template-columns:minmax(0,1fr); grid-template-areas:"strip" "jump" "flow" "modules"}
+  #quickSections {position:static; flex-direction:row; justify-content:space-between; max-height:none; gap:1px}
   #quickSections button {flex:1; min-width:38px; padding:5px 1px; font-size:11px}
-  #tab-gen :is(.card,#dimensions,[data-fkey]) {scroll-margin-top:66px}
   #tab-gen .workstrip {gap:4px}
   #tab-gen .workstrip h2 {font-size:17px; gap:6px}
   #tab-gen .workstrip button {flex:none; font-size:12px; padding:6px}
   #tab-gen #flowBar {gap:4px; padding:7px}
   #tab-gen #flowToggle, #tab-gen #flowImport {font-size:13px; padding:6px 8px}
 }
-@media(max-width:580px) {
-  #flowBar .flow-select {flex-basis:calc(100% - 42px)}
+@container composer (max-width:780px) {
+  #flowBar :is(.flow-select,#wfFavToggle,#chooseSetup) {order:-1}
+  #flowBar .flow-select {flex-basis:calc(100% - 96px)}
   #flowBar #flowImport {margin-right:auto}
+}
+@media(max-width:580px) {
+  #tab-gen .workstrip #toolEdit .ico, #tab-gen .workstrip #openQueue .ico {display:block}
+  #tab-gen .workstrip #toolEdit span {display:none}
   #flowBar summary {padding-inline:6px}
   #wfMetaTools {right:8px}
   #wfFilters input {flex-basis:100%}
   #tab-gen #positive, #tab-gen #negative {font-size:16px}
-  #tab-gen #promptBox > .row {gap:3px}
-  #tab-gen #undoDraft {font-size:12px; padding-inline:5px}
+}
+@media(max-width:420px) {
+  #tab-gen .workstrip #openQueue span, #flowBar #flowAdapt .ico, #flowManage summary .ico:first-child {display:none}
+  #flowBar #flowAdapt, #flowBar #flowImport, #flowBar summary {padding-inline:5px;gap:4px}
 }
 @media(max-width:355px) {
-  #tab-gen .workstrip h2 .ico, #flowManage summary .ico:first-child {display:none}
+  #tab-gen .workstrip h2 .ico, #flowBar #flowImport .ico {display:none}
   #tab-gen #flowImport {font-size:12px; padding-inline:4px}
 }
 #tab-gen :is(#triggerTools,#draftTools,#componentTools) {flex-wrap:wrap;justify-content:flex-start;margin:9px 0 4px}
 #tab-gen :is(#triggerTools,#draftTools) label {display:inline-flex;align-items:center;gap:5px;font-size:13px}
 #tab-gen :is(#triggerTools,#draftTools) input {margin:0;width:auto;accent-color:var(--accent)}
-#tab-gen :is(#triggerTools,#draftTools,.lm-triggers) button {min-height:25px;padding:3px 7px;font-size:12px}
-#tab-gen :is(#draftTools,#triggerTools) button {margin-left:auto}
+#tab-gen :is(#triggerTools,#draftTools,.lm-triggers) button:not(.fieldHelp) {min-height:25px;padding:3px 7px;font-size:12px}
+#tab-gen :is(#draftTools,#triggerTools) button:not(.fieldHelp) {margin-left:auto}
 #triggerPreview {padding:7px 10px;line-height:1.6;border-left:3px solid var(--accent);background:var(--accent-soft);color:var(--fg);max-height:9em;overflow:auto;overflow-wrap:anywhere}
 .lm-triggers,.trigger-chips {display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:7px}
 .trigger-chips {flex-basis:100%;margin-top:2px;max-height:144px;overflow:auto}

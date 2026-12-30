@@ -144,6 +144,8 @@ def generic(spec, client):
                     connected = True
                 f['cls'] = node['class_type']
                 if not f.get('options') and not f.get('choices'):
+                    if f['type'] == 'image' and inp == 'image' and node['class_type'] in ('LoadImage', 'LoadImageMask'):
+                        f['dynamic_image'] = True
                     f['options'] = literal(info, node['class_type'], inp, None, '', '', '')['options']
         if connected:
             continue

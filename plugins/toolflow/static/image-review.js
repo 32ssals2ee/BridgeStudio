@@ -160,17 +160,13 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {isImage, groupsOf, plan};
+    module.exports = {isImage, groupsOf, plan, matchOption, parameters};
     return;
   }
 
   const $ = id => document.getElementById('ac-' + id);
   const review = $('review'), host = $('inspect');
   const inDesk = () => document.getElementById('tab-adapt').classList.contains('active');
-  function position(adapt) {
-    if (adapt) $('run').after(review);
-    else document.getElementById('tab-adapt').before(review);
-  }
   async function copy(data) {
     const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
     try { await navigator.clipboard.writeText(text); }
@@ -206,6 +202,9 @@
       };
       const caption = el('div','ir-row');
       caption.append(el('small','', file.name), dismiss);
+      if (window.ToolflowCreative.available()) {
+        caption.append(button('发到创作中心', () => window.ToolflowCreative.image(file)));
+      }
       host.replaceChildren(img, caption, status);
     }
     function display(file, data, meta, ticket) {
@@ -366,5 +365,5 @@
     }
     window.ToolflowImages.inspect = inspect;
   }
-  window.ToolflowImages = {isImage, connect, position, copy};
+  window.ToolflowImages = {isImage, connect, copy, matchOption, parameters, read};
 })();

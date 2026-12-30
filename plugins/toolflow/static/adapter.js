@@ -3,6 +3,9 @@
   const $ = id => document.getElementById('ac-' + id);
   const sdk = window.BridgeSDK;
   const modal = $('modal');
+  const results = el('div');
+  results.id = 'ac-results';
+  let workbench;
   const state = {loading: false, busy: false, generation: 0, requested: '', draft: {}, current: null};
   const post = (path, data) => sdk.api('/api/' + path, {method: 'POST', body: JSON.stringify(data)});
   const call = (op, data = {}) => post('toolflow/v1/adapt', {
@@ -49,6 +52,19 @@
     n.value = current ?? '';
     return n;
   }
+  // Keep the native picker and keyboard controls, but let the selected value wrap.
+  function wrapChoice(node) {
+    const box = el('div', 'ac-choice');
+    const label = el('span');
+    label.setAttribute('aria-hidden', 'true');
+    const sync = () => { label.textContent = node.selectedOptions[0]?.text || ''; };
+    node.replaceWith(box);
+    box.append(node, label);
+    node.addEventListener('change', sync);
+    sync();
+    return sync;
+  }
+  const syncWorkflow = wrapChoice($('select'));
   function dialog(title, ...nodes) {
     $('title').textContent = title;
     $('message').textContent = '';
@@ -77,11 +93,11 @@
     $('run').replaceChildren();
   }
   function updateBusy() {
-    for (const id of ['preview', 'submit', 'ai', 'library', 'create', 'import', 'collect', 'reset']) {
+    for (const id of ['preview', 'submit', 'creative', 'ai', 'library', 'create', 'import', 'collect', 'reset']) {
       $(id).disabled = !state.current || state.loading || state.busy;
     }
     $('select').disabled = $('refresh').disabled = state.loading || state.busy;
-    $('main').inert = $('more').inert = state.busy;
+    $('tiles').inert = $('modules').inert = state.busy;
   }
   function reset() {
     state.draft = Object.create(null);
@@ -103,21 +119,25 @@
     state.loading = true;
     state.current = null;
     updateBusy();
-    for (const id of ['main', 'more', 'run', 'recipe', 'results']) $(id).replaceChildren();
+    workbench?.destroy();
+    $('run').replaceChildren();
+    results.replaceChildren();
     notify('正在读取工作流…');
     try {
       const {items} = await call('list');
       if (gen !== state.generation) return;
       $('select').replaceChildren(...items.map(item => new Option(item.name, item.id)));
-      if (!items.length) throw Error('请先在「导入与资产」添加工作流');
-      const id = items.find(x => x.id === wanted)?.id || items[0].id;
+      const id = items.find(x => x.id === wanted)?.id || items[0]?.id || '';
       $('select').value = state.id = id;
+      syncWorkflow();
+      if (!items.length) throw Error('请先在「导入与资产」添加工作流');
       const data = await call('open', {id, refresh});
       if (gen !== state.generation) return;
       state.current = data;
       sessionStorage.setItem('toolflow.adapter', id);
       reset();
       notify('');
+      window.ToolflowCreative.loaded();
     } catch (err) {
       if (gen === state.generation) notify(err.message, true);
     } finally {
@@ -156,7 +176,7 @@
     return box;
   }
   const styles = window.ToolflowStyles.connect({state, $, sdk, call, post, guard, notify, el, input,
-    select, line, button, dialog, modal, fold, edit, value, visible, render, load, remember});
+    select, wrapChoice, line, button, dialog, modal, fold, edit, value, visible, render, load, remember});
   const {style, editStyle, label:styleLabel} = styles;
   const source = side => ({'只用 A':'A','只用 B':'B','全关':'底模'}[value('bus')] || value(side));
   const ruleValue = key => state.current.kind === 'mimi' && ['m_source', 'k_source'].includes(key)
@@ -189,29 +209,67 @@
       if (!groups.has(key)) groups.set(key, {level, name: f.section, fields: []});
       groups.get(key).fields.push(f);
     }
-    $('main').replaceChildren();
-    $('more').replaceChildren();
-    for (const [key, group] of groups) {
+    const main = [], more = [];
+    const left = {x:0, w:8, medium:{x:0, w:12}};
+    const compact = {w:4, medium:{w:6}};
+    // Generic workflows can have many short groups. Fill the shortest lane instead of reserving a sidebar.
+    const side = state.current.kind === 'mimi' ? {x:8, w:4, medium:{x:0, w:12}} : compact;
+    function add(list, id, label, content, position, fill) {
+      const primary = list === main;
+      const box = fold(label, content);
+      box.dataset.group = id;
+      if (primary) box.classList.add('ac-primary-group');
+      const node = remember(box, id, primary, fill);
+      list.push({id, label, node, ...position});
+    }
+    for (const [id, group] of groups) {
       const grid = el('div', 'ac-grid');
-      const fill = () => grid.replaceChildren(...group.fields.map(widget));
-      const box = fold(group.name, grid);
-      box.dataset.group = key;
-      if (group.level === 'main') box.classList.add('ac-primary-group');
-      $(group.level).append(remember(box, key, group.level === 'main', fill));
+      const fill = () => fillGroup(grid, group.fields);
+      if (group.level === 'main') {
+        const wide = group.fields.some(f => ['slot', 'loras', 'textarea', 'image'].includes(f.type));
+        add(main, id, group.name, grid, !main.length || wide ? left : side, fill);
+      } else {
+        add(more, id, group.name, grid, compact, fill);
+      }
     }
+    if (state.current.kind === 'mimi') add(main, 'recipe', '画风配方', recipe(), side);
+    add(main, 'results', '生成结果', results, side);
     if (state.current.notes.length) {
-      const notes = fold('画布说明', code(state.current.notes.join('\n\n')));
-      $('more').append(remember(notes, 'notes'));
+      add(more, 'notes', '画布说明', code(state.current.notes.join('\n\n')), compact);
     }
-    recipe();
+    workbench = window.WorkbenchGrid.mount($('tiles'), {
+      key:'toolflow/' + state.id, toolbar:$('modules'), items:[...main, ...more]
+    });
+  }
+  function fillGroup(grid, fields) {
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i], next = fields[i + 1];
+      const sourceField = state.current.kind === 'mimi' && ['m', 'k'].includes(field.key);
+      if (sourceField && next?.type === 'slot' && next.bank === field.key.toUpperCase() + source(field.key)) {
+        const pair = el('div', 'ac-wide ac-bank-pair');
+        pair.append(widget(field), widget(next));
+        grid.append(pair);
+        i++;
+      } else {
+        grid.append(widget(field));
+      }
+    }
   }
   function widget(f) {
     const val = value(f.key);
+    if (f.dynamic_image && state.current.uploads?.length) {
+      // Keep the original option indices used by layout rules stable.
+      f = {...f, options:[...new Set([...state.current.uploads, ...f.options])]};
+    }
     const item = el('div', 'ac-item');
     const title = el('label', '', f.label);
     title.htmlFor = 'ctl-' + f.id;
-    title.title = f.hint || f.key;
-    item.append(title);
+    title.title = f.key;
+    const heading = el('div', 'ac-field-label');
+    heading.append(title);
+    const help = window.BridgeHelp.field(f, state.current.kind);
+    if (help) heading.append(help);
+    item.append(heading);
     let node;
     const change = next => { edit(f.key, next); render(); };
     if (f.type === 'slot' || f.type === 'loras') {
@@ -247,43 +305,45 @@
       node.oninput = () => edit(f.key, node.value);
       item.append(node);
     }
+    if (node.tagName === 'SELECT') wrapChoice(node);
     node.id = title.htmlFor;
     node.dataset.key = f.key;
     return item;
   }
+  function recipeKeys(side) {
+    const bank = source(side);
+    if (bank === '底模') return [];
+    const key = side.toUpperCase() + bank;
+    if (bank !== 'A') return [key];
+    const tail = side === 'm' ? ['445','440'] : ['441','424'];
+    return [...(side === 'm' ? ['439','469','423'] : []),
+      ...(style(value(key))?.origin === key+'00' ? [key, ...tail] : [...tail, key])]
+      .filter(x => x === key || value('on'+x));
+  }
   function recipe() {
-    const host = $('recipe');
-    host.replaceChildren();
-    if (state.current.kind !== 'mimi') return;
+    const host = el('div');
+    host.id = 'ac-recipe';
     if (value('use_layout') && value('mode') !== 'K2 单采') {
       host.append(el('p', '', 'MOSS 使用构图 JSON 的描述与画幅，空描述沿用主提示词。'));
     }
     for (const [side, name] of [['m','MOSS'], ['k','K2']]) {
       if (value('mode') !== '双采' && !value('mode').startsWith(name)) continue;
       const bank = source(side);
-      const key = side.toUpperCase() + bank;
-      let keys = bank === '底模' ? [] : [key];
-      if (bank === 'A') {
-        const tail = side === 'm' ? ['445','440'] : ['441','424'];
-        keys = [...(side === 'm' ? ['439','469','423'] : []),
-          ...(style(value(key))?.origin === key+'00' ? [key, ...tail] : [...tail, key])]
-          .filter(x => x === key || value('on'+x));
-      }
-      const entries = keys.map(k => style(value(k))).filter(Boolean);
+      const entries = recipeKeys(side).map(k => style(value(k))).filter(Boolean);
       const count = entries.reduce((n, entry) => n + entry.active, 0);
       const group = el('div','ac-summary');
-      group.append(el('strong','',name),el('small','',bank + ' · ' + count + ' 条画风 LoRA'));
-      for (const entry of entries) group.append(el('span',entry.missing ? 'bad' : '',styleLabel(entry)));
+      group.append(el('strong','',name),el('small','',bank + ' · 启用 ' + count + ' 条 LoRA'));
+      for (const entry of entries) group.append(el('span',entry.missing || entry.ambiguous ? 'bad' : '',styleLabel(entry)));
       if (entries.length) group.append(button('查看配方', async () => {
         const rows = (await styles.read(entries.map(item => item.id))).flat();
-        const text = rows.filter(row => row.active !== false).map(row => '<lora:' + row.name + ':' + row.strength +
-          (String(row.clipStrength) !== String(row.strength) ? ':' + row.clipStrength : '') + '>').join(' ');
+        const text = await styles.tags(rows);
         dialog(name + ' 画风配方', styles.preview(rows), code(text), line(button('复制标签', async () => {
           await navigator.clipboard.writeText(text); notify('已复制');
         }), button('合并另存', () => editStyle(null, '', rows)), button('存入画风库', () => styles.collect(rows, name))));
       }));
       host.append(group);
     }
+    return host;
   }
   const instructions = '你是 BridgeStudio 工作流适配助手。只返回一个 JSON 对象 {"version":1,"fields":[{"id":0,"group":"提示词","label":"正向提示词","level":"main"}]}。示例仅说明格式。' +
     '按使用顺序列必要改动，省略的字段保留原布局。只用给定 id，不重复。group、label 可选，长度 1 至 60。' +
@@ -294,7 +354,7 @@
     const current = state.current;
     const request = el('textarea');
     request.placeholder = '例如：把双采步数和画风放在首页，模型与调色收到高级菜单';
-    const fieldList = el('div','ac-list');
+    const fieldList = el('div', 'ac-list ac-field-list');
     const editor = el('textarea', 'ac-json');
     const defaultLayout = {version:1, fields:[]};
     const setEditor = layout => { editor.value = JSON.stringify(layout, null, 2); };
@@ -427,7 +487,9 @@
       line(choose, generate, copy, button('复制结构', async () => {
         await window.ToolflowImages.copy(JSON.stringify(snapshot, null, 2));
         notify('已复制要发送的工作流结构');
-      })), aiStatus, connections.bindings, manual, raw, actions);
+      }), window.BridgeHelp.button(
+        '描述想调整的字段和分组，选择模型生成方案。也可复制 AI 任务，把回复粘贴到「方案 JSON」。点「校验并试用」看效果，满意后重新打开适配窗口保存方案。', 'AI 适配')),
+      aiStatus, connections.bindings, manual, raw, actions);
     try {
       await connections.load();
     } catch (err) { aiStatus.textContent = err.message + ' · 可复制任务或手动适配'; }
@@ -435,8 +497,7 @@
   $('ai').onclick = guard(adapt);
   window.ToolflowChat.connect({state, call, el, line, button, select, fold});
   function showOutputs(items) {
-    const host = $('results');
-    host.replaceChildren();
+    results.replaceChildren();
     const pictures = items.filter(item => (!item.kind || item.kind === 'image') && sdk.safeUrl(item.url));
     const photo = item => {
       const img = el('img');
@@ -446,8 +507,8 @@
     };
     const viewer = el('div', 'ac-viewer');
     const controls = el('div', 'ac-tools');
-    host.append(viewer, controls);
-    if (!pictures.length) { host.append('请在任务中心查看输出'); return; }
+    if (!pictures.length) { results.append('请在任务中心查看输出'); return; }
+    results.append(viewer, controls);
     const choices = pictures.map((item,i) => [i, '图 ' + (i+1) + ' · ' + item.filename]);
     const a = select(choices, 0, '对比图');
     const b = select(choices, pictures.length - 1, '当前图');
@@ -466,10 +527,13 @@
     draw();
     if (pictures.length > 1) {
       a.onchange = b.onchange = draw;
-      host.insertBefore(divider, controls);
+      results.insertBefore(divider, controls);
       controls.append(a, b);
+      wrapChoice(a);
+      wrapChoice(b);
     }
     controls.append(button('查看大图', () => dialog('生成结果', photo(pictures[b.value]))));
+    controls.append(button('发到创作中心', () => window.ToolflowCreative.output(pictures[b.value])));
   }
   function watch(id) {
     const current = state.current;
@@ -483,6 +547,11 @@
           stop();
           $('run').textContent = '生成完成';
           showOutputs(data.outputs?.length ? data.outputs : data.images || []);
+          $('run').append(button('查看结果', () => {
+            workbench.reveal('results');
+            results.parentElement.open = true;
+            results.scrollIntoView({block:'nearest'});
+          }));
         } else if (['cancelled','error'].includes(data.status)) {
           stop();
           $('run').replaceChildren();
@@ -514,7 +583,7 @@
       });
       if (submit) {
         state.poller?.stop();
-        $('results').replaceChildren();
+        results.replaceChildren();
         for (const [key, used] of Object.entries(result.seeds)) {
           const delta = {increment:1, decrement:-1}[value(key + '.action')] || 0;
           state.draft[key] = BigInt.asUintN(64, BigInt(used) + BigInt(delta)).toString();
@@ -542,5 +611,7 @@
     sdk.safeOpen('/#panel=previz');
   });
   window.ToolflowImages.connect({state, styles, edit, render, value, visible, run, post, el, select, dialog, modal, button});
+  window.ToolflowCreative.connect({state, styles, $, edit, render, value, visible, viewFields,
+    recipeKeys, post, el, select, dialog, modal, button, guard, line, code, input, notify});
   updateBusy();
 })();

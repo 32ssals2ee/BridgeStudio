@@ -3,12 +3,66 @@
   'use strict';
   let ticket='', snapshot='', generation=-1;
   const frame=document.getElementById('panelFrame');
+  // Both plugins share one frame. Keep the return draft in this tab, outside its documents.
+  const drafts=new Map();
+  let transfer=null, cursor=null;
+  function active(doc){
+    const bus=window.agentBridgePanels;
+    if(!doc||!bus?.localAdmin?.()||doc!==frame?.contentDocument)return '';
+    const id=bus.current();
+    if(!['toolflow','creative_studio'].includes(id)||doc.location.pathname!=='/plugin/'+id+'/')return '';
+    return id;
+  }
+  const workflow={
+    available(doc){
+      const source=active(doc);
+      if(!source)return false;
+      const other=source==='toolflow'?'creative_studio':'toolflow';
+      return window.agentBridgePanels.list().some(panel=>panel.id===other);
+    },
+    beforeOpen(dest){
+      transfer=null;
+      if(dest!=='creative_studio'||active(frame?.contentDocument)!=='toolflow')return;
+      const saved=frame.contentWindow.ToolflowCreative?.snapshot?.();
+      if(!saved)return;
+      drafts.set(saved.workflow,structuredClone(saved.draft));
+      cursor={...cursor,workflow:saved.workflow};
+    },
+    send(doc,data,draft){
+      const source=active(doc),bus=window.agentBridgePanels;
+      if(!source)throw Error('请在本机管理员窗口重新打开面板');
+      const dest=source==='toolflow'?'creative_studio':'toolflow';
+      const copy=structuredClone({data,draft});
+      if(!bus.open(dest))throw Error('目标插件不可用，请检查插件设置');
+      if(source==='creative_studio')cursor=copy.draft;
+      transfer={dest,generation:bus.generation(),data:copy.data};
+    },
+    cursor(doc){
+      if(active(doc)!=='creative_studio')return null;
+      const saved=cursor;
+      cursor=null;
+      return saved;
+    },
+    take(doc){
+      if(!transfer||active(doc)!==transfer.dest)return null;
+      const {generation,data}=transfer;
+      transfer=null;
+      // One load event can occur between open() and plugin initialization.
+      return window.agentBridgePanels.generation()<=generation+1?data:null;
+    },
+    restore(doc,id){
+      if(active(doc)!=='toolflow'||!drafts.has(id))return null;
+      const draft=drafts.get(id);
+      drafts.delete(id);
+      return draft;
+    }
+  };
   let pending='';
   function deliver(){
     if(!pending||window.agentBridgePanels?.current()!=='creative_studio')return;
     frame.contentWindow.postMessage({type:'creative.mode',mode:pending},location.origin);pending='';
   }
-  window.BridgeWorkshop={open(mode){
+  window.BridgeWorkshop={workflow,open(mode){
     const ready=frame?.dataset.panelUrl==='/plugin/creative_studio/';
     pending=mode;
     if(!window.agentBridgePanels?.open('creative_studio')){pending='';return false;}

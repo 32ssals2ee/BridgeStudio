@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="/plugin/toolflow/styles.css">
 <link rel="stylesheet" href="/plugin/toolflow/image-review.css">
 <link rel="stylesheet" href="/plugin/toolflow/chat.css">
+<link rel="stylesheet" href="/static/help.css">
+<link rel="stylesheet" href="/static/workbench-grid.css">
 </head>
 <body>
 <header>
@@ -37,29 +39,32 @@
   </details>
   <section id="tab-adapt" class="tab">
     <div class="ac-toolbar">
-      <select id="ac-select" aria-label="控制台工作流"></select>
-      <button id="ac-refresh" title="重新加载工作流及本机模型列表">重载</button>
-      <button id="ac-library">画风管理</button>
-      <button id="ac-create">＋新增画风</button>
-      <button id="ac-import">从画风库导入</button>
-      <button id="ac-collect">存入画风库</button>
+      <div class="ac-line ac-workflow">
+        <select id="ac-select" aria-label="控制台工作流"></select> <button type="button" class="fieldHelp" aria-label="专属控制台说明" data-help="从这里选择工作流。按当前分支调整提示词、画风和参数，点「预检」检查配置，确认后点「生成图像」提交。通过「AI 适配」可以调整分组和显示顺序。">?</button>
+        <button id="ac-refresh" title="重新加载工作流及本机模型列表">重载</button>
+      </div>
+      <button id="ac-creative">创作中心</button>
       <button id="ac-ai">✦ AI 适配</button>
       <button id="ac-chat">AI 对话</button>
     </div>
-    <div id="ac-status" role="status"></div>
-    <div class="ac-desk">
-      <div><div id="ac-main"></div><div id="ac-more"></div></div>
-      <aside class="ac-side">
-        <div class="ac-actions"><button id="ac-preview">预检</button><button id="ac-submit">生成图像</button></div>
-        <div id="ac-run" aria-live="polite"></div>
-        <div id="ac-results"></div>
-        <div id="ac-recipe"></div>
-        <div class="ac-tools">
-          <button id="ac-layout">构图预演</button>
-          <button id="ac-reset">恢复参数</button>
-        </div>
-      </aside>
+    <div class="ac-toolbar">
+      <button id="ac-library">画风管理</button>
+      <button id="ac-create">＋新增画风</button>
+      <button id="ac-import">从画风库导入</button>
+      <div class="ac-line ac-collect-tools">
+        <button id="ac-collect">存入画风库</button>
+        <button type="button" class="fieldHelp" aria-label="工作流画风说明" data-help="「画风管理」编辑当前工作流的槽位和预设。「从画风库导入」可复用已存画风。「存入画风库」可按顺序选择多个管理器，供其他工作流使用。">?</button>
+      </div>
+      <button id="ac-layout">构图预演</button>
+      <button id="ac-reset">恢复参数</button>
     </div>
+    <div class="ac-command">
+      <div id="ac-modules"></div>
+      <div class="ac-actions"><button id="ac-preview">预检</button><button id="ac-submit">生成图像</button></div>
+      <div id="ac-run" aria-live="polite"></div>
+      <div id="ac-status" role="status"></div>
+    </div>
+    <div id="ac-tiles"></div>
     <dialog id="ac-chat-dialog" aria-label="AI 对话"></dialog>
     <dialog id="ac-modal"><div class="ac-head"><h2 id="ac-title"></h2><button id="ac-close" aria-label="关闭">×</button></div>
       <div id="ac-message" role="status"></div><div id="ac-body"></div>
@@ -67,7 +72,7 @@
   </section>
   <section id="tab-lib" class="tab active">
     <div class="row">
-      <select id="wf-select"></select>
+      <select id="wf-select"></select> <button type="button" class="fieldHelp" aria-label="工作流库说明" data-help="先选中已注册的工作流，再查看详情、编辑提示词或运行。添加 JSON 请前往「导入与资产」。需要可视化调整参数时，打开专属控制台。">?</button>
       <button id="wf-adapt" hidden>专属控制台 · AI 适配</button>
       <button id="wf-detail">详情</button>
       <button id="wf-default">设为默认</button>
@@ -76,8 +81,8 @@
     <div id="wf-info" class="row"></div>
     <div id="wf-list" class="list"></div>
     <div class="card" id="wf-backups-card">
-      <h2>备份与还原</h2>
-      <div class="hint" id="bk-hint">选中工作流后点「备份」加载备份列表。</div>
+      <h2>备份与还原 <button type="button" class="fieldHelp" aria-label="备份与还原说明" data-help="选中工作流后点「备份」查看快照。auto 跟随当前生效层，root 写入 workflows/，custom 写入优先级更高的 workflows/custom/。还原前会自动保存一次快照。">?</button></h2>
+      <div class="hint" id="bk-hint"></div>
       <div class="row">
         <label class="lbl" for="bk-layer">还原目标层</label>
         <select id="bk-layer">
@@ -94,7 +99,7 @@
 
   <section id="tab-imp" class="tab">
     <div class="card" id="imp-card">
-      <h2>导入工作流</h2>
+      <h2>导入工作流 <button type="button" class="fieldHelp" aria-label="导入工作流说明" data-help="选择 ComfyUI 导出的界面或 API 格式 JSON，也可以粘贴文本。先点「预览」查看识别到的字段和资产，确认名称及 ID 后再点「导入并写入」。">?</button></h2>
 
       <div class="row">
         <input type="file" id="imp-file" accept=".json,application/json" hidden>
@@ -121,7 +126,7 @@
       <div id="imp-result"></div>
     </div>
     <div class="card">
-      <h2>分析结果</h2>
+      <h2>分析结果 <button type="button" class="fieldHelp" aria-label="分析结果说明" data-help="这里列出识别到的节点、输入、提示词、LoRA 和其他资产。可调字段可用于生成参数表，连线提供的输入由上游节点控制。">?</button></h2>
       <div id="imp-summary" class="hint"></div>
       <h3>可调字段（已隐藏不可调项）</h3>
       <div id="field-table"></div>
@@ -141,13 +146,10 @@
 
   <section id="tab-edit" class="tab">
     <div class="card developer-tool">
-      <h2>字段与默认值</h2>
-      <div class="hint">fields / defaults 均为 JSON；保存前会校验节点/输入是否存在且不是链接。可先「载入」，或用导入分析结果填充 fields。</div>
-      <h3>fields（JSON 数组）</h3>
-      <div class="hint">示例：<code>[{"key":"positive","label":"正向提示词","type":"textarea","node":"6","input":"text","default":""}]</code></div>
+      <h2>字段与默认值 <button type="button" class="fieldHelp" aria-label="字段与默认值说明" data-help="先在工作流库选择工作流，或用上方分析结果填充 fields。字段和默认值分别保存。保存前会校验节点与输入，已连线的输入需调整上游节点。">?</button></h2>
+      <h3>fields（JSON 数组） <button type="button" class="fieldHelp" aria-label="字段格式说明" data-help="每项对应一个可调输入。key 是参数名，node 和 input 指定目标。示例 [{&quot;key&quot;:&quot;positive&quot;,&quot;label&quot;:&quot;正向提示词&quot;,&quot;type&quot;:&quot;textarea&quot;,&quot;node&quot;:&quot;6&quot;,&quot;input&quot;:&quot;text&quot;,&quot;default&quot;:&quot;&quot;}]">?</button></h3>
       <textarea id="edit-fields" class="code" placeholder='[{"key":"positive","label":"正向提示词","type":"textarea","node":"6","input":"text","default":""}]'></textarea>
-      <h3>defaults（JSON 对象）</h3>
-      <div class="hint">示例：<code>{"steps": 20, "cfg": 7}</code></div>
+      <h3>defaults（JSON 对象） <button type="button" class="fieldHelp" aria-label="默认值格式说明" data-help="用字段 key 指定默认值。数字和布尔值直接填写，文本加双引号。示例 {&quot;steps&quot;:20,&quot;cfg&quot;:7}">?</button></h3>
       <textarea id="edit-defaults" class="code" placeholder='{"steps": 20, "cfg": 7}'></textarea>
       <div class="row">
         <button id="edit-save-fields" class="primary">保存 fields</button>
@@ -171,7 +173,7 @@
       <pre id="edit-result" class="box"></pre>
     </div>
     <div class="card">
-      <h2>写提示词</h2>
+      <h2>写提示词 <button type="button" class="fieldHelp" aria-label="写提示词说明" data-help="输入字段 key，留空时使用工作流默认提示词槽。若填写节点 ID，将优先按节点定位。写入会修改所选工作流的可编辑源。">?</button></h2>
       <div class="row">
         <input id="prompt-slot" placeholder="字段 key（默认 prompt_slot）">
         <input id="prompt-node" placeholder="或节点 id">
@@ -183,7 +185,7 @@
 
   <section id="tab-run" class="tab">
     <div class="card">
-      <h2>预检 / 运行</h2>
+      <h2>预检 / 运行 <button type="button" class="fieldHelp" aria-label="预检 / 运行说明" data-help="先在工作流库选中要运行的工作流。「预检」检查参数和节点，「提交」会再次校验并把任务发给 ComfyUI。">?</button></h2>
 
       <textarea id="run-params" class="code developer-tool" placeholder='{"positive": "1girl", "steps": 8}'></textarea>
       <div class="row">
@@ -230,11 +232,14 @@
   </section>
 </main>
 <script src="/static/bridge-sdk.js"></script>
+<script src="/static/help.js"></script>
+<script src="/static/workbench-grid.js"></script>
 <script src="/plugin/toolflow/loras.js"></script>
 <script src="/plugin/toolflow/styles.js"></script>
 <script src="/plugin/toolflow/image-review.js"></script>
 <script src="/static/agent-bindings.js"></script>
 <script src="/plugin/toolflow/chat.js"></script>
+<script src="/plugin/toolflow/creative.js"></script>
 <script src="/plugin/toolflow/adapter.js"></script>
 <script src="/plugin/toolflow/app.js"></script>
 </body>

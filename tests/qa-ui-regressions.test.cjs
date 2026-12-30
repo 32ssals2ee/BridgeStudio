@@ -235,6 +235,116 @@ test('LoRA page loads clipStrength, renders both weights and saves them back', a
   });
 });
 
+test('default LoRA requires an explicit compatible target and keeps old presets accessible', async () => {
+  const h = presetsHarness();
+  vm.runInContext(read('workflow.js'), h.context);
+  const list = [{id: 'draft', has_default_lora: false}, {id: 'demo', name: 'Demo', has_default_lora: true}];
+  h.state.wf = 'draft';
+  h.setApi(async path => {
+    if (path === '/api/workflows') return {workflows: list};
+    if (path === '/api/lora?wf=demo') return {items: []};
+    if (path.startsWith('/api/presets?type=lora')) return {items: [{name: 'Imported'}]};
+    throw new Error('unexpected request ' + path);
+  });
+  await h.context.loadWorkflows(null, true);
+  assert.equal(h.get('defaultLoraTab').hidden, false);
+  assert.doesNotMatch(h.get('loraWfChips').innerHTML, /draft/);
+  await h.context.openDefaultLora();
+  assert.equal(h.state.loraWf, null);
+  assert.equal(h.get('defaultLoraEditor').hidden, true);
+  assert.equal(h.get('loraPresetApply').disabled, true);
+  assert.equal(h.get('loraPresetSave').hidden, true);
+  assert.match(h.get('loraPresetSel').innerHTML, /Imported/);
+  assert.equal(h.calls.some(([url]) => url.startsWith('/api/lora?')), false);
+  await h.p.loadStack('demo');
+  assert.equal(h.get('defaultLoraEditor').hidden, false);
+  assert.equal(h.get('loraPresetApply').disabled, false);
+  assert.match(h.get('loraTargetName').textContent, /Demo/);
+  list.pop();
+  await h.context.loadWorkflows(null, true);
+  await h.context.openDefaultLora();
+  assert.equal(h.get('defaultLoraTab').hidden, true);
+  assert.equal(h.get('loraPresetApply').disabled, true);
+  assert.equal(h.calls.some(([, opts]) => opts.method === 'POST'), false);
+  const {directory} = require('../web/static/workspaces.js');
+  const records = [{key: 'lora', button: h.get('defaultLoraTab')}, {key: 'lora_hub'}];
+  assert.deepEqual(directory(records)[0].list.map(x => x.key), ['lora_hub']);
+  assert.deepEqual(directory(records, '预设')[0].list.map(x => x.key), ['lora']);
+});
+
+test('slow workflow selection never overrides a newer explicit default LoRA target', async () => {
+  const h = presetsHarness();
+  vm.runInContext(read('workflow.js'), h.context);
+  Object.assign(h.context, {updateSubmit(){}, keepDraft(){}, renderParams(){}, renderLoraMini(){}, restoreDraft(){}});
+  const chip = makeElement('second');
+  chip.dataset.id = 'second';
+  h.get('loraWfChips').querySelectorAll = () => [chip];
+  let finish;
+  h.setApi(async path => {
+    if(path === '/api/workflows') return {workflows:['first','second'].map(id => ({id, has_default_lora:true}))};
+    if(path === '/api/workflows?id=first') return new Promise(resolve => { finish = resolve; });
+    if(path === '/api/lora?wf=second') return {items:[{name:'Chosen'}]};
+    return {items:[]};
+  });
+  const startup = h.context.loadWorkflows();
+  await new Promise(setImmediate);
+  h.get('tab-lora').classList.contains = name => name === 'active';
+  await h.context.openDefaultLora();
+  await chip.onclick();
+  assert.equal(h.state.loraWf, 'second');
+  finish({id:'first', name:'First', fields:[]});
+  await startup;
+  assert.equal(h.state.wf, 'first');
+  assert.equal(h.state.loraWf, 'second');
+  assert.equal(h.state.stack[0].name, 'Chosen');
+  assert.equal(h.calls.some(([url]) => url === '/api/lora?wf=first'), false);
+  assert.deepEqual(h.toasts, []);
+});
+
+test('both LoRA search pickers retain the folder of same-name models and match older paths', async () => {
+  const h = presetsHarness();
+  vm.runInContext(read('workflow.js'), h.context);
+  const rows = ['one', 'two'].map(dir => ({name: 'Dual', dir, rel: dir + '\\Dual.safetensors'}));
+  h.state.loraWf = 'demo';
+  h.state.loraActiveKey = 'lora_stack';
+  h.state.loraFields = [{key: 'lora_stack', input: 'loras'}];
+  h.state.stack = h.state.loraStack = [{name: 'One\\Dual'}];
+  h.setApi(async () => ({items: rows, count: 2}));
+  await h.context.searchLora();
+  await h.context.searchLoraToAdd();
+  for (const id of ['loraResults', 'loraAddResults']) {
+    const html = h.get(id).innerHTML;
+    assert.ok(html.includes('data-name="one/Dual.safetensors" disabled'), html);
+    assert.ok(html.includes('data-name="two/Dual.safetensors"'), html);
+    assert.ok(!html.includes('data-name="two/Dual.safetensors" disabled'), html);
+  }
+});
+
+test('saving and applying LoRA presets wait for pending default edits and reject a failed save', async () => {
+  for (const action of ['save', 'apply', 'fail']) {
+    const h = presetsHarness();
+    h.state.loraWf = 'demo';
+    h.context.prompt = () => 'Current';
+    h.get('loraPresetSel').value = 'Current';
+    let finish;
+    h.setApi(async path => {
+      if (path === '/api/lora') return new Promise((resolve, reject) => {
+        finish = () => action === 'fail' ? reject(new Error('写入失败')) : resolve({count: 0});
+      });
+      return {items: []};
+    });
+    const edit = h.p.saveStack();
+    const preset = action === 'apply' ? h.p.applyPreset('lora') : h.p.savePreset('lora');
+    await new Promise(setImmediate);
+    assert.deepEqual(h.calls.map(([path]) => path), ['/api/lora']);
+    finish();
+    await Promise.all([edit, preset]);
+    const requests = h.calls.filter(([path]) => path === '/api/presets');
+    assert.equal(requests.length, action === 'fail' ? 0 : 1);
+    if (requests.length) assert.equal(JSON.parse(requests[0][1].body).action, action);
+  }
+});
+
 test('LoRA page rejects empty, non-finite and invalid weights without posting', async () => {
   const h = presetsHarness();
   h.p.state.loraWf = 'demo';
@@ -312,6 +422,47 @@ test('prompt presets load per workflow, block without selection and refresh stat
   await h.p.applyPreset('prompt');
   assert.equal(h.calls.length, before);
   assert.match(h.toasts.join(' '), /先选工作流/);
+});
+
+test('composer keeps the same cards across workflows and reveals hidden parameters before jumping', () => {
+  const html = read('index.html');
+  const elements = new Map(Array.from(html.matchAll(/ id="([^"]+)"/g), match => [match[1], makeElement(match[1])]));
+  const get = id => elements.get(id);
+  const jump = makeElement('jump');
+  jump.dataset.jump = 'dimensions';
+  const card = get('renderOptions');
+  const dimensions = get('dimensions');
+  let visible = false;
+  dimensions.closest = selector => selector === '.card' ? card : null;
+  dimensions.getClientRects = () => visible ? [{}] : [];
+  dimensions.scrollIntoView = () => assert.ok(visible);
+  get('tab-gen').closest = () => makeElement('main');
+  const keys = [];
+  const context = {
+    state: {wf:'one'}, $: selector => get(selector.slice(1)),
+    document: {
+      getElementById:get, addEventListener(){}, documentElement:{dataset:{}},
+      querySelectorAll: selector => selector === '#quickSections button' ? [jump] : []
+    },
+    searchLoraToAdd(){}, requestAnimationFrame: callback => callback(),
+    WorkbenchGrid: {mount(host, {key, toolbar, items}) {
+      assert.equal(host, get('composerGrid'));
+      assert.equal(toolbar, get('composerTools'));
+      keys.push(key);
+      assert.deepEqual(Array.from(items, item => item.node.id).sort(),
+        ['loraCard','monitorCard','promptBox','promptPresets','renderOptions','resultCard']);
+      for (const item of items) assert.equal(item.node, get(item.id));
+      return {reveal(id) { visible = id === card.id; }};
+    }}
+  };
+  context.window = context;
+  vm.runInNewContext(read('composer.js'), context);
+  context.ComposerLayout.sync();
+  context.state.wf = 'two';
+  context.ComposerLayout.sync();
+  assert.deepEqual(keys, ['params/one','params/two']);
+  jump.click();
+  assert.ok(dimensions.focused);
 });
 
 test('selecting a workflow reloads prompt presets for that workflow', async () => {
@@ -449,4 +600,48 @@ test('settings feOpenToolflow and desk openPanelById share four-state entry chec
   open('toolflow');
   assert.equal(openedId, 'toolflow');
   assert.equal(desk.toasts.length, 0);
+});
+
+test('workflow manager distinguishes enabled, missing, ambiguous and unverified LoRAs', async () => {
+  const window = {addEventListener(){}};
+  const context = vm.createContext({window, IntersectionObserver:class { observe(){} }});
+  for (const name of ['loras.js', 'styles.js']) {
+    vm.runInContext(readFileSync(join(root, 'plugins/toolflow/static', name), 'utf8'), context);
+  }
+  const el = (tag, cls, text = '') => Object.assign(makeElement(tag), {cls, textContent:text, isConnected:true});
+  const line = (...children) => Object.assign(el('div'), {children});
+  const content = node => [node.textContent, ...node.children.map(content)].join(' ');
+  const slot = {id:'MA01', bank:'MA', name:'Sample', count:3, active:2, missing:1};
+  const state = {current:{styles:[slot]}, draftInfo:{}};
+  let verified = true;
+  const response = () => ({verified, items:['local/Paint.v2.pt', 'a/ink.safetensors', 'b/Ink.safetensors']
+    .map(rel => ({rel, available:verified, name:rel.split('/').pop()}))});
+  const styles = window.ToolflowStyles.connect({state, el, line, $:el, button:text => el('button','',text), value:() => slot.id,
+    guard:fn => fn, remember(){}, fold:label => el('summary','',label),
+    select:items => el('select','',items[1][1]), call:async () => response()});
+  const widget = el('div');
+  const select = styles.widget({type:'slot', key:'MA', bank:'MA'}, widget);
+  assert.match(select.textContent, /缺失 1 条/);
+  assert.match(select.textContent, /启用 2 条/);
+  assert.match(content(widget.children[1]), /共 3 条/);
+  const rows = ['old/paint.v2', 'legacy/Ink', 'B/ink', 'ghost', 'off', 'models/loras/a/Ink.pt', 'loras/B/Ink']
+    .map(name => ({name, active:name !== 'off', strength:0.5, clipStrength:0.25}));
+  const preview = styles.preview(rows);
+  const tags = await styles.tags(rows);
+  assert.ok(tags.includes('<lora:local/Paint.v2:0.5:0.25>'));
+  assert.doesNotMatch(tags, /off/);
+  const lines = preview.children.map(content);
+  assert.ok(lines[0].includes('local/Paint.v2.pt'));
+  assert.match(lines[1], /同名/);
+  assert.doesNotMatch(lines[2], /缺失|同名/);
+  assert.match(lines[3], /缺失/);
+  assert.doesNotMatch(lines[4], /缺失/);
+  assert.doesNotMatch(lines[5] + lines[6], /缺失|同名/);
+  assert.ok(tags.includes('<lora:a/ink:0.5:0.25>'));
+  verified = false;
+  styles.refresh();
+  const pending = styles.preview(rows);
+  await styles.tags(rows);
+  assert.match(content(pending.children[0]), /未核实/);
+  assert.doesNotMatch(content(pending), /缺失/);
 });

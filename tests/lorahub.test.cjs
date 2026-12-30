@@ -97,6 +97,102 @@ test('sequential 2 MiB chunks, bare base64, finish never installs', async () => 
   assert.throws(() => L.validateFile({name:file.name,size:4*1024**3+1}));
 });
 
+function libraryPanel() {
+  const elements = new Map(), calls = [], observers = [];
+  function element() {
+    return {
+      value: '', checked: false, children: [], dataset: {}, listeners: {}, classList: {toggle() {}},
+      setAttribute() {}, removeAttribute() {}, querySelectorAll() { return []; },
+      addEventListener(name, handler) { this.listeners[name] = handler; },
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      get childNodes() { return this.children; },
+    };
+  }
+  function get(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  }
+  const h = {get, calls, now: 1_000_000, revision: 'first'};
+  const client = {
+    async call(route, query) {
+      calls.push([route, query]);
+      if (route === 'status') return {configured: true, manager: {}};
+      assert.equal(route, 'list');
+      return {revision: h.revision, items: [{...row, name: h.revision}], total: 1};
+    },
+    run(route, body) {
+      calls.push([route, body]);
+      return new Promise((resolve, reject) => { h.finish = resolve; h.fail = reject; });
+    }
+  };
+  const document = h.document = {...element(), body: element(), getElementById: get, createElement: element,
+    createElementNS: element, querySelector() {}, hidden: false};
+  const window = {...element(), fetch() {}, LoRAHubLogic: {...L, client: () => client},
+    BridgeSDK: {createPoller(task) { h.poll = task; task(); return {stop() {}}; }}};
+  window.parent = window;
+  class Observer {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { if (target === document.body) observers.push(this.callback); }
+    unobserve() {}
+  }
+  new Script(readFileSync(join(base, 'app.js'), 'utf8')).runInNewContext({window, document, location: {origin},
+    URL, Option: class {}, HTMLIFrameElement: class {}, IntersectionObserver: Observer, Date: class extends Date { static now() { return h.now; } },
+    setTimeout() {}, clearTimeout() {}});
+  h.visible = value => observers.forEach(fn => fn([{isIntersecting: value}]));
+  h.visible(true);
+  return h;
+}
+
+test('library serves the saved page first, keeps it through scans and skips unchanged revisions', async () => {
+  const h = libraryPanel();
+  await tick();
+  assert.deepEqual(h.calls.map(([route]) => route), ['status', 'list', 'scan']);
+  assert.equal(h.calls.at(-1)[1].background, true);
+  const card = h.get('results').children[0];
+  assert.equal(card.className, 'model');
+  h.get('all').checked = true;
+  await h.get('all').listeners.change();
+  h.get('q').value = 'unsubmitted';
+  h.finish({revision: h.revision, changed: false});
+  await tick();
+  assert.equal(h.get('results').children[0], card);
+  h.now += 61_000;
+  const pending = h.poll();
+  await tick();
+  assert.equal(h.calls.at(-1)[0], 'scan');
+  assert.equal(h.get('results').children[0], card);
+  h.revision = 'second';
+  h.finish({revision: h.revision, changed: true});
+  await pending;
+  assert.notEqual(h.get('results').children[0], card);
+  assert.equal(h.get('selected').textContent, '已选 1');
+  assert.equal(h.calls.at(-1)[1].q, '');
+  assert.equal(h.get('q').value, 'unsubmitted');
+  h.visible(false);
+  h.now += 61_000;
+  await h.poll();
+  assert.equal(h.calls.filter(([route]) => route === 'scan').length, 2);
+});
+
+test('library keeps cached models after a failed automatic scan and permits a manual refresh', async () => {
+  const h = libraryPanel();
+  await tick();
+  const card = h.get('results').children[0];
+  h.fail(new Error('目录不可读'));
+  await tick();
+  assert.equal(h.get('results').children[0], card);
+  assert.match(h.get('indexStatus').textContent, /目录不可读/);
+  const manual = h.get('scan').listeners.click();
+  await tick();
+  assert.equal(h.calls.at(-1)[0], 'scan');
+  assert.equal(h.calls.at(-1)[1]?.background, undefined);
+  h.finish({revision: h.revision, changed: false});
+  await manual;
+  assert.equal(h.get('scan').disabled, false);
+  assert.doesNotMatch(h.get('indexStatus').textContent, /目录不可读/);
+});
+
 function host(timeout) {
   const sent = [], listeners = new Set();
   const parent = {postMessage(data, dest) { assert.equal(dest,origin); sent.push(data); }};

@@ -97,7 +97,8 @@ async function promptDrafts(){
     const list=div(),actions=row();
     const picker=select(items.map(x=>[x.id,[new Date(x.created*1000).toLocaleString(),x.workflow,x.source,
       x.count+' 条'].join(' · ')]),items[0].id,load,'选择批次草稿');
-    root.replaceChildren(picker,hint('只加入所选正向正文，保留原稿和系列画风。不会提交出图。'),actions,list);
+    root.replaceChildren(row(picker,window.BridgeHelp.button(
+      '勾选要导入的正向正文。可以把每条作为一个段落追加到本页，或逐条新建页面。原稿和系列画风会保留，导入只编辑文稿。','批次草稿')),actions,list);
     async function load(id){
       const version=++revision;
       actions.replaceChildren();list.replaceChildren(hint('正在载入…'));
@@ -141,13 +142,14 @@ async function promptPreview(){
   const source=select(options,options[0][0],reset,'提示词来源');
   const seed=field('','抽词种子，留空随机',reset);
   seed.inputMode='numeric';
-  const info=hint(''),status=hint(''),text=area('','预览结果');
+  const info=window.BridgeHelp.button('','随机搭配'),status=hint(''),text=area('','预览结果');
   text.readOnly=true;text.rows=7;
   status.setAttribute('aria-live','polite');
   let result=null;
   function reset(){
     result=null;insert.disabled=true;text.value='';status.textContent='';
-    info.textContent=quick.find(x=>x.id===source.value)?.hint||'从本地提示词池抽取，保留原有占位符。';
+    const note=quick.find(x=>x.id===source.value)?.hint||'从本地提示词池抽取，保留原有占位符。';
+    info.dataset.help=note+'\n\n种子留空会随机抽取，也可以填入整数复用一次搭配。先抽取预览，再点「追加到本页」插入新段落。';
   }
   const insert=btn('追加到本页',()=>{
     if(!result||!modal.open||!insert.isConnected)return;
@@ -181,7 +183,7 @@ async function promptPreview(){
     }
   });
   reset();
-  dialog('随机搭配',source,info,seed,row(draw,insert),status,text);
+  dialog('随机搭配',row(source,info),seed,row(draw,insert),status,text);
 }
 
 function tagsView(){
@@ -212,8 +214,10 @@ async function assets(name,it){
     if(name==='抽取器')d=await get('extractor/v1/entry?library='+encodeURIComponent(it.library_id)+'&id='+encodeURIComponent(it.id));
     if(name.endsWith('预设'))d=(await get('presets?type='+type+'&name='+encodeURIComponent(it.name))).preset;
     const value=d.positive||d.prompt||d.text||d.content||d.entry?.text||d.prompt_text||d.trigger||'';
-    if(type==='lora'&&Array.isArray(d.items))return workflowPicker(d.items);
+    if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items);
     dialog(name,el('pre','',JSON.stringify(d,null,2)),row(
+      workflowEnabled()?btn('发到工作流',()=>workflowDestination(workflowAsset(name,it,d,value))):null,
+      type==='lora'?btn('在创作台编辑',()=>workflowPicker(d.items)):null,
       value?btn('追加到正文',()=>{modal.close();addText(value,name);}):null,
       value?btn('设为系列画风',()=>{S.s.style=value;modal.close();change('系列画风',true);}):null,
       btn('存入本系列笔记',()=>{S.s.notes+='\n'+JSON.stringify(d);modal.close();change('记录素材',true);})));
@@ -293,6 +297,8 @@ function visionView(root){
   const attachment={name:source.name,image:source.image};
   root.append(img,row(btn('视觉模型反推',()=>{S.attachment=attachment;return ask('vision','反推画面');}),
     btn('添加到对话',()=>{S.attachment=attachment;assistant();})));
+  if(workflowEnabled())root.append(row(btn('工作流反查',()=>workflowImage(source.file)),
+    btn('用作参考图',()=>workflowImage(source.file,true))));
   if(source.small)root.append(hint('未提取原图元数据，打标时会单独转换为 PNG'));
   for(const [k,v] of Object.entries(source.metadata||{})){
     const box=area(v,'原图参数');root.append(el('strong','sub',k),box,btn('加入文稿',()=>addText(box.value,'原图参数')));
@@ -313,7 +319,9 @@ function visionView(root){
     }
   });
   start.disabled=model.disabled=device.disabled=!!source.busy;
-  root.append(el('strong','sub','本地打标'),source.models?.length?row(model,device,start):el('span','hint','未检测到 WD14。请将 model.onnx 和配套的 selected_tags.csv 放在 .state/creative_studio/models/模型名/ 下，运行环境需安装 numpy 和 onnxruntime。'));
+  const guide=window.BridgeHelp.button(
+    '把 WD14 的 model.onnx 和配套的 selected_tags.csv 放在 .state/creative_studio/models/模型名/ 下，运行环境需安装 numpy 和 onnxruntime。打标后可分别调整普通标签和角色标签的置信阈值，数值越大，保留的标签越少。','本地打标');
+  root.append(row(el('strong','sub','本地打标'),guide),source.models?.length?row(model,device,start):hint('未检测到 WD14。'));
   if(source.result){
     const result=source.result;
     const fallback=['cuda','dml'].includes(result.device)&&result.provider_used==='CPUExecutionProvider';

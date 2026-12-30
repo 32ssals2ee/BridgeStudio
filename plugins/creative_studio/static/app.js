@@ -144,6 +144,7 @@ function preview(){
     :btn(count?'选中出图 · '+count:'本页出图',()=>send(true),'primary');
   $('actions').replaceChildren(btn('工作流',()=>workflowPicker()),btn('复制',async()=>{await navigator.clipboard.writeText(output());notify('已复制');}),
     btn('导出',()=>download(S.p.title+(S.mode==='区域'?'.json':'.txt'),output())),
+    ...(workflowEnabled()?[btn('发到工作流',()=>workflowDestination())]:[]),
     btn('写入创作台',()=>send(false)),generate);
 }
 function editor(){
@@ -305,7 +306,11 @@ async function jobsView(offset=0,previous=[]){
         if(e.ctrlKey||e.metaKey||window===parent)return;
         try{if(parent.StudioImages){e.preventDefault();parent.StudioImages.open(a.href,path);}}catch{}
       };
-      line.append(a);}
+      line.append(a);
+      if(workflowEnabled()&&/\.(png|jpe?g|webp)$/i.test(path))line.append(btn('工作流反查',()=>workflowResult(path,j.workflow)));
+    }
+    if(workflowEnabled())line.append(btn('复用到工作流',()=>workflowDestination({workflow:j.workflow,title:j.title,
+      positive:j.text||j.params.positive||'',negative:j.params.negative,params:j.params})));
     line.append(btn('恢复为新页',()=>{modal.close();const p=M.page(j.title+' · 记录');p.sections=[M.section('当时的提示词',j.text||j.params.positive||'')];p.negative=j.params.negative||'';S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');}));
     return line;
   }),!items.length?hint('暂无记录'):div(),row(
@@ -324,6 +329,7 @@ async function boot(){
   $('commands').replaceChildren(btn('资料',()=>document.body.classList.toggle('toggleLeft')),
     btn('历史',revisions),btn('出图记录',()=>jobsView()),btn('AI',()=>document.body.classList.toggle('toggleRight')),
     btn('设置',settingsView));
+  await run(receiveWorkflow)();
 }
 window.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();run(flush)();}

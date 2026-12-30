@@ -492,6 +492,16 @@ def _loras_text(entries: list[dict]) -> str:
     return " ".join(parts)
 
 
+def _sync_lora_text(text: str, entries: list[dict]) -> str:
+    """Replace the Manager stack while retaining prose between and around the tag slots."""
+    tags = iter(_loras_text([entry]) for entry in entries if entry.get("active", True))
+    updated = _LORA_TAG.sub(lambda match: next(tags, ""), text)
+    extra = " ".join(tags)
+    if not extra:
+        return updated
+    return updated + (" " if updated and not updated[-1].isspace() else "") + extra
+
+
 def dump_lora_specs(entries: list[dict]) -> list[dict]:
     """写回配置时统一用列表形态，保留 active / clipStrength（0.0 不丢）。"""
     out = []
@@ -575,7 +585,7 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
                 raise CliError(E_BAD_PARAM, f"#{node_id}.{inp_name} 已连线，不能覆盖")
             inputs[inp_name] = {"__value__": entries}
             if isinstance(inputs.get("text"), str) and node_id not in mapped_text:
-                inputs["text"] = _loras_text(entries)
+                inputs["text"] = _sync_lora_text(inputs["text"], entries)
             continue
 
         if not f:

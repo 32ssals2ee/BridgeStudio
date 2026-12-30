@@ -1061,7 +1061,6 @@
         const adapt = b.dataset.tab === 'adapt';
         $('refresh').hidden = adapt;
         $('status').hidden = adapt;
-        window.ToolflowImages.position(adapt);
         if (adapt) window.ToolflowAdapter.activate();
         else if (state.ready) loadTools(b.dataset.tab);
         $("tab-" + b.dataset.tab).classList.add("active");
@@ -1129,7 +1128,11 @@
     }
     $('ac-meta').disabled = !state.localAdmin;
     if (pendingRequest) openWorkflow(pendingRequest);
-    else if (state.localAdmin && $('tab-lib').classList.contains('active')) $('adapt-tab').click();
+    else if (state.localAdmin && $('tab-lib').classList.contains('active')) {
+      const target = window.ToolflowCreative.requested();
+      if (target) window.ToolflowAdapter.open(target);
+      else $('adapt-tab').click();
+    }
     else loadTools(document.querySelector('.tabs button.active').dataset.tab);
     if (pendingImages) {
       receiveImages(pendingImages);

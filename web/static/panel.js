@@ -231,6 +231,7 @@
     }
     var host = ensureHost();
     if (!panel || !host || !state.frame) return false;
+    if (state.id !== panel.id) window.BridgeWorkshop?.workflow?.beforeOpen(panel.id);
     generation++;
     if (!state.id) state.lastTab = currentTab();
 
@@ -497,6 +498,7 @@
     openTab: openTab,
     close: function () { closePanel({ history: 'replace' }); },
     generation: function () { return generation; },
+    localAdmin: function () { return state.localAdmin; },
     current: function () { return state.id; },
     refresh: refresh,
     ready: function () { return state.ready; }

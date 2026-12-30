@@ -38,17 +38,18 @@
       { id: 'nav-gen', group: '导航', label: '打开创作台', run: function () { switchTab('gen'); } },
       { id: 'nav-queue', group: '导航', label: '打开任务中心', run: function () { switchTab('queue'); } },
       { id: 'nav-gal', group: '导航', label: '打开图库', run: function () { switchTab('gal'); } },
-      { id: 'nav-lora', group: '导航', label: '打开 LoRA', run: function () { switchTab('lora'); } },
       { id: 'open-settings', group: '导航', label: '打开设置', run: function () { clickIf('headerSettings'); } },
       { id: 'open-machine', group: '工具', label: '查看本机性能', run: function () { clickIf('machineTrigger'); } },
       { id: 'refresh-panel', group: '工具', label: '刷新当前面板', run: function () { refreshCurrentPanel(); } },
       { id: 'open-comfy', group: '工具', label: '打开 ComfyUI 原生界面', run: function () { var btn = doc && doc.querySelector ? doc.querySelector('[data-panel="webui"],[data-panel-id="webui"]') : null; if (btn) btn.click(); } }
     ];
     if (doc && doc.querySelectorAll) {
+      var library = doc.querySelector('nav [data-panel="lora_hub"]');
+      if (library) out.push({ id: 'nav-lora_hub', group: '导航', label: '打开 LoRA 模型库', run: function () { library.click(); } });
       var navs = doc.querySelectorAll('nav [data-tab]');
       for (var i = 0; i < navs.length; i++) {
         var tab = navs[i].getAttribute('data-tab');
-        if (!tab || out.some(function (c) { return c.id === 'nav-' + tab; })) continue;
+        if (!tab || navs[i].hidden || out.some(function (c) { return c.id === 'nav-' + tab; })) continue;
         out.push({ id: 'nav-' + tab, group: '导航', label: '切换：' + (navs[i].textContent || tab).trim(), run: (function (t) { return function () { switchTab(t); }; })(tab) });
       }
     }

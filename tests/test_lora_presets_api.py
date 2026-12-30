@@ -109,6 +109,23 @@ class LoraPresetApiTests(unittest.TestCase):
     def stack(self):
         return self.saved_spec()['defaults']['lora_stack']
 
+    def test_workflow_list_identifies_editable_defaults_without_opening_graphs(self):
+        workflow_api = load_web_api('agentbridge_default_lora_workflows_test', 'workflow')
+        field = {'type': 'loras', 'key': 'lora_stack', 'node': '1', 'input': 'loras'}
+        specs = {
+            'ordinary': {'fields': [field]},
+            'native': {'fields': [dict(field, input='lora_name')], 'lora_backend': 'chain'},
+            'draft': {'fields': [dict(field, virtual=True)]},
+            'other': {'fields': [dict(field, key='another')]},
+            'none': {'fields': []},
+        }
+        with patch.object(registry, 'load_all', return_value={k: dict(v, id=k) for k, v in specs.items()}), \
+                patch.object(registry, 'load_graph', side_effect=AssertionError('unexpected graph read')):
+            status, payload = workflow_api.api_workflows(FakeWeb(), {})
+        self.assertEqual(status, 200)
+        rows = payload['data']['workflows']
+        self.assertEqual({r['id'] for r in rows if r['has_default_lora']}, {'ordinary', 'native'})
+
     def test_local_discovery_survives_stale_manager_and_rescans(self):
         from agentbridge.services import lora
         root = self.home / 'loras'

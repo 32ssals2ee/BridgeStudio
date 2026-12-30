@@ -39,7 +39,10 @@ function renderGenForm(detail) {
     var value = field.default;
     var wrap = el('div', 'gen-field');
     var labelText = String(field.label || key) + (field.stale ? '（图里残留值）' : '');
-    wrap.appendChild(el('div', 'field-label', labelText));
+    var label = el('div', 'field-label', labelText);
+    var help = window.BridgeHelp.field(field);
+    if (help) label.append(' ', help);
+    wrap.appendChild(label);
 
     var control;
     if (type === 'textarea') {
@@ -98,7 +101,6 @@ function renderGenForm(detail) {
 
     control.id = 'gen-f-' + key;
     wrap.appendChild(control);
-    if (field.hint) wrap.appendChild(el('p', 'hint', String(field.hint)));
     genForm.appendChild(wrap);
     genState.fields.push({ key: key, type: type, control: control });
   });

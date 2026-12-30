@@ -34,6 +34,8 @@ try{
 <link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/command-palette.css">
 <link rel="stylesheet" href="/static/platform-extra.css">
+<link rel="stylesheet" href="/static/workbench-grid.css">
+<link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
 <svg class="symbolBank" width="0" height="0" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -92,10 +94,12 @@ try{
       </svg>
       <span>Bridge <b>Studio</b></span>
     </h1>
-    <div class="connection"><div class="dot" id="dot"></div><div class="meta" id="hdr">连接中…</div></div>
-    <select id="instanceSel" class="hbtn" hidden aria-label="切换 ComfyUI 实例" title="切换 ComfyUI 实例"></select>
-    <div id="titlebarSlots" class="slot-row" hidden></div>
-    <button id="comfyAction" class="hbtn" hidden type="button">启动 ComfyUI</button>
+    <div class="studioSession">
+      <div class="connection"><div class="dot" id="dot"></div><div class="meta" id="hdr">连接中…</div></div>
+      <select id="instanceSel" class="hbtn" hidden aria-label="切换 ComfyUI 实例" title="切换 ComfyUI 实例"></select>
+      <div id="titlebarSlots" class="slot-row" hidden></div>
+      <button id="comfyAction" class="hbtn" hidden type="button">启动 ComfyUI</button>
+    </div>
     <button id="machineTrigger" type="button" aria-haspopup="dialog" title="本机性能" aria-label="本机性能" hidden>
       <svg class="ico" aria-hidden="true"><use href="#bi-stat"/></svg><span id="cpuBrief">CPU</span><span id="gpuBrief">GPU</span>
     </button>
@@ -118,11 +122,9 @@ try{
     <!-- 出图 -->
     <section id="tab-gen" class="active">
       <div class="workstrip"><h2><svg class="ico" aria-hidden="true"><use href="#st-sparkles"/></svg> 创作台</h2><span id="activeName">还未选择工作流</span>
-        <button id="toolEdit"><svg class="ico" aria-hidden="true"><use href="#bi-toolflow"/></svg>工作流工具台</button><button id="openQueue"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg>任务中心 <b id="jobCount">0</b></button>
-      </div>
-      <div class="card" id="monitorCard" style="display:none">
-        <h2>当前任务 <span class="state-badge" id="monState"></span></h2>
-        <div id="monitor"></div>
+        <div id="composerTools"></div>
+        <button id="toolEdit" title="工作流工具台" aria-label="工作流工具台"><svg class="ico" aria-hidden="true"><use href="#bi-toolflow"/></svg><span>工作流工具台</span></button>
+        <button id="openQueue" title="任务中心" aria-label="任务中心"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg><span>任务中心</span> <b id="jobCount">0</b></button>
       </div>
 
       <div class="card flowCard" id="flowBar">
@@ -161,9 +163,9 @@ try{
         <button data-jump="seed" type="button" title="采样"><svg class="ico" aria-hidden="true"><use href="#st-dice-5"/></svg><span>采样</span></button>
         <button data-jump="resultCard" type="button" title="预览"><svg class="ico" aria-hidden="true"><use href="#st-image"/></svg><span>预览</span></button>
       </div>
-      <div class="editor">
+      <div id="composerGrid"></div>
       <div class="card" id="promptBox">
-        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-pen-line"/></svg><label for="positive">提示词正文</label></h2><button class="link" id="undoDraft"><svg class="ico" aria-hidden="true"><use href="#bi-undo"/></svg>撤回填入</button><button id="clearDraft">清空</button></div>
+        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-pen-line"/></svg><label for="positive">提示词正文</label> <button type="button" class="fieldHelp" aria-label="提示词正文说明" data-help="在这里写主体、环境和构图。正文下方标出对应工作流节点。若工作流拆分了多段提示词，可按各段用途单独填写。反向词留空时沿用工作流默认值。">?</button></h2><button class="link" id="undoDraft"><svg class="ico" aria-hidden="true"><use href="#bi-undo"/></svg>撤回填入</button><button id="clearDraft">清空</button></div>
         <div class="hint" id="promptTarget"></div>
         <textarea aria-label="提示词正文" id="positive" placeholder="描述你想要的画面…"></textarea>
         <div id="triggerPreview" class="hint" aria-live="polite" hidden></div>
@@ -171,7 +173,7 @@ try{
         <label class="f" id="negativeLabel" for="negative">反向 · 可选</label>
         <textarea aria-label="反向" id="negative" placeholder="留空则用工作流默认"></textarea>
         <div id="draftTools" class="row" hidden>
-          <label><input id="rememberDraft" type="checkbox"> 记住本工作流草稿</label>
+          <label><input id="rememberDraft" type="checkbox"> 记住本工作流草稿</label> <button type="button" class="fieldHelp" aria-label="工作流草稿说明" data-help="开启后会在本机保存这个工作流的草稿。工作流有变化时，可选择「恢复兼容字段」。关闭记忆或清除存档会保留当前编辑内容。">?</button>
           <span id="draftStatus" class="hint" role="status"></span>
           <button id="recoverDraft" hidden>恢复兼容字段</button>
           <button id="forgetDraft" hidden>清除存档</button>
@@ -179,9 +181,9 @@ try{
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="promptPresets">
         <details><summary>预设管理</summary>
-        <div class="row"><select id="promptPresetSel" style="flex:1"></select></div>
+        <div class="row"><select id="promptPresetSel" style="flex:1"></select> <button type="button" class="fieldHelp" aria-label="提示词预设说明" data-help="「保存当前」记录正反向提示词和可用参数。选中预设后点「应用」可回填到当前工作流。导入和导出使用 JSON 文件。">?</button></div>
         <div class="row" style="margin-top:8px">
           <button id="promptPresetApply" aria-label="应用提示词预设" class="primary">应用</button>
           <button id="promptPresetSave" aria-label="保存当前提示词预设">保存当前</button>
@@ -193,10 +195,8 @@ try{
         </details>
       </div>
 
-      </div>
-      <div class="options">
       <div class="card" id="loraCard">
-        <div class="row lora-head"><h2><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg> LoRA <span id="loraCount">0 / 0</span></h2>
+        <div class="row lora-head"><h2><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg> LoRA <span id="loraCount">0 / 0</span> <button type="button" class="fieldHelp" aria-label="LoRA说明" data-help="点「添加」搜索本机 LoRA。模型权重调节画面效果，CLIP 权重影响提示词编码。多个管理器可切换分组，每组单独调整。">?</button></h2>
           <button type="button" data-panel-open="lora_hub" title="LoRA 中心" aria-label="LoRA 中心"><svg class="ico" aria-hidden="true"><use href="#st-folder-open"/></svg></button>
           <button type="button" id="addModel" aria-expanded="false" aria-controls="modelBrowser"><svg class="ico" aria-hidden="true"><use href="#st-plus"/></svg> 添加</button>
         </div>
@@ -212,7 +212,7 @@ try{
           <div id="loraAddResults" aria-live="polite"></div>
         </div>
         <div id="triggerTools" class="row" hidden>
-          <label><input type="checkbox" id="autoTriggers"> 联动触发词</label>
+          <label><input type="checkbox" id="autoTriggers"> 联动触发词</label> <button type="button" class="fieldHelp" aria-label="联动触发词说明" data-help="开启后，从已启用的 LoRA 收集触发词，提交时去重并追加到正向正文。可单独停用某个词。「同步本组」重新读取本组的触发词。">?</button>
           <button type="button" id="syncTriggers" class="link">同步本组</button>
         </div>
         <div id="loraMini"></div>
@@ -225,14 +225,13 @@ try{
         </div>
       </div>
       <div class="card" id="renderOptions">
-        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-sliders-horizontal"/></svg> 生成参数</h2><button class="link" id="resetFields" title="还原默认"><svg class="ico" aria-hidden="true"><use href="#st-rotate-ccw"/></svg> 还原默认</button></div>
+        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-sliders-horizontal"/></svg> 生成参数 <button type="button" class="fieldHelp" aria-label="生成参数说明" data-help="画幅按钮会按当前像素总数换算宽高。比较不同参数时先固定种子，每次只调整一项。「还原默认」会重新载入参数、模型组件和 LoRA，保留提示词。">?</button></h2><button class="link" id="resetFields" title="还原默认"><svg class="ico" aria-hidden="true"><use href="#st-rotate-ccw"/></svg> 还原默认</button></div>
         <div class="row" id="dimensions"><button data-ratio="1:1"><i></i>1:1</button><button data-ratio="3:4"><i></i>3:4</button><button data-ratio="4:3"><i></i>4:3</button><button data-ratio="9:16"><i></i>9:16</button><button data-ratio="16:9"><i></i>16:9</button><button id="swapSize" aria-label="宽高互换" title="宽高互换"><svg class="ico" aria-hidden="true"><use href="#st-refresh-cw"/></svg></button></div>
         <div id="componentTools" class="row" hidden>
           <button type="button" id="editComponents"><svg class="ico" aria-hidden="true"><use href="#st-settings-2"/></svg> 模型组件</button>
           <span id="componentStatus" class="hint"></span>
         </div>
         <div id="params" class="grid2"></div>
-      </div>
       </div>
       <div class="card" id="resultCard">
         <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#bi-preview"/></svg>预览</h2><span id="renderState" role="status">等待提交</span><button id="showOutputs" class="link">全部作品<svg class="ico" aria-hidden="true"><use href="#bi-arrow"/></svg></button></div>
@@ -248,6 +247,10 @@ try{
         <div id="jobActions"></div><div id="recentJobs" aria-label="本页任务"></div>
         <button id="sweepRecent" type="button" hidden>查看权重对照</button>
         <div id="validation" role="status" hidden></div>
+      </div>
+      <div class="card" id="monitorCard" style="display:none">
+        <h2>当前任务 <span class="state-badge" id="monState"></span></h2>
+        <div id="monitor"></div>
       </div>
     </section>
     <section id="tab-queue">
@@ -376,40 +379,35 @@ try{
     <!-- LoRA -->
     <section id="tab-lora">
       <div class="card">
-        <h2>当前工作流</h2>
+        <h2>工作流默认 LoRA <button class="fieldHelp" type="button" data-help="这里列出可以保存默认 LoRA 的工作流。修改后会自动保存，后续出图会沿用。只想临时试用时，在「出图参数」调整 LoRA。" aria-label="工作流默认 LoRA 说明">?</button></h2>
         <div class="chips" id="loraWfChips"></div>
+        <div class="hint" id="defaultLoraHint" role="status">正在读取工作流…</div>
+        <button type="button" id="jumpInlineLora" hidden><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg> 前往出图参数</button>
       </div>
 
-      <div class="card">
-        <h2>默认 LoRA <span class="pill" id="stackCount"></span></h2>
+      <div class="card" id="defaultLoraEditor" hidden>
+        <h2><span id="loraTargetName"></span> <span class="pill" id="stackCount"></span></h2>
         <div id="stack"></div>
-        <div class="hint"><span role="status" id="savedState"></span></div>
-        <button type="button" class="primary" id="jumpInlineLora" hidden><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg> 前往出图参数</button>
+        <div class="hint" id="savedState" role="status"></div>
+        <div class="row" style="margin-top:10px">
+          <input id="loraSearch" style="flex:1" placeholder="搜索模型名或标签，留空浏览全部" aria-label="查找要添加的默认 LoRA">
+          <button id="loraFind">查找模型</button>
+        </div>
+        <div id="loraResults" style="margin-top:10px"></div>
       </div>
 
-      <div class="card">
-        <h2>预设</h2>
-        <div class="row"><select id="loraPresetSel" style="flex:1"></select></div>
+      <details class="card" id="loraPresets">
+        <summary>LoRA 预设 <button class="fieldHelp" type="button" data-help="把所选工作流的默认 LoRA、顺序和权重存成一组预设。应用预设会替换该工作流的默认组合。" aria-label="LoRA 预设说明">?</button></summary>
+        <div class="row"><select id="loraPresetSel" aria-label="LoRA 预设" style="flex:1"></select></div>
         <div class="row" style="margin-top:8px">
-          <button id="loraPresetApply" class="primary">应用</button>
-          <button id="loraPresetSave">保存当前</button>
-          <button id="loraPresetDel" class="danger">删除</button>
-        </div>
-        <div class="row" style="margin-top:8px">
+          <button id="loraPresetApply" class="primary" disabled hidden>设为默认</button>
+          <button id="loraPresetSave" hidden>保存当前组合</button>
+          <button id="loraPresetDel" class="danger" disabled>删除</button>
           <button id="loraPresetExport">导出</button>
           <button id="loraPresetImport">导入</button>
           <input type="file" id="loraPresetFile" accept=".json" style="display:none">
         </div>
-      </div>
-
-      <div class="card">
-        <h2>添加</h2>
-        <div class="row">
-          <input id="loraSearch" placeholder="搜名字 / 标签；留空 = 浏览全部">
-          <button id="loraFind">搜索</button>
-        </div>
-        <div id="loraResults" style="margin-top:10px"></div>
-      </div>
+      </details>
     </section>
 
     <!-- 状态 -->
@@ -418,12 +416,12 @@ try{
       <div id="settingsGroups" role="group" aria-label="设置分类"></div>
       <div class="card" id="envHealthCard" hidden></div>
       <div class="card" id="instanceManagerCard">
-        <h2>ComfyUI 实例</h2>
+        <h2>ComfyUI 实例 <button type="button" class="fieldHelp" aria-label="ComfyUI 实例说明" data-help="每个实例对应一个 ComfyUI 地址和安装目录。自动扫描会检查常见安装目录和本地磁盘顶层的 AI、ComfyUI 等目录。也可直接填写含 main.py 和 comfy 的路径。">?</button></h2>
         <div id="instanceManager"></div>
         <form id="instanceAddForm" hidden autocomplete="off">
           <div class="row">
             <button id="instScan" type="button">自动扫描</button>
-            <span id="instScanHint" class="hint" role="status">浅扫常用目录和本地磁盘顶层的 AI、ComfyUI 等目录</span>
+            <span id="instScanHint" class="hint" role="status"></span>
           </div>
           <select id="instCandidates" hidden aria-label="选择扫描到的 ComfyUI 目录"></select>
           <div class="row">
@@ -443,8 +441,7 @@ try{
         <div id="remoteStatusBox"></div>
       </div>
       <div class="card" id="gitMirrorCard">
-        <h2>Git 镜像加速</h2>
-        <div class="hint">只改写克隆/拉取时的实际请求地址，仓库 origin 仍保持上游；镜像失败时按配置回退。</div>
+        <h2>Git 镜像加速 <button type="button" class="fieldHelp" aria-label="Git 镜像加速说明" data-help="启用后，克隆和拉取会通过镜像地址请求，仓库 origin 仍指向上游。可先做连通测试。勾选回退后，镜像失败时改用上游。">?</button></h2>
         <label class="row"><input id="gmEnabled" type="checkbox"> 启用 Git 镜像</label>
         <div class="row"><input id="gmGithubPrefix" placeholder="GitHub 前缀（如 https://ghfast.top）" aria-label="GitHub 镜像前缀"></div>
         <div class="row"><input id="gmRawPrefix" placeholder="Raw 前缀（可选）" aria-label="Raw 镜像前缀"></div>
@@ -457,21 +454,21 @@ try{
         <div class="hint" id="gmHint" role="status"></div>
       </div>
       <div class="card">
-        <h2>默认工作流</h2>
+        <h2>默认工作流 <button type="button" class="fieldHelp" aria-label="默认工作流说明" data-help="打开面板时自动选中这里的工作流。可选内置的 MOSS、Anima、Krea 2，也可先在「配置工作流」导入自己的 JSON。相同 ID 时，workflows/custom/ 中的定义优先生效。">?</button></h2>
         <div class="row">
           <select id="defWfSel" style="flex:1"></select>
           <button class="primary" id="defWfSave">设为默认</button>
         </div>
-        <div class="hint" id="defWfHint">打开面板时默认选它。公开包内置 MOSS / Anima / Krea 2 基础工作流，也可通过「配置工作流」导入自己的 ComfyUI 工作流后在这里选默认，或不设。</div>
+        <div class="hint" id="defWfHint" role="status"></div>
       </div>
 
       <div class="card" id="updateCard">
-        <h2>版本与更新</h2>
+        <h2>版本与更新 <button type="button" class="fieldHelp" aria-label="版本与更新说明" data-help="启动时会自动检查一次，结果显示在这张卡片里。点「检查更新」可手动刷新，发现新版本后可在这里查看发布说明和下载入口。">?</button></h2>
         <div id="updateBox">
           <div class="kv"><span>当前版本</span><span id="curVersion">—</span></div>
           <div class="kv"><span>最新版本</span><span id="latestVersion">尚未检查</span></div>
         </div>
-        <div class="hint" id="updateHint">启动时会自动检查一次；结果只在这里显示，不会弹出提示。</div>
+        <div class="hint" id="updateHint" role="status"></div>
         <div id="updateRelease" hidden>
           <div class="row"><strong id="updateReleaseName"></strong><button id="updateDownload" type="button" hidden>打开下载页</button></div>
           <pre id="updateNotes" class="update-notes"></pre>
@@ -508,8 +505,7 @@ try{
         </div>
       </div>
       <div class="card" id="pluginSettingsCard">
-        <h2>插件设置</h2>
-        <div class="hint">声明了 settings 的插件会在这里自动生成表单；保存后按插件隔离存放。</div>
+        <h2>插件设置 <button type="button" class="fieldHelp" aria-label="插件设置说明" data-help="提供设置项的插件会在这里生成表单。保存的配置按插件分别存放。可在「插件管理」里查看插件是否启用。">?</button></h2>
         <div id="pluginSettingsBox"></div>
       </div>
 
@@ -530,15 +526,14 @@ try{
         </select></label>
       </div>
       <div class="card theme-card">
-        <div class="row"><h2>界面主题</h2><span class="theme-note"><span class="theme-swatch" aria-hidden="true"></span>冷墨、瓷白与暮色</span></div>
+        <div class="row"><h2>界面主题 <button type="button" class="fieldHelp" aria-label="界面主题说明" data-help="配色保存在当前浏览器。选择「跟随系统」时，浅色模式使用瓷白，深色模式使用冷墨。">?</button></h2><span class="theme-note"><span class="theme-swatch" aria-hidden="true"></span>冷墨、瓷白与暮色</span></div>
         <label class="f" for="themePicker">配色模式</label>
-        <select id="themePicker" aria-describedby="themeHint">
+        <select id="themePicker">
           <option value="system">跟随系统</option>
           <option value="ink">冷墨</option>
           <option value="porcelain">瓷白</option>
           <option value="dusk">暮色</option>
         </select>
-        <div class="hint" id="themeHint">选择保存在当前浏览器。跟随系统时，浅色使用瓷白，深色使用冷墨。</div>
       </div>
 
       <div class="card" id="shortcutCard">
@@ -555,16 +550,15 @@ try{
       </div>
 
       <div class="card expert-only">
-        <h2>工作流字段编辑</h2>
+        <h2>工作流字段编辑 <button type="button" class="fieldHelp" aria-label="工作流字段编辑说明" data-help="用工作流工具台导入、分析和编辑字段或默认值。也可通过旧字段编辑器载入工作流，node 和 input 分别对应 API 图里的节点 ID 与输入名。">?</button></h2>
         <div class="row"><button id="feOpenToolflow" type="button">打开工作流工具台</button></div>
-        <div class="hint">推荐在工作流工具台里导入、分析、编辑字段与默认值；这里是兼容保留的旧字段编辑器。</div>
         <details class="advanced">
           <summary>旧字段编辑器（兼容保留）</summary>
           <div class="row">
             <select id="feWf" style="flex:1"></select>
             <button id="feLoad" aria-label="载入工作流字段">载入</button>
           </div>
-          <div class="hint">改完点保存就写进 <code>workflows/&lt;id&gt;.json</code>；node / input 对应 API graph 里的节点 id 与输入名。</div>
+          <div class="hint">保存会写入 <code>workflows/&lt;id&gt;.json</code>。</div>
           <div id="feRows" style="margin-top:8px"></div>
           <div class="row" style="margin-top:8px">
             <button id="feAdd" aria-label="添加字段">+ 添加字段</button>
@@ -625,16 +619,15 @@ try{
           <span id="comfyLaunchNote" class="hint" role="status" aria-live="polite"></span>
         </div>
         <div class="row" style="margin-top:10px">
-          <button id="freeVram">释放显存（卸载模型）</button>
+          <button id="freeVram">释放显存（卸载模型）</button> <button type="button" class="fieldHelp" aria-label="释放显存说明" data-help="ComfyUI 生成结束后可能仍缓存模型。卸载能腾出显存，下次生成时需要重新加载模型。">?</button>
         </div>
-        <div class="hint">ComfyUI 跑完不会主动卸模型，缓存会一直占着显存。点这里把模型清出显存，下次出图要重新加载，会慢一点。</div>
       </div>
       <div class="card">
         <h2>插件</h2>
         <div id="pluginBox"></div>
       </div>
       <div class="card">
-        <h2>手机访问</h2>
+        <h2>手机访问 <button type="button" class="fieldHelp" aria-label="手机访问说明" data-help="让手机连接同一 Wi-Fi，打开右上角的手机配对二维码，扫码后可从手机访问面板。配对链接仅供一次使用。">?</button></h2>
         <div id="netBox"></div>
       </div>
     </section>
@@ -658,7 +651,7 @@ try{
     <button data-tab="gen" class="active" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#bi-gen"/></svg>创作</button>
     <button data-tab="queue"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg>任务</button>
     <button data-tab="gal"><svg class="ico" aria-hidden="true"><use href="#bi-gal"/></svg>图库</button>
-    <button data-tab="lora"><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg>LoRA</button>
+    <button data-tab="lora" id="defaultLoraTab" hidden><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg>工作流默认 LoRA</button>
     <button data-tab="stat"><svg class="ico" aria-hidden="true"><use href="#bi-stat"/></svg>状态</button>
     <div id="panelGroup" class="navGroup" aria-hidden="true" hidden>扩展工作台</div>
   </nav>
@@ -716,17 +709,13 @@ try{
     </div>
 
     <div class="step">
-      <h3>④ 默认 LoRA 加载器</h3>
+      <h3>④ 默认 LoRA 加载器 <button type="button" class="fieldHelp" aria-label="默认 LoRA 加载器说明" data-help="注册工作流时会按所选加载器生成 lora_stack 字段。请选当前 ComfyUI 已安装并在工作流中使用的加载器。">?</button></h3>
       <select id="loraLoader"></select>
-      <div class="hint">装工作流时按这个类型生成 lora_stack 字段。</div>
     </div>
 
     <div class="step">
-      <h3>⑤ 默认工作流</h3>
+      <h3>⑤ 默认工作流 <button type="button" class="fieldHelp" aria-label="默认工作流说明" data-help="打开面板时会自动选中这个工作流。可选内置的 MOSS、Anima、Krea 2 或已导入的工作流，也可选「稍后再说」并在设置中指定。">?</button></h3>
       <select id="defaultWf"></select>
-      <div class="hint" id="defaultWfHint">
-        打开面板时默认选它。公开包内置 MOSS / Anima / Krea 2 基础工作流，也可以导入自己的 ComfyUI 工作流后选作默认，或选「稍后再说（不设默认）」。
-      </div>
       <div class="hint" id="defaultWfWarn" style="color:var(--warn)"></div>
     </div>
 
@@ -892,6 +881,8 @@ try{
 <script src="/static/core.js" defer></script>
 <script src="/plugin/annotations/annotations.js" defer></script>
 <script src="/static/status.js" defer></script>
+<script src="/static/help.js" defer></script>
+<script src="/static/workbench-grid.js" defer></script>
 <script src="/static/shelf-keys.js" defer></script>
 <script src="/static/workflow.js" defer></script>
 <script src="/static/jobs.js" defer></script>
@@ -906,11 +897,11 @@ try{
 <script src="/static/settings.js" defer></script>
 <script src="/static/plugin-manage.js" defer></script>
 <dialog id="sweepDialog" aria-labelledby="sweepTitle">
-  <div class="sweepLine"><h2 id="sweepTitle">LoRA 权重对照</h2><button id="sweepClose" type="button">关闭</button></div>
+  <div class="sweepLine"><h2 id="sweepTitle" tabindex="-1" autofocus>LoRA 权重对照 <button type="button" class="fieldHelp" aria-label="LoRA 权重对照说明" data-help="选择当前组内的一条 LoRA，填入 2 到 8 个模型权重，用逗号分隔。每个权重对应一次任务，沿用各节点当前种子。先预览参数，再提交整批。">?</button></h2><button id="sweepClose" type="button">关闭</button></div>
   <div id="sweepForm">
     <label>当前组的 LoRA<select id="sweepEntry"></select></label>
     <label>模型权重 · 2 至 8 个<input id="sweepWeights" value="0.4, 0.6, 0.8" autocomplete="off"></label>
-    <div class="hint">每个权重一次任务。沿用各节点当前种子，忽略底栏的次数和种子策略。仅限本机管理员。</div>
+    <div class="hint">仅限本机管理员。忽略底栏的次数和种子策略。</div>
     <div class="sweepLine"><button type="button" id="sweepPreview">预览参数</button>
       <button type="button" class="primary" id="sweepSubmit" hidden>整批预检并提交</button></div>
   </div>
@@ -929,8 +920,8 @@ try{
       <button id="sweepDownload" type="button">保存 PNG</button></div>
   </div>
 </dialog>
-<dialog id="componentDialog" class="plugin-detail-dialog">
-  <h2>模型组件</h2><div class="hint">仅修改本次草稿。每个下拉框对应工作流的实际节点。</div>
+<dialog id="componentDialog" class="plugin-detail-dialog" aria-labelledby="componentTitle">
+  <h2 id="componentTitle" tabindex="-1" autofocus>模型组件 <button type="button" class="fieldHelp" aria-label="模型组件说明" data-help="每个下拉框对应工作流的实际节点。请选择互相兼容的扩散模型、文本编码器和 VAE。「图中默认」标明工作流自带的选择。">?</button></h2><div class="hint">仅修改本次草稿。</div>
   <div id="componentRows"></div>
   <div class="row"><button id="cancelComponents">取消</button><button id="applyComponents" class="primary">应用</button></div>
 </dialog>

@@ -115,6 +115,7 @@ function renderWorkflowSelect() {
     var isLora = type === 'loras' || type === 'lora_stack';
     var isSeed = type === 'seed';
     var row = fieldRow(f.key, f.label || f.key, type, f.hint || '', {
+      input: f.input,
       value: f.default !== undefined && f.default !== null ? f.default : '',
       options: f.options,
       min: f.min, max: f.max, step: f.step,
@@ -141,7 +142,9 @@ function fieldRow(key, label, type, hint, cfg) {
   cfg = cfg || {};
   var row = el('div', { class: 'paramrow' });
   var id = 'f-' + key.replace(/[^A-Za-z0-9_-]/g, '_');
-  row.appendChild(el('label', { for: id, text: label }));
+  var title = el('label', { for: id, text: label });
+  var help = window.BridgeHelp.field({ key, label, type, hint, input: cfg.input });
+  row.appendChild(help ? el('div', {}, title, ' ', help) : title);
   var input;
   if (cfg.options && cfg.options.length && (type === 'select' || type === 'choice')) {
     input = el('select', { id: id, dataset: { key: key } });
@@ -177,7 +180,6 @@ function fieldRow(key, label, type, hint, cfg) {
     row.appendChild(dl);
     input.setAttribute('list', cfg.datalist);
   }
-  if (hint) row.appendChild(el('div', { class: 'rowhint', text: hint }));
   return row;
 }
 

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   function connect(helpers) {
-    const {state, $, sdk, call, post, guard, notify, el, input, select, line, button,
+    const {state, $, sdk, call, post, guard, notify, el, input, select, wrapChoice, line, button,
       dialog, modal, fold, edit, value, visible, render, load, remember} = helpers;
     const loras = window.ToolflowLoras.connect(helpers);
     const preview = loras.preview;
@@ -9,8 +9,16 @@
     const managers = () => state.current.fields.filter(f => f.type === 'slot' || f.type === 'loras');
     const selected = field => field.type === 'slot' ? value(field.key) : state.picked[field.key];
     const style = id => state.current.styles.find(item => item.id === id) || state.draftInfo[id];
-    const label = item => item.name + (item.missing ? ' · 缺 ' + item.missing + ' 条' : '');
-    const slotLabel = item => item.id + ' · ' + item.name + ' · ' + item.active + '/' + item.count;
+    function label(item) {
+      let title = item.name;
+      if (item.missing) title += ' · 缺失 ' + item.missing + ' 条';
+      if (item.ambiguous) title += ' · 同名待选 ' + item.ambiguous + ' 条';
+      if (item.unverified) title += ' · 清单未核实';
+      return title;
+    }
+    const stats = rows => ({count:rows.length, active:rows.filter(row => row.active !== false).length});
+    const counts = item => '共 ' + item.count + ' 条 · 启用 ' + item.active + ' 条';
+    const slotLabel = item => item.id + ' · ' + label(item) + ' · ' + counts(item);
     const stacks = new Map();
     let pending;
     function reset() {
@@ -38,7 +46,7 @@
       const key = 'draft_' + field.key;
       state.draftStyles[key] = clone(rows);
       state.draftInfo[key] = {id:key, bank:'draft', name:(name || field.label) + ' · 临时',
-        count:rows.length, active:rows.filter(row => row.active !== false).length,
+        ...stats(rows),
         origin:style(state.defaults[field.key])?.origin};
       edit(field.key, key);
     }
@@ -84,15 +92,15 @@
         (field.bank === 'layer' && row.id === field.key));
       if (state.draftInfo[key]) choices.unshift(style(key));
       const current = field.type === 'loras' ? value(field.key) || [] : null;
-      const empty = current ? (field.key in state.draft && !key ? '临时组合' : '当前管理器') + ' · ' + current.length + ' 条' : '不加载画风';
-      const options = choices.map(row => [row.id, label(row) + ' · ' + row.active + '/' + row.count]);
+      const summary = current ? stats(current) : style(key);
+      const empty = current ? (field.key in state.draft && !key ? '临时组合' : '当前管理器') + ' · ' + counts(summary) : '不加载画风';
+      const options = choices.map(row => [row.id, label(row) + ' · ' + counts(row)]);
       const node = select([['', empty], ...options], key, field.label);
       node.onchange = guard(() => apply(field, node.value));
       item.append(line(node, button('编辑', () => editStyle(field, key)), button('选择', () => library(field))));
-      const count = current ? current.length : style(key)?.count;
-      if (count) {
+      if (summary?.count) {
         const host = el('div');
-        const box = fold('已选 LoRA · ' + count, host);
+        const box = fold('已选 LoRA · ' + counts(summary), host);
         remember(box, 'stack/' + field.key, false, guard(async () => {
           const rows = current || (await read([key]))[0];
           host.replaceChildren(preview(rows));
@@ -115,8 +123,8 @@
           if (!empty.checked && !row.count && !row.edited) continue;
           if (bank.value !== 'all' && row.bank !== bank.value) continue;
           if (!(row.id + ' ' + row.name).toLowerCase().includes(query.value.trim().toLowerCase())) continue;
-          const name = el('span', row.missing ? 'ac-grow bad' : 'ac-grow', label(row));
-          const entry = line(name, el('small', '', row.active + ' / ' + row.count),
+          const name = el('span', row.missing || row.ambiguous ? 'ac-grow bad' : 'ac-grow', label(row));
+          const entry = line(name, el('small', '', counts(row)),
             button('编辑', () => editStyle(field, row.id)));
           if (field) entry.append(button('使用', () => apply(field, row.id), 'ac-primary'));
           rows.push(entry);
@@ -133,7 +141,9 @@
         }))));
       }
       dialog(field ? '为「' + field.label + '」选画风' : '画风管理',
-        line(query, bank, show), line(button('新增预设', () => editor([], '', {field})),
+        line(query, bank, show, window.BridgeHelp.button(
+          '勾选后也列出尚未填入 LoRA 的槽位。可按分库和编号查找，点「编辑」填入组合。', '空槽')),
+        line(button('新增预设', () => editor([], '', {field})),
           button('从画风库导入', () => browse(field))), restore, list);
       paint();
     }
@@ -149,9 +159,9 @@
       }
       for (const f of managers()) {
         if (f.type !== 'loras') continue;
-        const count = value(f.key)?.length || 0;
-        result.push({field:f, id:'manager/' + f.key, count,
-          label:(count ? '' : '空槽 · ') + f.label + ' · ' + f.key + ' · ' + count + ' 条'});
+        const summary = stats(value(f.key) || []);
+        result.push({field:f, id:'manager/' + f.key, count:summary.count,
+          label:(summary.count ? '' : '空槽 · ') + f.label + ' · ' + f.key + ' · ' + counts(summary)});
       }
       result.sort((a,b) => Number(!!a.count) - Number(!!b.count));
       const found = result.find(row => row.id === key) || result.find(row => row.field.key === field?.key && !row.count)
@@ -234,7 +244,11 @@
       }, 'bad'));
       dialog(incoming ? '导入工作流画风' : key || field ? '编辑画风' : '新增画风',
         ...(incoming ? [line(el('small', '', '目标工作流'), workflow)] : []),
-        line(el('small', '', '目标管理器'), target, mode), hint, name, ...loras.editor(stack), actions);
+        line(el('small', '', '目标管理器'), target, mode, window.BridgeHelp.button(
+          '选一个空槽可保留已有组合。「仅本次应用」用于临时试用，「保存并设为默认」会在重开这个工作流时自动使用。需要跨工作流复用时，请存入画风库。', '画风保存方式')),
+        hint, name, ...loras.editor(stack), actions);
+      wrapChoice(target);
+      if (incoming) wrapChoice(workflow);
     }
     function validate(rows) {
       if (rows.length > 1000) throw Error('合并画风最多 1000 条 LoRA');
@@ -288,10 +302,10 @@
         const key = selected(field);
         if (field.type === 'slot' && !key) continue;
         const row = style(key);
-        const total = field.type === 'slot' ? row?.count : value(field.key)?.length;
-        if (!total) continue;
+        const summary = field.type === 'slot' ? row : stats(value(field.key) || []);
+        if (!summary?.count) continue;
         if (row && (field.key === row.id || field.key === row.bank)) selectedSlots.add(key);
-        records.push({id:'field/' + field.key, label:field.label + ' · ' + (row?.name || field.key) + ' · ' + total + ' 条',
+        records.push({id:'field/' + field.key, label:field.label + ' · ' + (row ? label(row) : field.key) + ' · ' + counts(summary),
           key:field.type === 'slot' ? key : '', field});
       }
       for (const row of state.current.styles) {
@@ -338,7 +352,9 @@
         }));
       }
       function show() {
-        dialog('选择 LoRA 管理器', search, list, el('small', '', '按勾选顺序合并，保留分组、重复项和停用项'), summary, line(save));
+        dialog('选择 LoRA 管理器', line(search, window.BridgeHelp.button(
+          '勾选一个或多个管理器，用下方箭头调整顺序。画风按此顺序合并，保留分组、重复项和停用项。点「下一步」预览并选择目标画风库。', '合并管理器')),
+          list, summary, line(save));
       }
       search.oninput = paint;
       show();
@@ -430,7 +446,8 @@
     $('create').onclick = () => editor([], '');
     $('import').onclick = guard(() => browse());
     $('collect').onclick = selectManagers;
-    return {widget, style, label, applyDraft, read, editorRows:loras.editor, editStyle, importRows, collect, preview, reset, receive, refresh:loras.refresh};
+    return {widget, style, label, applyDraft, read, editorRows:loras.editor, editStyle, importRows, importArchive,
+      collect, preview, tags:loras.tags, reset, receive, refresh:loras.refresh};
   }
   window.ToolflowStyles = {connect};
 })();

@@ -91,16 +91,23 @@ def trigger_words(meta):
     return result
 
 
-def _read_meta(p: Path) -> dict:
+META_SUFFIXES = ('.metadata.json', '.civitai.info', '.json')
+
+
+def _read_meta(p: Path, *, suffixes=META_SUFFIXES, strict=False) -> dict:
     """读 ComfyUI 风格的 `.metadata.json` 边车文件。"""
     d, words = {}, []
-    for suffix in ('.metadata.json', '.civitai.info', '.json'):
+    for suffix in suffixes:
         mp = p.with_suffix(suffix)
         try:
-            if not mp.is_file() or mp.resolve().parent != p.parent.resolve() or mp.stat().st_size > 4*1024*1024:
+            if mp.stat().st_size > 4*1024*1024 or not mp.is_file() or mp.resolve().parent != p.parent.resolve():
                 continue
             meta = json.loads(mp.read_text(encoding='utf-8-sig'))
-        except (ValueError, OSError, RecursionError, RuntimeError):
+        except OSError:
+            if strict:
+                raise
+            continue
+        except (ValueError, RecursionError, RuntimeError):
             continue
         if not isinstance(meta, dict):
             continue
