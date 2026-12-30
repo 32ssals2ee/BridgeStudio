@@ -259,7 +259,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li><strong>批次草稿</strong>支持原生、本地池和衣橱。预览后点「保存整批为草稿」，也可勾选若干条后点「保存所选为草稿」。每个目标可保存 32 份，每份最多 3 MiB，含正文与生成设置。右栏可删除或恢复。恢复按原顺序保留画风和种子，重新检查工作流及资源，生成新的 15 分钟预览。原有锁定凭据不会保存，带字段锁的草稿不能重抽正文。恢复和保存均不排队，请先核对历史，避免重复提交。</li>
 <li><strong>导入多条正文</strong>请在「创作中心 → 资料库 → 素材 → 批次草稿」选批次，勾选后点「追加到本页」或「逐条新建页面」。仅导入预览中的正向正文，保留原稿及系列画风，沿用工程自动保存。工作流变化导致无法恢复批次时，仍可在此取回正文。</li>
 <li><strong>确认提交</strong>前请展开预览核对正文和参数。修改设置后须重新预览。池、原生搭配和衣橱的正文保存在服务端临时预览中，确认时不会重新抽取。预览最多保留 15 分钟，服务重启或预览过多会提前失效。确认后先预检整批，再逐项排队。中途出现提交失败时先查批次历史和队列，以免重复提交。历史面板显示最近 50 条，按批次轮转，长期保留请保存批次草稿。</li>
-</ul></section><section id="creative-studio"><a class="back" href="#home">回到首页 ↑</a><h2>创作中心 · 从系列文稿到选页出图</h2><div class="toc"><a href="#creative-studio-1">建立第一页</a><a href="#creative-studio-2">随机搭配</a><a href="#creative-studio-3">多条搭配入稿</a><a href="#creative-studio-4">角色、工程备份与反推</a><a href="#creative-studio-5">本地 WD14 打标</a><a href="#creative-studio-6">配置 AI 对话和长期偏好</a><a href="#creative-studio-7">查词、问卷、选段和采纳</a><a href="#creative-studio-8">内置 prompt-craft 提示词技能</a><a href="#creative-studio-9">区域与分镜</a><a href="#creative-studio-10">提交页面并核对回执</a><a href="#creative-studio-11">本地 AI 网关</a></div><p>在本机管理员面板打开「创作 → 创作中心」。首次设置可离线进入，写词、构图和排分镜可独立完成。需要生成时再选择 ComfyUI 工作流。</p>
+</ul></section><section id="creative-studio"><a class="back" href="#home">回到首页 ↑</a><h2>创作中心 · 从系列文稿到选页出图</h2><div class="toc"><a href="#creative-studio-1">建立第一页</a><a href="#creative-studio-2">随机搭配</a><a href="#creative-studio-3">多条搭配入稿</a><a href="#creative-studio-4">角色、工程备份与反推</a><a href="#creative-studio-5">本地 WD14 打标</a><a href="#creative-studio-6">配置 AI 对话和长期偏好</a><a href="#creative-studio-7">查词、问卷、选段和采纳</a><a href="#creative-studio-8">技能库与临时副聊</a><a href="#creative-studio-9">内置 prompt-craft 提示词技能</a><a href="#creative-studio-10">区域与分镜</a><a href="#creative-studio-11">提交页面并核对回执</a><a href="#creative-studio-12">本地 AI 网关</a></div><p>在本机管理员面板打开「创作 → 创作中心」。首次设置可离线进入，写词、构图和排分镜可独立完成。需要生成时再选择 ComfyUI 工作流。</p>
 <h3 id="creative-studio-1">建立第一页</h3>
 <ol>
 <li>左栏新建系列，顶部加页。将「雨夜站台」写成主体、场景和灯光三段，选中不想变动的文字并锁定。锁定的片段会单独显示，输出时仍按原文衔接。以【主体】等行首标签写成的长稿可自动分段。</li>
@@ -311,28 +311,38 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>在输入框写想法后点「先提问」，可以要求单选、多选、分组问卷或选择文稿段落。模型需按约定格式作答才能显示卡片。选择答案后仍需确认发送。只有当前页最新问题可回答，选段时锁定项不可选。建议会显示原文与修改，点「采纳」才写入。模型返回格式不符时可查看原文并「重试格式化」，重试也需要确认。</li>
 <li>可展开回复下的查询记录和模型返回的思考。它们只在当前页面临时显示，不写入工程、历史消息或后续模型请求。回复正文和提交的选项答案仍随对话保存。</li>
 </ol>
-<h3 id="creative-studio-8">内置 prompt-craft 提示词技能</h3>
+<h3 id="creative-studio-8">技能库与临时副聊</h3>
+<ol>
+<li>打开「资料库 → 技能」，点击导入或将一个 UTF-8 的 MD、TXT、ZIP 拖入虚线框。ZIP 根目录或单层文件夹下放 SKILL.md，可在同级 references 文件夹放 MD、TXT、JSON 参考文件。只在内存读取文本，拒绝脚本、链接与加密压缩包。正文限 256 KiB，参考文件最多 32 个、每个 128 KiB，压缩前后各限 1 MiB。</li>
+<li>预览正文和各参考文件，编辑名称、适用场景和正文，再选「本工程」或「全局」保存。工程技能随工程导出和回滚，全局技能单独保存在本机数据库。在同一范围导入同名技能时，确认可替换，取消后可另存。点已有技能可编辑、停用或删除。</li>
+<li>在输入框写 @技能名称，重名时优先本工程。也可在「选项」的写作预设里按范围指定，或把使用方式改为「关键词自动或 @」并填写逗号分隔的关键词，输入命中任一关键词即选中。旧技能沿用手动方式。可在资料库或对话选项中勾选默认关闭的「幻想服饰设计」，查阅搭配原则、易错词、示例和出稿自检表。</li>
+<li>发送前核对所选技能，单次最多 8 个自选技能。正文保留全文，超过 6000 字时首轮发章节目录，模型按需读取章节或参考文件，与 prompt-craft 共用每轮 2 张、最多 4 轮的限制。所选文本会发给确认的模型，实际取卡取决于模型回复。写作指令单独限 12000 字。</li>
+<li>「选项 → 选消息生成技能」可勾选对话消息，直接编辑所选原文或交给模型整理。整理时只发送勾选的消息内容。检查名称、适用场景和正文后再保存，模型格式异常时可直接编辑回复原文。</li>
+<li>用「副聊」临时推敲设定。副聊单独保留最近的对话和附件，可使用所选技能，正文、主聊历史和长期偏好只供主对话使用。点「带回主对话」将一条回复追加到主输入框，编辑后自行发送。切换系列、切换主会话或刷新会清空副聊。</li>
+<li>在「模型设置」填写模型的上下文长度，点「估算用量」查看首轮输入量、技能用量和首选模型占用率。发送确认时也会显示预计超限提示。按每 4 个 ASCII 字符或每个其他字符约 1 token 粗估，图片、回复和后续查询另计，实耗取决于模型。</li>
+</ol>
+<h3 id="creative-studio-9">内置 prompt-craft 提示词技能</h3>
 <ul>
 <li>随包内置 <a href="https://github.com/Luxvanyu/prompt-craft">prompt-craft</a> v11.0（MIT）的 <code>SKILL.md</code> 与参考卡，位于 <code>plugins/creative_studio/skills/prompt-craft/</code>。AI 对话、改稿、润色、翻译、先提问、反推、区域与分镜的模型请求默认附带该技能；「AI 排障」不加载。可在 AI 对话取消勾选「提示词技能」关闭。</li>
 <li>默认发送 <code>SKILL.md</code> 全文，让模型按技能规则按需读取参考卡：模型整条回复只写一个或多个 <code>&lt;prompt-craft-ref&gt;文件名&lt;/prompt-craft-ref&gt;</code> 时，后台从 <code>references/</code> 白名单读取（单文件上限 128 KiB，每轮最多 2 张，合计仍受 4 轮请求上限约束）；其他回复即使夹带该标签也按普通回复处理。读取记录显示在回复下的查询记录中。</li>
 <li>随包未附带技能脚本、网页预览与测试，按技能中的无脚本降级规则执行。参考卡与 <code>SKILL.md</code> 随普通请求发给所选模型，不额外联网；来源与许可见根目录 <code>THIRD_PARTY.md</code>。</li>
 <li>3D 视锥与构图预演联动：内置参考卡 <code>references/bridge-previz.md</code> 说明用本框架「构图预演（previz）」承接技能的 Frustum 3D——27 个投影 ID 与 <code>perspectives-27.md</code> 一一对应，可在「创作中心 → 构图」或 <code>/plugin/previz/</code> 摆机位并导出 <code>layout.json</code> 与 <code>3d.png</code>（<code>.\bin\comfyctl.cmd previz render --spec ... --out ... --out-json ...</code>）。导出的 <code>moss_draft_skeleton</code> 可回「区域」导入，布局 JSON 含与技能视锥证明同口径的 <code>verification</code> 字段；上游 <code>scripts/frustum_preview.py</code> 与 <code>assets/frustum_3d_moss.html</code> 不随包分发。</li>
 </ul>
-<h3 id="creative-studio-9">区域与分镜</h3>
+<h3 id="creative-studio-10">区域与分镜</h3>
 <ul>
 <li>区域模式可添加矩形、椭圆和多边形。拖动选中框或右下角调整范围，面板可设角色、前后顺序、文字、顶点与人偶。除构图直接转入外，也可导入带 moss_draft_skeleton 的 JSON 或布局文件。居中 yxyx 仅转换一次。导出保留画幅、外接框和形状描述，导入时采用文件中的画幅。</li>
 <li>在「区域」勾选「包含自动空间关系」，可实时预览英文方位、面积、人物景别、贴边裁切和遮挡。开关按页保存，默认关闭。列表下方图层在前，编号对应图层。隐藏、画外区域和重叠不超过较小框 5% 的关系会被忽略。椭圆、多边形及斜切区域按外接框估计，密集布局最多描述靠前的 64 组。导出、复制、回填与提交共用同一份布局，手写镜头优先，原文和对白保持不变。</li>
 <li>分镜提供模板、拆合、斜切、出血、人物姿势、对白、镜头与 AI 拆分。可导出 PNG、逐格转页或转到区域。导出是工作草图，复杂漫画制作需继续编辑。</li>
 <li>在创作台选好工作流、变体、参考素材和 LoRA 后，创作中心可回填本次草稿或预览选页提交。负向为空时沿用原设置。布局 JSON 只交给明确支持该格式的工作流，使用前清空质量前缀，核对画布和工作流分辨率。离线编辑无需 ComfyUI，提交与刷新结果需要后端。</li>
 </ul>
-<h3 id="creative-studio-10">提交页面并核对回执</h3>
+<h3 id="creative-studio-11">提交页面并核对回执</h3>
 <ul>
 <li>看到「出图 · 缺少 run」时，可继续编辑、回填或导出。在「设置 → 插件管理」中启用「出图」后，再点出图按钮即可重新检查，无需重启。</li>
 <li>出图记录独立于 <code>queue_cache</code>，保存提交时的文稿版本和参数。已收到 ComfyUI 任务编号时，点「更新结果」核对历史和输出文件。「最近核对」显示上一次成功查询的时间。打开任务中心不会更新这个时间。</li>
 <li>超时、断线或回执格式异常时，任务可能已入队。展开「回执未知」的记录，点「打开任务中心」，按提交时间和工作流人工核对队列与历史。这个入口不会重新提交。本地记录 ID 无法替代 ComfyUI 的 <code>prompt_id</code>。</li>
 <li>仅明确标为「未提交」或「失败」且尚未重试的记录提供「重试本页」。重试会使用原参数创建新任务，确认前请先排除重复出图。</li>
 </ul>
-<h3 id="creative-studio-11">本地 AI 网关</h3>
+<h3 id="creative-studio-12">本地 AI 网关</h3>
 <p>在应用根运行 <code>.\bin\agent.cmd --list</code> 查看 <code>creative_studio</code> 提供方。按顺序逐条发送下面的请求，或使用 <code>--jsonl</code>。先用 <code>creative.catalog</code> 查询页面 ID，再用 <code>creative.page</code> 读取已授权的页面，检查 <code>items</code> 中对应段落的 <code>enabled</code> 状态。将示例 ID 替换为实际值，<code>original</code> 与原文须完全一致。<code>creative.suggest</code> 只提交一条待审建议，需顶层确认。<a href="#protocol">网关用法</a></p>
 <div class="lang">jsonl</div><pre><code>{&quot;id&quot;:&quot;list1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.catalog&quot;,&quot;payload&quot;:{&quot;limit&quot;:10}}
 {&quot;id&quot;:&quot;read1&quot;,&quot;op&quot;:&quot;call&quot;,&quot;provider&quot;:&quot;creative_studio&quot;,&quot;name&quot;:&quot;creative.page&quot;,&quot;payload&quot;:{&quot;id&quot;:&quot;PAGE_ID&quot;}}
