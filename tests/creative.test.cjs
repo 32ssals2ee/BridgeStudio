@@ -93,6 +93,7 @@ async function studioHarness(state={}){
         h.calls.push(op);
         if(op==='settings')return {};
         if(op==='state')return {rev:1,doc:{series:[s]},...state};
+        if(op==='save')return {rev:JSON.parse(opts.body).rev+1};
         if(path==='/api/plugins')return {plugins:[{panels:[{id:'previz'}]}]};
         if(op==='availability')return {runAvailable:h.available};
         if(op==='jobs')return {items:h.items};
@@ -195,6 +196,30 @@ test('checked proposals and scenes stay independent when duplicating',()=>{
   const src=m.page();src.pending=[{text:'draft'}];src.scene={scene:{yaw:18}};
   const copy=m.duplicate(src);copy.scene.scene.yaw=24;
   assert.equal(copy.pending,undefined);assert.equal(src.scene.scene.yaw,18);
+});
+test('locking a selection preserves inline text through save, unlock and merge',async()=>{
+  for(const [text,word] of [['{"caption":"red boat"}','boat'],['小船靠岸','船'],['a  b\nc','  b'],['a\r\nb','b']]){
+    const h=await studioHarness(),page=h.S.p;
+    page.sections=[m.section('正文',text),m.section('镜头','end')];
+    h.ctx.editor();
+    const [toolbar,area]=h.get('editor').children[1].children;
+    area.value=text.replaceAll('\r\n','\n');
+    area.selectionStart=area.value.indexOf(word);area.selectionEnd=area.selectionStart+word.length;
+    await toolbar.children.find(b=>b.title==='锁定').onclick();
+    assert.equal(page.sections[1].locked,true);
+    assert.equal(page.sections[1].text,word);
+    assert.equal(h.ctx.output(),text+'\nend');
+    await h.get('editor').children[2].children[0].children.find(b=>b.title==='已锁定').onclick();
+    await h.get('editor').children[0].children.find(b=>b.title==='合并').onclick();
+    assert.equal(h.ctx.output(),text+'\nend');
+  }
+});
+test('layout keeps source pixels across different page dimensions',()=>{
+  const p={...m.page(),width:2048,height:1024,boxes:[m.rect(.15,.2,.45,.4)]};
+  const j=m.layout({},p),other=m.page();
+  Object.assign(other,m.importLayout(JSON.parse(JSON.stringify(j)),other));
+  assert.deepEqual(m.layout({},other).items[0].bbox,[-307,-717,102,205]);
+  assert.deepEqual([other.width,other.height],[2048,1024]);
 });
 test('layout coordinates and text',()=>{
   const p=m.page();p.boxes=[{...m.rect(64/1024,160/1536,384/1024,640/1536),label:'text',text:'雨'}];

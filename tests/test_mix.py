@@ -107,6 +107,15 @@ class MixTests(unittest.TestCase):
             return dict(deepcopy(self.records[data['id']]), scope=scope)
         return {'scope': scope, 'ids': [1] if data['kind'] == 'prompt' else [2, 3]}
 
+    def test_jsonl_string_import_decodes_once_and_keeps_plain_lines(self):
+        raw = r'"paper\n\u821f"' + '\r\n' + r'"\\n"' + '\r\nplain\r\n"quoted" text'
+        for suffix in ('jsonl', 'ndjson'):
+            result = self.call('extractor/v1/import', dict(filename='test.' + suffix, text=raw, apply=True))
+            lib = result['library_id']
+            rows = self.call('extractor/v1/entries', library=lib)['items']
+            bodies = [self.call('extractor/v1/entry', library=lib, id=row['id'])['text'] for row in rows]
+            self.assertEqual(bodies, ['paper\n舟', r'\n', 'plain', '"quoted" text'])
+
     def test_mixed_index_and_preview_drift(self):
         batch = self.preview()
         self.assertTrue(all(job['scope'] == 'a' * 24 for job in batch['jobs']))

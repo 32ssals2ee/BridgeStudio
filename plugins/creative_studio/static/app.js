@@ -152,7 +152,7 @@ function editor(){
   root.append(row(el('strong','grow','正向提示词'),btn('＋ 分段',()=>{pg.sections.push(M.section());change('新建段落',true);}),
     btn('合并',()=>{
       if(pg.sections.some(x=>x.locked))throw Error('请先解锁各段');
-      pg.sections=[M.section('正文',pg.sections.map(x=>x.text).join('\n'))];change('合并段落',true);
+      pg.sections=[M.section('正文',M.paragraphs(pg.sections).join('\n'))];change('合并段落',true);
     }),btn('自动分段',()=>{
       if(pg.sections.some(x=>x.locked))throw Error('请先解锁各段');
       pg.sections=pg.sections.flatMap(x=>/^【/m.test(x.text)?M.splitSections(x.text):[x]);change('分段',true);
@@ -164,10 +164,20 @@ function editor(){
     const tools=row(title,btn('↑',()=>move(pg.sections,i,-1),'','上移'),btn('↓',()=>move(pg.sections,i,1),'','下移'),
       btn(x.locked?'已锁定':'锁定',async()=>{
         await flush();
-        const {selectionStart:l,selectionEnd:r}=a;
+        let l=a.selectionStart,r=a.selectionEnd;
+        // textarea 把导入稿中的 CRLF 视为一个字符，切片时用原文偏移。
+        if(a.value!==x.text){
+          for(const match of x.text.matchAll(/\r\n/g)){
+            if(match.index<l)l++;
+            if(match.index<r)r++;
+          }
+        }
         if(!x.locked&&l<r&&(l||r<x.text.length)){
-          const parts=[M.section(x.title,x.text.slice(0,l)),{...M.section(x.title,x.text.slice(l,r)),locked:true},M.section(x.title,x.text.slice(r))];
-          pg.sections.splice(i,1,...parts.filter(v=>v.text));
+          const parts=[x.text.slice(0,l),x.text.slice(l,r),x.text.slice(r)].map((text,index)=>({
+            ...M.section(x.title,text),fragment:x.fragment||x.id,locked:index===1
+          })).filter(v=>v.text);
+          if(pg.sections.length-1+parts.length>250)throw Error('局部锁定后将超过 250 段，请先合并段落');
+          pg.sections.splice(i,1,...parts);
         }else x.locked=!x.locked;
         change('更新锁定',true);await flush();
       },x.locked?'active':''),btn('润色',()=>assistSection(x,a,false)),btn('翻译',()=>assistSection(x,a,true)),

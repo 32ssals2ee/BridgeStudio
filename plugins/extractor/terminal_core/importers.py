@@ -119,14 +119,17 @@ def _entries_from_html(raw: str) -> list[str]:
 
 def _entries_from_jsonl(raw: str) -> list[str]:
     out: list[str] = []
-    for lineno, line in enumerate(raw.splitlines(), 1):
+    for lineno, line in enumerate(normalize_newlines(raw).split('\n'), 1):
         line = line.strip()
         if not line:
             continue
-        if line.startswith(("[", "{")):
+        if line.startswith(("[", "{", '"')):
             try:
                 _walk_json(json.loads(line), out)
             except json.JSONDecodeError as exc:
+                if line.startswith('"'):
+                    out.append(line)  # 普通行也可能以引号开头。
+                    continue
                 raise TerminalCoreError(E_BAD_IMPORT, f"JSONL 第 {lineno} 行解析失败：{exc}") from exc
             except RecursionError:
                 raise TerminalCoreError(E_BAD_IMPORT, f"JSONL 第 {lineno} 行嵌套过深") from None
