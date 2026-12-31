@@ -9,8 +9,9 @@ from . import api, resources
 from .errors import CliError
 from .inspect_media import _string
 
-_KEYS = {'positive', 'negative', 'groups', 'model', 'sampler', 'size', 'slug', 'tags',
+_KEYS = {'positive', 'negative', 'groups', 'model', 'model_version', 'sampler', 'size', 'slug', 'tags',
          'targets', 'image_b64', 'keep_original', 'scope'}
+_ROW = {'name', 'version', 'origin', 'model_weight', 'clip_weight', 'active'}
 _SAMPLER = {'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise', 'seed', 'seed_text'}
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
 
@@ -32,24 +33,32 @@ def _groups(groups, workflow):
     result = []
     count = 0
     for group in groups:
-        _require(isinstance(group, dict) and group.keys() <= {'loras', 'stage'}
+        _require(isinstance(group, dict) and group.keys() <= {'loras', 'stage', 'active', 'version', 'unet'}
                  and isinstance(group.get('loras'), list), '每个分组需要 LoRA 列表。')
+        _require(isinstance(group.get('active', True), bool), '分组开关必须为布尔值。')
         if 'stage' in group:
-            _require(group['stage'] in ('moss', 'k2'), '画风阶段无效。')
+            _require(group['stage'] in ('moss', 'k2', 'main', 'krea', 'unknown'), '画风阶段无效。')
         count += len(group['loras'])
         _require(count <= limit, f'LoRA 数量不能超过 {limit}。')
         rows = []
         for row in group['loras']:
-            _require(isinstance(row, dict) and row.keys() <= {'name', 'model_weight', 'clip_weight', 'active'},
-                     'LoRA 字段无效。')
+            _require(isinstance(row, dict) and row.keys() <= _ROW, 'LoRA 字段无效。')
             name = _string(row.get('name'), 1024 if workflow else 256)
             active = row.get('active', True)
             _require(name and isinstance(active, bool), '请填写 LoRA 名称并检查启用状态。')
             model = _number(row.get('model_weight', 1))
             clip = _number(row.get('clip_weight', model))
-            rows.append(dict(name=name, model_weight=float(model), clip_weight=float(clip), active=active))
-        if rows:
-            result.append(dict(group, loras=rows))
+            member = dict(name=name, model_weight=float(model), clip_weight=float(clip), active=active)
+            for key in ('version', 'origin'):
+                if key in row:
+                    member[key] = _string(row[key], 1024)
+            rows.append(member)
+        # 空管理器也占一组，移除会改变后续组的位置。
+        entry = dict(group, loras=rows)
+        for key in ('version', 'unet'):
+            if key in group:
+                entry[key] = _string(group[key], 1024)
+        result.append(entry)
     return result
 
 
@@ -85,25 +94,37 @@ def _content(payload, workflow=False):
     _require(isinstance(size, list) and (not size or len(size) == 2 and
              all(type(v) is int and 0 <= v <= 65535 for v in size) and bool(size[0]) == bool(size[1])),
              '尺寸需要有效的宽、高。')
-    return dict(positive=_string(payload.get('positive', '')),
+    data = dict(positive=_string(payload.get('positive', '')),
                 negative=_string(payload.get('negative', '')),
                 groups=_groups(payload.get('groups', []), workflow), model=_string(payload.get('model', ''), 256),
                 sampler=_sampler(payload.get('sampler', {})), size=size if size != [0, 0] else [])
+    if 'model_version' in payload:
+        data['model_version'] = _string(payload['model_version'], 1024)
+    return data
 
 
 def _check_edit(current, incoming):
     """旧导入会多出 CLIP、VAE、阶段等派生字段，只核对本次可编辑的部分。"""
     try:
-        groups = [{'loras': [{k: row[k] for k in ('name', 'model_weight', 'clip_weight', 'active') if k in row}
-                             for row in group['loras']]} for group in current.get('groups', [])]
-        for group, old, new in zip(groups, current.get('groups', []), incoming['groups']):
-            if 'stage' in new and 'stage' in old:
-                group['stage'] = old['stage']
+        groups = []
+        for old, new in zip(current.get('groups', []), incoming['groups'], strict=True):
+            group = {key: old[key] for key in ('active', 'version') if key in old}
+            for key in ('stage', 'unet'):
+                if key in old and key in new:
+                    group[key] = old[key]
+            rows = []
+            for row, incoming_row in zip(old['loras'], new['loras'], strict=True):
+                member = {k: row[k] for k in _ROW if k in row}
+                if 'origin' not in incoming_row:
+                    member.pop('origin', None)
+                rows.append(member)
+            group['loras'] = rows
+            groups.append(group)
         previous = _content(dict(current, groups=groups))
-        if (all(previous[key] == incoming[key] for key in previous)
+        if (previous == {k: v for k, v in incoming.items() if k not in ('slug', 'source')}
                 and ('slug' not in incoming or current.get('slug') == incoming['slug'])):
             return
-    except (CliError, KeyError, TypeError):
+    except (CliError, KeyError, TypeError, ValueError):
         pass  # 不可比的旧记录同样不能当成保存成功。
     raise CliError('asset_conflict', '同一原图已有不同的提示词或画风，未保存本次编辑。请取消保留原图，另存为文字或仅带预览的资源。')
 
@@ -158,9 +179,10 @@ def contribute(payload, *, workflow_scope=None):
     if 'prompt-json' in kinds:
         _require(positive, '提示词库需要去除 LoRA 标签后仍有正文的正向提示词。纯 LoRA 请只选画风库。')
     if workflow:
-        _require(kinds == {'style-md'} and slug and data['groups'], '请填写画风名称、添加 LoRA 并选择画风库。')
+        _require(kinds == {'style-md'} and slug and any(group['loras'] for group in data['groups']),
+                 '请填写画风名称、添加 LoRA 并选择画风库。')
     elif 'style-md' in kinds and not positive:
-        _require(any(row['active'] for group in data['groups'] for row in group['loras']),
+        _require(any(row['active'] for group in data['groups'] if group.get('active', True) for row in group['loras']),
                  '画风库需要正向正文或至少一个已启用的 LoRA。')
     fields = dict(collections=targets, tags=tags, preview=preview,
                   prompt=data if 'prompt-json' in kinds else None,

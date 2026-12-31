@@ -334,6 +334,78 @@ class Recipes(unittest.TestCase):
         self.assertTrue(saved['candidate'])
         self.assertEqual(self.detail(ref(saved))['snapshot']['groups'], groups)
 
+    def test_manager_projection_upgrades_both_indexes_without_changing_sources(self):
+        row = dict(name='ink', version='v1', active=True, model_weight=.75, clip_weight=0)
+        groups = [dict(stage='moss', active=False, loras=[row, dict(row, active=False)]),
+                  dict(stage='k2', active=True, loras=[dict(row, name='wash')])]
+        body = dict(scope=self.scope, slug='sample', groups=groups, targets=['default-styles'])
+        saved = self.routes['POST', '/api/intake/assets/style']({}, body)
+        handle = dict(scope=self.scope, **test_resources.ref(saved))
+        filters = dict(loras_exact=['wash'], loras_none=['ink'])
+        current, = self.page(filters=filters)['items']
+        original = self.detail(current)
+        self.assertEqual(original['snapshot']['groups'], groups)
+        self.assertEqual(original['lora_count'], 1)
+        with self.index._transaction(write=True) as db:
+            # 模拟旧的逐行投影，两个进度均已经追平。
+            for kind, key in [('catalog', 'asset_id'), ('recipe', 'seq')]:
+                db.execute(f'DROP INDEX {kind}_member_v2')
+                db.execute(f'CREATE INDEX {kind}_member ON {kind}_loras(name,active,{key})')
+                db.execute(f'UPDATE {kind}_loras SET active=1 WHERE position=0')
+            db.execute('UPDATE catalog_items SET lora_count=2')
+            db.execute('UPDATE recipe_cards SET lora_count=2')
+        for explicit in [False, True]:
+            if explicit:
+                catalog.sync(self.index, rebuild=True)
+                self.post('rebuild')
+            asset, = catalog.page(self.index, dict(view='resource', filters=filters), self.scope)['items']
+            self.assertEqual(asset['lora_count'], 1)
+            head, = self.page(filters=filters)['items']
+            self.assertEqual(head['lora_count'], 1)
+            self.assertEqual(ref(head), ref(current))
+            self.assertEqual(self.detail(head)['snapshot'], original['snapshot'])
+            self.assertEqual(resources.source(handle)['style']['groups'], groups)
+
+    def test_preexisting_separate_candidates_survive_rebuild(self):
+        data = stack()
+        data['groups'][0]['active'] = False
+        for n in (1, 2):
+            self.index.import_image(picture(n), style=dict(data, slug=str(n)))
+        identity = recipe_store.recipe_model.analyze(data)
+        with patch.object(recipe_store.recipe_model, 'analyze', return_value=dict(identity, exact=None, family=None)):
+            old = self.page()['items']
+        self.assertEqual(len(old), 2)
+        self.post('rebuild')
+        self.assertCountEqual([ref(r) for r in self.page()['items']], [ref(r) for r in old])
+        for head in old:
+            self.assertEqual(self.detail(head)['snapshot']['groups'], data['groups'])
+
+    def test_dual_archive_sync_and_rebuild_keep_unedited_side_and_original_version(self):
+        library = next(lib for lib in api.libs.load_registry(api.registry_path(self.state), self.state)
+                       if lib['id'] == 'default-styles')
+        rows = [dict(name='A', version=str(i), model_weight=i * .0123456789, clip_weight=-.1,
+                     active=i % 2 == 0) for i in range(16)]
+        groups = [dict(stage='moss', active=True, loras=rows), dict(stage='k2', active=False, loras=rows)]
+        payload = dict(title='Pair', source='archive', model='base', model_version='v1', style_words='ink')
+        path = Path(api.libs.import_style(library, dict(payload, groups=groups), self.state)['path'])
+        before = path.read_bytes()
+        old, = self.page()['items']
+        self.assertEqual(old['lora_count'], 8)
+        self.assertFalse(old['candidate'])
+        modified = self.detail(old)['snapshot']['groups']
+        modified[0]['loras'][1]['clip_weight'] = 0
+        result = api.libs.import_style(library, dict(payload, groups=modified), self.state)
+        self.assertFalse(result['skipped'])
+        for action in ('sync', 'rebuild'):
+            self.post(action)
+            heads = self.page()['items']
+            self.assertEqual(len(heads), 2)
+            new, = [r for r in heads if r['recipe_id'] != old['recipe_id']]
+            self.assertEqual(self.detail(old)['snapshot']['groups'], groups)
+            self.assertEqual(self.detail(new)['snapshot']['groups'], modified)
+            self.assertEqual(self.detail(new)['snapshot']['groups'][1], groups[1])
+            self.assertEqual(path.read_bytes(), before)
+
     def test_atomic_progress_rebuild_and_concurrent_writers(self):
         self.page()
         for n in (6, 7):

@@ -42,7 +42,7 @@ _INDEX = (
         position INTEGER NOT NULL, name TEXT NOT NULL, model_weight REAL NOT NULL,
         clip_weight REAL NOT NULL, active INTEGER NOT NULL, stage TEXT NOT NULL,
         PRIMARY KEY(seq,position)) WITHOUT ROWID''',
-    'CREATE INDEX recipe_member ON recipe_loras(name,active,seq)',
+    'CREATE INDEX recipe_member_v2 ON recipe_loras(name,active,seq)',
     '''CREATE TABLE recipe_terms (
         seq INTEGER NOT NULL REFERENCES recipe_cards(seq) ON DELETE CASCADE,
         term TEXT NOT NULL, PRIMARY KEY(seq,term)) WITHOUT ROWID''',
@@ -61,6 +61,10 @@ def _project(db, recipe_id):
     snapshot = json.loads(head['snapshot'])
     identity = recipe_model.analyze(snapshot)
     family = identity['family'] or digest(['single', recipe_id])
+    # 旧版把显式组开关当未知字段。已有的独立版本在重建时不可强行合并。
+    exact = identity['exact']
+    if exact and 'switches' in identity and db.execute('SELECT 1 FROM recipe_cards WHERE exact=?', (exact,)).fetchone():
+        exact = None
     parent = snapshot.get('derived_from')
     parent_id = parent.get('recipe_id') if isinstance(parent, dict) else None
     members = list(catalog._members(snapshot))
@@ -69,7 +73,7 @@ def _project(db, recipe_id):
     search = [identity['model'], identity['style_words'], identity['artist']]
     search.extend(name for name, *_ in members)
     db.execute('''INSERT INTO recipe_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-               (first['seq'], recipe_id, head['version'], identity['exact'], family, head['title'],
+               (first['seq'], recipe_id, head['version'], exact, family, head['title'],
                 first['created_at'], identity['model'], identity['style_words'], _normalized(snapshot.get('artist')),
                 parent_id if isinstance(parent_id, str) else None, sum(m[3] for m in members),
                 count, pinned, thumb, _normalized('\n'.join(search))))
@@ -178,11 +182,11 @@ def refresh(db, entries, rebuild):
 
 
 def _status(db):
-    tables = db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-                        AND name IN ('recipe_progress','recipe_cards','recipe_loras','recipe_terms')""").fetchall()
+    tables = db.execute("""SELECT name FROM sqlite_master WHERE name IN
+                        ('recipe_progress','recipe_cards','recipe_loras','recipe_terms','recipe_member_v2')""").fetchall()
     if not tables:
         return None, False
-    return db.execute('SELECT after_seq FROM recipe_progress').fetchone()[0], len(tables) == 4
+    return db.execute('SELECT after_seq FROM recipe_progress').fetchone()[0], len(tables) == 5
 
 
 @contextmanager
@@ -204,6 +208,7 @@ def ready(index, state, settings, *, write=False):
                 after = 0
             elif not indexed:
                 _rebuild(db)
+                advance(db)
             catalog._consume(db, 200)
             changes = list(_change_rows(db, after, 200))
             for change in changes:
