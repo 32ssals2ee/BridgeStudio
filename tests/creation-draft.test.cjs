@@ -199,6 +199,144 @@ const layer={name:'A.safetensors',strength:0.700001,clipStrength:0.5,active:true
 const muted={name:'B.safetensors',strength:0,clipStrength:-0.2,active:false};
 const recipe={scope:'S',recipe_id:'R',version:'V'};
 
+function sourceGroup(stage,order,active){
+  const stack=Array.from({length:16},(_,i)=>({
+    ...layer,version:stage+'-'+i,active:i%3!==1,strength:i/17,clipStrength:i<2?0:-i/19
+  }));
+  stack[15]={...stack[0]};
+  return {stage,order,active,version:'archive-v2',stack};
+}
+
+test('dual groups keep independent switches, duplicate versions and precision through editing, undo and reopen',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const moss=sourceGroup('MOSS',1,false),k2=sourceGroup('K2',0,true);
+  const source=structuredClone({k2,moss});
+  const applied=h.draft.apply({loraDrafts:source,selected:recipe},h.draft.snapshot());
+  assert.equal(h.draft.loraGroups,1);
+  for(const [key,group] of Object.entries(source)){
+    const saved=applied.content.loraDrafts[key];
+    assert.deepEqual(saved,{...group,target:saved.target,dirty:true});
+  }
+  const wire=group=>group.stack.map(({version,...row})=>({...row,active:group.active&&row.active}));
+  assert.deepEqual(structuredClone(h.draft.loraParams(moss)),wire(moss));
+  assert.deepEqual(structuredClone(h.context.collectParams(true).k2),wire(k2));
+  assert.deepEqual(structuredClone(h.context.collectParams(true).moss),wire(moss));
+  h.context.activateLoraField('moss',h.state.detail);
+  const toggle=h.el('#loraGroupToggle');
+  assert.equal(toggle['aria-checked'],'false');
+  const controls={};
+  h.el('#loraMini').querySelectorAll=()=>[{dataset:{i:'3'},querySelector:key=>controls[key]??={}}];
+  h.context.renderLoraEditor();
+  controls['[data-role=strength]'].oninput({target:{value:'0.87654321012345'}});
+  controls['[data-role=active]'].onchange({target:{checked:false}});
+  h.context.StudioEdits.seed(h.state.loraStack[0],['hidden'],true);
+  const edited=h.draft.snapshot().content;
+  assert.deepEqual(edited.loraDrafts.k2,applied.content.loraDrafts.k2);
+  assert.equal(edited.loraDrafts.moss.stack[3].strength,0.87654321012345);
+  assert.equal(edited.loraDrafts.moss.stack[3].active,false);
+  assert.equal(edited.loraDrafts.moss.stack[0].active,true);
+  assert.equal(h.context.collectParams(true).__studio_words,undefined);
+  assert.deepEqual(source,{k2,moss});
+  toggle.onclick();
+  assert.equal(toggle['aria-checked'],'true');
+  assert.deepEqual([...h.context.collectParams(true).__studio_words],['hidden']);
+  assert.equal(h.context.collectParams(true).moss[3].active,false);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot().content,edited);
+  await h.draft.save();
+  const next=await open(store);await next.draft.ready();
+  assert.deepEqual(next.draft.snapshot().content,edited);
+  assert.equal(next.el('#loraGroupToggle')['aria-checked'],'false');
+  assert.ok(next.context.collectParams(true).moss.every(row=>!row.active));
+  next.el('#loraGroupToggle').onclick();
+  const params=structuredClone(next.context.collectParams(true));
+  assert.deepEqual(params.k2,wire(k2));
+  const expected=wire({...moss,active:true});
+  expected[3].strength=0.87654321012345;expected[3].active=false;
+  assert.deepEqual(params.moss,expected);
+});
+
+test('single group bypass overrides defaults without changing row switches or reviving old source metadata',async()=>{
+  const store=service(),h=await open(store);await h.draft.ready();
+  h.state.detail.fields.at(-1).default_items=[layer,muted];
+  h.context.renderLoraMini(h.state.detail);
+  assert.equal(h.context.collectParams(true).layers,undefined);
+  h.el('#loraGroupToggle').onclick();
+  assert.deepEqual(structuredClone(h.context.collectParams(true).layers),[{...layer,active:false},muted]);
+  assert.deepEqual(structuredClone(h.state.loraStack),[layer,muted]);
+  const group=sourceGroup('solo',0,true);
+  h.draft.apply({loraDrafts:{layers:group}},h.draft.snapshot());await h.draft.save();
+  const entry=store.documents.get('main');entry.content.loraDrafts.layers.extension={future:1};
+  const next=await open(store);await next.draft.ready();
+  next.draft.apply({loraDrafts:{layers:{stack:[muted]}}},next.draft.snapshot());
+  await next.context.selectWf('dual');await next.draft.save();
+  await next.context.selectWf('demo');
+  await next.draft.save();
+  const saved=store.documents.get('main').content.loraDrafts.layers;
+  assert.deepEqual(saved.extension,{future:1});assert.deepEqual(saved.stack,[muted]);
+  for(const key of ['version','stage','order'])assert.equal(saved[key],undefined);
+  next.el('#undoDraft').onclick();
+  assert.deepEqual(next.draft.snapshot().content.loraDrafts.layers,entry.content.loraDrafts.layers);
+});
+
+test('invalid group or row provenance rejects the whole recall before changing the editor',async()=>{
+  const h=await open(service(),'dual');await h.draft.ready();
+  const preview=h.draft.snapshot();
+  for(const bad of [{active:0},{active:'false'},{order:-1},{order:1.1},{stage:' '},{version:null},
+    {stack:[{...layer,version:42}]},{stack:[{...layer,version:''}]}]){
+    assert.throws(()=>h.draft.apply({params:{text:'bad'},loraDrafts:{moss:{stack:[layer]},k2:{stack:[layer],...bad}}},preview),/LoRA/);
+    assert.deepEqual(h.draft.snapshot(),preview);
+  }
+  assert.equal(h.el('#undoDraft').disabled,true);
+});
+
+test('batch row controls never enable a bypassed group and restore defaults can be undone',async()=>{
+  const h=await open(service());await h.draft.ready();
+  const group=sourceGroup('solo',0,false);
+  h.draft.apply({loraDrafts:{layers:group}},h.draft.snapshot());
+  const click=op=>h.el('#loraBatch').onclick({target:{dataset:{op}}});
+  click('enable');
+  assert.ok(h.state.loraStack.every(row=>row.active));
+  assert.ok(h.context.collectParams(true).layers.every(row=>!row.active));
+  const before=h.draft.snapshot();
+  click('clear');
+  assert.equal(h.state.loraStack.length,0);
+  assert.equal(h.state.loraDrafts.layers.active,false);
+  h.el('#undoDraft').onclick();assert.deepEqual(h.draft.snapshot(),before);
+  click('restore');
+  assert.equal(h.context.collectParams(true).layers,undefined);
+  assert.equal(h.el('#loraGroupToggle')['aria-checked'],'true');
+  h.el('#undoDraft').onclick();assert.deepEqual(h.draft.snapshot(),before);
+});
+
+test('a single-stage edit in a dual workflow leaves the other stage intact across modes and sessions',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const k2=sourceGroup('K2',0,false),moss=sourceGroup('MOSS',1,true);
+  const pair=h.draft.apply({loraDrafts:{moss,k2}},h.draft.snapshot());
+  h.fields.get('run_mode').value='moss';h.context.applyVariantVisibility(h.state.detail);
+  const single=h.draft.snapshot();
+  assert.throws(()=>h.draft.apply({loraDrafts:{k2}},single),/LoRA/);
+  moss.stack[4].clipStrength=0.123456789;
+  h.draft.apply({loraDrafts:{moss}},single);
+  assert.equal(h.context.collectParams(true).k2,undefined);
+  await h.draft.save();
+  const next=await open(store);await next.draft.ready();
+  assert.equal(next.context.collectParams(true).moss[4].clipStrength,0.123456789);
+  assert.equal(next.context.collectParams(true).k2,undefined);
+  next.fields.get('run_mode').value='dual';next.context.applyVariantVisibility(next.state.detail);
+  assert.deepEqual(next.draft.snapshot().content.loraDrafts.k2,pair.content.loraDrafts.k2);
+  assert.ok(next.context.collectParams(true).k2.every(row=>!row.active));
+});
+
+test('a model-only target refuses a versioned dual-weight group and retains the source and current draft',async()=>{
+  const h=await open(service(),'dual');await h.draft.ready();
+  h.state.detail.fields.at(-1).lora_model_only=true;
+  const source=sourceGroup('K2',1,false),preview=h.draft.snapshot();
+  assert.throws(()=>h.draft.apply({loraDrafts:{moss:{stack:[layer]},k2:source}},preview),/CLIP/);
+  assert.deepEqual(h.draft.snapshot(),preview);
+  assert.deepEqual(source,sourceGroup('K2',1,false));
+});
+
 test('a style recall edits only requested groups, keeping order, duplicates and pinned inputs through one undo',async()=>{
   const store=service(),h=await open(store,'dual');await h.draft.ready();
   h.fields.get('seed').value='18446744073709551615';h.fields.get('seed').dataset.fixed='1';
@@ -369,6 +507,7 @@ test('new formats, changed graphs, missing sources and unsafe image references p
     record({workflow:'demo',fingerprint:'retired'},2),
     record({workflow:'demo',params:{image:'C'+':/example.png'}},2),
     record({workflow:'demo',params:{seed:Number.MAX_SAFE_INTEGER+1}},2),
+    record({workflow:'demo',loraDrafts:{layers:{stack:[layer],active:'false'}}},2),
     record({workflow:'demo',loraDrafts:{layers:{stack:[null]}}},2)
   ]){
     const store=service(entry),h=await open(store);
