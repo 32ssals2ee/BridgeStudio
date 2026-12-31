@@ -24,6 +24,7 @@ main:has(#tab-previz.active) {flex:1;min-height:0;width:100%;max-width:none;padd
 #tab-adapt .bad {color:var(--err)}
 .ac-toolbar,.ac-line,.ac-tools,.ac-head,.ac-actions {display:flex;align-items:center;gap:8px;min-width:0}
 .ac-toolbar {flex-wrap:wrap;margin-bottom:9px}
+#ac-receipts:not(:empty) {display:flex;flex-wrap:wrap;gap:8px;margin-bottom:9px;overflow-wrap:anywhere}
 .ac-toolbar button,.ac-actions button {white-space:nowrap}
 .ac-workflow {flex:1 1 320px}
 .ac-workflow .ac-choice {font-weight:600}

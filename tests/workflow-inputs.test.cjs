@@ -4,36 +4,74 @@ const {decode,encode,resize} = require('../plugins/toolflow/static/layout.js');
 const {review} = require('../plugins/toolflow/static/creative.js');
 const {assignmentOrder,uploadRows} = require('../plugins/toolflow/static/references.js');
 
-function receiptFixture() {
-  const nodes = {}, sent = [], storage = new Map();
+function receiptFixture({storage = new Map(), respond, scene, confirm = () => true} = {}) {
+  const nodes = {}, sent = [], replies = [], origin = 'https://studio.invalid';
   const noop = () => {};
-  const element = () => ({dataset:{}, classList:{add:noop}, selectedOptions:[], append:noop,
-    replaceWith:noop, addEventListener:noop, setAttribute:noop, replaceChildren:noop});
-  const document = {createElement:element, getElementById:id => nodes[id] ||= element()};
-  const sessionStorage = {getItem:key => storage.get(key), setItem:(k,v) => storage.set(k,v),
+  const element = () => ({dataset:{}, classList:{add:noop}, selectedOptions:[], children:[],
+    append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
+    replaceWith:noop, addEventListener:noop, setAttribute:noop, hasAttribute:()=>false});
+  const document = {createElement:element, querySelector:element, getElementById:id => nodes[id] ||= element()};
+  const sessionStorage = {get length() { return storage.size; }, key:i => [...storage.keys()][i],
+    getItem:key => storage.get(key) ?? null, setItem:(k,v) => storage.set(k,v),
     removeItem:key => storage.delete(key)};
-  const fixture = {version:'v1', revision:1, bindings:{}, layout:{fields:[]}, notes:[], fields:[
+  const fixture = {target:'local', version:'v1', revision:1, bindings:{}, layout:{fields:[]}, notes:[], fields:[
     {key:'1.seed',type:'seed',default:'4321'}, {key:'1.seed.action',type:'text',default:'increment'}
   ]};
-  async function api(path, {body}) {
+  async function api(path, {body} = {}) {
+    if (path.startsWith('/api/draft?')) {
+      const draft_id = new URL(path,origin).searchParams.get('draft_id');
+      if (scene && draft_id === scene.draft_id) return structuredClone(scene);
+      return {draft_id,format_version:1,revision:0,content:{}};
+    }
+    if (path.startsWith('/api/batches?')) return respond({op:'lookup',path});
     const request = JSON.parse(body);
-    if (request.op === 'list') return {items:[{id:'mock'}]};
-    if (request.op === 'open') return {...fixture};
+    if (request.op === 'list') return {items:[{id:'mock',name:'普通'},{id:'solo',name:'单采'}]};
+    if (request.op === 'open') {
+      if (fixture.openError) throw fixture.openError;
+      return {...fixture,version:request.id === 'solo' ? 'solo' : fixture.version};
+    }
+    if (request.op === 'scene_save') {
+      const doc = request.document;
+      doc.revision++;
+      if (scene && doc.draft_id === scene.draft_id) Object.assign(scene,structuredClone(doc));
+      return doc;
+    }
     sent.push(request);
+    if (respond) return respond(request);
     if (sent.length === 1) throw Error('connection lost');
     return {prompt_id:'task', seeds:{'1.seed':request.edits?.['1.seed'] || '4321'}};
   }
-  let controls, renders = 0;
+  let controls, receive, renders = 0;
+  const parent = {postMessage:data => replies.push(data)};
   const window = {BridgeSDK:{api, createPoller:() => ({stop:noop})}, BridgeHelp:{field:noop},
+    ToolflowPrevizMapping:mapping, addEventListener:(type,fn) => { if (type === 'message') receive = fn; },
     ToolflowChat:{connect:noop}, ToolflowCreative:{connect:noop, snapshot:noop, loaded:noop},
     ToolflowStyles:{connect:() => ({refresh:noop, reset:noop, receive:noop})},
     ToolflowImages:{connect:api => { controls = api; }}, ToolflowReferences:{connect:() => ({update:noop})},
     WorkbenchGrid:{mount:() => { renders++; return {destroy:noop}; }}};
-  const source = require('node:fs').readFileSync(require.resolve('../plugins/toolflow/static/adapter.js'), 'utf8');
-  require('node:vm').runInNewContext(source, {window, document, Option:function(){}, sessionStorage,
+  const context = require('node:vm').createContext({window, document, Option:function(){}, sessionStorage,
+    parent, location:{origin}, clearTimeout, setTimeout, confirm,
     localStorage:sessionStorage, crypto:require('node:crypto').webcrypto, TextEncoder, btoa});
-  const load = () => { window.ToolflowAdapter.activate(true); return controls.state.pending; };
-  return {controls, load, sent, fixture, renders:() => renders, submit:() => nodes['ac-submit'].onclick()};
+  for (const name of ['scene-draft','previz','adapter']) {
+    const source = require('node:fs').readFileSync(require.resolve('../plugins/toolflow/static/'+name+'.js'), 'utf8');
+    require('node:vm').runInContext(source, context);
+  }
+  window.ToolflowAdapter.startScenes();
+  const emit = (action,fields) => receive({origin,source:parent,data:{type:'mimi.previz',version:1,action,...fields}});
+  async function close(active = true) {
+    await emit('availability',{active,enabled:true});
+    const id = require('node:crypto').randomUUID();
+    await emit('save',{id});
+    return replies.find(data => data.action === 'saved' && data.id === id);
+  }
+  function load(id) {
+    if (id) {
+      nodes['ac-select'].value = id;
+      nodes['ac-select'].onchange();
+    } else window.ToolflowAdapter.activate(true);
+    return controls.state.pending;
+  }
+  return {controls, load, sent, fixture, nodes, storage, close, renders:() => renders, submit:() => nodes['ac-submit'].onclick()};
 }
 
 test('a recovered receipt advances seeds once, redraws and supplies the next submission', async () => {
@@ -64,6 +102,132 @@ test('late receipts preserve changed seeds, actions and workflow versions', asyn
     assert.equal(h.controls.value('1.seed'), change === 'seed' ? '9000' : '4321');
     assert.equal(h.controls.state.pendingReceipt, null);
   }
+});
+
+test('a parked console blocks close across workflows and checks the original receipt only once', async () => {
+  const h = receiptFixture();
+  await h.load();
+  assert.equal((await h.close()).ok,true);
+  await h.submit();
+  assert.equal((await h.close()).ok,false);
+  await h.load('solo');
+  for (const active of [true,false]) {
+    const reply = await h.close(active);
+    assert.equal(reply.ok,false);
+    assert.match(reply.message,/mock/);
+  }
+  assert.equal(h.sent.length,1);
+  const back = h.nodes['ac-receipts'].children[0];
+  assert.match(back.textContent,/mock/);
+  await back.onclick();
+  assert.equal(h.controls.state.id,'mock');
+  assert.equal(h.nodes['ac-submit'].textContent,'核对提交回执');
+  await Promise.all([h.submit(),h.submit()]);
+  assert.deepEqual(h.sent.map(r=>[r.id,r.op]),[['mock','submit'],['mock','receipt']]);
+  assert.equal(h.sent[0].request_id,h.sent[1].request_id);
+  assert.equal(h.controls.value('1.seed'),'4322');
+  assert.equal((await h.close(false)).ok,true);
+});
+
+test('unknown and incomplete receipts survive reload and clearing one workflow never releases another', async () => {
+  const storage = new Map([['toolflow.receipt.solo','old-request'],['toolflow.adapter','mock']]);
+  let confirmed = false;
+  const respond = request => {
+    if (request.id === 'solo') return {prompt_id:'old-task',seeds:{'1.seed':'8'}};
+    if (request.op === 'submit') return {seeds:{}};
+    throw Object.assign(Error('unknown'),{status:409,code:'receipt_unknown'});
+  };
+  const first = receiptFixture({storage,respond});
+  await first.load();
+  await first.submit();
+  const marker = storage.get('toolflow.receipt.mock');
+  assert.equal(JSON.parse(marker).id,first.sent[0].request_id);
+  const next = receiptFixture({storage,respond,confirm:()=>confirmed});
+  await next.load();
+  await next.submit();
+  assert.equal(next.sent[0].op,'receipt');
+  assert.equal(next.sent[0].request_id,first.sent[0].request_id);
+  const clear = next.nodes['ac-run'].children[0];
+  await clear.onclick();
+  assert.equal(storage.get('toolflow.receipt.mock'),marker);
+  confirmed = true;
+  await clear.onclick();
+  assert.equal(storage.has('toolflow.receipt.mock'),false);
+  assert.equal((await next.close(false)).ok,false);
+  await next.load('solo');
+  await next.submit();
+  assert.deepEqual(next.sent.map(r=>r.op),['receipt','receipt']);
+  assert.equal(next.sent[1].request_id,'old-request');
+  assert.equal(next.controls.value('1.seed'),'4321');
+  assert.equal((await next.close()).ok,true);
+});
+
+test('scene recovery on close checks the batch and still blocks on the other workflow', async () => {
+  const scene = {draft_id:'toolflow.solo',format_version:1,revision:1,content:{workflow:'solo',
+    target:'local',version:'solo',revision:1,pending:'original',scene:{files:[]}}};
+  let batch;
+  const h = receiptFixture({scene, respond(request) {
+    if (request.op === 'submit') throw Error('connection lost');
+    if (request.op === 'lookup') {
+      assert.equal(request.path,'/api/batches?operation_id=original');
+      if (!batch) throw Object.assign(Error('offline'),{code:'batch_not_found'});
+      return batch;
+    }
+    return {prompt_id:'task',seeds:{}};
+  }});
+  await h.load();
+  await h.submit();
+  await h.load('solo');
+  assert.equal((await h.close(false)).ok,false);
+  assert.equal(scene.content.pending,'original');
+  assert.ok(h.nodes['ac-select'].disabled);
+  batch = {operation_id:'original',target:'local',batch_id:'batch',items:[{workflow:'mock',job_id:'job'}]};
+  assert.equal((await h.close()).ok,false);
+  assert.equal(scene.content.pending,'original');
+  batch.items[0].workflow = 'solo';
+  const reply = await h.close(false);
+  assert.equal(reply.ok,false);
+  assert.match(reply.message,/mock/);
+  assert.equal(scene.content.pending,null);
+  assert.equal(scene.content.last.operation_id,'original');
+  assert.equal(h.nodes['ac-receipts'].inert,false);
+  await h.nodes['ac-receipts'].children[0].onclick();
+  await h.submit();
+  assert.deepEqual(h.sent.map(r=>r.op),['submit','receipt']);
+  assert.equal((await h.close()).ok,true);
+});
+
+test('a removed workflow stays blocked until explicitly checked and rejected submissions leave no marker', async () => {
+  const storage = new Map([['toolflow.receipt.removed','old-request'],['other.receipt.test','unrelated']]);
+  const h = receiptFixture({storage, respond() {
+    throw Object.assign(Error('rejected'),{status:400,code:'bad_param'});
+  }});
+  await h.load();
+  await h.submit();
+  assert.equal(storage.has('toolflow.receipt.mock'),false);
+  assert.match((await h.close()).message,/removed/);
+  const clear = h.nodes['ac-receipts'].children[0];
+  assert.match(clear.textContent,/已在任务中心核对/);
+  await clear.onclick();
+  assert.equal(storage.get('other.receipt.test'),'unrelated');
+  assert.equal((await h.close()).ok,true);
+});
+
+test('failure to reopen a workflow keeps its receipt available for a later retry', async () => {
+  const h = receiptFixture();
+  await h.load();
+  await h.submit();
+  await h.load('solo');
+  h.fixture.openError = Error('offline');
+  await h.nodes['ac-receipts'].children[0].onclick();
+  assert.equal(h.nodes['ac-submit'].disabled,true);
+  assert.match(h.nodes['ac-receipts'].children[0].textContent,/已在任务中心核对/);
+  assert.equal((await h.close(false)).ok,false);
+  delete h.fixture.openError;
+  await h.load('mock');
+  await h.submit();
+  assert.deepEqual(h.sent.map(r=>r.op),['submit','receipt']);
+  assert.equal((await h.close()).ok,true);
 });
 
 test('multi-select wraps from the requested image before assigning masks', () => {
@@ -322,7 +486,7 @@ function sceneConsole(database = {draft_id:'toolflow.v1',format_version:1,revisi
     const src = require('node:fs').readFileSync(require.resolve('../plugins/toolflow/static/'+script+'.js'),'utf8');
     require('node:vm').runInContext(src,context);
   }
-  const bridge = window.ToolflowPreviz.connect({state,$,sdk,call,tools:()=>({images}),modal,
+  const bridge = window.ToolflowPreviz.connect({state,$,sdk,call,tools:()=>({images}),modal,pendingWorkflows:()=>[],
     activeFields:()=>images.map(({key})=>({key,type:'image'})),el:element,line:element,
     button:(label,fn)=>{buttons[label]=fn;return element();},input:(value)=>({...element(),value}),
     select:(items,value,title)=>fields[title]={...element(),value},guard:fn=>fn,dialog:()=>{modal.open=true;},
@@ -414,6 +578,8 @@ test('a lost handoff survives close and reopen and reconciles without a second s
   assert.equal(h.database.content.last.operation_id,id);
   assert.ok(!reopened.calls.includes('scene_submit'));
   assert.ok(reopened.replies.some(r=>r.action==='accepted'));
+  await reopened.emit('save',{id:'close'});
+  assert.equal(reopened.replies.at(-1).ok,true);
 });
 
 test('after source removal saved references remain usable and double clicks take over once', async () => {

@@ -7,6 +7,7 @@
   results.id = 'ac-results';
   let workbench;
   const state = {loading: false, busy: false, generation: 0, requested: '', draft: {}, current: null};
+  const receiptPrefix = 'toolflow.receipt.';
   const post = (path, data) => sdk.api('/api/' + path, {method: 'POST', body: JSON.stringify(data)});
   const call = (op, data = {}) => post('toolflow/v1/adapt', {
     op, id: state.id, version: state.current?.version, revision: state.current?.revision, ...data
@@ -95,7 +96,7 @@
     $('run').replaceChildren();
   }
   function updateBusy() {
-    $('submit').textContent = state.scenePending ? '核对并重试原构图' : state.pendingReceipt ? '核对提交回执' : '生成图像';
+    $('submit').textContent = state.pendingReceipt ? '核对提交回执' : state.scenePending ? '核对并重试原构图' : '生成图像';
     $('undo-scene').hidden = !state.current?.sceneUndo;
     $('undo-styles').disabled = state.busy || state.loading || !!state.scenePending;
     $('scene-job').hidden = !state.current || !state.sceneJob;
@@ -103,6 +104,7 @@
       $(id).disabled = !state.current || state.loading || state.busy || (id !== 'submit' && !!state.scenePending);
     }
     $('select').disabled = $('refresh').disabled = state.loading || state.busy || !!state.scenePending;
+    $('receipts').inert = $('select').disabled;
     $('tiles').inert = $('modules').inert = state.busy || !!state.scenePending;
   }
   function reset() {
@@ -144,15 +146,17 @@
     $('run').replaceChildren();
     results.replaceChildren();
     notify('正在读取工作流…');
+    let workflows;
     try {
       const {items} = await call('list');
       if (gen !== state.generation) return;
       $('select').replaceChildren(...items.map(item => new Option(item.name, item.id)));
       const id = items.find(x => x.id === wanted)?.id || items[0]?.id || '';
       $('select').value = state.id = id;
-      const pending = sessionStorage.getItem('toolflow.receipt.' + id);
+      const pending = sessionStorage.getItem(receiptPrefix + id);
       // Older sessions stored just the request UUID, without the submitted draft stamp.
       state.pendingReceipt = pending && (pending.startsWith('{') ? JSON.parse(pending) : {id:pending});
+      workflows = items;
       syncWorkflow();
       if (!items.length) throw Error('请点击「导入工作流」或拖入工作流 JSON');
       const data = await call('open', {id, refresh});
@@ -170,7 +174,12 @@
     } catch (err) {
       if (gen === state.generation) notify(err.message, true);
     } finally {
-      if (gen === state.generation) { state.loading = false; updateBusy(); styles.receive(); }
+      if (gen === state.generation) {
+        state.loading = false;
+        updateBusy();
+        if (workflows) showReceipts(workflows);
+        styles.receive();
+      }
     }
   }
   window.ToolflowAdapter = {
@@ -653,11 +662,47 @@
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
     return btoa(String.fromCharCode(...new Uint8Array(digest)));
   }
-  function rememberRequest(request) {
-    state.pendingReceipt = request;
-    const key = 'toolflow.receipt.' + state.id;
+  // The controller holds one workflow, but closing the window discards the whole session.
+  function pendingWorkflows() {
+    const ids = new Set();
+    if (state.pendingReceipt) ids.add(state.id);
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(receiptPrefix) && sessionStorage.getItem(key)) ids.add(key.slice(receiptPrefix.length));
+    }
+    return [...ids];
+  }
+  function showReceipts(items) {
+    const list = $('receipts');
+    list.replaceChildren();
+    for (const id of pendingWorkflows()) {
+      if (id === state.id && state.current) continue;
+      const workflow = items.find(item => item.id === id);
+      if (workflow && id !== state.id) {
+        list.append(button('返回核对 · ' + workflow.name + ' (' + id + ')', () => {
+          state.pending = load(id);
+          return state.pending;
+        }));
+      } else {
+        list.append(button('工作流不可用 · ' + id + ' · 已在任务中心核对', () => {
+          if (confirmChecked(id)) {
+            showReceipts(items);
+            updateBusy();
+          }
+        }));
+      }
+    }
+  }
+  function confirmChecked(id) {
+    if (!confirm('确认已在任务中心核对工作流「' + id + '」的上次任务？清除待核对状态后，下次生成将提交新任务。')) return false;
+    rememberRequest(null, id);
+    return true;
+  }
+  function rememberRequest(request, id = state.id) {
+    const key = receiptPrefix + id;
     if (request) sessionStorage.setItem(key, JSON.stringify(request));
     else sessionStorage.removeItem(key);
+    if (id === state.id) state.pendingReceipt = request;
   }
   async function run(submit, single = false) {
     if (state.busy || state.loading || !state.current) return;
@@ -679,6 +724,7 @@
           request_id:submit ? request.id : undefined
         });
       if (submit) {
+        if (typeof result?.prompt_id !== 'string' || !result.prompt_id.trim()) throw Error('提交回执缺少任务编号');
         rememberRequest(null);
         state.poller?.stop();
         results.replaceChildren();
@@ -702,13 +748,13 @@
       return result;
     } catch (err) {
       $('run').replaceChildren();
-      if (submit && !checking && err.status < 500 && err.code && !['receipt_unknown','internal_error'].includes(err.code)) {
+      if (submit && !checking && err.status >= 400 && err.status < 500 && err.code &&
+          !['receipt_unknown','internal_error'].includes(err.code)) {
         rememberRequest(null);
       }
       if (submit && state.pendingReceipt) {
         $('run').append(button('已在任务中心核对', () => {
-          if (!confirm('确认已核对上次任务？清除待核对状态后，下次生成将提交新任务。')) return;
-          rememberRequest(null);
+          if (!confirmChecked(state.id)) return;
           $('run').replaceChildren();
           notify('');
           updateBusy();
@@ -721,7 +767,7 @@
   }
   $('preview').onclick = () => run(false);
   $('submit').onclick = () => run(true);
-  const scenes = window.ToolflowPreviz?.connect({...editors,$,sdk,call,tools,activeFields,updateBusy});
+  const scenes = window.ToolflowPreviz?.connect({...editors,$,sdk,call,tools,activeFields,updateBusy,pendingWorkflows});
   window.ToolflowImages.connect({state, styles, edit, render, value, visible, run, post, el, select, dialog, modal, button});
   window.ToolflowCreative.connect({state, styles, $, edit, render, value, activeFields,
     recipeKeys, references, el, select, dialog, modal, button, guard, line, code, input, notify});
