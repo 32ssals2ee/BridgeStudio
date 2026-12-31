@@ -266,6 +266,80 @@ test('batch preflight is per action and stops at a lost provider',async()=>{
   assert.ok(h.button('actions','出图 · 缺少 run'));
 });
 
+test('closing drains edits made during a save and reopens the last revision',async()=>{
+  const h=await studioHarness(),writes=[];
+  let release;
+  h.ctx.BridgeSDK.api=async(path,options)=>{
+    assert.equal(path,'/api/creative_studio/save');
+    const data=JSON.parse(options.body);
+    writes.push(data);
+    if(writes.length===1)await new Promise(resolve=>{release=resolve;});
+    return {rev:data.rev+1};
+  };
+  const edit=value=>{h.S.p.sections[0].text=value;h.ctx.change();};
+  edit('first');
+  const saving=h.ctx.flush();
+  edit('second');
+  const closing=h.ctx.window.beforeCreativeClose();
+  edit('last');
+  release();
+  await Promise.all([saving,closing]);
+  assert.deepEqual(writes.map(w=>[w.rev,w.doc.series[0].pages[0].sections[0].text]),[[1,'first'],[2,'last']]);
+  const reopened=await studioHarness({doc:writes.at(-1).doc,rev:h.S.rev});
+  assert.equal(reopened.S.p.sections[0].text,'last');
+  assert.equal(reopened.get('status').textContent,'已保存 · 3');
+});
+
+test('a failed close preserves the local copy and never overwrites a conflicting revision',async()=>{
+  const h=await studioHarness();
+  h.S.p.sections[0].text='local';h.ctx.change();
+  let attempts=0;
+  h.ctx.BridgeSDK.api=async()=>{
+    attempts++;
+    if(attempts===1)throw Error('offline');
+    throw Object.assign(Error('工程已由其他窗口更新，请先导出当前副本'),{code:'conflict'});
+  };
+  await assert.rejects(h.ctx.window.beforeCreativeClose(),/offline/);
+  await assert.rejects(h.ctx.window.beforeCreativeClose(),/工程已由其他窗口更新/);
+  await assert.rejects(h.ctx.window.beforeCreativeClose(),/工程已由其他窗口更新/);
+  assert.equal(attempts,2);
+  assert.equal(h.get('status').textContent,'未保存');
+  assert.match(h.get('toast').textContent,/请先导出当前副本/);
+  assert.equal(h.S.p.sections[0].text,'local');
+  assert.equal(h.S.rev,1);
+});
+
+test('closing during a confirmed batch leaves the original page sequence running exactly once',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  h.S.s.pages.push(m.duplicate(h.S.p),m.duplicate(h.S.p));
+  for(const pg of h.S.s.pages)h.S.selection.add(pg.id);
+  await h.ctx.send(true);
+  const api=h.ctx.BridgeSDK.api;
+  let finishCheck,finishRecords;
+  h.ctx.BridgeSDK.api=(path,options)=>path.endsWith('/availability')
+    ?new Promise(resolve=>{finishCheck=resolve;}):api(path,options);
+  h.jobs=()=>new Promise(resolve=>{finishRecords=resolve;});
+  const receipts=[];
+  h.result=new Promise(resolve=>receipts.push(resolve));
+  const sending=h.button('body','确认提交 3 页').onclick();
+  await assert.rejects(h.ctx.window.beforeCreativeClose(),/提交/);
+  assert.equal(h.payloads.length,0);
+  finishCheck({runAvailable:true});
+  for(let page=1;page<=3;page++){
+    await new Promise(setImmediate);
+    assert.equal(h.payloads.length,page);
+    await assert.rejects(h.ctx.window.beforeCreativeClose(),/提交/);
+    if(page<3)h.result=new Promise(resolve=>receipts.push(resolve));
+    receipts.shift()({status:'queued'});
+  }
+  await new Promise(setImmediate);
+  await assert.rejects(h.ctx.window.beforeCreativeClose(),/提交/);
+  finishRecords({items:[]});
+  await sending;
+  await h.ctx.window.beforeCreativeClose();
+  assert.deepEqual(h.payloads.map(p=>p.page),Array.from(h.S.selection));
+});
+
 test('long job pages return to the previous offset after a short page',async()=>{
   const h=await studioHarness(),offsets=[];
   h.jobs=({offset})=>{

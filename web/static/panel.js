@@ -137,7 +137,7 @@
   // The desktop challenge stays in the main document. A child can only acknowledge its own save.
   if (window.MimiJobs?.beforeClose) {
     const beforeClose = window.MimiJobs.beforeClose;
-    window.MimiJobs.beforeClose = async () => {
+    async function checkWorkflowAndJobs() {
       const frame = panelFrame('toolflow');
       if (!frame) return beforeClose();
       if (!workflowWindow || frame.contentWindow !== workflowWindow || savingPanel) throw Error('工作流控制台尚未就绪');
@@ -156,6 +156,18 @@
         savingPanel = null;
         frame.inert = false;
       }
+    }
+    window.MimiJobs.beforeClose = async () => {
+      const jobs = await checkWorkflowAndJobs();
+      const frame = panelFrame('creative_studio');
+      if (!frame) return jobs;
+      const doc = frame.contentDocument;
+      if (doc?.URL !== location.origin + '/plugin/creative_studio/' ||
+          typeof frame.contentWindow.beforeCreativeClose !== 'function') throw Error('创作中心尚未就绪');
+      const saved = await frame.contentWindow.beforeCreativeClose();
+      if (saved !== true || panelFrame('creative_studio') !== frame || frame.contentDocument !== doc)
+        throw Error('未能确认创作中心保存结果');
+      return jobs;
     };
   }
 
