@@ -137,6 +137,52 @@
   // The desktop challenge stays in the main document. A child can only acknowledge its own save.
   if (window.MimiJobs?.beforeClose) {
     const beforeClose = window.MimiJobs.beforeClose;
+    let receiptDialog;
+    // A reload can leave only the adapter's session markers. The adapter owns their contents and recovery.
+    function hasWorkflowReceipt() {
+      const storage = window.sessionStorage;
+      if (!storage) return false;
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key?.startsWith('toolflow.receipt.') && storage.getItem(key)) return true;
+      }
+      return false;
+    }
+    function showReceiptReminder() {
+      if (receiptDialog?.open) return;
+      const dialog = document.createElement('dialog');
+      receiptDialog = dialog;
+      dialog.className = 'imageTargets';
+      dialog.setAttribute('aria-label','工作流提交待核对');
+      const title = document.createElement('strong');
+      title.textContent = '上次提交的结果还未确认，请先到工作流工具台核对回执。';
+      dialog.append(title);
+      if (state.localAdmin && state.panels.some(panel=>panel.url === '/plugin/toolflow/')) {
+        const back = document.createElement('button');
+        back.textContent = '返回核对';
+        back.onclick = () => {
+          dialog.close();
+          if (!state.localAdmin || !openPanel('toolflow',{history:'push'})) toast('请检查本机管理员权限和工作流工具台状态');
+        };
+        dialog.append(back);
+      } else if (!state.ready) {
+        title.textContent = '还有提交回执待核对。请等插件列表加载完成后，打开工作流工具台核对。';
+      } else if (!state.localAdmin) {
+        title.textContent = '还有提交回执待核对。请用本机管理员账号打开工作流工具台核对。';
+      } else {
+        title.textContent = '还有提交回执待核对。工作流工具台不可用，请到「设置 → 插件与账号 → 插件管理 → 诊断」检查。';
+      }
+      const cancel = document.createElement('button');
+      cancel.textContent = '留在当前页';
+      cancel.onclick = () => dialog.close();
+      dialog.append(cancel);
+      dialog.onclose = () => {
+        dialog.remove();
+        if (receiptDialog === dialog) receiptDialog = null;
+      };
+      document.body.append(dialog);
+      dialog.showModal();
+    }
     async function checkWorkflowAndJobs() {
       const frame = panelFrame('toolflow');
       if (!frame) return beforeClose();
@@ -157,16 +203,23 @@
         frame.inert = false;
       }
     }
-    window.MimiJobs.beforeClose = async () => {
-      const jobs = await checkWorkflowAndJobs();
+    async function checkCreative() {
       const frame = panelFrame('creative_studio');
-      if (!frame) return jobs;
+      if (!frame) return;
       const doc = frame.contentDocument;
       if (doc?.URL !== location.origin + '/plugin/creative_studio/' ||
           typeof frame.contentWindow.beforeCreativeClose !== 'function') throw Error('创作中心尚未就绪');
       const saved = await frame.contentWindow.beforeCreativeClose();
       if (saved !== true || panelFrame('creative_studio') !== frame || frame.contentDocument !== doc)
         throw Error('未能确认创作中心保存结果');
+    }
+    window.MimiJobs.beforeClose = async () => {
+      const jobs = await checkWorkflowAndJobs();
+      await checkCreative();
+      if (hasWorkflowReceipt()) {
+        showReceiptReminder();
+        throw Error('请在工作流工具台核对提交回执');
+      }
       return jobs;
     };
   }
