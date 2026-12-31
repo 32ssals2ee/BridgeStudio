@@ -1445,7 +1445,8 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
                     _retire_context(ctx)
                 code = exc.code if isinstance(exc, CliError) else 'worker_protocol'
                 return None, plugin_logs.fault_entry(pid, 'start', code)
-            message = '清单或插件包校验失败，请核对 API 版本、entry、依赖、settings、permissions 和 worker 配置'
+            message = ('清单或插件包校验失败。第三方插件需要 API 版本 2 和独立进程入口。'
+                       '请核对 entry、依赖、settings、permissions 和 worker 配置，旧插件迁移见手册「插件开发」。')
             plugin_logs.log(pid, 'error', message, category='manifest')
             return None, dict(_entry_error(pid, message, 'activate'), category='manifest')
         try:
