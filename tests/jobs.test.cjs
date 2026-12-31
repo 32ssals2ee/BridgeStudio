@@ -5,6 +5,7 @@ const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const test=require('node:test');
 const source=readFileSync(join(__dirname,'../web/static/jobs.js'),'utf8');
+const binding=readFileSync(join(__dirname,'../web/static/app.js'),'utf8').split('\n').find(line=>line.includes("$('#go').onclick"));
 const id='same-prefix-123456-01', other='same-prefix-123456-02';
 const flush=()=>new Promise(setImmediate);
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
@@ -20,6 +21,7 @@ class Element {
   get textContent(){return this._text+this.children.map(e=>e.textContent).join('');}
   set textContent(text){this.children=[];this._text=String(text);}
   append(...items){this.children.push(...items);}
+  after(el){this.nextElementSibling=el;}
   replaceChildren(...items){this._text='';this.children=items;}
   setAttribute(k,v){this.attrs[k]=v;}
   all(){return [this,...this.children.flatMap(e=>e.all())];}
@@ -37,7 +39,7 @@ function harness(){
     detail:async pid=>details(pid),remove:async pid=>({prompt_id:pid,state:'removed',cancelled:true})};
   const esc=value=>String(value==null?'':value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const safeMediaURL=url=>{const raw=String(url==null?'':url).trim();return raw.startsWith('/')&&!raw.startsWith('//')?raw:'';};
-  const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,
+  const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,window:{},structuredClone,
     navigator:{clipboard:{writeText:async text=>copied.push(text)}},toast:s=>toasts.push(s),
     confirm:q=>{questions.push(q);return h.confirm;},
     setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;},clearTimeout:key=>timers.delete(key),
@@ -49,17 +51,229 @@ function harness(){
       if(url.searchParams.get('detail')==='1')return h.detail(url.searchParams.get('id'),opts);
       return {status:'cancelled'};},
     post:async(path,body)=>{writes.push([path,JSON.parse(JSON.stringify(body))]);
+      if(h.postImpl)return h.postImpl(path,body);
       if(path==='/api/queue/memory/rerun')return h.rerun?h.rerun(body):{reran:[],skipped:0,failed:[],unfinished:0};
       return h.remove(body.prompt_id);},
     refreshStatus(){},switchPage(){},globalAction(){throw Error('unexpected global action');}
   });
   vm.runInContext(source,context);
+  vm.runInContext(binding,context);
   return Object.assign(h,{$,calls,writes,copied,toasts,questions,timers,context,
     show:()=>context.watchQueue(true),hide:()=>context.watchQueue(false),refresh:()=>context.refreshQueue(),
     visibility:hidden=>{document.hidden=hidden;events.visibilitychange();},
     row:(pid=id,past=false)=>$(past?'#pastJobs':'#liveJobs').children.find(r=>r.buttons(pid).length),
     removeButton:()=>h.row().button('移除等待任务')});
 }
+
+function receipt(request){
+  const {operation_id,target,items}=request;
+  return {operation_id,target,batch_id:'batch-'+operation_id,status:'accepted',
+    items:items.map((_,i)=>({job_id:operation_id+'-'+i,status:'accepted',prompt_id:null}))};
+}
+function generation(){
+  const h=harness(), {$,context}=h;
+  $('#copies').value='20';$('#seedPlan').value='step';$('#instanceSel').value='local';
+  h.params={seed:'9223372036854775807',fixed:'9007199254740993',stack:[{weight:0.25}]};
+  h.saves=h.seeds=h.operations=0;
+  context.state.detail={};context.state.wf='moss';
+  context.window.MimiDraft={save:async()=>({draft_id:'main',revision:++h.saves})};
+  context.window.agentBridgePanels={ready:()=>true,localAdmin:()=>true};
+  context.updateSubmit=()=>{$('#go').disabled=context.state.sending;};
+  context.activeSeedInputs=()=>[{dataset:{k:'seed'}},{dataset:{k:'fixed',fixed:'1'}}];
+  context.collectParams=()=>h.params;
+  context.randomSeed=()=>String(++h.seeds);
+  context.crypto={randomUUID:()=>'op'+(++h.operations)};
+  h.postImpl=async(path,body)=>receipt(body);
+  h.apiImpl=async()=>({batches:[]});
+  h.jobs=context.window.MimiJobs;
+  h.click=()=>$('#go').onclick();
+  h.section=()=>$('#queueNotice').nextElementSibling;
+  return h;
+}
+
+test('generate saves once before a single ordered 20-item accept, freezing inputs across double clicks',async()=>{
+  const h=generation(),saved=deferred();
+  h.context.window.MimiDraft.save=()=>{h.saves++;return saved.promise;};
+  const first=h.click();await h.click();h.params.stack[0].weight=1;
+  assert.equal(h.$('#go').disabled,true);assert.equal(h.saves,1);assert.deepEqual(h.writes,[]);
+  saved.resolve({draft_id:'d1',revision:3});await first;
+  assert.equal(h.$('#go').disabled,false);
+  const items=Array.from({length:20},(_,i)=>({workflow:'moss',params:{
+    seed:String(9223372036854775807n+BigInt(i)),fixed:'9007199254740993',stack:[{weight:0.25}]}}));
+  assert.deepEqual(h.writes,[['/api/batches',{operation_id:'op1',target:'local',draft_id:'d1',revision:3,items}]]);
+  assert.match(h.$('#recentJobs').textContent,/待派发 20/);
+  await h.context.enqueue('moss',[{seed:'9'}]);
+  assert.equal(h.writes[1][1].operation_id,'op2');assert.equal(h.writes[1][1].items.length,1);
+});
+
+test('invalid plan, count, switched target, failed save and unconfirmed revision never dispatch',async()=>{
+  const h=generation();
+  for(const count of ['0','-1','2.5','21','invalid']){h.$('#copies').value=count;await h.click();}
+  await h.context.enqueue('moss',Array(21).fill({}));
+  h.$('#copies').value='1';h.$('#seedPlan').value='other';await h.click();
+  assert.equal(h.saves,0);
+  h.$('#seedPlan').value='fixed';
+  h.context.window.MimiDraft.save=async()=>{throw Error('草稿冲突');};
+  await h.click();assert.match(h.section().textContent,/草稿冲突/);
+  h.context.window.MimiDraft.save=async()=>({draft_id:'main',revision:0});
+  await h.click();assert.match(h.toasts.at(-1),/未确认草稿/);
+  h.context.window.MimiDraft.save=async()=>{
+    h.$('#instanceSel').value='other';return {draft_id:'main',revision:3};
+  };
+  await h.click();assert.match(h.toasts.at(-1),/实例/);assert.deepEqual(h.writes,[]);
+});
+
+test('lost accept is checked by operation ID and close shares the in-flight handoff',async()=>{
+  const h=generation(),gate=deferred();let batch;
+  h.postImpl=async(path,body)=>{batch=receipt(body);await gate.promise;throw Error('lost response');};
+  h.apiImpl=async path=>path==='/api/batches'?{batches:[batch]}:batch;
+  const first=h.click(),close=h.jobs.beforeClose();assert.equal(h.jobs.beforeClose(),close);
+  await flush();assert.deepEqual(h.calls,[]);gate.resolve();await first;
+  assert.deepEqual(structuredClone(await close),{accepted:true,active:true});
+  assert.deepEqual(h.calls,['/api/batches?operation_id=op1','/api/batches']);
+  assert.equal(h.writes.length,1);assert.match(h.toasts.at(-1),/接管 20/);
+});
+
+test('unconfirmed handoff prevents closing and fresh submission, explicit retry preserves ID and random input',async()=>{
+  const h=generation();h.$('#seedPlan').value='random';
+  h.postImpl=async()=>{throw Error('timeout');};
+  h.apiImpl=async()=>{throw Error('offline');};
+  await h.click();await h.click();await assert.rejects(h.jobs.beforeClose(),/offline/);
+  assert.match(h.section().textContent,/接管待核对.*op1/);
+  await h.section().button('重试原批次').onclick();assert.equal(h.writes.length,1);
+  h.apiImpl=async()=>{throw Object.assign(Error('missing'),{status:404,code:'batch_not_found'});};
+  await h.section().button('核对接管').onclick();assert.equal(h.writes.length,1);
+  h.$('#instanceSel').value='other';await h.section().button('重试原批次').onclick();
+  assert.equal(h.writes.length,1);assert.match(h.toasts.at(-1),/切回实例 local/);
+  h.$('#instanceSel').value='local';
+  h.params.stack[0].weight=1;h.context.state.wf='new';
+  h.postImpl=async(path,body)=>receipt(body);
+  const retry=h.$('#recentJobs').button('重试原批次');await Promise.all([retry.onclick(),retry.onclick()]);
+  assert.equal(h.writes.length,2);assert.deepEqual(h.writes[0],h.writes[1]);
+  assert.equal(h.saves,1);assert.equal(h.seeds,20);assert.equal(h.operations,1);
+  assert.doesNotMatch(h.section().textContent,/待核对/);
+});
+
+test('reload during acceptance checks the original opaque ID before allowing another submission',async()=>{
+  const storage=new Map();
+  const sessionStorage={setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)};
+  const a=generation();a.context.window.sessionStorage=sessionStorage;
+  a.postImpl=async()=>{throw Error('network');};a.apiImpl=async()=>{throw Error('offline');};
+  await a.click();assert.deepEqual([...storage.values()],['op1']);
+  const b=generation();b.context.window.sessionStorage=sessionStorage;
+  b.apiImpl=async path=>{
+    if(path==='/api/batches')return {batches:[]};
+    throw Object.assign(Error('missing'),{code:'batch_not_found'});
+  };
+  await b.jobs.restore();await b.click();
+  assert.deepEqual(b.calls,['/api/batches','/api/batches?operation_id=op1']);
+  assert.equal(b.section().buttons('重试原批次').length,0);assert.equal(b.writes.length,0);
+  await assert.rejects(b.jobs.beforeClose(),/missing/);
+  const batch=receipt(a.writes[0][1]);
+  b.apiImpl=async path=>path==='/api/batches'?{batches:[batch]}:batch;
+  await b.section().button('核对接管').onclick();assert.match(b.section().textContent,/待派发 20/);
+  assert.equal(storage.size,0);assert.equal(b.writes.length,0);assert.equal(b.saves,0);
+  assert.equal((await b.jobs.beforeClose()).active,true);
+});
+
+test('conflicts are explicit rejections and mismatched receipts cannot acknowledge a handoff',async()=>{
+  const h=generation();
+  h.postImpl=async()=>{throw Object.assign(Error('operation_conflict'),{status:409});};
+  const sending=h.click();await assert.rejects(h.jobs.beforeClose(),/operation_conflict/);await sending;
+  assert.deepEqual(h.calls,[]);assert.match(h.section().textContent,/operation_conflict/);
+  await assert.rejects(h.jobs.beforeClose(),/operation_conflict/);
+  h.section().button('放弃本次提交').onclick();
+  assert.equal((await h.jobs.beforeClose()).active,false);
+  let valid;
+  h.postImpl=async(path,body)=>{valid=receipt(body);return {...valid,target:'other'};};
+  h.apiImpl=async()=>({...valid,items:valid.items.slice(0,1)});
+  await h.click();await assert.rejects(h.jobs.beforeClose(),/不匹配/);
+  h.apiImpl=async()=>({batches:[valid]});await h.jobs.restore();
+  assert.doesNotMatch(h.section().textContent,/接管待核对/);assert.equal(h.writes.length,2);
+});
+
+test('reopen projects 2 submitted, 1 unknown and 17 waiting, controls serialize without resubmitting',async()=>{
+  const h=generation();let batch=receipt({target:'local',operation_id:'op1',items:Array(20).fill({})});
+  batch.status='receipt_unknown';
+  for(const i of [0,1])Object.assign(batch.items[i],{status:'submitted',prompt_id:'p'+i});
+  batch.items[2].status='receipt_unknown';
+  h.apiImpl=async path=>path.startsWith('/api/job?')?{status:'cancelled'}:{batches:[batch]};
+  await h.jobs.restore();const section=h.section();
+  assert.match(section.textContent,/已投递 2.*回执待核对 1.*待派发 17/);
+  const details=section.all().find(el=>el.tag==='details');details.open=true;details.ontoggle();
+  assert.match(section.textContent,/op1-19/);
+  assert.deepEqual(structuredClone(await h.jobs.beforeClose()),{accepted:true,active:true});
+  assert.deepEqual(h.writes,[]);assert.equal(h.saves,0);
+  h.$('#instanceSel').value='other';section.button('p0').onclick();assert.match(h.toasts.at(-1),/切回实例/);
+  h.$('#instanceSel').value='local';section.button('p0').onclick();await flush();
+  assert.equal(h.$('#jobActions').buttons('用相同参数再生成').length,0);
+  h.postImpl=async(path,body)=>{
+    batch={...batch,paused:body.action==='pause',cancel_requested:body.action==='cancel'};return batch;
+  };
+  const pause=section.button('暂停派发');await Promise.all([pause.onclick(),pause.onclick()]);
+  assert.match(section.textContent,/已暂停派发/);assert.ok(section.all().find(el=>el.tag==='details').open);
+  await section.button('继续派发').onclick();assert.doesNotMatch(section.textContent,/已暂停派发/);
+  h.confirm=false;await section.button('取消批次').onclick();h.confirm=true;
+  await section.button('取消批次').onclick();assert.match(section.textContent,/已请求取消/);
+  assert.doesNotMatch(section.textContent,/已取消/);
+  assert.deepEqual(h.writes,['pause','resume','cancel'].map(action=>['/api/batches/control',{operation_id:'op1',action}]));
+  for(const item of batch.items)item.status='cancelled';batch.status='cancelled';
+  assert.deepEqual(structuredClone(await h.jobs.beforeClose()),{accepted:true,active:false});
+  assert.match(section.textContent,/已结束 20\/20.*已取消 20/);
+});
+
+test('stale lists cannot replace new receipts, hidden pauses refresh, failed reads preserve rows and block close',async()=>{
+  const h=generation(),old=deferred();
+  assert.deepEqual(structuredClone(await h.jobs.beforeClose()),{accepted:true,active:false});
+  h.apiImpl=()=>old.promise;const first=h.jobs.restore();await h.click();
+  old.resolve({batches:[]});await first;assert.match(h.section().textContent,/待派发 20/);
+  h.visibility(true);await h.context.refreshSessionJobs();assert.equal(h.calls.length,2);
+  h.apiImpl=async()=>({});await assert.rejects(h.jobs.beforeClose(),/列表不完整/);
+  assert.match(h.section().textContent,/批次读取失败.*待派发 20/);
+  const batch=receipt(h.writes[0][1]);Object.assign(batch.items[0],{prompt_id:'now',status:'submitted'});
+  h.apiImpl=async path=>path==='/api/batches'?{batches:[batch]}:{status:'queued'};
+  h.visibility(false);await h.context.refreshSessionJobs();
+  assert.equal(h.context.state.job,'now');assert.doesNotMatch(h.section().textContent,/批次读取失败/);
+  assert.match(h.section().textContent,/待派发 19/);
+});
+
+test('the local drawer can recover tasks even while the initial editor load is blocked',async()=>{
+  const h=generation();delete h.context.window.MimiDraft;
+  const batch=receipt({operation_id:'op1',target:'local',items:[{}]});
+  h.apiImpl=async path=>path==='/api/batches'?{batches:[batch]}:h.memory;
+  await h.show();assert.match(h.section().textContent,/待派发 1/);
+  h.context.window.agentBridgePanels.localAdmin=()=>false;
+  await assert.rejects(h.jobs.restore(),/管理员/);
+  await h.section().button('暂停派发').onclick();assert.equal(h.writes.length,0);
+});
+
+test('a lost prompt receipt stops live tracking and never submits a replacement',async()=>{
+  const h=generation();h.$('#copies').value='1';
+  let batch;
+  h.postImpl=async(path,body)=>{
+    batch=receipt(body);
+    Object.assign(batch.items[0],{prompt_id:'check',status:'submitted'});
+    return batch;
+  };
+  const result=deferred();
+  h.apiImpl=path=>path==='/api/batches'?{batches:[batch]}:result.promise;
+  await h.click();assert.equal(h.context.state.job,'check');
+  batch=structuredClone(batch);batch.status=batch.items[0].status='receipt_unknown';
+  await h.jobs.restore();result.resolve({status:'running'});await flush();
+  assert.match(h.$('#renderState').textContent,/回执待核对/);assert.equal(h.timers.size,0);
+  assert.equal(h.writes.length,1);assert.equal(h.calls.filter(path=>path.startsWith('/api/job')).length,1);
+});
+
+test('non-local single caller keeps the original run route only after panel identity is ready',async()=>{
+  const h=generation();h.context.window.agentBridgePanels.localAdmin=()=>false;
+  h.postImpl=async()=>({prompt_id:'single'});h.apiImpl=async()=>({status:'queued'});
+  await h.click();assert.equal(h.writes.length,0);
+  h.context.window.agentBridgePanels.ready=()=>false;await h.context.enqueue('moss',[{}]);
+  assert.equal(h.writes.length,0);h.context.window.agentBridgePanels.ready=()=>true;
+  await h.context.enqueue('moss',[{seed:'3'}]);assert.equal(h.saves,0);
+  assert.deepEqual(h.writes,[['/api/run',{workflow:'moss',params:{seed:'3'}}]]);
+  assert.equal(h.context.state.job,'single');
+});
 
 test('pending/running/history load only on expansion, preserve open rows, copy precise node values',async()=>{
   const h=harness();h.live.running=[{prompt_id:'active'}];await h.show();

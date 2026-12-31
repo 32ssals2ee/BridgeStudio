@@ -1,5 +1,7 @@
-// 切页缓存和撤回快照。可选的本机存档由 studio-edits.js 管理。
+// 切页、撤回与主创作草稿共用编辑快照。单个工作流的可选存档由 studio-edits.js 管理。
 const drafts = new Map(), undoEdits = new Map();
+let draftLinks = {}, scheduleDraft = () => {};
+let workflowFingerprint, incomingFingerprint, draftSelection;
 const draftFields=()=>[...document.querySelectorAll('#params [data-k]'),...document.querySelectorAll('#promptParts [data-k]')];
 const fieldFor = key => draftFields().find(el=>el.dataset.k===key);
 function setField(el,value){
@@ -9,28 +11,60 @@ function setField(el,value){
 }
 function draft(){
   if(typeof syncActiveLoraDraft==='function') syncActiveLoraDraft();
+  const controls=draftFields();
   return {positive:$('#positive').value, negative:$('#negative').value, emptyNegative:state.emptyNegative,
-    fields:draftFields().map(el=>[el.dataset.k, el.type==='checkbox'?el.checked:el.value]),
+    fields:controls.map(el=>[el.dataset.k, el.type==='checkbox'?el.checked:el.value]),
+    fixed:controls.filter(el=>el.dataset.fixed==='1').map(el=>el.dataset.k),
+    sampler:[...document.querySelectorAll('#params .samplerTabs button')].findIndex(el=>el.getAttribute?.('aria-pressed')==='true'),
+    copies:$('#copies').value,seedPlan:$('#seedPlan').value,links:structuredClone(draftLinks),
     target:state.loraTarget, stack:state.loraDirty ? structuredClone(state.loraStack) : null,
     loraActiveKey:state.loraActiveKey || null,
     autoTriggers:!!state.autoTriggers,components:{...state.componentChanges},
     loraDrafts:state.loraDrafts ? structuredClone(state.loraDrafts) : null};
 }
-function keepDraft(){ if(state.wf && state.detail) drafts.set(state.wf,draft()); }
+function keepDraft(){
+  // selectWf 异步读取完详情与存档后，在替换编辑器之前调用这里。
+  if(state.loading && draftSelection?.request===selection && draftSelection.before!==JSON.stringify(draft())){
+    throw Error('读取期间已有新编辑，请重新选择草稿');
+  }
+  if(state.wf && state.detail) drafts.set(state.wf,draft());
+  scheduleDraft();
+}
 function applyDraft(data){
   state.autoTriggers=!!data.autoTriggers;
   state.componentChanges={...data.components};
   $('#positive').value=data.positive;
   $('#negative').value=data.negative;
   setEmptyNegative(data.emptyNegative);
-  for(const [key,val] of data.fields){
-    const el=fieldFor(key);
-    if(el&&(el.dataset.lookup||!el.options||[...el.options].some(o=>o.value===String(val))))setField(el,val);
+  if(data.links) draftLinks=structuredClone(data.links);
+  if(data.copies!=null) $('#copies').value=String(data.copies);
+  if(data.seedPlan) $('#seedPlan').value=data.seedPlan;
+  const controls=new Map(draftFields().map(el=>[el.dataset.k,el]));
+  const variant=data.fields.find(([key])=>key===state.detail?.variant_field);
+  if(variant && controls.has(variant[0])){
+    const el=controls.get(variant[0]);
+    if(!el.options || [...el.options].some(o=>o.value===String(variant[1]))) setField(el,variant[1]);
   }
+  // 先按变体切换默认值，再恢复用户输入（包括恰好与原默认值相同的输入）。
   if(typeof applyVariantVisibility==='function' && state.detail) applyVariantVisibility(state.detail);
+  for(const [key,val] of data.fields){
+    const el=controls.get(key);
+    if(el&&(el.dataset.lookup||!el.options||[...el.options].some(o=>o.value===String(val))))setField(el,val);
+    if(el?.dataset.seed!==undefined && data.fixed){
+      const fixed=data.fixed.includes(key);
+      el.dataset.fixed=fixed?'1':'0';
+      const lock=el.parentElement?.querySelector('.seedLock');
+      if(lock){
+        lock.textContent=fixed?'已固定':'随策略';
+        lock.setAttribute('aria-pressed',String(fixed));
+      }
+    }
+  }
+  if(data.sampler>=0) document.querySelectorAll('#params .samplerTabs button')[data.sampler]?.click();
+  if(typeof refreshImageSlots==='function') refreshImageSlots();
   if(data.loraDrafts && state.loraDrafts && state.loraDetail===state.detail){
     for(const [key,dr] of Object.entries(data.loraDrafts)){
-      if(!state.loraDrafts[key] || !dr || !Array.isArray(dr.stack)) continue;
+      if(!Object.hasOwn(state.loraDrafts,key) || !dr || !Array.isArray(dr.stack)) continue;
       state.loraDrafts[key].stack=structuredClone(dr.stack);
       state.loraDrafts[key].dirty=!!dr.dirty;
     }
@@ -44,12 +78,20 @@ function applyDraft(data){
     state.loraStack=structuredClone(data.stack);state.loraDirty=true;renderLoraEditor();
   }
   window.StudioEdits?.render();
+  scheduleDraft();
 }
 function restoreDraft(id){
+  workflowFingerprint=incomingFingerprint?.id===id?incomingFingerprint.value:undefined;
+  incomingFingerprint=null;
   if(drafts.has(id)) applyDraft(drafts.get(id));
+  else if(drafts.size) draftLinks={};
   $('#undoDraft').disabled=!undoEdits.has(id);
+  scheduleDraft();
 }
-function saveUndo(data=draft()){undoEdits.set(state.wf,data);$('#undoDraft').disabled=false;}
+function saveUndo(data=draft()){
+  undoEdits.set(state.wf,data);$('#undoDraft').disabled=false;
+  scheduleDraft();
+}
 function resetDesk(){
   state.autoTriggers=false;state.componentChanges={};
   renderParams(state.detail);renderLoraMini(state.detail);
@@ -102,7 +144,384 @@ $('#showOutputs').onclick=()=>switchPage('gal');
 $('#flowAdapt').onclick=()=>sendToPanel('toolflow','ac-select',{type:'bridge.workflow',workflow:state.wf,adapt:true});
 $('#toolEdit').onclick=()=>sendToPanel('toolflow','ac-select',{type:'bridge.workflow',workflow:state.wf});
 function post(path,body={}){return api(path,{method:'POST',body:JSON.stringify(body)});}
-function studio(op,data){return post('/api/studio/'+op,data);}
+async function studio(op,data){
+  if(op!=='draft') return post('/api/studio/'+op,data);
+  // selectWf 已通过 StudioEdits.read 读取当前图指纹。主草稿复用相同的版本判定。
+  const request=selection;
+  const record=await post('/api/studio/draft',data);
+  if(request===selection) incomingFingerprint={id:data.workflow,value:record.fingerprint};
+  return record;
+}
+// 主草稿只在主面板验证身份并完成首次工作流加载后启用。
+window.MimiDraft=(()=>{
+  'use strict';
+  const isMap=value=>value!==null && typeof value==='object' && !Array.isArray(value);
+  const links=['materials','references','selected'];
+  const previews=new WeakMap();
+  let current, loading, writing, timer, status, initialized=false;
+  let requested='main', generation=0, blocked, failedInput;
+  function requireAdmin(){
+    const panels=window.agentBridgePanels;
+    if(!panels?.ready?.() || !panels.localAdmin?.()) throw Error('请从本机管理员主面板读取草稿');
+  }
+
+  function show(message,actions=[]){
+    if(!status){
+      status=document.createElement('div');
+      status.className='row hint';
+      status.setAttribute('role','status');
+      $('#promptBox').append(status);
+    }
+    const archive=$('#draftStatus');
+    if(archive?.textContent==='仅本页保留') archive.textContent='未另存工作流副本';
+    const missing=[draftLinks.materials,draftLinks.references].some(list=>Array.isArray(list) &&
+      list.some(ref=>['offline','missing','modified','denied'].includes(ref?.last_status)));
+    if(missing) message+=' · 部分素材暂不可用，已保留引用';
+    status.textContent=message;
+    for(const [label,action] of actions){
+      const button=document.createElement('button');
+      button.type='button';button.textContent=label;
+      button.onclick=()=>action().catch(error=>toast(error.message));
+      status.append(button);
+    }
+  }
+  function report(error){
+    const actions=[];
+    if(blocked){
+      actions.push(['重新读取',()=>recover(false)]);
+      if(blocked.code!=='draft_format_unsupported') actions.push(['用本页保存',()=>recover(true)]);
+    }else actions.push(['重试保存',()=>save()]);
+    show('创作草稿未保存 · '+error.message,actions);
+  }
+  function checkDocument(data,id){
+    if(data?.draft_id!==id || !Number.isSafeInteger(data.revision) || data.revision<0 || !isMap(data.content)){
+      throw Error('草稿回包无效，请重新读取');
+    }
+    if(data.format_version!==1) throw Object.assign(Error('请升级后读取此草稿，已保留原件'),{code:'draft_format_unsupported'});
+    // 浏览器对超出安全范围的 JSON 整数已丢失精度，不能把舍入值写回旧原件。
+    JSON.stringify(data.content,(key,value)=>{
+      if(typeof value==='number' && (!Number.isFinite(value)||Number.isInteger(value)&&!Number.isSafeInteger(value))){
+        throw Object.assign(Error('草稿包含超出精度的数字，请使用十进制字符串'),{code:'draft_format_unsupported'});
+      }
+      return value;
+    });
+    return data;
+  }
+  async function read(id){
+    return checkDocument(await api('/api/draft?draft_id='+encodeURIComponent(id)),id);
+  }
+  function identity(){return {draft_id:current.draft_id,revision:current.revision};}
+  function checkActive(turn){
+    requireAdmin();
+    if(blocked) throw blocked;
+    if(!current || loading && loading!==turn || state.loading) throw Error('创作草稿尚未就绪，请稍后重试');
+  }
+  function stamp(){return JSON.stringify([generation,selection,state.wf,draft()]);}
+  function changed(){return Error('创作草稿有变化，请核对后重试');}
+  function imageKeys(){return new Set((state.detail?.fields||[]).filter(f=>f.type==='image').map(f=>f.key));}
+  function checkReference(images,key,value){
+    if(images.has(key) &&
+       (typeof value!=='string' || /[:\\]|^\/|(?:^|\/)\.\.(?:\/|$)/.test(value.trim()))){
+      throw Error('参考图只可保存相对引用，请先选图上传');
+    }
+  }
+  function capture(){
+    const base={...current.content}, wf=state.wf;
+    // 撤回和工作流切换可移除关联，不能从上一份快照重新带回已清除的选择。
+    for(const key of links) delete base[key];
+    const local=draft();
+    if(!wf || !state.detail){
+      if(base.workflow) throw Error('工作流已不可用，已保留原草稿');
+      return {...base,positive:local.positive,negative:local.negative,
+        copies:local.copies,seedPlan:local.seedPlan,...draftLinks};
+    }
+    const previous=base.workflow===wf?base:{};
+    if(!base.workflow){delete base.positive;delete base.negative;}
+    const images=imageKeys();
+    const params={...previous.params};
+    for(const [key,value] of local.fields){
+      checkReference(images,key,value);
+      params[key]=value;
+    }
+    const slot=state.detail.prompt_slot;
+    if(slot) params[slot]=local.positive;
+    if(!$('#negative').hidden || state.detail.fields?.some(f=>f.key==='negative')) params.negative=local.negative;
+    const groups={...previous.loraDrafts};
+    for(const [key,group] of Object.entries(local.loraDrafts||{})){
+      checkedLoraStack(group.stack);
+      groups[key]={...groups[key],...group};
+    }
+    return {...base,workflow:wf,fingerprint:workflowFingerprint,params,
+      copies:local.copies,seedPlan:local.seedPlan,fixed:local.fixed,sampler:local.sampler,
+      components:local.components,loraDrafts:groups,loraActiveKey:local.loraActiveKey,
+      autoTriggers:local.autoTriggers,emptyNegative:local.emptyNegative,...local.links};
+  }
+  function restoreParams(local,params,partial=false){
+    if(!isMap(params)) throw Error('草稿参数格式无效');
+    const fields=new Map(local.fields);
+    const images=imageKeys();
+    const controls=new Map(draftFields().map(el=>[el.dataset.k,el]));
+    for(const [key,value] of Object.entries(params)){
+      const el=key===state.detail.prompt_slot?$('#positive'):key==='negative'?$('#negative'):controls.get(key);
+      if(!el && !partial) continue; // 保留缺少映射的扩展参数，不投递给其他节点。
+      if(!el || (partial && (el.disabled || el.hidden || el.closest?.('[data-fkey][hidden]') || el.dataset.fixed==='1'))){
+        throw Error('当前工作流无法回填此字段，或字段已固定');
+      }
+      if(!['string','boolean','number'].includes(typeof value) ||
+         (el.type==='number' && value!=='' && !Number.isFinite(Number(value))) ||
+         (el.options && !el.dataset.lookup && ![...el.options].some(o=>o.value===String(value)))){
+        throw Error('草稿参数与当前工作流选项不匹配，请核对来源');
+      }
+      checkReference(images,key,value);
+      if(key===state.detail.prompt_slot) local.positive=String(value);
+      else if(key==='negative') local.negative=String(value);
+      else fields.set(key,el.dataset.seed!==undefined?String(value):value);
+      if(partial && key===(state.detail.negative_slot||'negative')) local.emptyNegative=value===''?key:undefined;
+    }
+    local.fields=[...fields];
+  }
+  function restoreContent(content){
+    const local=draft();
+    local.links=Object.fromEntries(links.filter(key=>Object.hasOwn(content,key)).map(key=>[key,content[key]]));
+    if(content.fixed!=null && (!Array.isArray(content.fixed)||content.fixed.some(key=>typeof key!=='string')) ||
+       content.seedPlan!=null && !['fixed','random','step'].includes(content.seedPlan) ||
+       content.copies!=null && !['string','number'].includes(typeof content.copies) ||
+       content.components!=null && !isMap(content.components) ||
+       content.loraDrafts!=null && !isMap(content.loraDrafts)) throw Error('草稿编辑状态无效');
+    if(!content.workflow){
+      draftLinks=local.links;
+      for(const key of ['positive','negative','copies','seedPlan']){
+        if(content[key]!=null) $('#'+key).value=String(content[key]);
+      }
+      return;
+    }
+    if(content.fingerprint && content.fingerprint!==workflowFingerprint) throw Error('工作流版本已变化，已保留原草稿');
+    restoreParams(local,content.params??{});
+    for(const key of ['copies','seedPlan','fixed','sampler','emptyNegative','components','loraActiveKey','autoTriggers']){
+      if(Object.hasOwn(content,key)) local[key]=content[key];
+    }
+    for(const [key,group] of Object.entries(content.loraDrafts||{})){
+      if(!Object.hasOwn(local.loraDrafts||{},key)) throw Error('工作流缺少原 LoRA 组，已保留草稿');
+      checkedLoraStack(group?.stack);
+      for(const item of group.stack){
+        const t=item.trigger;
+        if(t && ![t.words,t.disabled].every(a=>Array.isArray(a)&&a.every(word=>typeof word==='string'))){
+          throw Error('草稿中的触发词无效');
+        }
+      }
+      local.loraDrafts[key]=group;
+    }
+    applyDraft(local);
+  }
+
+  async function selectWorkflow(wf,turn){
+    const guard=draftSelection={request:selection+1,before:JSON.stringify(draft())};
+    try{await selectWf(wf);}
+    finally{if(draftSelection===guard) draftSelection=null;}
+    requireAdmin();
+    if(turn!==generation || guard.request!==selection || state.loading) throw changed();
+    if(state.wf!==wf || state.detail?.id!==wf) throw Error('草稿工作流暂不可用，已保留原件');
+  }
+  async function restore(data,turn,reset){
+    const wf=data.content.workflow;
+    if(wf!=null && (typeof wf!=='string' || !wf.trim())) throw Error('草稿工作流标识无效');
+    const previous=state.wf, before=draft();
+    if(wf && (wf!==state.wf || !state.detail)) await selectWorkflow(wf,turn);
+    try{
+      if(reset){
+        if(state.detail) resetDesk();
+        else{$('#positive').value='';$('#negative').value='';}
+        $('#copies').value='1';$('#seedPlan').value='fixed';
+      }
+      restoreContent(data.content);
+    }catch(error){
+      if(previous && previous!==state.wf) await selectWorkflow(previous,turn);
+      if(reset && state.detail) applyDraft(before);
+      if(reset && !state.detail) restoreContent({...before,...before.links});
+      throw error;
+    }
+    if(reset){
+      drafts.clear();undoEdits.clear();$('#undoDraft').disabled=true;
+    }
+    // 同一工作流也可能换了草稿，作废旧窗口票据及仍在途的参考图、实验回填。
+    selection++;
+    current=data;
+    blocked=null;
+    show(data.revision?'已恢复创作草稿':'创作草稿将自动保存');
+  }
+  async function load(id,mode){
+    requireAdmin();
+    if(state.loading){
+      if(draftSelection?.request!==selection) throw Error('请等待工作流加载完成');
+      // selectWf 在任何界面写入前检查该代际，后一次打开请求优先。
+      selection++;state.loading=false;updateSubmit();
+      $('#flowTitle').textContent=state.detail?.name || state.wf || '选择工作流';
+    }
+    const switching=current && current.draft_id!==id;
+    const turn=++generation;
+    loading=turn;
+    clearTimeout(timer);
+    const before=stamp();
+    try{
+      if(current && !switching && !mode){
+        // 打开另一草稿期间返回原 ID。此时编辑器仍属于原草稿，保留正在保存的输入。
+        while(writing) await writing;
+        if(turn!==generation) throw changed();
+        return identity();
+      }
+      if(switching) await save({turn});
+      if(turn!==generation) throw changed();
+      const data=await read(id);
+      requireAdmin();
+      if(before!==stamp() || state.loading) throw changed();
+      if(mode==='local'){
+        current=data;blocked=null;
+      }else await restore(data,turn,switching||mode==='remote');
+      if(turn!==generation) throw changed();
+      requested=id;
+    }catch(error){
+      if(turn===generation){
+        if(switching && !blocked) show('切换草稿失败，已保留本页编辑 · '+error.message);
+        else{
+          requested=current?.draft_id||id;
+          failedInput=before;blocked=error;report(error);
+        }
+      }
+      throw error;
+    }finally{
+      if(turn===generation) loading=null;
+    }
+    if(mode==='local') return save();
+    return identity();
+  }
+  async function recover(local){
+    if(!confirm(local?'读取最新修订并用本页内容覆盖已保存的创作草稿？':'放弃本页修改并载入最新创作草稿？')) return;
+    return load(requested,local?'local':'remote');
+  }
+  async function ready(id='main'){
+    requireAdmin();
+    if(!initialized){
+      initialized=true;
+      for(const event of ['input','change','click']){
+        for(const selector of ['#tab-gen','#genbar']) $(selector).addEventListener(event,scheduleDraft);
+      }
+      window.addEventListener('pagehide',()=>flush(true));
+      document.addEventListener('visibilitychange',()=>{if(document.hidden) flush(true);});
+    }
+    if(!loading && current?.draft_id===id){checkActive();return identity();}
+    // 主面板的“重试”可重新读取首次失败的请求；本页有新输入时保留给用户选择。
+    if(blocked && (current || failedInput!==stamp())) throw blocked;
+    return load(id);
+  }
+
+  async function write(request,keepalive){
+    const body=JSON.stringify(request);
+    let data;
+    try{
+      data=await api('/api/draft',{method:'POST',body,keepalive:keepalive&&new Blob([body]).size<60000});
+    }catch(error){
+      if(error.code!=='draft_conflict') throw error;
+      // 上次保存可能已成功但丢失回包。只认紧邻且内容完全相同的修订。
+      data=await read(request.draft_id);
+      if(data.revision!==request.revision+1 || JSON.stringify(data.content)!==JSON.stringify(request.content)) throw error;
+    }
+    checkDocument(data,request.draft_id);
+    if(data.revision!==request.revision+1 || JSON.stringify(data.content)!==JSON.stringify(request.content)){
+      throw Error('草稿保存结果不匹配，请重新核对');
+    }
+    current=data;
+    show('创作草稿已保存');
+  }
+  async function confirmRevision(){
+    const latest=await read(current.draft_id);
+    if(latest.revision!==current.revision || JSON.stringify(latest.content)!==JSON.stringify(current.content)){
+      throw Object.assign(Error('草稿已在其他窗口更新'),{code:'draft_conflict'});
+    }
+  }
+  async function save({keepalive=false,automatic=false,turn}={}){
+    checkActive(turn);
+    clearTimeout(timer);
+    const before=stamp(), owner=current.draft_id;
+    try{
+      // 同一在途写入可以有多个等待方，唤醒后重新检查先到者是否已开始下一修订。
+      const joined=!!writing;
+      while(writing) await writing;
+      requireAdmin();
+      if(before!==stamp() || state.loading) throw changed();
+      const content=capture();
+      const dirty=!current.revision || JSON.stringify(content)!==JSON.stringify(current.content);
+      if(dirty || (!joined && !automatic)){
+        const job=dirty ? write({...identity(),format_version:1,content},keepalive) : confirmRevision();
+        writing=job.finally(()=>{writing=null;});
+        await writing;
+      }
+      requireAdmin();
+      if(before!==stamp() || state.loading) throw changed();
+      return identity();
+    }catch(error){
+      if(owner===current.draft_id){
+        if(['draft_conflict','draft_format_unsupported'].includes(error.code)) blocked=error;
+        if(!automatic && (!loading || loading===turn)) report(error);
+      }
+      throw error;
+    }
+  }
+  function flush(keepalive=false){
+    if(!current || loading || blocked || state.loading) return;
+    save({keepalive,automatic:true}).catch(error=>{if(!loading) report(error);});
+  }
+  scheduleDraft=()=>{
+    if(!current || loading || blocked) return;
+    clearTimeout(timer);
+    timer=setTimeout(flush,550);
+  };
+
+  function snapshot(){
+    checkActive();
+    const copy=structuredClone({...identity(),format_version:1,content:capture()});
+    previews.set(copy,{stamp:stamp(),revision:current.revision,detail:state.detail});
+    return copy;
+  }
+  function apply(patch,preview){
+    checkActive();
+    const original=previews.get(preview);
+    if(!original || original.detail!==state.detail || original.revision!==current.revision ||
+       original.stamp!==stamp() || writing || state.sending) throw changed();
+    if(!isMap(patch) || !Object.keys(patch).length || Object.keys(patch).some(k=>k!=='params' && !links.includes(k))){
+      throw Error('只能回填参数、素材、参考和选中项');
+    }
+    const local=draft();
+    if(Object.hasOwn(patch,'params')){
+      if(!state.detail) throw Error('请先选择工作流');
+      restoreParams(local,patch.params,true);
+    }
+    for(const key of links){
+      if(!Object.hasOwn(patch,key)) continue;
+      const value=patch[key];
+      if(key==='selected'){
+        const id=item=>typeof item==='string' || Number.isSafeInteger(item) || item===null;
+        if(!id(value) && !(isMap(value) && Object.values(value).every(id))) throw Error('请提供选中项标识');
+      }else if(!Array.isArray(value) || !value.every(ref=>isMap(ref) &&
+        ['scope','resource_id','version'].every(k=>typeof ref[k]==='string'&&ref[k].trim()))){
+        throw Error('请提供素材来源、资源标识与版本');
+      }
+      local.links[key]=key==='selected'?structuredClone(value):value.map(({scope,resource_id,version,last_status})=>{
+        const ref={scope,resource_id,version};
+        if(typeof last_status==='string') ref.last_status=last_status;
+        return ref;
+      });
+    }
+    previews.delete(preview);
+    if(state.detail){
+      saveUndo();applyDraft(local);
+    }else{
+      draftLinks=local.links;scheduleDraft();
+    }
+    return snapshot();
+  }
+  return Object.freeze({ready,save:()=>save(),snapshot,apply});
+})();
+
 async function globalAction(op,question){
   if(!confirm(question))return;
   await post('/api/'+op);toast('请求已发送');refreshStatus();
@@ -255,13 +674,13 @@ function receiveHost(data){
     ? data.param_keys.filter(k=>typeof k==='string').slice(0,200) : [];
   const posEl=$('#positive'), negEl=$('#negative');
   const keepPos=posEl?posEl.value:null, keepNeg=negEl?negEl.value:null;
-  Promise.resolve(select(workflow)).then(()=>{
-    try{
-      const slot=(state.detail && state.detail.prompt_slot) || 'positive';
-      if(posEl && keepPos && keys.indexOf(slot)<0)posEl.value=keepPos;
-      if(negEl && keepNeg && keys.indexOf('negative')<0)negEl.value=keepNeg;
-    }catch(e){/* 主面板结构变化：忽略 */}
-  }).catch(()=>{});
+  const result=select(workflow), request=selection;
+  Promise.resolve(result).then(()=>{
+    if(request!==selection || state.wf!==workflow || state.loading) return;
+    const slot=state.detail?.prompt_slot || 'positive';
+    if(posEl && keepPos && keys.indexOf(slot)<0)posEl.value=keepPos;
+    if(negEl && keepNeg && keys.indexOf('negative')<0)negEl.value=keepNeg;
+  }).catch(error=>toast(error.message));
 }
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin || e.source!==$('#panelFrame').contentWindow)return;

@@ -48,3 +48,21 @@
 #tab-queue .job-status[data-status="lost"] { color:var(--warn); }
 #tab-queue .job-status[data-status="cancelled"] { color:var(--dim); }
 #tab-queue .job-row > .job-notice { flex:1 0 100%; margin:0; word-break:break-word; }
+
+#tab-queue .generation-batches, #recentJobs .batch-alert, #recentJobs .batch-link {
+  min-width:0; overflow-wrap:anywhere; white-space:normal; text-align:left;
+}
+#recentJobs .batch-alert, #tab-queue .job-status[data-status="receipt_unknown"] { color:var(--warn); }
+#tab-queue .job-status[data-status="completed"] { color:var(--ok); }
+#tab-queue .job-status[data-status="failed"] { color:var(--err); }
+#tab-queue .batch-row { border-top:1px solid var(--line); padding:10px 0; }
+#tab-queue .batch-row summary { cursor:pointer; padding:6px 0; font-variant-numeric:tabular-nums; }
+#tab-queue .batch-row .job-tools { margin:6px 0 0; }
+#tab-queue .batch-info { display:block; flex-basis:100%; color:var(--dim); font-size:13px; }
+#tab-queue .batch-items { list-style:none; padding:0; margin:8px 0; }
+#tab-queue .batch-item {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:9px;
+  border-top:1px solid var(--line); font-variant-numeric:tabular-nums;
+}
+#tab-queue .batch-item code { min-width:0; flex:1 1 230px; user-select:text; }
+#tab-queue .generation-batches .job-notice button { margin:4px; }

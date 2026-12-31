@@ -692,7 +692,14 @@ class PluginContext:
         if not path.startswith("/api/"):
             raise ValueError(f"插件数据路由必须以 /api/ 开头：{path}")
         namespace = f"/api/{self.plugin_id}"
-        if path != namespace and not path.startswith(namespace + "/"):
+        if path == "/api/draft":
+            # Reserve the exact alias even if a plugin named 'draft' is installed.
+            if (self.plugin_id != "studio" or not permissions.is_trusted(self.plugin_id)
+                    or self.root != config.ROOT / "plugins" / "studio"
+                    or self.manifest.get("execution", "inprocess") != "inprocess"
+                    or getattr(handler, "local_browser_only", False) is not True):
+                raise ValueError("创作草稿仅允许内置 studio 注册本机路由")
+        elif path != namespace and not path.startswith(namespace + "/"):
             raise ValueError(f"路由必须属于 {namespace}/：{path}")
         if not callable(handler) or any((m, p) == (method, path) for m, p, _ in self._routes):
             raise ValueError(f"路由重复或处理器无效：{method} {path}")

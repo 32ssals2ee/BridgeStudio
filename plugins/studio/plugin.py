@@ -1,4 +1,6 @@
 """Web 与 AI 入口。POST 复用管理角色检查，不允许调用任意能力名。"""
+import json
+
 from agentbridge.services import studio, studio_edits, studio_sweep
 from agentbridge.output import CliError
 
@@ -9,8 +11,34 @@ def _route(handler):
     return handle
 
 
+def _creation_route(method):
+    def handle(query, body):
+        from agentbridge.services import draft
+        try:
+            if method == 'POST':
+                return draft.save(body)
+            ids = query.get('draft_id', [])
+            if len(ids) != 1:
+                raise CliError('bad_param', '请指定一个草稿标识', '请检查 draft_id')
+            return draft.get(ids[0])
+        except CliError as exc:
+            status = {'draft_conflict': 409, 'draft_format_unsupported': 409,
+                      'draft_save_failed': 500, 'draft_load_failed': 500}.get(exc.code)
+            if status is None:
+                raise
+            error = dict(code=exc.code, message=exc.message, hint=exc.hint)
+            headers = {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store'}
+            return status, headers, json.dumps(dict(ok=False, data=None, error=error), ensure_ascii=False).encode()
+
+    handle.local_browser_only = True
+    handle.no_store = True
+    return handle
+
+
 def setup(ctx):
     ctx.register_command(studio.register)
+    for method in ('GET', 'POST'):
+        ctx.register_route(method, '/api/draft', _creation_route(method))
 
     def private(fn):
         def handle(query, body):
