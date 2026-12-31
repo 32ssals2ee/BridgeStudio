@@ -16,12 +16,13 @@ function renderOutputs(items){
 const sessionJobs = new Map();
 const jobLabels={queued:'等待中',running:'执行中',done:'完成',success:'完成',error:'失败',cancelled:'已取消',unknown:'等待确认'};
 const finishedJob=status=>['done','success','error','cancelled'].includes(status);
+const backgroundJob=job=>!job.batch && job.id!==state.job && !finishedJob(job.status) && (job.missed||0)<10;
 let checkingJobs=false;
 // Piggyback on status refresh, rotating through at most four other session jobs per tick.
 async function refreshSessionJobs(){
   if(checkingJobs||document.hidden||window.BridgeSDK?.isAuthLost?.())return;
   const refreshing = batchJobs.refresh();
-  const pending=[...sessionJobs.values()].filter(j=>!j.batch&&j.id!==state.job&&!finishedJob(j.status)&&(j.missed||0)<10);
+  const pending=[...sessionJobs.values()].filter(backgroundJob);
   if(!pending.length)return refreshing;
   checkingJobs=true;
   let changed=false;
@@ -45,6 +46,7 @@ async function refreshSessionJobs(){
       }
     }
     if(changed)jobButtons();
+    batchJobs.signal();
   }finally{checkingJobs=false;}
   return refreshing;
 }
@@ -104,6 +106,58 @@ const batchJobs = (() => {
   let section, notice, rows, reading, sending, closing;
   let pending, pendingVersion, autoFollow, rejected, failure = '', readError = '';
   let checkedStorage = false, missing = false;
+  let tracked = {}, lastSignal, failedOperation;
+
+  // Use the same prompt and ledger snapshots as the creator. Never include job data in the event.
+  function signal(replay = false){
+    if(typeof window === 'undefined' || !window.dispatchEvent || !window.CustomEvent) return;
+    const target = currentTarget();
+    const status = (!tracked.target || tracked.target === target) && tracked.status;
+    const live = status && !finishedJob(status);
+    const detail = {
+      active: !!(sending || pending || live),
+      error: !!(failure || readError || status === 'error')
+    };
+    let progress = live ? tracked.progress : undefined;
+    for(const batch of batches.values()){
+      if(target && batch.target !== target) continue;
+      if(batch.operation_id === failedOperation) detail.error = true;
+      if(!active(batch)) continue;
+      if(batch.items.some(item=>item.status === 'failed' || item.status === 'receipt_unknown')) detail.error = true;
+      // /api/job can finish before the worker reconciles the same prompt.
+      if(!live){
+        const selected = status && batch.items.find(item=>item.prompt_id === state.job);
+        const done = batch.items.filter(item=>item === selected || terminal(item)).length;
+        if(done === batch.items.length) continue;
+        if(!detail.active || selected) progress = done ? done / batch.items.length : undefined;
+      }
+      detail.active = true;
+      if(batch.blocked) detail.error = true;
+    }
+    if(!detail.active) detail.active = [...sessionJobs.values()].some(backgroundJob);
+    if(!detail.error && detail.active && progress !== undefined) detail.progress = progress;
+    if(!replay && lastSignal?.active === detail.active && lastSignal.error === detail.error &&
+       lastSignal.progress === detail.progress) return;
+    lastSignal = Object.freeze(detail);
+    window.dispatchEvent(new window.CustomEvent('mimi:taskstatus',{detail:lastSignal}));
+  }
+
+  function track(status, target, sample){
+    if(!status){
+      tracked = {};
+      signal();
+      return;
+    }
+    if(tracked.id !== state.job) failedOperation = null;
+    const job = sessionJobs.get(state.job);
+    if(job?.batch && finishedJob(job.status) && !finishedJob(status)) status = job.status;
+    tracked = {id:state.job,status,target};
+    if(status === 'running' && sample?.state !== 'unknown' && Number.isFinite(sample?.value) &&
+       Number.isFinite(sample.max) && sample.max > 0){
+      tracked.progress = Math.max(0,Math.min(1,sample.value / sample.max));
+    }
+    signal();
+  }
 
   // Only an opaque ID survives a reload during POST. Parameters stay in this page until takeover.
   function remember(request){
@@ -260,6 +314,7 @@ const batchJobs = (() => {
       rows.replaceChildren(...order);
     }
     jobButtons();
+    signal();
   }
 
   function recent(box){
@@ -283,6 +338,7 @@ const batchJobs = (() => {
             watchVersion++;
             clearTimeout(state.timer);
             resumeJob = null;
+            tracked = {};
             $('#renderState').textContent = labels.receipt_unknown;
             $('#result').textContent = '等待后台在原实例核对投递记录';
             $('#jobActions').replaceChildren();
@@ -290,6 +346,7 @@ const batchJobs = (() => {
           continue;
         }
         const status = {submitted:'queued',completed:'done',failed:'error'}[item.status] || item.status;
+        if(tracked.id === id && terminal(item)) tracked = {id,status,target:batch.target};
         const old = previous.get(id);
         const job = old?.batch === batch.batch_id ? old : {id,batch:batch.batch_id,target:batch.target};
         job.status = status;
@@ -321,6 +378,7 @@ const batchJobs = (() => {
     if(!localAdmin()) throw Error('面板身份已变化，请重新核对');
     remember(null);
     failure = '';
+    failedOperation = batch.status === 'failed' ? batch.operation_id : null;
     if(request.items){
       batch.items.forEach((item,i)=>replay.set(item.job_id,request.items[i]));
       while(replay.size > 32) replay.delete(replay.keys().next().value);
@@ -335,7 +393,7 @@ const batchJobs = (() => {
     toast('后台已接管 ' + batch.items.length + ' 个任务');
   }
 
-  async function readList(){
+  async function readList(replayStatus = false){
     if(!localAdmin()) throw Error('请从本机管理员面板查询批次');
     recoverOperation();
     const request = reading = api('/api/batches',{cache:'no-store'});
@@ -361,10 +419,19 @@ const batchJobs = (() => {
         if(reading !== request) return;
       }
       if(match) validate(match,pending);
+      // Ignore historical failures on reopen, and retire the last error when new work arrives.
+      if(!next.has(failedOperation)) failedOperation = null;
+      const target = currentTarget();
+      for(const [op,batch] of next){
+        if(target && batch.target !== target) continue;
+        if(!batches.has(op) && active(batch)) failedOperation = null;
+        if(batch.status === 'failed' && batches.has(op) && active(batches.get(op))) failedOperation = op;
+      }
       batches.clear();
       for(const [op,batch] of next) batches.set(op,batch);
       for(const op of views.keys()) if(!next.has(op)) views.delete(op);
       readError = '';
+      if(replayStatus) lastSignal = null;
       if(match) accepted(pending,match);
       else project();
     }catch(e){
@@ -379,14 +446,18 @@ const batchJobs = (() => {
 
   async function restore(){
     if(controls.size) await Promise.allSettled(controls.values());
-    return closing || readList();
+    if(!closing) return readList(true);
+    const previous = lastSignal;
+    const result = await closing;
+    if(previous === lastSignal) signal(true);
+    return result;
   }
 
   function refresh(){
     if(localAdmin() && !reading && !closing && !sending && !controls.size &&
        !document.hidden && !window.BridgeSDK?.isAuthLost?.() &&
        (queueActive || pending || [...batches.values()].some(active) || readError)){
-      return restore().catch(e=>toast('无法刷新生成批次 · ' + e.message));
+      return readList().catch(e=>toast('无法刷新生成批次 · ' + e.message));
     }
   }
 
@@ -475,7 +546,10 @@ const batchJobs = (() => {
     updateSubmit();
     failure = '';
     rejected = null;
+    failedOperation = null;
+    if(finishedJob(tracked.status)) tracked = {};
     sending = action();
+    signal();
     try{
       await sending;
     }catch(e){
@@ -542,7 +616,7 @@ const batchJobs = (() => {
     if(!closing) closing = checkClose().finally(()=>{closing = null;});
     return closing;
   }
-  return {submit,canSubmit,restore,beforeClose,refresh,recent};
+  return {submit,canSubmit,restore,beforeClose,refresh,recent,track,signal};
 })();
 if(typeof window !== 'undefined') window.MimiJobs = {restore:batchJobs.restore,beforeClose:batchJobs.beforeClose};
 let watchVersion=0, resumeJob=null;
@@ -552,11 +626,13 @@ function followJob(id,target){
   resumeJob=null;
   state.job=id;clearTimeout(state.timer);jobButtons();
   const job=sessionJobs.get(id), box=$('#result');
+  batchJobs.track(job?.status || 'unknown',target);
   function canTrack(){
     if(version!==watchVersion)return false;
     if(!target || target===$('#instanceSel')?.value)return true;
     $('#renderState').textContent='已暂停跟踪';
     box.textContent='请切回实例 '+target+' 查看任务';
+    batchJobs.track();
     return false;
   }
   $('#renderState').textContent='等待状态';box.textContent='正在获取任务…';$('#jobActions').replaceChildren();
@@ -583,6 +659,7 @@ function followJob(id,target){
       $('#renderState').textContent=`${id.slice(0,7)} · ${jobLabels[d.status]||d.status}`;
       const done=finishedJob(d.status);
       if(done){
+        batchJobs.track(d.status,target);
         if(d.status==='done'||d.status==='success'){
           const out=d.outputs?.length?d.outputs:(d.images||[]);
           box.innerHTML=renderOutputs(out);
@@ -603,7 +680,10 @@ function followJob(id,target){
       let progress=null;
       if(d.status==='running')progress=await api('/api/progress?id='+encodeURIComponent(id)).catch(()=>null);
       if(!canTrack())return;
+      if(progress?.prompt_id && progress.prompt_id!==id)progress=null;
       missed=d.status==='unknown'?missed+1:0;
+      const failed = missed>=10 || progress?.state==='error';
+      batchJobs.track(failed?'error':d.status,target,progress);
       const label=progress?.max ? `采样 ${progress.value} / ${progress.max}` : d.queue_pos!=null?`排队位置 ${d.queue_pos}`:jobLabels[d.status];
       const wrap=ensureLive();
       if(!liveAttached){box.replaceChildren(wrap);liveAttached=true;}
@@ -625,6 +705,7 @@ function followJob(id,target){
       }
     }catch(e){
       if(!canTrack())return;
+      batchJobs.track('error',target);
       if(e && (e.status===401 || e.unauthorized)){box.textContent='登录已过期，请重新登录';return;}
       liveAttached=false;
       box.textContent=e.message;missed++;
@@ -774,8 +855,9 @@ function markRemoved(id){
   if(job){job.status='cancelled';jobButtons();}
   if(state.job===id){
     watchVersion++;clearTimeout(state.timer);resumeJob=null;
+    batchJobs.track('cancelled',job?.target);
     $('#renderState').textContent='已移除';$('#result').textContent='该任务已从等待队列移除。';
-  }
+  }else if(job) batchJobs.signal();
 }
 async function removeWaiting(view){
   const {id,remove}=view;
@@ -887,6 +969,7 @@ async function refreshQueue(){
     }
   };
   await Promise.all([draw('queue','#liveJobs',true),draw('history','#pastJobs',false),refreshMemory(),batchJobs.refresh()]);
+  if(ver===queueVersion) batchJobs.signal();
   if(ver===queueVersion && notice){
     notice.hidden=!failures.length;
     notice.textContent=[...new Set(failures)].join(' · ');

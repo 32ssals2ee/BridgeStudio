@@ -31,7 +31,13 @@ class Element {
 function harness(){
   const elements=new Map(),events={},timers=new Map();let seq=0;
   const $=key=>{if(!elements.has(key))elements.set(key,new Element('div'));return elements.get(key);};
-  const calls=[],writes=[],copied=[],toasts=[],questions=[];
+  const calls=[],writes=[],copied=[],toasts=[],questions=[],statuses=[];
+  const window={
+    CustomEvent:class {constructor(type,{detail}){this.type=type;this.detail=detail;}},
+    dispatchEvent(event){
+      if(event.type==='mimi:taskstatus')statuses.push(event.detail);
+    }
+  };
   const state={};
   const document={hidden:false,createElement:tag=>new Element(tag),addEventListener:(key,fn)=>events[key]=fn};
   const h={live:pending(),history:[{prompt_id:'past',status:'success',outputs:[]}],confirm:true,
@@ -39,7 +45,7 @@ function harness(){
     detail:async pid=>details(pid),remove:async pid=>({prompt_id:pid,state:'removed',cancelled:true})};
   const esc=value=>String(value==null?'':value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const safeMediaURL=url=>{const raw=String(url==null?'':url).trim();return raw.startsWith('/')&&!raw.startsWith('//')?raw:'';};
-  const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,window:{},structuredClone,
+  const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,window,structuredClone,
     navigator:{clipboard:{writeText:async text=>copied.push(text)}},toast:s=>toasts.push(s),
     confirm:q=>{questions.push(q);return h.confirm;},
     setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;},clearTimeout:key=>timers.delete(key),
@@ -58,7 +64,7 @@ function harness(){
   });
   vm.runInContext(source,context);
   vm.runInContext(binding,context);
-  return Object.assign(h,{$,calls,writes,copied,toasts,questions,timers,context,
+  return Object.assign(h,{$,calls,writes,copied,toasts,questions,timers,context,statuses,
     show:()=>context.watchQueue(true),hide:()=>context.watchQueue(false),refresh:()=>context.refreshQueue(),
     visibility:hidden=>{document.hidden=hidden;events.visibilitychange();},
     row:(pid=id,past=false)=>$(past?'#pastJobs':'#liveJobs').children.find(r=>r.buttons(pid).length),
@@ -261,6 +267,7 @@ test('a lost prompt receipt stops live tracking and never submits a replacement'
   batch=structuredClone(batch);batch.status=batch.items[0].status='receipt_unknown';
   await h.jobs.restore();result.resolve({status:'running'});await flush();
   assert.match(h.$('#renderState').textContent,/回执待核对/);assert.equal(h.timers.size,0);
+  assert.deepEqual({...h.statuses.at(-1)},{active:true,error:true});
   assert.equal(h.writes.length,1);assert.equal(h.calls.filter(path=>path.startsWith('/api/job')).length,1);
 });
 
@@ -392,6 +399,123 @@ test('renderOutputs handles text/image/video/audio and skips unsupported kinds',
   assert.equal(h.context.renderOutputs([{kind:'3d',url:'/api/x'},{kind:'file',url:'/api/x'}]),hint);
   assert.equal(h.context.renderOutputs([{kind:'image',url:''}]),hint);
   assert.equal(h.context.renderOutputs([]),hint);
+});
+
+test('task status follows the selected prompt only, with bounded progress, unknown values and terminal states',async()=>{
+  const h=harness(),old=deferred();
+  let status='running',progress={prompt_id:id,value:9,max:20,preview:{rev:1}};
+  h.apiImpl=async(path,url)=>{
+    if(url.pathname==='/api/job')return {status};
+    return url.searchParams.get('id')===other?old.promise:progress;
+  };
+  const tick=async()=>{
+    assert.equal(h.timers.size,1);
+    const [[key,timer]] = h.timers;
+    h.timers.delete(key);await timer.fn();
+  };
+  h.context.followJob(other);await flush();
+  assert.deepEqual(structuredClone(h.statuses),[{active:true,error:false}]);
+  h.context.followJob(id);await flush();
+  const sample={active:true,error:false,progress:0.45};
+  assert.deepEqual({...h.statuses.at(-1)},sample);
+  assert.ok(Object.isFrozen(h.statuses.at(-1)));
+  const count=h.statuses.length;
+  old.resolve({value:8,max:10});await flush();await tick();
+  assert.equal(h.statuses.length,count);
+  assert.equal(h.calls.length,6);
+  progress={value:5,max:4};await tick();assert.equal(h.statuses.at(-1).progress,1);
+  progress={value:0,max:4};await tick();assert.equal(h.statuses.at(-1).progress,0);
+  progress={prompt_id:other,state:'error',value:2,max:4};await tick();
+  assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+  progress={prompt_id:id,state:'error',value:2,max:4};await tick();
+  assert.deepEqual({...h.statuses.at(-1)},{active:false,error:true});
+  progress={state:'unknown',value:3,max:4};await tick();assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+  progress={value:4,max:0};await tick();assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+  status='error';await tick();assert.deepEqual({...h.statuses.at(-1)},{active:false,error:true});
+  status='queued';h.context.followJob(other);await flush();assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+  status='cancelled';await tick();assert.deepEqual({...h.statuses.at(-1)},{active:false,error:false});
+  assert.equal(h.timers.size,0);
+});
+
+test('task status replays batch progress, prioritizes live errors and clears when work finishes',async()=>{
+  const h=generation();
+  const batch=receipt({target:'local',operation_id:'a',items:[{},{}]});
+  const past=receipt({target:'local',operation_id:'past',items:[{}]});
+  past.items[0].status=past.status='failed';
+  Object.assign(batch.items[0],{status:'completed',prompt_id:'p1'});
+  h.apiImpl=async()=>({batches:structuredClone([past,batch])});
+  await h.jobs.restore();await h.jobs.restore();
+  const half={active:true,error:false,progress:0.5};
+  assert.deepEqual(structuredClone(h.statuses),[half,half]);
+  await h.context.refreshSessionJobs();assert.equal(h.statuses.length,2);
+  batch.blocked='target_changed';await h.context.refreshSessionJobs();
+  assert.deepEqual({...h.statuses.at(-1)},{active:true,error:true});
+  delete batch.blocked;await h.context.refreshSessionJobs();assert.deepEqual({...h.statuses.at(-1)},half);
+  Object.assign(batch.items[1],{status:'completed',prompt_id:'p2'});batch.status='completed';
+  await h.context.refreshSessionJobs();assert.deepEqual({...h.statuses.at(-1)},{active:false,error:false});
+  assert.equal(h.calls.length,6);assert.equal(h.timers.size,0);assert.equal(h.writes.length,0);
+});
+
+test('a superseded restore never replays the previous state while a newer read is pending',async()=>{
+  const h=generation(),old=deferred(),latest=deferred();
+  await h.jobs.restore();
+  const replies=[old,latest];h.apiImpl=()=>replies.shift().promise;
+  const first=h.jobs.restore(),second=h.jobs.restore();
+  old.resolve({batches:[]});await first;
+  assert.deepEqual(structuredClone(h.statuses),[{active:false,error:false}]);
+  latest.resolve({batches:[receipt({target:'local',operation_id:'next',items:[{}]})]});await second;
+  assert.deepEqual(structuredClone(h.statuses),[{active:false,error:false},{active:true,error:false}]);
+});
+
+test('a finished prompt reports the remaining batch until the ledger catches up',async()=>{
+  const h=generation();
+  const batch=receipt({target:'local',operation_id:'a',items:[{},{}]});
+  Object.assign(batch.items[0],{status:'running',prompt_id:id});
+  h.apiImpl=async path=>path==='/api/batches'?{batches:structuredClone([batch])}:{status:'done'};
+  Object.defineProperty(h.$('#result'),'innerHTML',{writable:true});
+  h.$('#result').querySelectorAll=()=>[];
+  await h.jobs.restore();h.context.followJob(id,'local');await flush();
+  assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false,progress:0.5});
+  const count=h.statuses.length;
+  batch.items[0].status='completed';await h.context.refreshSessionJobs();
+  assert.equal(h.statuses.length,count);
+  batch.items[1].status=batch.status='failed';await h.context.refreshSessionJobs();
+  assert.deepEqual({...h.statuses.at(-1)},{active:false,error:true});
+  h.apiImpl=async()=>({status:'queued'});h.context.followJob(other);await flush();
+  assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+});
+
+test('a fresh handoff clears the selected failure even when the previous receipt is still listed',async()=>{
+  const h=generation();
+  const past=receipt({target:'local',operation_id:'past',items:[{}]});
+  past.items[0].prompt_id=id;
+  past.items[0].status=past.status='failed';
+  h.apiImpl=async path=>path==='/api/batches'?{batches:[past]}:{status:'error'};
+  await h.jobs.restore();h.context.followJob(id,'local');await flush();
+  assert.deepEqual({...h.statuses.at(-1)},{active:false,error:true});
+  await h.click();assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+});
+
+test('the task event clears a rejected handoff on dismissal and a removed task on cancellation',async()=>{
+  const h=generation();
+  h.postImpl=async()=>{throw Object.assign(Error('private failure'),{status:409});};
+  await h.click();assert.deepEqual({...h.statuses.at(-1)},{active:false,error:true});
+  h.section().button('放弃本次提交').onclick();assert.deepEqual({...h.statuses.at(-1)},{active:false,error:false});
+  h.apiImpl=async()=>({status:'queued'});h.context.followJob(id);await flush();
+  h.context.markRemoved(id);assert.deepEqual({...h.statuses.at(-1)},{active:false,error:false});
+});
+
+test('a background single submission keeps the task active until its existing session refresh finishes',async()=>{
+  const h=generation();h.context.window.agentBridgePanels.localAdmin=()=>false;
+  h.postImpl=async()=>({prompt_id:h.writes.length===1?id:other});
+  h.apiImpl=async()=>({status:'queued'});
+  await h.context.enqueue('moss',[{}]);await h.context.enqueue('moss',[{}]);
+  h.context.markRemoved(other);
+  assert.deepEqual({...h.statuses.at(-1)},{active:true,error:false});
+  h.apiImpl=async()=>({status:'done'});await h.context.refreshSessionJobs();
+  assert.deepEqual({...h.statuses.at(-1)},{active:false,error:false});
+  assert.deepEqual(h.calls,[id,other,id].map(pid=>'/api/job?id='+pid));
+  assert.equal(h.timers.size,0);
 });
 
 test('running job shows live preview image and updates on new revision',async()=>{
