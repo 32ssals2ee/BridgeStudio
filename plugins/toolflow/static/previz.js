@@ -137,7 +137,9 @@
       try {
         if (session && !state.busy) throw Error('请先确认或取消构图填入');
         await draft.beforeClose();
-        if (session || state.pendingReceipt) throw Error('请先核对提交状态');
+        if (session || state.busy || state.loading || state.scenePending) throw Error('请先核对提交状态');
+        const pending = helpers.pendingWorkflows();
+        if (pending.length) throw Error('请在工作流工具台核对提交回执 · ' + pending.join('、'));
         send(parent,'saved',{id,ok:true});
       } catch (error) {
         notify(error.message,true);
