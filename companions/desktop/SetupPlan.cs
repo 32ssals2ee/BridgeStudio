@@ -74,9 +74,11 @@ namespace BridgeRemoval
         {
             internal string From, To, Id, Hash;
             internal FileStream File;
+            internal bool AtDestination;
             internal void Move(RemovalFiles fs, bool rollback)
             {
-                fs.Move(File, rollback ? To : From, rollback ? From : To, Id, File.Length, Hash);
+                fs.Move(File, rollback ? To : From, rollback ? From : To, Id, File.Length, Hash,
+                        delegate { AtDestination = !rollback; });
             }
         }
 
@@ -224,29 +226,43 @@ namespace BridgeRemoval
                 }
                 gate.Idle();
                 report("正在更新程序和开始菜单…");
+                // Move the old manifest last among outgoing files so rollback restores it first.
+                outgoing = outgoing.OrderByDescending(c => Priority(Path.GetFileName(c.From))).ToList();
                 if (old != null)
                 {
                     old.To = Path.Combine(stage, "old-manifest");
                     outgoing.Add(old);
                 }
                 // Publish the manifest last. An interrupted switch can only resume with this payload.
-                var changes = new List<Change>();
-                changes.AddRange(outgoing.OrderByDescending(c => Priority(Path.GetFileName(c.From))));
+                var changes = new List<Change>(outgoing);
                 changes.AddRange(additions);
                 pending.To = control;
                 changes.Add(pending);
-                var applied = new Stack<Change>();
                 try
                 {
-                    foreach (var change in changes)
-                    {
-                        change.Move(fs, false);
-                        applied.Push(change);
-                    }
+                    foreach (var change in changes) change.Move(fs, false);
                 }
-                catch
+                catch (Exception primary)
                 {
-                    while (applied.Count > 0) applied.Pop().Move(fs, true);
+                    var rollbackErrors = new List<Exception> { primary };
+                    for (int i = changes.Count - 1; i >= 0; i--)
+                    {
+                        var change = changes[i];
+                        if (!change.AtDestination) continue;
+                        try { change.Move(fs, true); }
+                        catch (Exception rollback)
+                        {
+                            rollbackErrors.Add(rollback);
+                            // Never restore old files under a still-published new manifest.
+                            if (pending.AtDestination)
+                                throw new AggregateException("新清单未能撤回，已保留新版文件和暂存目录。请核对安装状态。", rollbackErrors);
+                            // Without its manifest the old payload would block a same-package retry.
+                            if (change == old && old.AtDestination)
+                                throw new AggregateException("旧清单未能恢复，旧文件已保留在暂存目录。请保留待恢复标记并使用同一安装包重试。", rollbackErrors);
+                        }
+                    }
+                    if (rollbackErrors.Count > 1)
+                        throw new AggregateException("安装切换失败，且部分回滚失败；请保留待恢复标记和暂存目录。", rollbackErrors);
                     throw;
                 }
                 // The new manifest is live. Retain any old slot that cannot be safely discarded.
@@ -254,6 +270,8 @@ namespace BridgeRemoval
                 {
                     try { fs.Discard(item.File, item.To, item.Id, item.Hash); }
                     catch (IOException) { /* The nonempty stage is reported to the user. */ }
+                    catch (InvalidDataException) { /* Keep unverified slots in the reported stage. */ }
+                    catch (UnauthorizedAccessException) { /* Keep inaccessible slots too. */ }
                 }
             }
         }

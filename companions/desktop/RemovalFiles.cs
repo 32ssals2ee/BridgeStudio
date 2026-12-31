@@ -163,7 +163,8 @@ namespace BridgeRemoval
             using (var data = new MemoryStream()) { input.CopyTo(data); return data.ToArray(); }
         }
 
-        internal void Move(FileStream stream, string from, string to, string id, long length, string digest)
+        internal void Move(FileStream stream, string from, string to, string id, long length, string digest,
+                           Action renamed = null)
         {
             Require(directories.ContainsKey(Path.GetDirectoryName(to)), "目标父目录未锁定。");
             var handle = stream.SafeFileHandle;
@@ -176,6 +177,8 @@ namespace BridgeRemoval
             Buffer.BlockCopy(name, 0, rename, 20, name.Length);
             if (!SetFileInformationByHandle(handle, 3, rename, (uint)rename.Length))
                 throw Failure(from, Marshal.GetLastWin32Error());
+            // The path changed even if the following verification throws.
+            if (renamed != null) renamed();
             Info after = Inspect(handle, to, false);
             Require(after.Id == id && after.Length == length && Hash(stream) == digest,
                     "移动后核验失败，已停止。请保留程序备份和日志。");
