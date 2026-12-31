@@ -56,7 +56,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__, config, pathsafe
-from . import permissions, plugin_contract, plugin_logs, plugin_settings
+from . import permissions, plugin_contract, plugin_logs, plugin_registry, plugin_settings
 from .filelock import FileLock, atomic_write_json
 
 API_VERSION = 2
@@ -1030,7 +1030,7 @@ def plugins_root() -> Path:
     return Path(config.load()["_root"]) / "plugins"
 
 
-def _prepare(directory: Path, manifest: dict | None = None) -> tuple[PluginContext, Path]:
+def _prepare(directory: Path, manifest: dict | None = None, *, installing=False, registry=None) -> tuple[PluginContext, Path]:
     if manifest is None:
         manifest = _manifest_info(directory)
     raw_pid = manifest.get("id")
@@ -1072,10 +1072,12 @@ def _prepare(directory: Path, manifest: dict | None = None) -> tuple[PluginConte
         manifest = dict(manifest, execution=mode, group="extension")
     elif entry_name != "plugin.py" or entry.is_symlink() or _is_reparse(entry.lstat()):
         raise ValueError("官方插件必须使用发行入口")
-    elif not permissions.is_trusted(pid):
-        from . import plugin_packages
-        if pid in plugin_packages.registry_snapshot()['packages']:
-            raise ValueError('本地包登记与发行插件 ID 冲突')
+    elif not installing and pid not in permissions.CORE_PLUGINS:
+        if registry is None:
+            registry = plugin_registry.load()
+        if pid in registry['removed'] or pid in registry['packages']:
+            from . import plugin_packages
+            plugin_packages.verify_official(directory, registry)
     if not entry.resolve().is_relative_to(directory.resolve()):
         raise ValueError("插件入口必须在自己的插件目录内")
     if mode == "process" and manifest.get("api") != API_VERSION:
@@ -1236,17 +1238,25 @@ def _scan(previous, errors):
     if state != "ok":
         if state == "unsafe":
             print("[plugins] 插件目录不可信，跳过扫描", file=sys.stderr)
-        return [], []
+        return [], [], None
     errors.extend(e for e in _errors if e.get("kind") == "close_failed" and e["dir"] in previous)
     kept = [previous[e["dir"]] for e in errors]
     skip = set(_disabled_ids()) | {ctx.plugin_id for ctx in kept}
+    try:
+        registry = plugin_registry.load()
+        skip.update(registry['removed'].keys() - permissions.CORE_PLUGINS)
+    except CliError as exc:
+        if previous:
+            raise
+        errors.append(_entry_error('', exc.message, 'scan_failed'))
+        registry = None
     candidates = []
     core_only = os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1'
     with os.scandir(base) as it:
         for entry in sorted(it, key=lambda e: e.name):
             if entry.name.startswith(("_", ".")) or entry.name in skip or not _dir_entry_safe(entry):
                 continue
-            if core_only and entry.name not in permissions.CORE_PLUGINS:
+            if (core_only or registry is None) and entry.name not in permissions.CORE_PLUGINS:
                 continue
             if _PLUGIN_ID.fullmatch(entry.name) and entry.name not in permissions.OFFICIAL_PLUGINS:
                 fault = plugin_logs.read_fault(entry.name)
@@ -1261,7 +1271,7 @@ def _scan(previous, errors):
                 continue
             if manifest is not None:
                 candidates.append((directory, manifest))
-    return kept, candidates
+    return kept, candidates, registry
 
 
 def discover(refresh: bool = False) -> list[PluginContext]:
@@ -1282,13 +1292,16 @@ def discover(refresh: bool = False) -> list[PluginContext]:
         loaded = []
         try:
             try:
-                loaded, candidates = _scan(previous, errors)
+                loaded, candidates, registry = _scan(previous, errors)
+            except CliError as exc:
+                _errors = _replace_error(_entry_error('', exc.message, 'scan_failed'))
+                return _loaded or []
             except OSError as exc:
                 _errors = _replace_error(_entry_error("", f"插件扫描失败：{type(exc).__name__}", "scan_failed"))
                 return _loaded or []
             for directory, manifest in plugin_contract.order(candidates):
                 ctx, error = _activate_context(directory, manifest=manifest, publish=False,
-                                               previous=previous.get(directory.name), available=loaded)
+                                               previous=previous.get(directory.name), available=loaded, registry=registry)
                 if ctx is not None:
                     loaded.append(ctx)
                 if error is not None:
@@ -1325,7 +1338,7 @@ def discover(refresh: bool = False) -> list[PluginContext]:
 
 
 def _activate_context(directory: Path, *, manifest=None, publish: bool = True, previous=None,
-                      available=None, installing=False):
+                      available=None, installing=False, registry=None):
     global _loading
     previous_loading = _loading
     _loading = True
@@ -1337,11 +1350,11 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
     try:
         if os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1' and pid not in permissions.CORE_PLUGINS:
             return None, _entry_error(pid, '仅核心诊断模式', 'core_only')
-        ctx, entry = _prepare(directory, manifest)
+        ctx, entry = _prepare(directory, manifest, installing=installing, registry=registry)
         if ctx.manifest.get("execution") == "process":
             from . import plugin_packages, worker
             worker.options(ctx.manifest)
-            ctx._managed = installing or plugin_packages.verify_installed(directory)
+            ctx._managed = installing or plugin_packages.verify_installed(directory, registry)
             if plugin_contract.missing(ctx.manifest, loaded) or plugin_contract.creates_cycle(ctx.manifest, loaded):
                 return None, _entry_error(pid, '强依赖缺失、版本不匹配或循环依赖', 'dependency')
             started = True
@@ -1519,7 +1532,9 @@ def _disable_plugin(plugin_id, target, *, uninstall_dir=None):
         _restore_after_failure(plugin_id, restore_dir, old_errors,
                                old_disabled if uninstall_dir is not None else None)
         raise CliError("plugin_error", "保存插件状态失败") from None
-    _publish_change(plugin_id)
+    # 卸载归档或登记失败时仍需还原原实例，保留它的依赖方直到事务成功。
+    if uninstall_dir is None:
+        _publish_change(plugin_id)
     return restore_dir, old_errors, old_disabled
 
 
@@ -1558,6 +1573,10 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
 
         directory, manifest = _plugin_dir(plugin_id)
         disabled = _disabled_ids()
+        # 旧版本手工移回原归档后仍需明确启用。先核对目录与卸载时的摘要。
+        from . import plugin_packages
+        if plugin_id in disabled and plugin_id in plugin_packages.registry_snapshot()['removed']:
+            plugin_packages.adopt_restored(directory)
         old_err = _error_for(plugin_id) or {}
         if target is not None:
             if old_err.get("kind") == "close_failed":
@@ -1594,12 +1613,14 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
 
 
-def uninstall(plugin_id: str) -> dict:
+def uninstall(plugin_id: str, *, archive_data=False) -> dict:
     global _errors
     from . import plugin_packages
     if isinstance(plugin_id, str) and plugin_id in permissions.CORE_PLUGINS:
         raise CliError('forbidden', '核心组件不能卸载')
     with _manage_plugin(plugin_id) as target, plugin_packages._registry_change() as registry:
+        if plugin_id in registry['removed']:
+            raise CliError('not_found', '插件已卸载')
         directory, _ = _plugin_dir(plugin_id, require_manifest_id=False)
         _check_tree_no_links(directory)
         had_manifest = _manifest_regular(directory) == "present"
@@ -1610,27 +1631,22 @@ def uninstall(plugin_id: str) -> dict:
             if directory2 != directory:
                 raise CliError("bad_param", "插件目录已变化")
         except Exception:
+            _publish_change(plugin_id)
             _errors = _replace_error(_entry_error(plugin_id, "插件目录已变化或不安全，插件保持关闭", "close_failed"))
             raise CliError("plugin_error", "插件目录已变化或不安全，插件保持关闭") from None
         try:
-            archive_name, warnings = _move_plugin_directory(
-                directory,
-                config.state_dir("plugins-removed"),
-                "%s-%s" % (plugin_id, time.strftime("%Y%m%d-%H%M%S", time.gmtime())),
-                had_manifest,
-            )
+            result = plugin_packages.archive_removed(registry, directory, had_manifest, archive_data)
         except Exception as exc:
             if isinstance(exc, _MoveFailure) and exc.keep_disabled:
+                _publish_change(plugin_id)
                 _errors = _replace_error(_entry_error(plugin_id, "移动校验失败且无法还原，插件已保留关闭状态", "close_failed"))
                 raise CliError("plugin_error", "无法移出插件目录，插件已保留关闭状态", hint="归档：%s" % (exc.archive or "plugins-removed")) from None
             _restore_after_failure(plugin_id, restore_dir, old_errors, old_disabled)
-            raise CliError("plugin_error", "无法移出插件目录，插件可能仍被占用", hint="可先关闭插件或重启服务后重试。") from None
-        if registry["packages"].pop(plugin_id, None) is not None:
-            try:
-                plugin_packages._registry_save(registry)
-            except OSError as exc:
-                warnings.append(f"卸载已归档，旧登记清理失败：{type(exc).__name__}")
-        return {"id": plugin_id, "removed": True, "archive": archive_name, "warnings": warnings}
+            if isinstance(exc, CliError):
+                raise
+            raise CliError("plugin_error", f"插件归档或登记失败：{type(exc).__name__}", hint="可先关闭插件或重启服务后重试。") from None
+        _publish_change(plugin_id)
+        return result
 
 
 def _catalog_locked(loaded, errors):
@@ -1646,6 +1662,16 @@ def _catalog_locked(loaded, errors):
         directories = {ctx.plugin_id: ctx.root for ctx in loaded}
         if not any(e.get("kind") == "scan_failed" for e in errors):
             errors.append(_entry_error("", f"插件目录读取失败：{type(exc).__name__}", "scan_failed"))
+    # 外部更新器可能补回已卸载目录。全量加载时直接复用当前能力快照。
+    inactive = directories.keys() - {ctx.plugin_id for ctx in loaded}
+    if inactive:
+        try:
+            removed = plugin_registry.load()['removed']
+            for pid in inactive.intersection(removed) - permissions.CORE_PLUGINS:
+                directories.pop(pid)
+        except CliError as exc:
+            if not any(e.get('kind') == 'scan_failed' for e in errors):
+                errors.append(_entry_error('', exc.message, 'scan_failed'))
     return build_catalog(directories, loaded, errors, set(_disabled_ids()), valid_id=_PLUGIN_ID.match,
                          valid_capability=CAP_NAME_RE.fullmatch, read_manifest=_manifest_info)
 
@@ -1881,6 +1907,9 @@ def settings_schema(plugin_id: str) -> list[dict]:
     for ctx in discover():
         if ctx.plugin_id == plugin_id:
             return list(ctx.settings_schema or [])
+    from . import plugin_packages
+    if plugin_id not in permissions.CORE_PLUGINS and plugin_id in plugin_packages.registry_snapshot()['removed']:
+        raise CliError('not_found', '插件已卸载')
     directory = _plugin_dir_path(plugin_id)
     try:
         manifest = _manifest_info(directory)

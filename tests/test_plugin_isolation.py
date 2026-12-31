@@ -1,5 +1,6 @@
 """真实插件注册、进程、安装和回收，外部提交只到模拟客户端。"""
 from concurrent.futures import ThreadPoolExecutor
+import base64
 import contextlib
 import hashlib
 import io
@@ -510,6 +511,201 @@ def setup(ctx):
             with self.error('worker_crashed'):
                 pending.result(timeout=3)
         self.assertEqual(self.catalog('pair')['fault']['code'], 'worker_failed')
+
+    def manage(self, action='', **body):
+        if action:
+            response = server.API['POST', '/api/plugins/' + action]({}, body)
+        else:
+            response = server.API['GET', '/api/plugins']({})
+        self.assertEqual(response[0], 200)
+        return json.loads(response[-1])['data']
+
+    def managed_row(self, pid):
+        return next(row for row in self.manage()['catalog'] if row['id'] == pid)
+
+    def test_official_tool_restore_upgrade_and_rollback(self):
+        # 工具导入会插入自己的源码路径，避免影响后续宿主测试。
+        with patch.object(sys, 'path', list(sys.path)):
+            import plugin_package
+            import source_release
+        pid = 'hello'
+        prefix = 'plugins/hello/'
+        live = self.app / 'plugins/hello'
+        original = {prefix + p.relative_to(live).as_posix(): p.read_bytes() for p in live.rglob('*') if p.is_file()}
+        anchor = self.app / 'MANIFEST.json'
+        self.addCleanup(anchor.unlink, missing_ok=True)
+
+        def write_release(files):
+            hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
+            anchor.write_text(json.dumps(dict(profile='source', files=hashes)), encoding='utf8')
+
+        def upload(files, upgrade=False):
+            path = self.home / 'extension.zip'
+            path.unlink(missing_ok=True)
+            with patch.object(source_release, 'checked_source', return_value=('1.0.0', files)):
+                plugin_package.build_plugin(pid, path)
+            return self.manage('install-local', archive_base64=base64.b64encode(path.read_bytes()).decode(),
+                               confirm=True, upgrade=upgrade)
+
+        def restore_fixture():
+            for name, raw in original.items():
+                path = self.app / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+
+        self.addCleanup(restore_fixture)
+        write_release(original)
+        request = dict(id=pid, confirm=True)
+        record = self.manage('uninstall', **request)
+        self.assertTrue(self.managed_row(pid)['can_restore'])
+        self.assertIsNone(plugins.route_owner('GET', '/api/hello'))
+        archive = config.state_root() / 'plugins-removed' / record['archive']
+        (archive / 'plugin.py').write_bytes(b'raise RuntimeError()')
+        with self.error('bad_param'):
+            self.manage('restore', **request)
+        self.assertFalse(live.exists())
+        changed = dict(original)
+        changed[prefix + 'plugin.py'] += b'\n# another build'
+        with self.error('forbidden'):
+            upload(changed)
+        self.assertFalse(upload(original)['loaded'])
+        self.assertNotIn(pid, plugin_packages.registry_snapshot()['removed'])
+        self.assertTrue(self.manage('enable', id=pid)['loaded'])
+        self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
+        with self.error('already_exists'):
+            upload(original)
+        newer = dict(original)
+        key = prefix + 'manifest.json'
+        newer[key] = json.dumps(dict(json.loads(original[key]), version='2.0.0')).encode()
+        broken = dict(newer)
+        broken[prefix + 'plugin.py'] = b'def setup(ctx): raise RuntimeError()'
+        write_release(broken)
+        with self.error('plugin_error'):
+            upload(broken, upgrade=True)
+        self.assertEqual(self.managed_row(pid)['version'], '1.0.0')
+        self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
+        write_release(newer)
+        self.assertTrue(upload(newer, upgrade=True)['loaded'])
+        self.assertEqual(self.managed_row(pid)['previous_version'], '1.0.0')
+        self.assertEqual(self.manage('rollback', **request)['version'], '1.0.0')
+        self.assertEqual(self.managed_row(pid)['previous_version'], '')
+        self.manage('uninstall', **request)
+        # A desktop upgrade can replace files even when the active data root is external.
+        restore_fixture()
+        (self.app / key).write_bytes(newer[key])
+        plugins.discover(refresh=True)
+        self.assertEqual(self.managed_row(pid)['status'], 'removed')
+        self.assertNotIn(pid, {item['id'] for item in plugins.catalog()})
+        with self.error('not_found'):
+            plugins.settings_schema(pid)
+        self.assertIsNone(plugins.route_owner('GET', '/api/hello'))
+        with self.error('not_found'):
+            self.manage('uninstall', **request)
+        self.assertFalse(self.manage('restore', **request)['loaded'])
+        self.assertTrue(self.manage('enable', id=pid)['loaded'])
+        (self.app / key).write_bytes(newer[key])
+        plugins.discover(refresh=True)
+        self.assertEqual(self.managed_row(pid)['status'], 'loaded')
+        self.assertEqual(plugin_packages.registry_snapshot()['packages'][pid]['version'], '2.0.0')
+        (live / 'plugin.py').write_bytes(b'raise RuntimeError()')
+        self.assertTrue(plugins.reload_plugin(pid)['fallback'])
+        self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
+
+    def test_repository_install_identity_update_and_access(self):
+        root = config.global_state_dir('plugin_repository')
+        pid = 'sample'
+        index = root / 'index.json'
+
+        def publish(version, actual=pid):
+            manifest = dict(id=actual, version=version, api=2, permissions={'storage': True})
+            data = package(manifest, f"def setup(ctx): ctx.register_capability('sample.read', lambda: '{version}')")
+            (root / 'sample.zip').write_bytes(data)
+            selection = dict(id=pid, version=version, sha256=hashlib.sha256(data).hexdigest())
+            row = dict(selection, api=2, file='sample.zip', official=True, trusted=True)
+            index.write_text(json.dumps(dict(version=1, packages=[row])), encoding='utf8')
+            return dict(selection, confirm=True)
+
+        action = 'install-repository'
+        for route in (action, 'restore'):
+            path = '/api/plugins/' + route
+            self.assertTrue(server.API['POST', path].local_browser_only)
+            self.assertEqual(server.SMALL_BODY_POST[path], server.MAX_PLUGIN_MANAGE_BODY)
+        wrong = publish('1.0.0', 'other')
+        with self.error('bad_param'):
+            self.manage(action, **wrong)
+        self.assertFalse((self.app / 'plugins/other').exists())
+        request = publish('1.0.0')
+        for role, address in [('viewer', '127.0.0.1'), ('admin', 'example.invalid')]:
+            with plugins.request_context(role, address):
+                self.assertNotIn('repository', self.manage())
+                with self.error('forbidden'):
+                    self.manage(action, **request)
+        with self.error('bad_param'):
+            self.manage(action, **dict(request, confirm=1))
+        self.assertTrue(self.manage(action, **request)['loaded'])
+        self.assertEqual(self.managed_row(pid)['source'], 'repository')
+        self.assertEqual(self.managed_row(pid)['sha256'], request['sha256'])
+        self.assertFalse(self.managed_row(pid)['official'])
+        next_request = publish('2.0.0')
+        self.assertTrue(self.manage()['repository'][0]['update'])
+        with self.error('not_found'):
+            self.manage(action, **request)
+        self.assertTrue(self.manage(action, upgrade=True, **next_request)['upgraded'])
+        with self.error('already_exists'):
+            self.manage(action, upgrade=True, **next_request)
+        self.assertEqual(plugins.call_capability('sample.read')['result'], '2.0.0')
+        self.manage('rollback', id=pid, confirm=True)
+        self.assertEqual(plugins.call_capability('sample.read')['result'], '1.0.0')
+        self.manage('uninstall', id=pid, confirm=True)
+        with self.error('not_found'):
+            self.manage(action, upgrade=True, **next_request)
+        self.assertEqual(self.managed_row(pid)['status'], 'removed')
+        self.assertFalse(self.manage(action, **next_request)['loaded'])
+        self.assertTrue(self.manage('enable', id=pid)['loaded'])
+        index.write_bytes(b'{')
+        self.assertTrue(self.manage()['repository_error'])
+        self.assertTrue(self.managed_row(pid)['loaded'])
+
+    def test_private_archive_rollback_and_restore(self):
+        pid = 'demo'
+        manifest = dict(id=pid, api=2, version='1.0.0', permissions={'storage': True}, data_version=2)
+        code = "def setup(ctx): ctx.register_capability('demo.read', lambda: 3)"
+        plugin_packages.install_local(package(manifest, code), confirm=True, activate=True)
+        state = config.state_root()
+        saved = ['plugins/demo.json', 'plugin_settings/demo.json', 'plugin_data/demo/test.bin']
+        shared = ['plugins/other.json', 'instances/second/plugins/demo.json', 'assets/item.bin']
+        for name in saved + shared:
+            path = state / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'{}')
+        request = dict(id=pid, confirm=True)
+        with self.error('bad_param'):
+            self.manage('uninstall', archive_data=1, **request)
+        self.write('dependent', requires=[ref(pid, 'demo.read')])
+        self.assertTrue(plugins.set_enabled('dependent', True)['loaded'])
+        with patch.object(plugin_packages, '_registry_save', side_effect=OSError('disk')), self.error('plugin_error'):
+            self.manage('uninstall', archive_data=True, **request)
+        self.assertEqual(plugins.call_capability('demo.read')['result'], 3)
+        self.assertEqual(plugins.call_capability('dependent.read')['result'], 1)
+        self.assertTrue(all((state / name).read_bytes() == b'{}' for name in saved + shared))
+        self.manage('uninstall', **request)
+        self.assertFalse(plugins.capability_providers('dependent.read'))
+        self.assertTrue(all((state / name).is_file() for name in saved))
+        with self.error('bad_param'):
+            plugin_packages.install_local(package(dict(manifest, data_version=1), code), confirm=True)
+        self.assertFalse(self.manage('restore', **request)['loaded'])
+        with self.error('not_found'):
+            self.manage('restore', **request)
+        self.assertTrue(self.managed_row(pid)['permissions']['permissions']['storage'])
+        self.manage('enable', id=pid)
+        result = self.manage('uninstall', archive_data=True, **request)
+        self.assertEqual(self.managed_row(pid)['data_archive'], result['data_archive'])
+        destination = state / 'plugin-data-removed' / result['data_archive']
+        self.assertTrue(all((destination / name).read_bytes() == b'{}' for name in saved))
+        self.assertFalse(any((state / name).exists() for name in saved))
+        self.assertTrue(all((state / name).read_bytes() == b'{}' for name in shared))
+        self.assertTrue(self.manage('restore', **request)['restored'])
+        self.assertFalse(any((state / name).exists() for name in saved))
 
     def test_install_rejects_invalid_contract_and_changed_backup(self):
         base = dict(id='third', api=2, version='1.0.0')

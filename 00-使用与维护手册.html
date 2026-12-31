@@ -633,7 +633,7 @@ $a.Hash -eq $b.Hash</code></pre>
 错误码与出错阶段：
 最后一次成功与此后变更：
 在新目录、空库或测试副本上的结果：
-仍需确认的事项：</code></pre></section><section id="restore"><a class="back" href="#home">回到首页 ↑</a><h2>升级、回退与保留数据卸载</h2><div class="toc"><a href="#restore-1">Windows 安装或原位升级</a><a href="#restore-2">ZIP 迁移与版本回退</a><a href="#restore-3">安装版卸载与恢复</a><a href="#restore-4">便携版卸载与恢复</a><a href="#restore-5">处理中断或非零退出码</a></div><p>先记下版本和程序根，核对同版 <code>SHA256SUMS</code>，按<a href="#care">维护指南</a>停止写入、退出托盘后台并在包外备份用户资料。卸载会处理随包文档，可提前把离线手册另存到包外。</p>
+仍需确认的事项：</code></pre></section><section id="restore"><a class="back" href="#home">回到首页 ↑</a><h2>升级、回退与保留数据卸载</h2><div class="toc"><a href="#restore-1">Windows 安装或原位升级</a><a href="#restore-2">ZIP 迁移与版本回退</a><a href="#restore-3">源码目录原位维护</a><a href="#restore-4">安装版卸载与恢复</a><a href="#restore-5">便携版卸载与恢复</a><a href="#restore-6">处理中断或非零退出码</a></div><p>先记下版本和程序根，核对同版 <code>SHA256SUMS</code>，按<a href="#care">维护指南</a>停止写入、退出托盘后台并在包外备份用户资料。卸载会处理随包文档，可提前把离线手册另存到包外。</p>
 <table>
 <tr><th>当前情况</th><th>建议入口</th></tr>
 <tr><td>已安装或想修复缺失的程序文件</td><td>运行同版或新版 Windows 安装器，核对目录，点「升级或修复」。</td></tr>
@@ -652,11 +652,13 @@ $a.Hash -eq $b.Hash</code></pre>
 </ol>
 <h3 id="restore-2">ZIP 迁移与版本回退</h3>
 <p>将 ZIP 解压到新的可写目录，用空库验证启动和预检。停机后迁入备份副本，核对数据根和外置路径。回退前另外保存升级后的新增内容，再恢复旧版本及其对应的数据。详细顺序见<a href="#care">试还原与迁移</a>。</p>
-<h3 id="restore-3">安装版卸载与恢复</h3>
+<h3 id="restore-3">源码目录原位维护</h3>
+<p>按<a href="#build">发行指南</a>核对源码包摘要，停机后在目标目录运行 <code>tools/upgrade.py</code>，先加 <code>--dry-run</code> 预览。使用独立配置目录时，沿用启动时的 <code>AGENT_BRIDGE_HOME</code>。工具读取该配置中的 <code>data_dir</code>，按全局 <code>.state/plugin_registry.json</code> 保留已明确卸载的扩展和独立安装的官方扩展。核心组件随主程序更新。需要装回或更新扩展时，见<a href="#plugin-manage">插件管理</a>。</p>
+<h3 id="restore-4">安装版卸载与恢复</h3>
 <p>从 Windows「设置 → 应用 → 已安装的应用」搜索 Bridge Studio，或按 Win + R 输入 <code>ms-settings:appsfeatures</code>。选择「卸载」，也可双击原目录的 <code>卸载 Bridge Studio.exe</code>。检查目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。</p>
 <p>安装版命令行只提供以下只读预览，不签发票据。个人资料、修改项、卸载器、清单和既有备份留在原处。</p>
 <div class="lang">powershell</div><pre><code>&amp; &#x27;.\卸载 Bridge Studio.exe&#x27; --dry-run | Out-Host</code></pre>
-<h3 id="restore-4">便携版卸载与恢复</h3>
+<h3 id="restore-5">便携版卸载与恢复</h3>
 <p>双击 <code>卸载 Bridge Studio.exe</code>，选「是」预览卸载、「否」预览恢复、「取消」退出。核对实际包根、方向、清单、文件数、体积、包身份及保留项，再明确确认。</p>
 <p>工具只处理当前便携包清单中哈希匹配的程序文件，保留配置、<code>.state</code>、库、素材、个人工作流、外置目录、非随包插件、修改项、卸载器和 <code>MANIFEST.json</code>。仅支持本机 NTFS 子目录。占用、无法核实的进程、重解析点、硬链接、特殊文件或跨卷时会拒绝操作。</p>
 <h4>预览并确认卸载</h4>
@@ -672,25 +674,36 @@ $a.Hash -eq $b.Hash</code></pre>
 <p>本次恢复预览签发票据且范围正确后执行。</p>
 <div class="lang">powershell</div><pre><code>$restoreTicket = Read-Host &#x27;输入本次恢复预览 TICKET= 后的值&#x27;
 &amp; &#x27;.\卸载 Bridge Studio.exe&#x27; --restore --apply $restoreTicket | Out-Host</code></pre>
-<h3 id="restore-5">处理中断或非零退出码</h3>
+<h3 id="restore-6">处理中断或非零退出码</h3>
 <ul>
 <li><code>0</code> 可能表示预览、完成或界面取消，结合实际输出判断。<code>1</code> 是异常停止，<code>2</code> 先检查命令参数，<code>5</code> 表示存在修改或缺失项，请检查保留列表。</li>
 <li>中断、变更或过期后回到原目录重新预览。工具会核实源和备份的卷、文件 ID、长度、哈希和备份身份。文件冲突或清单异常时先保留原件，另用同版可信包的新目录核验。<a href="#fix">排障</a></li>
-</ul></section><section id="plugin-manage"><a class="back" href="#home">回到首页 ↑</a><h2>插件管理 · 启停、安装与恢复</h2><div class="toc"><a href="#plugin-manage-1">临时关闭和恢复</a><a href="#plugin-manage-2">安装本地包或找回已卸载插件</a><a href="#plugin-manage-3">排障</a><a href="#plugin-manage-4">操作权限与结果</a><a href="#plugin-manage-5">代码位置</a><a href="#plugin-manage-6">Manifest 可选字段</a><a href="#plugin-manage-7">HTTP 接口</a><a href="#plugin-manage-8">配置与状态文件</a><a href="#plugin-manage-9">生命周期与联动</a><a href="#plugin-manage-10">测试与回归命令</a><a href="#plugin-manage-11">新插件扩展清单</a></div><p>在「设置 → 插件管理」找到插件，点「查看」核对 ID、版本、执行方式、错误和停用影响。已登录用户可查目录，启停、重载和安装等操作需要本机管理员。安装和卸载前先备份插件目录与个人数据。</p>
+</ul></section><section id="plugin-manage"><a class="back" href="#home">回到首页 ↑</a><h2>插件管理 · 启停、安装与恢复</h2><div class="toc"><a href="#plugin-manage-1">临时关闭和恢复</a><a href="#plugin-manage-2">安装、更新与回滚</a><a href="#plugin-manage-3">卸载与装回</a><a href="#plugin-manage-4">配置离线插件仓库</a><a href="#plugin-manage-5">排障</a><a href="#plugin-manage-6">操作权限与结果</a><a href="#plugin-manage-7">代码位置</a><a href="#plugin-manage-8">Manifest 可选字段</a><a href="#plugin-manage-9">HTTP 接口</a><a href="#plugin-manage-10">配置与状态文件</a><a href="#plugin-manage-11">生命周期与联动</a><a href="#plugin-manage-12">测试与回归命令</a><a href="#plugin-manage-13">新插件扩展清单</a></div><p>在「设置 → 插件管理」找到插件，点「查看」核对 ID、版本、执行方式、错误和停用影响。已登录用户可查目录，启停、重载和安装等操作需要本机管理员。安装和卸载前先备份插件目录与个人数据。</p>
 <h3 id="plugin-manage-1">临时关闭和恢复</h3>
 <ol>
 <li>在详情中检查受影响的操作。宿主保护生图、资源与系统核心，拒绝关闭、卸载或用第三方 ZIP 覆盖。扩展的影响列表来自已加载插件的 <code>uses</code>、<code>requires</code> 和 <code>optional</code> 声明。</li>
 <li>点「关闭」后观察面板和目标操作，确认无关插件仍可用。关闭状态写入 <code>config.json</code> 的 <code>disabled_plugins</code>，重启仍生效。要恢复时点「启用」，再从原入口重复一次只读操作。</li>
 <li>「加载失败」先核对清单、依赖和入口，修正后点「重试」。显示「旧版运行中」时旧上下文仍在提供服务，修复后点「重试加载」。若显示「停止失败」，先查占用，再点「重试关闭」。</li>
 </ol>
-<h3 id="plugin-manage-2">安装本地包或找回已卸载插件</h3>
+<h3 id="plugin-manage-2">安装、更新与回滚</h3>
+<ol>
+<li>在「插件仓库」核对 ID、版本、兼容性与 ZIP 的 SHA-256。选「安装」，或在「可用更新」中确认升级。安装后在「已安装」点「查看」，核对来源、权限和依赖，再试用原入口。</li>
+<li>已有 ZIP 时，选择文件后点「安装本地插件包」。替换同名受管插件用「升级本地插件」。社区包需使用独立 ID 和 API 2，根目录或唯一顶层文件夹包含 <code>manifest.json</code>。宿主用独立进程运行社区插件。</li>
+<li>已启用插件试载失败时，宿主撤销代码切换。需要返回上一版时，核对「回滚」显示的目标版本后确认。宿主保留最近三次升级的回滚记录，校验备份后恢复程序。目标版的 <code>data_version</code> 低于已登记版本时，先处理私有资料兼容问题。</li>
+</ol>
+<p>普通 ZIP 上限 8 MiB，解压总量最多 64 MiB，条目最多 2,000 个，规范路径最多 240 字符。链接、加密、重名、特殊或越界条目会被拒绝。</p>
+<p>官方可选包由 <code>tools/plugin_package.py</code> 生成，含 <code>PLUGIN_PACKAGE.json</code> 和 <code>files/</code>。宿主根据内置名单识别官方 ID，核对收据、兼容性及文件清单，逐项比对已验证安装根 <code>MANIFEST.json</code> 中 <code>plugins/&lt;id&gt;/</code> 的 SHA-256。首次安装新发行版本前，先取得包含对应清单的可信主程序。仓库标签与包内声明均不能授予官方身份。核心组件随主程序维护。</p>
+<h3 id="plugin-manage-3">卸载与装回</h3>
 <ul>
-<li><strong>安装</strong>。检查来源和权限，选择 ZIP 后点「安装本地插件包」。包根需包含 <code>manifest.json</code>。上传的 ZIP 最大 8 MiB，解压总量最多 64 MiB，条目最多 2,000 个，规范路径最多 240 字符。链接、加密、重名、特殊或越界条目会拒绝。此按钮用于新插件。内置 ID 已保留，升级第三方包时接口另需 <code>upgrade: true</code>。</li>
-<li><strong>卸载</strong>。在「设置 → 界面与操作」开启「开发者模式」，返回插件管理核对影响，点「卸载」并确认。程序把插件目录移到数据根的 <code>.state/plugins-removed/</code>。已有资料和关闭记录会保留。</li>
-<li><strong>恢复归档</strong>。先<a href="#care">停止服务</a>，核对归档 ID、时间和目标，确认 <code>plugins/&lt;id&gt;/</code> 空缺后将对应归档目录移回该路径。若升级已补回同名目录，先检查内容和版本。启动后点「启用」，再次检查状态和原来的操作。</li>
-<li><strong>回滚本地包</strong>。已有上一版本备份时，可按注册记录回滚并检查加载结果。插件回滚只处理对应插件版本。主程序、用户资料和模型需要各自的备份。</li>
+<li>在「设置 → 界面与操作」开启「开发者模式」。返回插件管理核对停用影响，点「卸载」并确认。默认保留私有资料。选「卸载并归档私有数据」时，程序和当前实例的私有资料分别归档。请在「已卸载」详情记下归档名称。</li>
+<li>在「已卸载」点「装回」。宿主核对卸载时记录的目录摘要和版本，装回后保持关闭。归档缺失或校验失败时，改用可信 ZIP 或仓库重新安装。回到「已安装」点「启用」，检查原有操作和数据。</li>
+<li>如需恢复单独归档的私有资料，先<a href="#care">停止服务</a>，核对原实例和数据版本，备份现有文件。将 <code>plugin-data-removed/&lt;归档名&gt;/</code> 内的 <code>plugins/&lt;id&gt;.json</code>、<code>plugin_settings/&lt;id&gt;.json</code> 和 <code>plugin_data/&lt;id&gt;/</code> 按原相对路径恢复到该实例的状态目录，再启动服务。装回及回滚只切换程序。共享资源和其他实例的资料独立保存。</li>
 </ul>
-<h3 id="plugin-manage-3">排障</h3>
+<h3 id="plugin-manage-4">配置离线插件仓库</h3>
+<p>在全局状态目录 <code>.state/plugin_repository/</code> 放入本地 ZIP 和 UTF-8 的 <code>index.json</code>。将下例中的摘要替换为实际 ZIP 的 64 位十六进制 SHA-256，刷新插件管理。</p>
+<div class="lang">json</div><pre><code>{&quot;version&quot;:1,&quot;packages&quot;:[{&quot;id&quot;:&quot;sample&quot;,&quot;version&quot;:&quot;1.2.0&quot;,&quot;api&quot;:2,&quot;min_framework_version&quot;:&quot;0.33.1&quot;,&quot;file&quot;:&quot;sample.zip&quot;,&quot;sha256&quot;:&quot;&lt;ZIP 的 SHA-256&gt;&quot;}]}</code></pre>
+<p>索引最大 1 MiB、最多 1,024 项，同一 ID 与版本的组合必须唯一。<code>min_framework_version</code> 可省略。<code>file</code> 只接受同目录 ZIP 文件名。浏览时只读取索引，管理员确认后才重新核对版本、摘要和实际包内容。索引损坏时可在管理页查看错误，修正后刷新。</p>
+<h3 id="plugin-manage-5">排障</h3>
 <table>
 <tr><th>症状</th><th>原因与处理</th></tr>
 <tr><td>关闭后提示「停止插件失败」</td><td>进程插件子进程未能关闭；会话或文件句柄仍占用。保留现场，点「重试关闭」；必要时重启服务后再卸载</td></tr>
@@ -700,9 +713,9 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td>旧版运行中（重载失败）</td><td>刷新失败时保留旧上下文；修复插件后点「重试加载」，成功才发布新代码，失败保留旧版</td></tr>
 <tr><td>只读账号看不到操作按钮</td><td>查看与插件库可读，关闭/启用/卸载限本机管理员，卸载另需开启开发者模式</td></tr>
 <tr><td>反代或局域网访问被拒绝</td><td>管理操作要求来源为本机回环且管理员；反向代理把远程请求转到回环会被视作本机来源，这是既有架构边界，请只在本机可信环境使用</td></tr>
-<tr><td>已卸载插件升级后重新出现</td><td>升级包重新写回随包插件目录；由于保留关闭记录，插件仍处于关闭状态，不会自动启用</td></tr>
+<tr><td>升级后目录里有文件，插件仍显示已卸载</td><td>宿主保留显式卸载记录。要恢复使用，请在「已卸载」装回，或重新安装通过校验的包</td></tr>
 </table>
-<h3 id="plugin-manage-4">操作权限与结果</h3>
+<h3 id="plugin-manage-6">操作权限与结果</h3>
 <table>
 <tr><th>动作</th><th>生效范围</th><th>权限</th><th>可逆性</th></tr>
 <tr><td>查看</td><td>只读展示完整简介、版本、作者、分组、最低框架版本、执行方式、命令/路由/能力/钩子数、面板、worker 状态、清洗后的错误信息</td><td>已登录用户（只读账号可查看）</td><td>—</td></tr>
@@ -710,18 +723,21 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td>关闭</td><td>写入 <code>config.json</code> 的 <code>disabled_plugins</code>，立即定向退役并移出该插件；下次启动也不加载</td><td>本机管理员（管理员角色且来源为回环地址）</td><td>点「启用」</td></tr>
 <tr><td>启用 / 重试</td><td>从 <code>disabled_plugins</code> 移除并定向加载目标目录；错误插件或新目录未加载项显示「重试」；旧版回退项显示「重试加载」</td><td>本机管理员</td><td>点「关闭」</td></tr>
 <tr><td>重试关闭</td><td>上次停止失败（<code>close_failed</code>）时再次尝试停止并退役该插件</td><td>本机管理员</td><td>停止成功后转为关闭状态</td></tr>
-<tr><td>卸载</td><td>先退役目标，再把插件目录移动到数据目录的 <code>.state/plugins-removed/&lt;id&gt;-UTC时间戳/</code>；<code>disabled_plugins</code> 保留该 ID，升级或重装后仍保持关闭</td><td>本机管理员；请求必须带 <code>&quot;confirm&quot;: true</code></td><td>把归档目录移回 <code>plugins/&lt;id&gt;/</code> 后在管理页点「启用」</td></tr>
+<tr><td>卸载</td><td>退役目标、关闭并归档程序，按选择归档当前实例私有资料</td><td>本机管理员，明确确认</td><td>在「已卸载」装回</td></tr>
 <tr><td>重载</td><td>退役旧上下文并从同目录重新激活，清理旧路由/面板/能力/事件订阅</td><td>本机管理员</td><td>再次重载或还原代码</td></tr>
-<tr><td>本地安装插件包</td><td>严格校验 zip（仅普通文件、无链接/重复/越界/超限/加密、清单合法、不覆盖预装插件），安装到 <code>plugins/&lt;id&gt;/</code> 并记录版本；加载失败自动撤销或回滚</td><td>本机管理员；<code>confirm: true</code>；升级需 <code>upgrade: true</code></td><td>回滚到上一版备份或手工移除</td></tr>
+<tr><td>本地包或仓库安装</td><td>核对 ZIP、清单、来源和兼容性，安装到 <code>plugins/&lt;id&gt;/</code>，登记版本与摘要</td><td>本机管理员，确认安装或升级</td><td>有历史记录时可回滚</td></tr>
+<tr><td>装回</td><td>验证归档并恢复插件目录，保留关闭状态</td><td>本机管理员，明确确认</td><td>再次卸载</td></tr>
 <tr><td>回滚插件包</td><td>按 <code>.state/plugin_registry.json</code> 的上一版本备份恢复</td><td>本机管理员；<code>confirm: true</code></td><td>再次安装新版</td></tr>
 <tr><td>插件日志/诊断</td><td>查看每插件环形日志（自动脱敏）、加载错误分类、本地包注册表</td><td>本机管理员</td><td>清空日志或重载插件</td></tr>
 </table>
-<h3 id="plugin-manage-5">代码位置</h3>
+<h3 id="plugin-manage-7">代码位置</h3>
 <table>
 <tr><th>位置</th><th>作用</th></tr>
 <tr><td><code>py/agentbridge/config.py</code></td><td><code>DEFAULTS[&quot;disabled_plugins&quot;]</code>；写入时始终赋新列表</td></tr>
 <tr><td><code>py/agentbridge/plugins.py</code></td><td>文本与链接清洗、路径与有界 manifest 校验、定向加载/退役、启停/卸载、归档移动、<code>snapshot()</code> / <code>catalog()</code>、<code>is_local_admin_context()</code></td></tr>
 <tr><td><code>py/agentbridge/plugin_catalog.py</code></td><td>插件目录与按操作展示的联动信息</td></tr>
+<tr><td><code>py/agentbridge/plugin_packages.py</code></td><td>安装、卸载登记、归档、装回与回滚</td></tr>
+<tr><td><code>py/agentbridge/plugin_receipt.py</code>、<code>py/agentbridge/plugin_repository.py</code></td><td>官方收据、发行摘要与本地只读索引</td></tr>
 <tr><td><code>py/agentbridge/worker.py</code></td><td>进程插件关闭加固（并发互斥、失败重试、pending worker 跟踪、atexit 注册时机）</td></tr>
 <tr><td><code>web/server.py</code></td><td><code>GET /api/plugins</code> 目录投影、管理 POST 路由、错误体/权限/413 文案</td></tr>
 <tr><td><code>web/static/plugin-manage.js</code></td><td>设置页插件管理卡片、详情弹窗、动作与请求序列控制</td></tr>
@@ -730,7 +746,7 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td><code>py/agentbridge/permissions.py</code></td><td>CORE_PLUGINS 保护核心，OFFICIAL_PLUGINS 决定同进程资格，TRUSTED_BUILTINS 保留旧门面权限</td></tr>
 <tr><td>测试</td><td><code>tests/test_plugin_management.py</code>、<code>tests/plugin-manage-ui.test.cjs</code> 与既有回归套件</td></tr>
 </table>
-<h3 id="plugin-manage-6">Manifest 可选字段</h3>
+<h3 id="plugin-manage-8">Manifest 可选字段</h3>
 <table>
 <tr><th>字段</th><th>类型</th><th>规则</th></tr>
 <tr><td><code>description</code></td><td>string</td><td>插件简介；管理页列表截取前 80 字符作摘要，详情显示最多 300 字符；非字符串按空处理</td></tr>
@@ -742,18 +758,20 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td><code>settings</code></td><td>array</td><td>可选声明式设置 schema（字段见 <code>docs/plugin-dev.md</code>）；非法 schema 在加载时报错并进入诊断</td></tr>
 <tr><td><code>ui</code></td><td>object</td><td>可选 UI 贡献点：<code>titlebar</code> / <code>status</code> 数组，每项 <code>{id,label,url,title?,order?}</code>，<code>url</code> 限本插件 <code>/plugin/&lt;id&gt;/</code></td></tr>
 </table>
-<p>目录接口 <code>GET /api/plugins</code> 的 <code>catalog</code> 每项还包含 <code>permissions</code>（声明/可信/权限摘要）、<code>permission_warning</code>、<code>settings_count</code>、<code>ui_slots</code>、<code>drops</code>；错误项包含 <code>category</code> 与 <code>repair</code> 建议。</p>
+<p>目录接口 <code>GET /api/plugins</code> 的已安装项含 <code>permissions</code>、<code>permission_warning</code>、<code>settings_count</code>、<code>ui_slots</code> 和 <code>drops</code>。本机管理员还可查看 <code>source</code>、<code>sha256</code>、<code>compatible</code>、<code>previous_version</code>，以及 <code>status: removed</code> 项的 <code>can_restore</code> 和归档名。顶层 <code>repository</code> 列出本地候选，读取失败时返回 <code>repository_error</code>。</p>
 <p>已加载插件的 <code>dependencies</code> 列出本插件声明的联动。每项的 <code>available</code> 表示指定提供方已注册该能力。若 <code>capability</code> 为空字符串，只检查提供方是否已加载。提供方的 <code>impacts</code> 列出会受关闭影响的调用方 ID（<code>plugin</code>）、名称（<code>name</code>）、操作（<code>operation</code>）及能力名（<code>capability</code>）。权限和具体输入仍在调用时校验。</p>
-<h3 id="plugin-manage-7">HTTP 接口</h3>
+<h3 id="plugin-manage-9">HTTP 接口</h3>
 <table>
 <tr><th>方法与路径</th><th>权限</th><th>请求体</th><th>成功响应 data</th><th>主要错误</th></tr>
 <tr><td><code>GET /api/plugins</code></td><td>已登录用户（保留旧字段 <code>plugins/local_admin/panels/errors</code>，新增 <code>catalog</code>）</td><td>无</td><td>目录、摘要、面板与错误列表</td><td>401（未登录）；只读账号看到脱敏错误且无 trace</td></tr>
 <tr><td><code>POST /api/plugins/disable</code></td><td>本机管理员</td><td><code>{&quot;id&quot;: &quot;&lt;plugin-id&gt;&quot;}</code></td><td><code>{&quot;id&quot;,&quot;enabled&quot;:false,&quot;loaded&quot;:false}</code></td><td>400 参数错误；403 非本机管理员或只读账号；404 插件不存在；500 停止失败</td></tr>
 <tr><td><code>POST /api/plugins/enable</code></td><td>本机管理员</td><td><code>{&quot;id&quot;: &quot;&lt;plugin-id&gt;&quot;}</code></td><td><code>{&quot;id&quot;,&quot;enabled&quot;:true,&quot;loaded&quot;:bool,&quot;fallback&quot;:bool}</code></td><td>同上；<code>loaded:false</code> 表示加载失败；<code>fallback:true</code> 表示重试失败仍用旧版；<code>close_failed</code> 时返回 500</td></tr>
-<tr><td><code>POST /api/plugins/uninstall</code></td><td>本机管理员</td><td><code>{&quot;id&quot;: &quot;&lt;plugin-id&gt;&quot;,&quot;confirm&quot;:true}</code>（<code>confirm</code> 必须为布尔 true）</td><td><code>{&quot;id&quot;,&quot;removed&quot;:true,&quot;archive&quot;:&quot;&lt;目录名&gt;&quot;,&quot;warnings&quot;:[]}</code>，<code>warnings</code> 为字符串列表，可能含 <code>leftover_staging</code></td><td>400 缺 confirm 或多余字段；403；404；500 移动失败或目录不安全</td></tr>
+<tr><td><code>POST /api/plugins/uninstall</code></td><td>本机管理员</td><td><code>{&quot;id&quot;:&quot;&lt;plugin-id&gt;&quot;,&quot;confirm&quot;:true,&quot;archive_data&quot;?:bool}</code></td><td><code>{&quot;id&quot;,&quot;removed&quot;:true,&quot;archive&quot;,&quot;data_archive&quot;,&quot;warnings&quot;:[]}</code>，默认 <code>data_archive</code> 为空</td><td>400 参数错误、403、404、500 移动或登记失败</td></tr>
+<tr><td><code>POST /api/plugins/restore</code></td><td>本机管理员</td><td><code>{&quot;id&quot;:&quot;&lt;plugin-id&gt;&quot;,&quot;confirm&quot;:true}</code></td><td><code>{&quot;id&quot;,&quot;version&quot;,&quot;restored&quot;:true,&quot;loaded&quot;:false}</code></td><td>归档缺失、摘要或身份不符</td></tr>
+<tr><td><code>POST /api/plugins/install-repository</code></td><td>本机管理员</td><td><code>{&quot;id&quot;,&quot;version&quot;,&quot;sha256&quot;,&quot;confirm&quot;:true,&quot;upgrade&quot;?:bool}</code></td><td>与本地安装一致</td><td>索引变化、摘要不符、版本过旧或不兼容</td></tr>
 <tr><td><code>POST /api/plugins/reload</code></td><td>本机管理员</td><td><code>{&quot;id&quot;: &quot;&lt;plugin-id&gt;&quot;}</code></td><td><code>{&quot;id&quot;,&quot;loaded&quot;:bool,&quot;version&quot;:&quot;…&quot;,&quot;error&quot;?}</code></td><td>已关闭或不存在的插件返回错误</td></tr>
-<tr><td><code>POST /api/plugins/install-local</code></td><td>本机管理员</td><td><code>{&quot;archive_base64&quot;:&quot;…&quot;,&quot;confirm&quot;:true,&quot;upgrade&quot;?:bool}</code></td><td><code>{&quot;id&quot;,&quot;version&quot;,&quot;installed&quot;:true,&quot;upgraded&quot;:bool,&quot;loaded&quot;:bool,&quot;warnings&quot;:[]}</code></td><td>非法 zip/清单/越界/覆盖预装/加载失败</td></tr>
-<tr><td><code>POST /api/plugins/rollback</code></td><td>本机管理员</td><td><code>{&quot;id&quot;:&quot;&lt;plugin-id&gt;&quot;,&quot;confirm&quot;:true}</code></td><td><code>{&quot;id&quot;,&quot;version&quot;,&quot;rolled_back&quot;:true,&quot;load&quot;:…}</code></td><td>没有历史版本或路径不安全</td></tr>
+<tr><td><code>POST /api/plugins/install-local</code></td><td>本机管理员</td><td><code>{&quot;archive_base64&quot;:&quot;…&quot;,&quot;confirm&quot;:true,&quot;upgrade&quot;?:bool}</code></td><td><code>{&quot;id&quot;,&quot;version&quot;,&quot;installed&quot;:true,&quot;upgraded&quot;:bool,&quot;loaded&quot;:bool,&quot;warnings&quot;:[]}</code></td><td>非法 ZIP、来源或清单不符、覆盖核心、加载失败</td></tr>
+<tr><td><code>POST /api/plugins/rollback</code></td><td>本机管理员</td><td><code>{&quot;id&quot;:&quot;&lt;plugin-id&gt;&quot;,&quot;confirm&quot;:true}</code></td><td><code>{&quot;id&quot;,&quot;version&quot;,&quot;rolled_back&quot;:true,&quot;loaded&quot;:bool}</code></td><td>无历史版本、备份校验失败或数据版本不兼容</td></tr>
 <tr><td><code>GET /api/plugins/logs</code></td><td>本机管理员（回环）</td><td>查询 <code>plugin</code> / <code>level</code> / <code>category</code> / <code>limit</code></td><td><code>{&quot;items&quot;:[…],&quot;stats&quot;:{…}}</code></td><td>403 非本机管理员</td></tr>
 <tr><td><code>POST /api/plugins/logs/clear</code></td><td>本机管理员（回环）</td><td><code>{&quot;plugin&quot;?: &quot;&lt;id&gt;&quot;}</code></td><td><code>{&quot;cleared&quot;:n}</code></td><td>403</td></tr>
 <tr><td><code>GET /api/plugins/diagnostics</code></td><td>本机管理员（回环）</td><td>无</td><td>错误分类、日志统计、本地包注册表、UI 槽位/拖入计数</td><td>403</td></tr>
@@ -762,27 +780,28 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td><code>GET /api/ui-slots</code>、<code>GET /api/plugin_drops</code></td><td>已登录用户</td><td>无</td><td>当前已加载插件贡献的槽位与拖入规则</td><td>—</td></tr>
 </table>
 <p>写接口统一要求：管理员角色 + 回环来源（非空 remote）；保留既有 Host、Origin、Referer 与 Cookie 校验；请求体上限 64 KiB，超出返回 413 且文案按 KB/MB 自适应（<code>/api/plugins/install-local</code> 的 <code>archive_base64</code> 例外，上限 12 MiB 对应最大 8 MiB 压缩包）。</p>
-<h3 id="plugin-manage-8">配置与状态文件</h3>
+<h3 id="plugin-manage-10">配置与状态文件</h3>
 <table>
 <tr><th>项目</th><th>规则</th></tr>
 <tr><td><code>config.json</code> 的 <code>disabled_plugins</code></td><td>数组；只由插件管理通过 <code>config.update()</code> 写入新列表；不通过 <code>/api/config</code> 修改；记录已关闭和已卸载的插件 ID</td></tr>
-<tr><td>归档目录</td><td>数据根下 <code>.state/plugins-removed/&lt;id&gt;-UTC时间戳/</code>；归档完成后原目录不存在；目标名冲突追加 <code>-2</code> 至 <code>-100</code></td></tr>
-<tr><td>手工恢复</td><td>停机后核实目标目录空缺，将归档移回 <code>plugins/&lt;id&gt;/</code>。启动后在管理页点「启用」</td></tr>
-<tr><td>升级与重装</td><td>升级包只覆盖发行清单内文件，会重新带回随包插件；关闭记录使已卸载插件保持关闭，需要时在管理页启用</td></tr>
+<tr><td>归档目录</td><td>默认实例使用 <code>.state/</code>，其他实例使用 <code>.state/instances/&lt;实例 ID&gt;/</code>。程序归档在其下的 <code>plugins-removed/&lt;id&gt;-UTC时间戳/</code>，单独归档的资料在 <code>plugin-data-removed/</code> 下</td></tr>
+<tr><td>插件登记</td><td>全局 <code>.state/plugin_registry.json</code> 跨实例共享。<code>packages</code> 记录受管版本、来源和历史，<code>removed</code> 记录已卸载 ID、归档与所属实例</td></tr>
+<tr><td>升级与重装</td><td>源码升级保留显式卸载与独立托管的官方扩展。即使同名目录重新出现，宿主也按卸载登记跳过该扩展，直至确认装回或重装</td></tr>
 <tr><td>Git 工作区运行</td><td>在源码树直接卸载插件会让 git 显示目录删除；不要提交该删除，恢复使用归档目录或 git 检出</td></tr>
 <tr><td>配置并发</td><td>所有配置写入使用 <code>config.update()</code> 单次原子修改；禁止在 mutate 内调用 registry 或 workflow_store；<code>/api/config</code> 先校验默认工作流再更新</td></tr>
 </table>
-<h3 id="plugin-manage-9">生命周期与联动</h3>
+<h3 id="plugin-manage-11">生命周期与联动</h3>
 <table>
 <tr><th>状态</th><th>代码加载</th><th>能力/路由/面板/钩子</th><th>管理页按钮</th></tr>
 <tr><td>已加载</td><td>加载并可执行</td><td>全部注册</td><td>查看、关闭、卸载、插件库（有主页时）</td></tr>
 <tr><td>已关闭</td><td>不加载、不执行</td><td>全部移除</td><td>查看、启用、卸载、插件库</td></tr>
+<tr><td>已卸载</td><td>跳过发现</td><td>全部移除</td><td>查看、装回（归档可用时）</td></tr>
 <tr><td>加载失败</td><td>未加载</td><td>无</td><td>查看、重试、关闭、卸载、插件库</td></tr>
 <tr><td>旧版运行中（重载失败）</td><td>旧上下文继续服务</td><td>旧能力保留</td><td>查看、重试加载、关闭、卸载、插件库</td></tr>
 <tr><td>停止失败</td><td>旧上下文保留，错误标记 close_failed</td><td>旧能力可能降级</td><td>查看、重试关闭、卸载、插件库</td></tr>
 </table>
 <p>强依赖离线时，宿主同时撤销依赖它的入口。恢复提供方后再启用依赖方。弱依赖在目录标为不可用，无关插件继续工作。第三方故障显示为已关闭，查看详情的错误阶段和错误码，修复后点「启用」。<a href="#workers">故障演练与恢复</a></p>
-<h3 id="plugin-manage-10">测试与回归命令</h3>
+<h3 id="plugin-manage-12">测试与回归命令</h3>
 <p>在源码根使用本机可运行的 Python 解释器（示例为 <code>python</code>）：</p>
 <div class="lang">powershell</div><pre><code>python -I -B -X utf8 tests/offline.py tests/test_plugin_management.py
 python -I -B -X utf8 tests/offline.py --plugin-discovery
@@ -791,7 +810,7 @@ node --test tests/plugin-manage-ui.test.cjs
 python -I -B -X utf8 tests/run_release.py
 python -I -B -X utf8 tools/source_release.py --check</code></pre>
 <p>同进程合跑可发现模块之间的环境、导入缓存和临时目录相互干扰。<code>tests/run_release.py</code> 则为每个套件单独创建副本和进程。两种方式均应零跳过。新增测试文件需同时登记到 <code>tools/source_release.py</code> 的 <code>GROUPS</code> 白名单。<code>tests/test_plugin_management.py</code> 支持环境变量 <code>PM_TEST_SHUFFLE</code> 进行随机顺序验证，发布运行器会过滤 <code>PM_TEST_</code> 前缀环境变量。</p>
-<h3 id="plugin-manage-11">新插件扩展清单</h3>
+<h3 id="plugin-manage-13">新插件扩展清单</h3>
 <ol>
 <li>在 <code>plugins/&lt;id&gt;/manifest.json</code> 中填写 <code>id</code>、<code>name</code>、<code>version</code>、<code>api</code>、<code>entry</code>、简短 <code>description</code>，可选 <code>homepage</code>、<code>group</code>、<code>author</code>。</li>
 <li>按<a href="#plugins">插件开发说明</a>实现 <code>plugin.py</code> 的 <code>setup(ctx)</code> 与注册项。</li>

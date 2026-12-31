@@ -23,6 +23,10 @@
 
 将 ZIP 解压到新的可写目录，用空库验证启动和预检。停机后迁入备份副本，核对数据根和外置路径。回退前另外保存升级后的新增内容，再恢复旧版本及其对应的数据。详细顺序见[试还原与迁移](maintenance.md)。
 
+## 源码目录原位维护
+
+按[发行指南](release.md)核对源码包摘要，停机后在目标目录运行 `tools/upgrade.py`，先加 `--dry-run` 预览。使用独立配置目录时，沿用启动时的 `AGENT_BRIDGE_HOME`。工具读取该配置中的 `data_dir`，按全局 `.state/plugin_registry.json` 保留已明确卸载的扩展和独立安装的官方扩展。核心组件随主程序更新。需要装回或更新扩展时，见[插件管理](plugin-management.md)。
+
 ## 安装版卸载与恢复
 
 从 Windows「设置 → 应用 → 已安装的应用」搜索 Bridge Studio，或按 Win + R 输入 `ms-settings:appsfeatures`。选择「卸载」，也可双击原目录的 `卸载 Bridge Studio.exe`。检查目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。

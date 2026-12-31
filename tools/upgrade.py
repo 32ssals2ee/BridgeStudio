@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import ntpath
@@ -133,6 +134,49 @@ def _source_names() -> set[str]:
     return {(Path(folder) / name).as_posix() for folder, names in groups.items() for name in names.split()}
 
 
+def _core_plugins() -> set[str]:
+    # 只读维护工具随附的宿主策略。导入宿主会初始化数据目录，破坏预览。
+    policy = _inside(SOURCE_DEFAULT, 'py/agentbridge/permissions.py')
+    for node in ast.parse(policy.read_bytes()).body:
+        match node:
+            case ast.Assign(targets=[ast.Name(id='CORE_PLUGINS')],
+                            value=ast.Call(func=ast.Name(id='frozenset'), args=[items])):
+                names = ast.literal_eval(items)
+                if isinstance(names, tuple) and names and all(isinstance(name, str) for name in names):
+                    return set(names)
+    raise ValueError('无法核实宿主核心插件名单')
+
+
+def _read_object(root: Path, rel: str) -> dict:
+    path = _inside(root, rel)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f'{rel} 格式无效')
+    return data
+
+
+def _preserved_plugins(target: Path) -> set[str]:
+    # 与 config.global_state_root 一致，按目标启动环境定位跨实例登记。
+    def expand(raw: str, default: Path) -> Path:
+        raw = raw.strip()
+        return Path(os.path.expandvars(os.path.expanduser(raw))).resolve() if raw else default
+
+    home = expand(os.environ.get('AGENT_BRIDGE_HOME', ''), target)
+    base = expand(str(_read_object(home, 'config.json').get('data_dir') or ''), home)
+    registry = _read_object(base, '.state/plugin_registry.json')
+    removed = registry.get('removed', {})
+    packages = registry.get('packages', {})
+    for records in (removed, packages):
+        if not isinstance(records, dict) or not all(isinstance(item, dict) for item in records.values()):
+            raise ValueError('插件登记格式无效')
+    preserved = set(removed) | {pid for pid, entry in packages.items() if entry.get('official') is True}
+    return preserved - _core_plugins() if preserved else set()
+
+
 def _verify_source(source: Path, allowed: set[str]) -> dict:
     manifest = load_manifest(source)
     if (not manifest or manifest.get('profile') != 'source' or not isinstance(manifest.get('version'), str)
@@ -234,7 +278,11 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
     new_manifest = load_manifest(source)
     if new_manifest:
         new_manifest = _verify_source(source, allowed)
-        prune = False  # 源码包不包含可选模块，不能据此删掉旧模块。
+        prune = False
+
+    # 先核验完整发行包，保留原始清单供后续装回校验；只缩小复制与清理范围。
+    preserved = _preserved_plugins(target)
+    protected = {rel for rel in allowed if rel.startswith('plugins/') and rel.split('/', 2)[1] in preserved}
 
     added, updated, skipped, removed = [], [], [], []
     backup_rel = '.state/backup/upgrade_' + str(time.time_ns())
@@ -242,6 +290,9 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
     for rel in sorted(allowed):
         src = _inside(source, rel)
         if not src.is_file() or is_protected(rel):
+            continue
+        if rel in protected:
+            skipped.append(rel)
             continue
         dst = _inside(target, rel)
         if not dst.exists():
@@ -253,7 +304,7 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
 
     if prune and old_manifest and looks_like_install(source):
         for rel, digest in old_manifest['files'].items():
-            if (rel not in allowed or not is_managed(rel) or is_protected(rel)
+            if (rel not in allowed or rel in protected or not is_managed(rel) or is_protected(rel)
                     or rel.startswith(NEVER_PRUNE_PREFIXES) or _inside(source, rel).is_file()):
                 continue
             path = _inside(target, rel)

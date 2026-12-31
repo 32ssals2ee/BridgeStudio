@@ -24,6 +24,81 @@ import server
 import upgrade
 
 
+class PluginUpgradeTests(unittest.TestCase):
+    def test_verified_overlay_preserves_plugin_choices(self):
+        source, target = HOME / 'bundle', HOME / 'install'
+        removed = 'plugins/previz/previz_core/store.py'
+        managed = 'plugins/console/plugin.py'
+        core = 'plugins/intake/plugin.py'
+        disabled = 'plugins/hello/plugin.py'
+        files = {}
+        for name in (removed, managed, core, disabled):
+            path = source / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'bundled')
+            files[name] = upgrade.sha256(path)
+        manifest = json.dumps({'profile': 'source', 'version': '1.0', 'files': files}).encode()
+        (source / upgrade.MANIFEST).write_bytes(manifest)
+        (target / managed).parent.mkdir(parents=True)
+        (target / managed).write_bytes(b'independent')
+        (target / 'config.json').write_text(json.dumps({'disabled_plugins': ['hello']}))
+        registry = target / '.state/plugin_registry.json'
+        registry.parent.mkdir()
+        record = {'version': '1.0.0', 'archive': 'previz-old'}
+        registry.write_text(json.dumps({'removed': {'previz': record, 'intake': record},
+                                        'packages': {'console': {'official': True, 'version': '2.0.0', 'previous': []}}}))
+        before = registry.read_bytes()
+        with patch.dict(os.environ, AGENT_BRIDGE_HOME=''), patch.object(upgrade, '_source_names', return_value=set(files)):
+            (source / removed).write_bytes(b'corrupt')
+            with self.assertRaisesRegex(ValueError, '摘要'):
+                upgrade.upgrade(source, target, force=True)
+            self.assertFalse((target / core).exists())
+            (source / removed).write_bytes(b'bundled')
+            plan = upgrade.upgrade(source, target, force=True, dry_run=True)
+            self.assertEqual(plan['added'], sorted([core, disabled]))
+            self.assertEqual(plan['skipped'], sorted([removed, managed]))
+            self.assertFalse((target / core).exists())
+            upgrade.upgrade(source, target, force=True)
+            self.assertEqual(upgrade.upgrade(source, target, force=True)['added'], [])
+        self.assertFalse((target / 'plugins/previz').exists())
+        self.assertEqual((target / core).read_bytes(), b'bundled')
+        self.assertEqual((target / managed).read_bytes(), b'independent')
+        self.assertEqual(registry.read_bytes(), before)
+        self.assertEqual((target / upgrade.MANIFEST).read_bytes(), manifest)
+
+    def test_custom_state_preserved_during_cleanup(self):
+        source, target = HOME / 'maintenance', HOME / 'original'
+        for root in (source, target):
+            (root / 'py/agentbridge').mkdir(parents=True)
+            (root / 'web').mkdir()
+            (root / 'web/server.py').write_bytes(b'server')
+        home, data = HOME / 'custom-home', HOME / 'custom-data'
+        home.mkdir()
+        (home / 'config.json').write_text(json.dumps({'data_dir': str(data)}))
+        registry = data / '.state/plugin_registry.json'
+        registry.parent.mkdir(parents=True)
+        asset = registry.parent / 'saved.txt'
+        asset.write_bytes(b'kept')
+        live = 'plugins/console/plugin.py'
+        (target / live).parent.mkdir(parents=True)
+        (target / live).write_bytes(b'managed')
+        (target / upgrade.MANIFEST).write_text(json.dumps({'files': {live: upgrade.sha256(target / live)}}))
+        new = source / 'plugins/previz/plugin.py'
+        new.parent.mkdir(parents=True)
+        new.write_bytes(b'new')
+        with patch.dict(os.environ, AGENT_BRIDGE_HOME=str(home)):
+            registry.write_text('{"removed": []}')
+            with self.assertRaises(ValueError):
+                upgrade.upgrade(source, target)
+            self.assertFalse((target / 'plugins/previz').exists())
+            registry.write_text(json.dumps({'removed': {'previz': {'version': '1.0.0', 'archive': 'previz-old'}},
+                                            'packages': {'console': {'official': True, 'version': '2.0.0', 'previous': []}}}))
+            self.assertEqual(upgrade.upgrade(source, target)['removed'], [])
+        self.assertEqual((target / live).read_bytes(), b'managed')
+        self.assertFalse((target / 'plugins/previz').exists())
+        self.assertEqual(asset.read_bytes(), b'kept')
+
+
 class SourceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -465,22 +466,29 @@ def setup(ctx):
         self.assertEqual(self._item('heavy')['status'], 'disabled')
 
     def test_uninstall_archive_tombstone_restore_and_failure_rollback(self):
-        item_before = self._item('alpha')
-        res = self.plugins.uninstall('alpha')
+        # beta 的程序目录不写运行状态，适合作为可验证的发行扩展。
+        live = self.pdir / 'beta'
+        files = {'plugins/beta/' + p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in live.iterdir()}
+        res = self.plugins.uninstall('beta')
         self.assertTrue(res['removed'])
-        self.assertIn('alpha', self.config.load()['disabled_plugins'])
-        self.assertFalse((self.pdir / 'alpha').exists())
+        self.assertIn('beta', self.config.load()['disabled_plugins'])
+        self.assertFalse(live.exists())
         archive = self.home / '.state' / 'plugins-removed' / res['archive']
         self.assertTrue((archive / 'manifest.json').is_file())
-        self.assertNotIn('alpha', {x['id'] for x in self.plugins.catalog()})
-        # restore archive manually: still disabled on refresh; enable loads it
-        shutil.copytree(archive, self.pdir / 'alpha')
+        self.assertNotIn('beta', {x['id'] for x in self.plugins.catalog()})
+        shutil.copytree(archive, live)
         with contextlib.redirect_stderr(__import__('io').StringIO()):
             self.plugins.discover(refresh=True)
-        self.assertNotIn('alpha', {c.plugin_id for c in self.plugins.discover()})
-        res = self.plugins.set_enabled('alpha', True)
-        self.assertTrue(res['loaded'])
+        self.assertNotIn('beta', {c.plugin_id for c in self.plugins.discover()})
+        with self.assertRaises(self.CliError) as err:
+            self.plugins.set_enabled('beta', True)
+        self.assertEqual(err.exception.code, 'forbidden')
+        self.assertIn('beta', self.config.load()['disabled_plugins'])
+        (self.pdir.parent / 'MANIFEST.json').write_text(json.dumps(dict(files=files)), encoding='utf-8')
+        self.assertTrue(self.plugins.set_enabled('beta', True)['loaded'])
+        self.assertEqual(self.plugins.call_capability('beta.value')['result'], 42)
         # uninstall failure rolls back enabled state + runtime
+        item_before = self._item('alpha')
         target_dir = self.pdir / 'alpha'
         with patch.object(self.plugins, '_move_plugin_directory', side_effect=self.plugins._MoveFailure('fail')):
             with self.assertRaises(self.CliError) as err:
@@ -683,6 +691,11 @@ def setup(ctx):
         host = self.plugins
         before = host.discover()
         host._errors.append(host._set_close_failed('heavy', 'busy'))
+        registry = self.config.global_state_dir() / 'plugin_registry.json'
+        registry.write_bytes(b'{')
+        self.assertIs(host.discover(refresh=True), before)
+        self.assertEqual({e['kind'] for e in host.errors()}, {'close_failed', 'scan_failed'})
+        registry.unlink()
         real_open = open
 
         def busy(path, *args, **kwargs):
