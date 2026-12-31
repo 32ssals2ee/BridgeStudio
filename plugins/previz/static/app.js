@@ -94,7 +94,7 @@
   function selectedObject() {
     return engine.state.sceneObjects.find((o) => o.id === engine.state.selectedObjectId) || null;
   }
-  function render() { engine.needsRender = true; }
+  function render() { engine.requestRender(); }
   function stackSelected() {
     const s = engine.state;
     if (!s || s.selectedObjectIds.length < 2) {
@@ -460,6 +460,7 @@
     });
   }
   function renderPoseLibrary() {
+    if ($('poseLibraryModal').hidden) return;
     const grid = $('poseLibGrid'); clear(grid);
     const tabs = $('poseLibCatTabs'); clear(tabs);
     const allPoses = [...(catalog.poses.library || []), ...(engine.state.customPoses || [])];
@@ -919,7 +920,11 @@
     if (open) syncPoseStudioUI();
     render();
   }
-  function openPoseLibrary() { $('poseLibraryModal').hidden = false; renderPoseLibrary(); }
+  function openPoseLibrary() {
+    $('poseLibraryModal').hidden = false;
+    renderPosePreviewViews();
+    renderPoseLibrary();
+  }
   function closeModal(id) { $(id).hidden = true; }
 
   function bindEvents() {
@@ -1004,7 +1009,7 @@
     $('morphPlayBtn').addEventListener('click', () => {
       const s = engine.state;
       if (!s.blendEnabled) { s.blendEnabled = true; $('blendEnableChk').checked = true; }
-      s.morphPlaying = !s.morphPlaying; $('morphPlayBtn').textContent = s.morphPlaying ? '暂停' : '演示'; syncCameraUI();
+      s.morphPlaying = !s.morphPlaying; $('morphPlayBtn').textContent = s.morphPlaying ? '暂停' : '演示'; syncCameraUI(); render();
     });
     $('camModeOrbitBtn').addEventListener('click', () => setCamMode('orbit'));
     $('camModeFreeBtn').addEventListener('click', () => setCamMode('free'));
@@ -1170,7 +1175,10 @@
     $('pvRefsRemove').addEventListener('click', removeRefs);
     $('pvRefsGallery').addEventListener('change', (e) => { refs.current = e.target.value; refs.lightbox = null; loadRefsFilters(); loadRefsGroups(true); });
     ['pvRefsQuery', 'pvRefsSystem', 'pvRefsCategory', 'pvRefsAngle'].forEach((id, i) => {
-      const hnd = () => { if (i === 0) clearTimeout(hnd.t); hnd.t = setTimeout(() => loadRefsGroups(true), i === 0 ? 220 : 0); };
+      const hnd = () => {
+        clearTimeout(refs.filterTimer);
+        refs.filterTimer = setTimeout(() => loadRefsGroups(true), i === 0 ? 220 : 0);
+      };
       $(id).addEventListener(i === 0 ? 'input' : 'change', hnd);
     });
     $('pvRefsReset').addEventListener('click', () => { $('pvRefsQuery').value = ''; for (const id of ['pvRefsSystem', 'pvRefsCategory', 'pvRefsAngle']) $(id).value = ''; loadRefsGroups(true); });
@@ -1184,7 +1192,6 @@
     // keyboard
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spacePressed = false; updateCursor(); } });
-    window.addEventListener('resize', () => { engine.needsRender = true; });
   }
 
   function onKeyDown(e) {
@@ -1544,7 +1551,14 @@
     return p;
   }
   async function loadRefsGroups(reset) {
+    clearTimeout(refs.filterTimer);
+    refs.filterTimer = null;
     if (!refs.current) return;
+    if (reset && !visible) {
+      refs.pendingFilter = true;
+      return;
+    }
+    refs.pendingFilter = false;
     const seq = ++refs.seq;
     if (reset) { refs.offset = 0; refs.groups = []; refs.cardImage.clear(); clear($('pvRefsGrid')); }
     const p = refsQuery(); p.set('offset', String(refs.offset));
@@ -1658,32 +1672,114 @@
     const localOnly = (id, hide) => { const el = $(id); if (!el) return; el.disabled = !role.localAdmin; if (hide) el.hidden = !role.localAdmin; };
     localOnly('pvRefsRegister', true); localOnly('pvRefsRemove', true); localOnly('pvRefsPath', true); localOnly('pvRefsTitle', true);
   }
-  let renderLoopActive = true;
-  window.addEventListener('pagehide', () => { renderLoopActive = false; });
-  window.addEventListener('pageshow', () => { renderLoopActive = true; });
-  function startRenderLoop() {
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
-    function tick() {
-      if (!renderLoopActive) return;
-      if (engine.needsRender && canvas) {
-        const rect = canvas.parentElement.getBoundingClientRect();
-        const w = Math.max(1, Math.floor(rect.width)), hh = Math.max(1, Math.floor(rect.height));
-        const pw = Math.floor(w * dpr), ph = Math.floor(hh * dpr);
-        if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
-        canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        engine.render(canvasCtx, w, hh, {});
-        engine.needsRender = false;
-      }
-      if (engine.state.morphPlaying && engine.state.blendEnabled) {
-        const s = engine.state;
-        s.blendWeight += 0.008 * (window._morphDir || 1);
-        if (s.blendWeight >= 1) { s.blendWeight = 1; window._morphDir = -1; }
-        if (s.blendWeight <= 0) { s.blendWeight = 0; window._morphDir = 1; }
-        syncCameraUI(); engine.needsRender = true;
-      }
-      requestAnimationFrame(tick);
+  let visible = false, panelVisible = true, pageActive = true;
+  let frame = null, loading = null, creativeVisibility, drawnSize;
+  function scheduleFrame() {
+    if (visible && frame === null) frame = requestAnimationFrame(drawFrame);
+  }
+  function retryNotice(message, action) {
+    notice(message);
+    const retry = h('button', 'btn', '重试');
+    retry.type = 'button';
+    retry.addEventListener('click', () => { notice(''); action(); });
+    $('pvNotice').appendChild(retry);
+  }
+  function viewportSize() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    return {width: Math.floor(rect.width), height: Math.floor(rect.height), dpr: Math.min(window.devicePixelRatio || 1, 2)};
+  }
+  function drawFrame() {
+    frame = null;
+    if (!visible || !engine.needsRender) return;
+    const {width, height, dpr} = viewportSize();
+    if (!width || !height) return;
+    const pw = Math.floor(width * dpr), ph = Math.floor(height * dpr);
+    if (canvas.width !== pw) canvas.width = pw;
+    if (canvas.height !== ph) canvas.height = ph;
+    canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    engine.needsRender = false;
+    try {
+      engine.render(canvasCtx, width, height, {});
+      drawnSize = {width, height, dpr};
+    } catch (error) {
+      retryNotice('画布绘制失败：' + error.message, render);
+      return;
     }
-    requestAnimationFrame(tick);
+    const s = engine.state;
+    if (s.morphPlaying && s.blendEnabled) {
+      s.blendWeight += 0.008 * (window._morphDir || 1);
+      if (s.blendWeight >= 1) { s.blendWeight = 1; window._morphDir = -1; }
+      if (s.blendWeight <= 0) { s.blendWeight = 0; window._morphDir = 1; }
+      syncCameraUI();
+      render();
+    }
+  }
+  function syncVisibility() {
+    const shown = pageActive && panelVisible && !document.hidden &&
+      (!window.frameElement || window.frameElement.getClientRects().length > 0);
+    if (shown === visible) return loading;
+    visible = shown;
+    if (!visible) {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      if (refs.filterTimer) {
+        clearTimeout(refs.filterTimer);
+        refs.filterTimer = null;
+        refs.pendingFilter = true;
+      }
+      spacePressed = false;
+      if (pointerDown) onPointerUp();
+      creativeVisibility?.(false);
+      return;
+    }
+    if (!engine) return start();
+    creativeVisibility?.(true);
+    if (refs.pendingFilter && !$('pvRefsModal').hidden) loadRefsGroups(true);
+    render();
+  }
+  function performanceChanged({detail}) {
+    // Priority still permits an explicitly opened editor and requested workflow exports.
+    if (typeof detail?.visible !== 'boolean') return;
+    panelVisible = detail.visible;
+    return syncVisibility();
+  }
+  function watchPanel() {
+    canvas = $('mainCanvas');
+    window.addEventListener('mimi:performance', performanceChanged);
+    document.addEventListener('visibilitychange', syncVisibility);
+    // The creative desk nests this iframe inside the panel that receives the host event.
+    const nested = window.frameElement && window.parent !== window.top;
+    const watchParent = () => {
+      if (nested) window.parent.addEventListener('mimi:performance', performanceChanged);
+    };
+    watchParent();
+    window.addEventListener('pagehide', () => {
+      if (nested) window.parent.removeEventListener('mimi:performance', performanceChanged);
+      pageActive = false;
+      syncVisibility();
+    });
+    window.addEventListener('pageshow', () => {
+      watchParent();
+      pageActive = true;
+      return syncVisibility();
+    });
+    function resize() {
+      syncVisibility();
+      if (!engine || !visible || frame !== null) return;
+      // A resize observer can run just after the resume frame has already drawn this size.
+      const {width, height, dpr} = viewportSize();
+      if (!width || !height) return;
+      if (engine.needsRender || !drawnSize || width !== drawnSize.width || height !== drawnSize.height || dpr !== drawnSize.dpr) {
+        render();
+      }
+    }
+    window.addEventListener('resize', resize);
+    if (window.ResizeObserver) {
+      const observer = new window.ResizeObserver(resize);
+      observer.observe(canvas.parentElement);
+      if (window.frameElement) observer.observe(window.frameElement);
+    }
+    return syncVisibility();
   }
   let pendingMaterial;
   window.receivePanelData = data => {
@@ -1707,23 +1803,61 @@
     const ref = find('reference');
     if (ref) loadReference('/api/previz/v1/refs/image?' + new URLSearchParams({gallery:ref.gallery,item:ref.item,size:'full'}));
   };
-  async function init() {
-    canvas = $('mainCanvas');
-    canvasCtx = canvas.getContext('2d');
-    // 先绑定界面事件：角色/目录请求失败或延迟时，顶栏、侧栏与弹窗仍可关闭/操作。
-    bindEvents();
+  function loadScript(file, name) {
+    if (window[name]) return;
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = file;
+      script.onload = () => window[name] ? resolve() : script.onerror();
+      script.onerror = () => {
+        script.remove();
+        reject(new Error('无法加载 ' + file));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  async function loadEditor() {
     try {
-      const me = await api('/api/me');
-      role.admin = me.role === 'admin'; role.localAdmin = me.local_admin === true; role.viewer = me.viewer === true;
-    } catch (_) { /* 页面要求已登录；角色探测失败按只读处理 */ }
-    applyRole();
-    try {
-      catalog = await api('/api/previz/v1/catalog');
-    } catch (e) {
-      notice('读取 previz 目录失败：' + e.message);
+      const results = await Promise.allSettled([
+        loadScript('projections.js', 'PrevizProjections'), loadScript('engine.js', 'PrevizEngine'),
+        api('/api/me'), catalog || api('/api/previz/v1/catalog')
+      ]);
+      const [projections, renderer, account, library] = results;
+      for (const result of [projections, renderer, library]) {
+        if (result.status === 'rejected') throw result.reason;
+      }
+      const me = account.value || {};
+      role = { admin: me.role === 'admin', localAdmin: me.local_admin === true, viewer: me.viewer === true };
+      catalog = library.value;
+      if (!visible) return;
+      canvasCtx = canvas.getContext('2d');
+      if (!canvasCtx) throw Error('无法使用 2D 画布');
+      engine = window.PrevizEngine.create(catalog, scheduleFrame);
+      populateStaticSelects();
+      engine.loadScenePreset('human_scale');
+      engine.applyColorTheme('blueprint');
+      setTool('select');
+      syncAll();
+    } catch (error) {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      engine = null;
+      catalog = null;
+      retryNotice('构图预演初始化失败：' + error.message, start);
       return;
     }
-    engine = window.PrevizEngine.create(catalog);
+    init();
+  }
+  function start() {
+    if (!loading && visible && !engine) {
+      notice('');
+      loading = loadEditor().finally(() => { loading = null; });
+    }
+    return loading;
+  }
+  function init() {
+    applyRole();
+    bindEvents();
     frustumApi = window.PrevizEngine.createFrustumApi(engine, {});
     window.FRUSTUM_API = frustumApi;
     window.Previz = {
@@ -1747,18 +1881,9 @@
         notice('会话已过期或登录失效：写操作已禁用，请重新登录。');
       });
     }
-    populateStaticSelects();
     if (window.parent !== window) document.body.classList.add('embedded');
     renderModules();
-    renderPosePreviewViews();
-    engine.loadScenePreset('human_scale');
-    engine.setTool('select');
-    engine.applyColorTheme('blueprint');
-    setTool('select');
-    syncAll();
-    syncThemeUI();
-    startRenderLoop();
-    renderSceneObjectUIOnly();
+    render();
     const ticket = new URLSearchParams(location.search).get('creative');
     if (role.localAdmin && window.parent !== window) {
       const creative = /^[a-f0-9]{32}$/.test(ticket || '');
@@ -1915,7 +2040,7 @@
           active=m.page;syncAll();render();last=JSON.stringify(snapshot());
           emit('scene.loaded',{page:active});
         } catch(_){active='';emit('scene.error',{page:m.page});}
-        finally{restoring=false;}
+        finally{restoring=false;creativeVisibility(visible);}
       } else if(m.page===active && !restoring){
         if(m.type==='scene.capture') {
           push(true);
@@ -1927,10 +2052,19 @@
         } else if(m.type==='scene.flush')push(true);
       }
     });
-    window.setInterval(()=>push(false),1100);
+    let timer = null;
+    creativeVisibility = shown => {
+      if (!shown || !active) {
+        if (timer !== null) window.clearInterval(timer);
+        timer = null;
+        push(false);
+      } else if (timer === null) {
+        timer = window.setInterval(() => push(false), 1100);
+      }
+    };
     emit('scene.ready');
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchPanel);
+  else watchPanel();
 })();
