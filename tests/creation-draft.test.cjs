@@ -287,6 +287,58 @@ test('dual groups keep independent switches, duplicate versions and precision th
   assert.deepEqual(params.moss,expected);
 });
 
+test('workshop edits keep the exact duplicate row, guard the draft and survive undo and reopen',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const {context:ctx,state}=h;
+  const moss=sourceGroup('MOSS',1,false),k2=sourceGroup('K2',0,true);
+  h.draft.apply({loraDrafts:{k2,moss}},h.draft.snapshot());
+  ctx.activateLoraField('moss',state.detail);
+  ctx.StudioEdits.seed(state.loraStack[0],['first'],true);
+  ctx.StudioEdits.seed(state.loraStack[1],['second'],true);
+  const before=h.draft.snapshot().content;
+  let reply,admin=true;
+  const child={location:{pathname:'/plugin/creative_studio/'},postMessage:m=>{reply=m;}};
+  const frame={contentWindow:child};
+  ctx.document.getElementById=id=>id==='panelFrame'?frame:h.el('#'+id);
+  ctx.location={origin:'http://localhost'};
+  ctx.crypto=require('node:crypto');
+  Object.assign(ctx.agentBridgePanels,{current:()=> 'creative_studio',generation:()=>3,localAdmin:()=>admin});
+  vm.runInContext(readFileSync(join(__dirname,'../web/static/creative-bridge.js'),'utf8'),ctx);
+  async function message(action,body={}){
+    reply=null;
+    await h.callbacks.get('message')({source:child,origin:ctx.location.origin,data:{type:'bridge.request',action,...body}});
+    return reply;
+  }
+  const inspect=async()=> (await message('creative.inspect',{editStack:true})).data;
+  const {ticket,stack}=await inspect();
+  assert.equal(stack[1].version,'MOSS-1');
+  const items=stack.slice(1);
+  items[0].strength=0.375;
+  const patch={ticket,items,origins:items.map((_,i)=>i+1)};
+  assert.equal((await message('creative.lora',{...patch,origins:items.map(()=>1)})).ok,false);
+  assert.deepEqual(h.draft.snapshot().content,before);
+  assert.ok((await message('creative.lora',patch)).ok);
+  assert.equal((await message('creative.lora',patch)).ok,false);
+  const after=h.draft.snapshot().content;
+  assert.deepEqual(after.loraDrafts.k2,before.loraDrafts.k2);
+  assert.deepEqual(after.loraDrafts.moss.stack[0],{...before.loraDrafts.moss.stack[1],strength:0.375});
+  assert.ok(ctx.collectParams(true).moss.every(r=>!r.active && !r.version && !r.trigger));
+  await h.draft.save();
+  const reopened=await open(store);await reopened.draft.ready();
+  assert.deepEqual(reopened.draft.snapshot().content,after);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot().content,before);
+  patch.ticket=(await inspect()).ticket;
+  state.loraStack[1].version='other';
+  assert.equal((await message('creative.lora',patch)).ok,false);
+  patch.ticket=(await inspect()).ticket;
+  ctx.activateLoraField('k2',state.detail);
+  assert.equal((await message('creative.lora',patch)).ok,false);
+  patch.ticket=(await inspect()).ticket;
+  admin=false;
+  assert.equal((await message('creative.lora',patch)).ok,false);
+});
+
 test('single group bypass overrides defaults without changing row switches or reviving old source metadata',async()=>{
   const store=service(),h=await open(store);await h.draft.ready();
   h.state.detail.fields.at(-1).default_items=[layer,muted];

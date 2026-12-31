@@ -19,7 +19,7 @@ function workflowStyles() {
     return {tag, textContent, children:[], append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; }};
   }
-  const line = (...nodes) => ({children:nodes});
+  const line = (...nodes) => { const row = el('div'); row.append(...nodes); return row; };
   const controls = {}, archives = [];
   const $ = id => controls[id] ||= el(id);
   const state = {id:'example', current:{kind:'mimi', version:'workflow-1', revision:2, bindings:{},
@@ -36,19 +36,175 @@ function workflowStyles() {
     return {style:archives[0], version:'v1'};
   }};
   let dialog;
-  const styles = window.ToolflowStyles.connect({state, $, sdk, el, line, guard:fn => fn, notify() {},
-    input:(value,title,type) => ({value,title,type}), button:(textContent,onclick) => ({textContent,onclick}),
+  const helpers = {state, $, sdk, el, line, guard:fn => fn, notify() {}, wrapChoice() {},
+    input:(value,title,type) => ({value,title,type}), button:(textContent,onclick) => ({textContent,onclick,isConnected:true}),
     select:(options,current,title) => ({options,value:String(current),title,selectedOptions:[{text:'Styles'}]}),
-    dialog:(title,...nodes) => { dialog = line(...nodes); }, fold:(title,node) => line(node), modal:{close() {}},
+    dialog:(title,...nodes) => { dialog = line(...nodes); helpers.modal.open = true; }, fold:(title,node) => line(node), modal:{close() { this.open = false; }},
     value:key => state.draft[key] ?? state.defaults[key], edit:(k,v) => { state.draft[k] = v; },
     visible:() => true, render() {}, changed() {}, call:async (op,data) => ({rows:data.styles.map(() => rows)}),
-    post:async (url,body) => { assert.equal(url,'intake/assets/style'); archives.push(structuredClone(body)); return {id:1}; }});
+    post:async (url,body) => { assert.equal(url,'intake/assets/style'); archives.push(structuredClone(body)); return {id:1}; }};
+  const styles = window.ToolflowStyles.connect(helpers);
   styles.reset();
   function nodes(node = dialog) { return [node, ...(node.children || []).flatMap(nodes)]; }
   const find = title => nodes().find(n => n.textContent === title || n.title === title);
   const click = title => find(title).onclick();
-  return {state, styles, archives, $, nodes, find, click, rows};
+  return {state, styles, archives, $, nodes, find, click, rows, helpers, window};
 }
+
+function workshop(h) {
+  const {window,state,helpers,$}=h;
+  let sent, incoming;
+  window.parent={BridgeWorkshop:{workflow:{available:()=>true,restore(){},take:()=>incoming,
+    send:(_,data)=>{sent=structuredClone(data);}}}};
+  window.ToolflowImages=require('../plugins/toolflow/static/image-review.js');
+  window.BridgeSDK=helpers.sdk;
+  $('select').selectedOptions=[{text:'Example'}];
+  $('select').options=[{text:'Example',value:state.id}];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../plugins/toolflow/static/creative.js'),'utf8'),
+    {window,document:{},structuredClone,URLSearchParams});
+  window.ToolflowCreative.connect({...helpers,styles:h.styles,code:textContent=>({textContent}),
+    activeFields:()=>state.current.fields,recipeKeys:side=>state.current.fields.filter(f=>f.type==='slot' &&
+      f.stage===(side==='m'?'moss':'k2')).map(f=>f.key)});
+  return {async exportDraft(){
+    $('creative').onclick();
+    await h.click('送往创作中心');
+    return sent;
+  },receive(data,saved){
+    incoming=structuredClone(data);
+    window.ToolflowCreative.requested();
+    return window.ToolflowCreative.loaded(saved);
+  }};
+}
+
+test('workshop returns editable slots in source order and replaces just one side',async()=>{
+  const h=workflowStyles(),link=workshop(h);
+  h.state.defaults.mode='双采';
+  await collectPair(h);
+  await h.styles.importArchive({archive_status:'complete',archive_version:'v2',archive_groups:h.archives[0].groups});
+  h.click('按组临时载入');
+  const original=structuredClone(h.state.draftInfo);
+  const data=await link.exportDraft();
+  assert.deepEqual(data.groups.map(g=>g.stage),['k2','moss']);
+  const group=data.groups[1];
+  assert.equal(group.active,false);
+  assert.deepEqual(group.rows,original.draft_MB.group.rows);
+  const back={title:group.name,workflow:data.workflow,groups:[group],origin:data.origin};
+  await link.receive(back);
+  assert.equal(h.find('目标管理器 · 1').value,'MB');
+  h.click('编辑第 1 组');
+  h.nodes().find(node=>node.rows).rows[1].strength=0.125;
+  h.click('更新分组');
+  await h.click('仅本次应用');
+  const edited=structuredClone(original);
+  edited.draft_MB.group.rows[1].strength=0.125;
+  assert.deepEqual(h.state.draftInfo.draft_MB.group,edited.draft_MB.group);
+  assert.deepEqual(structuredClone(h.state.draftInfo.draft_KB),original.draft_KB);
+  assert.ok(h.state.draftStyles.draft_MB.every(r=>!r.active));
+  const next=workflowStyles();
+  const saved=JSON.parse(JSON.stringify(h.window.ToolflowCreative.snapshot().draft));
+  await workshop(next).receive({workflow:h.state.id,open:true},saved);
+  assert.equal(next.state.draftInfo.draft_MB.group.rows[1].strength,0.125);
+  next.$('undo-styles').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(next.state.draftInfo)),JSON.parse(JSON.stringify(original)));
+  h.$('undo-styles').onclick();
+  assert.deepEqual(structuredClone(h.state.draftInfo),original);
+  h.state.current.revision++;
+  await assert.rejects(async()=>link.receive(back),/变化/);
+  assert.deepEqual(structuredClone(h.state.draftInfo),original);
+});
+
+test('workshop keeps separate layer slots and checks the original manager before import',async()=>{
+  const h=workflowStyles(),link=workshop(h);
+  h.state.defaults.mode='MOSS 单采';
+  h.state.current.fields.push({...slot('445'),bank:'layer',stage:'moss',label:'Layer'});
+  h.state.defaults['445']='MB03';
+  const data=await link.exportDraft();
+  assert.deepEqual(data.groups.map(group=>[group.manager,group.rows.length]),[['MB',16],['445',16]]);
+  await link.receive(data);
+  assert.equal(h.find('目标管理器 · 1').value,'MB');
+  assert.equal(h.find('目标管理器 · 2').value,'445');
+  h.state.draft.MB='MB04';
+  assert.throws(()=>h.click('仅本次应用'),/变化/);
+  await assert.rejects(link.receive(data),/变化/);
+  assert.deepEqual(h.state.draft,{MB:'MB04'});
+});
+
+test('direct stack returns row flags from draft info instead of muted execution rows',async()=>{
+  const h=workflowStyles(),link=workshop(h);
+  h.state.current.kind='generic';
+  const field={...manager('a'),label:'A'};
+  h.state.current.fields=[field];
+  h.styles.applyDraft(field,h.rows,'Pair',{active:false,stage:'unknown',rows:h.rows,order:3});
+  const data=await link.exportDraft();
+  assert.deepEqual(data.groups[0].rows,h.rows);
+  assert.equal(data.groups[0].version,undefined);
+  await link.receive(data);
+  assert.equal(h.find('目标管理器 · 1').value,'a');
+  await h.click('仅本次应用');
+  assert.ok(h.state.draft.a.every(row=>!row.active));
+  assert.equal(h.state.draftInfo.draft_a.group.order,3);
+  await h.styles.editStyle(field,'');
+  assert.equal(h.find('组开关 · 1').value,'off');
+});
+
+test('legacy items still enter the row editor and opening alone never imports them',async()=>{
+  const h=workflowStyles(),link=workshop(h);
+  const data={workflow:h.state.id,items:h.rows,title:'Rows'};
+  await link.receive({...data,open:true});
+  assert.equal(h.helpers.modal.open,undefined);
+  await link.receive(data);
+  h.find('目标管理器或空槽').value='KB08';
+  await h.click('仅本次应用');
+  assert.deepEqual(h.state.draft,{KB:'draft_KB'});
+  assert.deepEqual(structuredClone(h.state.draftStyles.draft_KB),h.rows);
+});
+
+test('historical recipe fields are opt-in, grouped validation is atomic and undo includes text',async()=>{
+  const h=workflowStyles(),link=workshop(h);
+  h.state.current.fields.push(text('76.value'),{type:'int',key:'steps',label:'Steps'});
+  h.state.defaults.mode='双采';
+  h.state.draft['76.value']='original';
+  const recipe={scope:'s',recipe_id:'one',version:'past',revision:7};
+  const archive={archive_status:'complete',archive_version:'past',archive_groups:[{stage:'K2',active:false,
+    loras:[{name:'ink',model_weight:.7,clip_weight:0,active:true,version:'a'},{name:'ink',active:false}]}]};
+  const data={workflow:h.state.id,title:'same',recipe,archive,positive:'history',params:{steps:10}};
+  const current={scope:recipe.scope,revision:7,item:{...recipe,version:'head'}};
+  h.helpers.sdk.api=async url=>{
+    assert.equal(new URL(url,'http://localhost').searchParams.get('version'),'past');
+    return current;
+  };
+  await link.receive(data);
+  const boxes=h.nodes().filter(n=>n.type==='checkbox');
+  assert.equal(boxes.length,2);
+  assert.ok(boxes.every(box=>!box.checked));
+  boxes[0].checked=true;boxes[0].onchange();
+  const target=h.find('目标管理器 · 1');
+  assert.equal(target.value,'KB');target.value='MB';
+  await assert.rejects(h.click('仅本次应用'),/版本/);
+  current.item.version='past';
+  await assert.rejects(h.click('仅本次应用'),/阶段/);
+  let resume;
+  const api=h.helpers.sdk.api;
+  h.helpers.sdk.api=()=>new Promise(resolve=>{resume=resolve;});
+  target.value='KB';
+  const pending=h.click('仅本次应用');
+  h.helpers.modal.close();resume(current);await pending;
+  assert.deepEqual(h.state.draft,{'76.value':'original'});
+  h.helpers.sdk.api=api;
+  await link.receive(data);
+  const prompt=h.nodes().find(n=>n.type==='checkbox');
+  prompt.checked=true;prompt.onchange();
+  await h.click('仅本次应用');
+  assert.deepEqual(h.state.draft,{'76.value':'history',KB:'draft_KB'});
+  const group=h.state.draftInfo.draft_KB.group;
+  assert.deepEqual(group.source,recipe);
+  assert.equal(group.version,undefined);assert.equal(group.rows[1].version,undefined);
+  assert.equal(group.rows[0].version,'a');assert.equal(group.rows[0].clipStrength,0);
+  assert.deepEqual(h.state.draftInfo['recipe/76.value'].source,recipe);
+  h.$('undo-styles').onclick();
+  assert.deepEqual(h.state.draft,{'76.value':'original'});
+  assert.deepEqual(Object.keys(h.state.draftInfo),[]);
+});
 
 async function collectPair(h, indices = [1,2]) {
   h.$('collect').onclick();

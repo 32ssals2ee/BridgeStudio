@@ -220,6 +220,59 @@ test('workshop previews incoming content, preserves locked originals and sends t
   assert.equal(h.payloads.length,0);
 });
 
+test('workshop weight form tracks source rows through deletion, rename and a new LoRA',async()=>{
+  const h=await studioHarness({previzAvailable:false});
+  const stack=['v1','v2','v3'].map(version=>({name:'ink',strength:.8,clipStrength:0,active:true,version}));
+  let applied;
+  h.ctx.BridgeSDK.api=async()=>({workflows:[]});
+  h.ctx.BridgeSDK.BridgeChannel.prototype.request=async(action,data)=>{
+    if(action==='creative.current')return {workflow:'wf'};
+    if(action==='creative.inspect'){
+      assert.ok(data.editStack);
+      return {workflow:'wf',slot:'main',stackName:'moss',stack,ticket:'once'};
+    }
+    assert.equal(action,'creative.lora');applied=structuredClone(data);
+  };
+  await h.ctx.workflowPicker();
+  function nodes(node=h.get('body')){return [node,...(node.children||[]).flatMap(nodes)];}
+  const click=title=>nodes().find(n=>n.tag==='button'&&n.title===title).onclick();
+  await click('移除 LoRA');
+  await click('＋ LoRA');
+  function set(placeholder,i,value){
+    const input=nodes().filter(n=>n.placeholder===placeholder)[i];
+    input.value=value;input.oninput();
+  }
+  set('strength',0,'0.125');set('LoRA 文件名',1,'other');set('LoRA 文件名',2,'new');
+  await click('应用到当前草稿');
+  assert.deepEqual(applied.origins,[1,null,null]);
+  assert.deepEqual(applied.items[0],{...stack[1],strength:.125});
+  assert.equal(applied.items[1].version,undefined);
+  assert.equal(stack[2].name,'ink');
+});
+
+test('historical recipes distinguish groups, whole draft and opening the target alone',async()=>{
+  const sent=[];
+  const workflow={available:()=>true,cursor:()=>null,take:()=>null,list:()=>({items:[{id:'wf',name:'Example'}]}),
+    send:(_,data)=>sent.push(structuredClone(data))};
+  const h=await studioHarness({previzAvailable:false},workflow);loadStudioLibrary(h.ctx);
+  h.S.consoleTarget='wf';
+  const ref={scope:'s',recipe_id:'left',version:'old'};
+  const record={...ref,snapshot:{negative:'neg',params:{steps:7},groups:[{stage:'moss',loras:[{name:'ink'}]}]}};
+  const data=h.ctx.recipeWorkflow(record,'Same','text',5);
+  async function send(label,verify){
+    await h.ctx.workflowDestination(data,verify);
+    await h.get('body').children.flatMap(n=>n.children||[]).find(n=>n.title===label).onclick();
+  }
+  await send('仅发送画风分组',()=>{throw Error('stale');});
+  assert.equal(sent.length,0);
+  await send('仅发送画风分组');await send('预览整稿与画风');await send('仅打开控制台');
+  assert.deepEqual(sent[0].recipe,{...ref,revision:5});
+  for(const key of ['positive','negative','params'])assert.equal(Object.hasOwn(sent[0],key),false);
+  assert.deepEqual(sent[0].archive,sent[1].archive);
+  assert.equal(sent[1].positive,'text');assert.equal(sent[1].negative,'neg');assert.equal(sent[1].params.steps,7);
+  assert.deepEqual(sent[2],{workflow:'wf',open:true});
+});
+
 test('studio boot uses either boolean panel flag and only queries the catalog on older hosts',async()=>{
   for(const previzAvailable of [true,false,undefined]){
     const h=await studioHarness({previzAvailable});
@@ -481,7 +534,9 @@ test('material paging binds the search to its scope and rejects a different reci
   for(const bad of [{scope:'other'},{recipe_id:'right'},{version:'head'}]){
     response.item={...item,...bad};await assert.rejects(ctx.readRecipe(ref,7),/配方或来源/);
   }
-  const {archive}=ctx.recipeWorkflow(item,'同名','ink');
+  const {archive,recipe,positive}=ctx.recipeWorkflow(item,'同名','ink',7);
+  assert.deepEqual(structuredClone(recipe),{...ref,revision:7});
+  assert.equal(positive,'ink');
   assert.deepEqual(archive.archive_groups,groups);assert.equal(archive.archive_version,ref.version);
   assert.equal(archive.model_version,'v2');assert.equal(archive.scope,undefined);
   const old={library_id:'one',path:'a/twin.md',file:'twin.md',archive_version:'1'};

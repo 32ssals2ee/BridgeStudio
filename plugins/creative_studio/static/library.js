@@ -254,14 +254,16 @@ async function readRecipe({scope,recipe_id,version},revision,signal){
     throw Error('配方或来源已变化，请刷新后重新选择');
   return item;
 }
-function recipeWorkflow(item,title,positive){
+function recipeWorkflow(item,title,positive,revision){
   const {loras,model,model_version,params,negative}=item.snapshot;
   const groups=item.snapshot.groups??(Array.isArray(loras)?[{stage:'unknown',loras}]:[]);
   if(!Array.isArray(groups)||groups.some(group=>!Array.isArray(group?.loras)))
     throw Error('画风分组格式待确认，请先核对配方');
-  if(!groups.some(group=>group.loras.length))return {title,positive,negative,params};
+  const {scope,recipe_id,version}=item;
+  const data={title,positive,negative,params,recipe:{scope,recipe_id,version,revision}};
+  if(!groups.some(group=>group.loras.length))return data;
   // Toolflow interprets a top-level scope as an asset reference, not a recipe.
-  return {title,archive:{title,model,model_version,archive_groups:groups,archive_version:item.version,archive_status:'complete'}};
+  return {...data,archive:{title,model,model_version,archive_groups:groups,archive_version:version,archive_status:'complete'}};
 }
 function materialActions({title,record,positive,style,workflow,verify}){
   const page=S.p,series=S.s,generation=S.pageRequest;
@@ -335,7 +337,7 @@ function recipeDetail(item,revision,open){
     if(JSON.stringify(latest.snapshot)!==JSON.stringify(snapshot))throw Error('配方内容已变化，请重新选择');
   };
   detail.append(materialActions({title,record,positive,style:words||positive,
-    workflow:()=>workflowDestination(recipeWorkflow(item,title,positive)),verify}),
+    workflow:()=>workflowDestination(recipeWorkflow(item,title,positive,revision),verify),verify}),
     el('pre','',JSON.stringify(snapshot,null,2)));
   return detail;
 }

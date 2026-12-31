@@ -170,23 +170,31 @@ async function workflowPicker(preset=null){
   }
   async function draft(){
     editor.replaceChildren();
-    const info=await bridge.request('creative.inspect',{});
+    const info=await bridge.request('creative.inspect',{editStack:true});
     editor.append(el('strong','sub',info.workflow),hint('  ·  '+info.slot));
     if(!Array.isArray(info.stack)){
       editor.append(div(hint('此工作流没有可调的 LoRA 栈')));return;
     }
-    const stack=(preset||info.stack).map(x=>({name:x.name||'',strength:Number(x.strength??1),
+    const stack=(preset||info.stack).map((x,i)=>({origin:preset?null:i,...(x.version?{version:x.version}:{}),
+      name:x.name||'',strength:Number(x.strength??1),
       clipStrength:Number(x.clipStrength??x.clip_strength??x.strength??1),active:x.active!==false}));
     const rows=el('div','stackRows');
     const refresh=()=>rows.replaceChildren(...stack.map((x,i)=>{
-      const weight=k=>{const v=field(x[k],k,n=>x[k]=Number(n),'number');v.step='.1';return v;};
-      return row(check('',x.active,on=>x.active=on),field(x.name,'LoRA 文件名',v=>x.name=v),
+      const weight=k=>{const v=field(x[k],k,n=>x[k]=n===''?null:Number(n),'number');v.step='.1';return v;};
+      const version=hint(x.version||'');
+      const name=field(x.name,'LoRA 文件名',v=>{
+        if(v===x.name)return;
+        x.name=v;x.origin=null;delete x.version;version.textContent='';
+      });
+      return row(check('',x.active,on=>x.active=on),div(name,version),
         weight('strength'),weight('clipStrength'),btn('×',()=>{stack.splice(i,1);refresh();},'','移除 LoRA'));
     }));
     refresh();editor.append(el('p','',info.stackName+' · LoRA / 模型权重 / 文本权重'),rows,
       row(btn('＋ LoRA',()=>{stack.push({name:'',strength:1,clipStrength:1,active:true});refresh();}),
       btn('应用到当前草稿',async()=>{
-        await bridge.request('creative.lora',{ticket:info.ticket,items:stack});
+        const items=stack.map(({origin,...item})=>item);
+        const origins=stack.map(x=>x.origin??null);
+        await bridge.request('creative.lora',{ticket:info.ticket,items,origins});
         modal.close();notify('已更新本次出图的 LoRA 栈');
       },'primary')));
   }
