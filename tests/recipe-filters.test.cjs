@@ -40,7 +40,7 @@ function mount() {
   }
   return {
     fields, changes, errors, nodes, select(recipe) { selection = recipe; },
-    read: () => structuredClone(filters.read()), restore: filters.restore,
+    read: () => structuredClone(filters.read()), restore: filters.restore, summary: filters.summary,
     submit: () => dispatch('submit'), reset: () => dispatch('reset'),
   };
 }
@@ -107,7 +107,7 @@ test('invalid combinations never submit a partial or broader query', () => {
 test('a relation needs a reference and keeps it when a matching recipe is selected', () => {
   const ui = mount();
   const relation = ui.fields.relation;
-  const label = ui.nodes.find(node => node.className === 'recipe-meta');
+  const label = ui.nodes.find(node => node.textContent === '未选择参照配方');
   const pin = ui.nodes.find(node => node.textContent === '以所选配方为参照');
   relation.value = 'weight';
   ui.submit();
@@ -125,25 +125,56 @@ test('a relation needs a reference and keeps it when a matching recipe is select
   }
   pin.click();
   assert.equal(ui.read().filters.relative_to, 'R2');
-  ui.restore(ui.changes[0]);
+  ui.restore(ui.changes.find(query => query.filters.relation === 'weight'));
   assert.deepEqual(ui.read().filters, {relation: 'weight', relative_to: 'R'});
   assert.match(label.textContent, /R$/);
   relation.value = '';
   assert.deepEqual(ui.read().filters, {});
 });
 
-test('same stack combines active name multiplicities with the current similarity reference', () => {
+test('LoRA availability is independent of image status and includes a no-active-item filter', () => {
   const ui = mount();
-  const button = ui.nodes.find(node => node.textContent === '同栈不同搭配');
-  const recipe = {recipe_id:'R', current_version:'V', version:'old', snapshot:{groups:[
-    {loras:[{name:'A'}, {name:'B',active:false}, {name:'A'}]},
-  ]}};
+  assert.deepEqual(ui.fields.lora_status.children.map(option => option.value), ['', 'complete', 'missing', 'unknown']);
+  for (const value of ['complete', 'missing', 'unknown']) {
+    ui.fields.status.value = 'available';
+    ui.fields.lora_status.value = value;
+    ui.submit();
+    assert.deepEqual(ui.changes.at(-1).filters, {status:'available', lora_status:value});
+  }
+  const filters = {lora_count:0, lora_status:'complete'};
+  ui.restore({filters});
+  assert.deepEqual(ui.read().filters, filters);
+  ui.reset();
+  assert.deepEqual(ui.read().filters, {});
+});
+
+test('same stack pins a current recipe without inferring or replacing a name filter', () => {
+  const ui = mount();
+  const button = ui.nodes.find(node => node.tag === 'button' && node.textContent === '同栈不同搭配');
+  assert.ok(ui.fields.relation.children.some(option => option.value === 'stack'));
+  const recipe = {recipe_id:'R', current_version:'V', version:'old'};
   ui.select(recipe);
   button.click();
   assert.match(ui.errors[0], /当前版本/);
+  ui.fields.relation.value = 'stack';
+  ui.fields.relation.change();
+  ui.submit();
+  assert.deepEqual(ui.changes, []);
   ui.select({...recipe, version:'V'});
   button.click();
-  assert.deepEqual(ui.read().filters, {loras_exact:['A','A'], relation:'similar', relative_to:'R'});
+  const filters = {relation:'stack', relative_to:'R'};
+  assert.deepEqual(ui.read().filters, filters);
+  assert.equal(ui.summary({...filters, lora_status:'missing'}), '已用筛选 · 2 · LoRA 文件缺失 · 同栈不同搭配');
+  ui.fields.loras_exact.value = 'B\nB';
+  button.click();
+  assert.deepEqual(ui.read().filters, {...filters, loras_exact:['B','B']});
+  ui.restore({filters});
+  ui.select({recipe_id:'match'});
+  assert.deepEqual(ui.read().filters, filters);
+  ui.reset();
+  assert.deepEqual(ui.read().filters, {});
+  assert.equal(ui.summary(ui.read().filters), '筛选与排序');
+  assert.ok(ui.nodes.some(node => node.textContent === '未选择参照配方'));
 });
 
 test('copying active names uses the selected version and supports old flat stacks', () => {

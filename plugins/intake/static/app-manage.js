@@ -208,6 +208,8 @@ function selectTab(name) {
       if (!dedupeState.loaded) loadDedupe();
     } else if (!stylesLoaded) {
       loadStyles();
+    } else if (styleMode === 'browse') {
+      RecipeBrowser.refreshInventory();
     }
   }
   if (name === 'prompts' && !promptsLoaded) loadPrompts();

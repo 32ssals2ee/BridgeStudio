@@ -3,7 +3,7 @@ window.RecipeBrowser = (() => {
   'use strict';
   const path = '/api/intake/recipes';
   const titles = {image:'图片', recipe:'配方', family:'画风族'};
-  const relations = {weight:'权重变种', combination:'组合候选', similar:'相似推荐',
+  const relations = {stack:'同栈不同搭配', weight:'权重变种', combination:'组合候选', similar:'相似推荐',
     candidate:'待确认', manual:'人工归组', derived:'派生', exact:'相同配方'};
   const status = {available:'可用', missing:'文件缺失', offline:'离线', modified:'文件已变化',
     moved:'已移动', denied:'无访问权限'};
@@ -129,11 +129,18 @@ window.RecipeBrowser = (() => {
     search = styleSearch.value.trim();
   }
 
-  function reload() {
+  function refreshInventory() {
+    if (filters.lora_status) return reload({keepDetail:!!recipe && !context.inert && !detail.hidden});
+  }
+
+  function reload({keepDetail = false} = {}) {
     if (writing) return;
     remember();
     updateSearch();
-    return loadPage(firstPage(), {fresh:true});
+    const page = firstPage();
+    // 实例和文件清单可独立于画风库修订号变化。
+    if (filters.lora_status) pages = {};
+    return loadPage(page, {fresh:true, keepDetail});
   }
 
   function firstPage() {
@@ -148,8 +155,7 @@ window.RecipeBrowser = (() => {
       b.textContent = titles[key] + (counts ? ' ' + counts[key] : '');
       b.setAttribute('aria-pressed', String(view === key));
     }
-    const count = Object.keys(filters).length;
-    filter.querySelector('summary').textContent = count ? '已用筛选 · ' + count : '筛选与排序';
+    filter.querySelector('summary').textContent = form.summary(filters);
   }
 
   async function read(params, controller) {
@@ -168,7 +174,7 @@ window.RecipeBrowser = (() => {
     detail.replaceChildren();
   }
 
-  async function loadPage(page, {fresh, follow, focus, open, refreshCompare} = {}) {
+  async function loadPage(page, {fresh, follow, focus, open, refreshCompare, keepDetail} = {}) {
     listing?.abort();
     reading?.abort();
     const request = listing = new AbortController();
@@ -212,7 +218,7 @@ window.RecipeBrowser = (() => {
           ({view, filters, sort, search, selected} = bookmark);
           form.restore({filters, sort});
           styleSearch.value = search;
-          if (bookmark.revision === revision) pages = bookmark.pages;
+          if (bookmark.revision === revision && !filters.lora_status) pages = bookmark.pages;
           if (bookmark.compare) {
             await restoreCompare(bookmark.compare, request);
             if (request.signal.aborted) return;
@@ -234,7 +240,8 @@ window.RecipeBrowser = (() => {
       renderPages(page, data.next_cursor);
       renderContext();
       if (focus) grid.focus();
-      if (selected && (open ?? !detail.hidden)) {
+      // 返回驻留面板只刷新清单，保留同一修订下正在编辑的变种。
+      if (selected && (open ?? !detail.hidden) && (!keepDetail || changed)) {
         await select(follow ? locate() : selected, false);
       } else if (selected && !recipe && selected.recipe) {
         const prior = selected;
@@ -251,6 +258,11 @@ window.RecipeBrowser = (() => {
       highlight();
     } catch (error) {
       if (request.signal.aborted) return;
+      if (filters.lora_status && page.cursors.at(-1) && ['bad_param','asset_conflict'].includes(error.code)) {
+        pages = {};
+        toast('文件清单或查询已变化，已返回第一页。', 'warn');
+        return loadPage(pageState(), {fresh:true, focus});
+      }
       stylesLoaded = false;
       rows = [];
       pages = {};
@@ -358,6 +370,15 @@ window.RecipeBrowser = (() => {
     return item;
   }
 
+  async function currentReference(id, request) {
+    const data = await read({scope, view:'recipe', limit:1, filters:JSON.stringify({recipe_id:id})}, request);
+    const item = data.items?.[0];
+    if (data.revision !== revision || !item || item.scope !== scope || item.recipe_id !== id || !item.version) {
+      throw Error('参照配方已变化，请刷新画风库');
+    }
+    return ref(item);
+  }
+
   async function select(target, focus = true) {
     reading?.abort();
     const request = reading = new AbortController();
@@ -367,6 +388,7 @@ window.RecipeBrowser = (() => {
     detail.scrollTop = 0;
     if (focus) detail.focus({preventScroll:true});
     try {
+      if (target.relative_to) target = {recipe:await currentReference(target.relative_to, request)};
       const nextImage = target.image ? await fetchItem('image', target.image, request) : null;
       const nextFamily = target.family_id ? await fetchItem('family', {scope, family_id:target.family_id}, request) : null;
       let chosen = target.recipe;
@@ -408,7 +430,10 @@ window.RecipeBrowser = (() => {
   function renderContext() {
     context.inert = false;
     context.replaceChildren();
-    if (detail.hidden && selected) {
+    const reference = filters.relative_to;
+    if (reference) context.append(button('定位参照配方', () => select({relative_to:reference})));
+    const onReference = reference && recipe?.recipe_id === reference && editable(recipe) && !image && !family;
+    if (detail.hidden && selected && !onReference) {
       context.append(button('定位 · ' + (recipe?.title || image?.caption || '已选对象'), () => select(locate())));
     }
     if (compare) {
@@ -644,5 +669,5 @@ window.RecipeBrowser = (() => {
     if (recipe) renderRecipe();
   }
 
-  return {init, leave, reload};
+  return {init, leave, reload, refreshInventory};
 })();

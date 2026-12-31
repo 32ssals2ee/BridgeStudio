@@ -17,6 +17,8 @@ class Element {
   setAttribute(key, value) { this[key] = value; }
   removeAttribute(key) { delete this[key]; }
   focus() { this.focused = true; }
+  querySelector() { return null; }
+  addEventListener() {}
   scrollIntoView() {}
   click() { return this.onclick(); }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
@@ -49,11 +51,12 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
     AbortController, AbortSignal, URLSearchParams, addEventListener() {},
     document:{getElementById:byId, createElement:() => new Element(), querySelectorAll:() => []},
     sessionStorage,
-    RecipeFilters:{mount(node, handlers) { filters = handlers; return {restore() {}}; }},
+    RecipeFilters:{mount(node, handlers) { filters = handlers; return {restore() {}, summary() {}}; }},
     RecipeDraft:{mount(node, item) { drafts.push(item); }, works() {}}, RecipeVariants:{mount() {}, diffText() {}},
   });
   context.window = context;
-  for (const name of ['app-core', 'app-styles', 'recipe-browser']) {
+  context.parent = context;
+  for (const name of ['app-core', 'app-styles', 'app-manage', 'recipe-browser']) {
     const source = readFileSync(join(__dirname, '../plugins/intake/static/' + name + '.js'), 'utf8');
     vm.runInContext(source, context, {filename:name + '.js'});
   }
@@ -65,7 +68,8 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
   };
   context.RecipeBrowser.init();
   return {views, tabs, filters, drafts, errors, requests, detail, grid:byId('recipe-grid'),
-    pager:byId('recipe-pages'), search:byId('style-search'), reload:context.loadStyles};
+    pager:byId('recipe-pages'), search:byId('style-search'), reload:context.loadStyles,
+    context:byId('recipe-context'), reopen:() => context.selectTab('styles')};
 }
 
 test('a late list response cannot overwrite newer search results', async () => {
@@ -125,6 +129,64 @@ test('keyboard view changes preserve page and scroll until filters change', asyn
   assert.equal(query.sort, 'oldest');
   assert.deepEqual(JSON.parse(query.filters), {favorite:false});
   assert.equal(ui.pager.button('上一页').disabled, true);
+});
+
+test('availability rechecks on panel return, instance reload and expired inventory cursor', async () => {
+  const filters = {lora_status:'missing', status:'available'};
+  const stored = JSON.stringify({scope:'S', revision:3, view:'recipe', search:'', sort:'newest', filters,
+    pages:{recipe:{cursors:[null,'prior-instance'], top:25}}});
+  let missing = true;
+  const ui = mount(query => {
+    if (query.cursor) throw Object.assign(Error('游标无效'), {code:'bad_param'});
+    return {...result, items:missing ? [recipe] : [], item:recipe, next_cursor:missing ? 'inventory' : null};
+  }, {getItem:() => stored});
+  await ui.reload();
+  assert.equal(ui.requests.length, 2);
+  assert.equal(ui.requests.at(-1).cursor, undefined);
+  assert.deepEqual(JSON.parse(ui.requests.at(-1).filters), filters);
+  assert.equal(ui.grid.children.length, 1);
+  missing = false;
+  await ui.pager.button('下一页').click();
+  assert.equal(ui.requests.at(-2).cursor, 'inventory');
+  assert.equal(ui.requests.at(-1).cursor, undefined);
+  assert.equal(ui.grid.children.length, 0);
+  missing = true;
+  ui.reopen();
+  await settle();
+  assert.equal(ui.grid.children.length, 1);
+  assert.deepEqual(JSON.parse(ui.requests.at(-1).filters), filters);
+  await ui.grid.children[0].click();
+  const editor = new Element();
+  ui.detail.append(editor);
+  missing = false;
+  ui.reopen();
+  await settle();
+  assert.equal(ui.grid.children.length, 0);
+  assert.ok(ui.detail.children.includes(editor));
+});
+
+test('stack results retain a separately locatable current reference until reset', async () => {
+  const filters = {relation:'stack', relative_to:'R', lora_status:'unknown'};
+  const match = {...recipe, recipe_id:'M', title:'搭配'};
+  const ui = mount(query => {
+    if (!query.limit) return {...result, item:query.recipe_id === 'R' ? recipe : match};
+    if (JSON.parse(query.filters).recipe_id) return {...result, items:[recipe]};
+    return {...result, items:query.view === 'recipe' ? [match] : []};
+  });
+  ui.filters.change({filters, sort:'newest'});
+  await settle();
+  await ui.grid.children[0].click();
+  await ui.detail.button('返回列表').click();
+  await ui.tabs[2].click();
+  assert.deepEqual(JSON.parse(ui.requests.at(-1).filters), filters);
+  await ui.context.button('定位参照配方').click();
+  assert.deepEqual(JSON.parse(ui.requests.at(-2).filters), {recipe_id:'R'});
+  assert.deepEqual(ui.requests.at(-1), {view:'recipe', scope:'S', recipe_id:'R', version:'v2'});
+  assert.deepEqual(ui.drafts.map(item => item.title), ['搭配','水墨']);
+  ui.filters.change({filters:{}, sort:'newest', reset:true});
+  await settle();
+  assert.deepEqual(JSON.parse(ui.requests.at(-1).filters), {});
+  assert.ok(!ui.context.all().some(node => node.textContent === '定位参照配方'));
 });
 
 test('an image bound to two versions waits for an explicit choice before offering a draft', async () => {
