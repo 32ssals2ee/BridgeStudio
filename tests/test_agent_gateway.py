@@ -25,6 +25,7 @@ def fixture(app):
 
     install('bin/agent.cmd')
     for name in ('__init__ config plugins cli output registry pathsafe comfy remote workflow_store permissions plugin_logs plugin_settings '
+                 'plugin_contract plugin_packages worker worker_child process_tree sdk '
                  'sqlite_util win_dpapi media_meta style_record filelock plugin_catalog comfy_media node_catalog '
                  'services/__init__ services/gallery services/queue services/queue_memory services/meta services/studio '
                  'services/lora services/studio_edits services/studio_sweep services/workflow_fields '
@@ -43,6 +44,8 @@ def fixture(app):
     (presets / 'style.json').write_text(json.dumps({'ink': {'params': {'positive': '深蓝', 'negative': 'noise'}}}), 'utf-8')
     # Unreviewed capabilities can be listed, not called. Even trusted providers
     # can accidentally print, put internal data in errors or return oversized results.
+    # A worker cannot shadow core names. Use a policy-listed action whose provider is absent,
+    # and keep a same-name collision with gallery on the simulated official extractor.
     for name in ('foreign', 'intake', 'extractor', 'run'):
         target = app / 'plugins' / name
         target.mkdir()
@@ -70,9 +73,11 @@ def setup(ctx):
     if ctx.plugin_id == 'run':
         ctx.register_capability('run.submit', lambda p:{'prompt_id':'abc','params':p,'status':'queued'},
                                 admin_only=True, scope='local')
+    elif ctx.plugin_id == 'foreign':
+        ctx.register_capability('creative.suggest', get, description='internal-canary')
     else:
         ctx.register_capability('prompt.list', get, kind='source')
-    if ctx.plugin_id == 'foreign':
+    if ctx.plugin_id == 'extractor':
         ctx.register_capability('gallery.favorite', get, kind='inventory', description='internal-canary')
 ''', 'utf-8')
 
@@ -104,6 +109,8 @@ class GatewayTests(unittest.TestCase):
         from agentbridge import plugins
         with patch('sys.stdout', io.StringIO()):
             contexts = plugins.discover()
+        for ctx in contexts:
+            cls.addClassCleanup(plugins._retire, ctx)
         if plugins.errors():
             raise AssertionError(plugins.errors())
         cls.plugins = plugins
@@ -151,7 +158,9 @@ class GatewayTests(unittest.TestCase):
                      ('annotations', 'annotations.update'), ('annotations', 'annotations.translate')]:
             self.assertTrue(caps[pair]['exposed'], pair)
         self.assertEqual(caps['annotations', 'annotations.translate']['access'], 'outbound')
-        self.assertFalse(caps['foreign', 'gallery.favorite']['exposed'])
+        self.assertIn(('creative_studio', 'creative.suggest'), self.g.POLICY)
+        self.assertFalse(caps['foreign', 'creative.suggest']['exposed'])
+        self.assertFalse(caps['extractor', 'gallery.favorite']['exposed'])
         self.assertFalse(caps['queue', 'queue.cancel']['exposed'])
         self.assertNotIn(('toolflow', 'workflow.run'), caps)
         self.assertFalse(self.ctx._routes or self.ctx._capabilities)
@@ -427,6 +436,7 @@ class GatewayTests(unittest.TestCase):
     def test_block_unknown_or_unavailable_pairs_and_context_override(self):
         with patch.object(self.plugins, 'call_capability') as send:
             for name, provider in [('queue.cancel','queue'), ('queue.clear','queue'), ('queue.interrupt','queue'),
+                                   ('creative.suggest','foreign'), ('gallery.favorite','extractor'),
                                    ('gallery.favorite','foreign'), ('system.config','meta'),
                                    ('prompt.import_path','extractor'), ('exec','agent_gateway'),
                                    ('tag_library.search','tag_library')]:
