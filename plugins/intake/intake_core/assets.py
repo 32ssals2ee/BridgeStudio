@@ -492,7 +492,7 @@ class AssetIndex:
             db.execute('INSERT INTO styles VALUES(?,?,?,?,?,?) ON CONFLICT(asset_id) DO NOTHING',
                        (asset_id, *_fields(style, ('slug', 'model', 'positive', 'negative'))))
 
-    def get(self, asset_id: int, *, include_deleted=False) -> dict | None:
+    def get(self, asset_id: int, *, include_deleted=False, record_scope=None) -> dict | None:
         with self._transaction() as db:
             row = db.execute(f'''SELECT a.*,{_STORAGE} FROM assets a LEFT JOIN dedupe d ON d.sha256=a.version
                                 WHERE a.id=?''', (asset_id,)).fetchone()
@@ -508,6 +508,11 @@ class AssetIndex:
                 JOIN asset_tags m ON m.tag_id=t.id WHERE m.asset_id=? ORDER BY t.name''', (asset_id,))]
             for key in ('prompt', 'style'):
                 item[key] = _record(db, asset_id, key)
+            if record_scope and item['collections']:
+                from . import collection_records
+                records = collection_records.for_asset(db, record_scope, item)
+                if records:
+                    item['registrations'] = records
             roles = {v['role']: v['sha256'] for v in item['variants']}
             return _describe(item, roles.get('original'), roles.get('preview'))
 

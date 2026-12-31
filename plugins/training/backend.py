@@ -370,14 +370,14 @@ def _install(store, job):
 
 
 def register(store, op):
-    # Install by content first. Persist this boundary before the idempotent per-image attachments.
+    # Persist installation before submitting the complete frozen collection in one transaction.
     folder = _folder(store, op)
     require(folder.is_dir(), '找不到训练结果。', 'not_found')
     with FileLock(child(folder, 'register.lock'), timeout=.2, required=True):
         with store.db() as db:
             job = _reconcile(store, _load(db, op))
         require(job['state'] == 'completed', '训练尚未完成，请核对回执。', 'conflict')
-        if job['registered']:
+        if job.get('recorded'):
             return _public(job)
         dataset = snapshot(store, op)
         require(fingerprint(dataset) == job['_digest'], '训练快照与回执不符。', 'conflict')
@@ -391,11 +391,17 @@ def register(store, op):
             installed = pathsafe.resolve_within(store.loras, job['_installed']) if store.loras else None
             require(installed and pathsafe.safe_local_file(installed) and sha256_file(installed) == job['sha256'],
                     '已安装模型的位置或内容已变化，请核对原实例和 LoRA 目录。', 'conflict')
-        collection = f"炼制 · {job['name']} · v{job['revision']} · {op}"
-        for item in dataset['items']:
-            store.current()
-            local('POST', '/api/intake/assets', body=dict(reference(item), action='attach', collection=collection))
-        job.update(registered=job['_installed'], collection=collection, reason='')
+        collection = job['collection'] or f"炼制 · {job['name']} · v{job['revision']} · {op}"
+        items = [dict(reference(row), confirmed=row['confirmed'], caption=row['caption']) for row in dataset['items']]
+        store.current()
+        receipt = local('POST', '/api/intake/assets', body=dict(
+            action='register_collection', instance=store.instance, scope=items[0]['scope'], operation_id=op,
+            collection=collection,
+            result=dict(name=job['_installed'], version=job['sha256']), preserve_links=bool(job['registered']),
+            dataset={k: dataset[k] for k in ('id', 'revision', 'name', 'config')}, items=items))
+        require(receipt.get('operation_id') == op and receipt.get('scope') == items[0]['scope'],
+                '请核对素材库登记回执。', 'conflict')
+        job.update(registered=job['_installed'], collection=receipt['collection'], recorded=True, reason='')
         with store.db() as db, sqlite_util.immediate_tx(db):
             _update(db, job)
         return _public(job)

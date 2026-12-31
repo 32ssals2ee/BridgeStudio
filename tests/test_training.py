@@ -120,6 +120,11 @@ class Training(unittest.TestCase):
                                       keep_original=True, image_b64=raw), plugin='intake')['result']
         return {k:data[k] for k in ('scope', 'resource_id', 'version')}
 
+    def assets(self, **query):
+        route = next(fn for method, path, fn in plugins.all_routes()
+                     if method == 'GET' and path == '/api/intake/assets')
+        return plugins.call_route(route, {k: [v] for k, v in query.items()})
+
     def dataset(self, confirmed=True):
         return self.post('save', revision=0, name='临时集合', config=dict(base='base.safetensors'),
                          items=[dict(self.image(), confirmed=confirmed, caption='sky')])
@@ -288,6 +293,9 @@ Path('cache/test.bin').write_bytes(b'cache')
         self.assertEqual(actual.read_bytes(), model())
         found = plugins.call_capability('asset.list', dict(collection=registered['collection']), plugin='intake')['result']
         self.assertEqual(found['items'][0]['version'], dataset['items'][0]['version'])
+        frozen = self.assets(collection=registered['collection'])['registration']
+        self.assertEqual(frozen['dataset'], {k: v for k, v in dataset.items() if k != 'items'})
+        self.assertEqual(frozen['result'], dict(name=registered['registered'], version=job['sha256']))
         before = self.post('usage')
         self.assertGreater(before['reclaimable'], 0)
         (folder / 'cache/test.bin').write_bytes(b'stale')
@@ -306,6 +314,76 @@ Path('cache/test.bin').write_bytes(b'cache')
                 raise CliError('unavailable', 'interrupted')
             return call(method, path, **kwargs)
         return interrupted
+
+    def test_result_survives_lost_receipt_disable_and_uninstall(self):
+        first, second = self.image(), self.image(4)
+        dataset = self.post('save', revision=0, name='study', config=dict(base='base.safetensors'),
+                            items=[dict(first, confirmed=True, caption='sky'), dict(second, confirmed=True, caption='云')])
+        backend = self.simulated()
+        op = self.post('start', **self.submit(dataset))['operation_id']
+        self.wait(op, ['completed'])
+        call = backend.local
+
+        def lose_receipt(method, path, **kwargs):
+            result = call(method, path, **kwargs)
+            if path == '/api/intake/assets':
+                raise CliError('unavailable', 'receipt lost')
+            return result
+
+        with patch.object(backend, 'local', side_effect=lose_receipt), self.assertRaises(CliError):
+            self.post('register', operation_id=op, confirm=True)
+        record, = self.assets(**first)['registrations']
+        self.assertEqual(record['caption'], 'sky')
+        call('POST', '/api/intake/assets', body=dict(first, action='detach', collection=record['collection']))
+        with patch.object(backend, '_install', side_effect=AssertionError('duplicate install')):
+            job = self.post('register', operation_id=op, confirm=True)
+        self.assertTrue(job['recorded'])
+        self.assertNotIn('registrations', self.assets(**first))
+        plugins.set_enabled('training', False)
+        self.assertFalse(plugins.capability_providers('training.status'))
+        saved = self.assets(**second)
+        self.assertEqual(saved['registrations'], [dict(record, caption='云', position=2)])
+        self.assertTrue(plugins.uninstall('training', archive_data=True)['removed'])
+        self.addCleanup(self.restore_training)
+        plugins.discover(refresh=True)
+        self.assertFalse(plugins.capability_providers('training.status'))
+        self.assertEqual(self.assets(**second), saved)
+        summary = self.assets(collection=job['collection'])['registration']
+        self.assertEqual(summary['result'], dict(name=job['registered'], version=job['sha256']))
+        self.assertEqual(summary['dataset']['id'], dataset['id'])
+        self.assertEqual(summary['count'], 2)
+        for field in ('_installed', 'provider', 'suggestion', str(self.home)):
+            self.assertNotIn(field, str(saved['registrations']))
+
+    def restore_training(self):
+        plugin_packages.restore_local('training', confirm=True)
+        plugins.set_enabled('training', True)
+
+    def test_legacy_registration_only_supplements_existing_links(self):
+        first, second = self.image(), self.image(8)
+        dataset = self.post('save', revision=0, name='legacy', config=dict(base='base.safetensors'),
+                            items=[dict(first, confirmed=True, caption='sky'), dict(second, confirmed=True, caption='雨')])
+        backend = self.simulated()
+        op = self.post('start', **self.submit(dataset))['operation_id']
+        self.wait(op, ['completed'])
+        with patch.object(backend, 'local', side_effect=self.fail_attach(backend.local)), self.assertRaises(CliError):
+            self.post('register', operation_id=op, confirm=True)
+        # Simulate an older receipt followed by a manual removal from its collection.
+        store = sys.modules['agentbridge_plugin_training.store'].Store(config.load())
+        with store.db() as db, backend.sqlite_util.immediate_tx(db):
+            job = backend._load(db, op)
+            job.update(registered=job['_installed'], collection='legacy', reason='')
+            backend._update(db, job)
+        for ref in (first, second):
+            backend.local('POST', '/api/intake/assets', body=dict(ref, action='attach', collection='legacy'))
+        backend.local('POST', '/api/intake/assets', body=dict(first, action='detach', collection='legacy'))
+        with patch.object(backend, '_install', side_effect=AssertionError('duplicate install')):
+            self.assertTrue(self.post('register', operation_id=op, confirm=True)['recorded'])
+        page = self.assets(collection='legacy')
+        self.assertEqual(page['registration']['count'], 2)
+        self.assertEqual([row['resource_id'] for row in page['items']], [second['resource_id']])
+        self.assertNotIn('registrations', self.assets(**first))
+        self.assertEqual(self.assets(**second)['registrations'][0]['caption'], '雨')
 
     def test_cancel_and_reconcile(self):
         dataset = self.dataset()
@@ -424,8 +502,7 @@ Path('cache/test.bin').write_bytes(b'cache')
         self.assertTrue(plugins.uninstall('training', archive_data=True)['removed'])
         self.assertFalse(plugins.capability_providers('training.status'))
         self.assertTrue(plugins.capability_providers('asset.source'))
-        plugin_packages.restore_local('training', confirm=True)
-        plugins.set_enabled('training', True)
+        self.restore_training()
         self.assertEqual(self.post('read', id=dataset['id']), dataset)
 
 

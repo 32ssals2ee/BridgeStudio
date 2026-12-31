@@ -427,7 +427,9 @@
         header.append(command('resolve', '核对进程', '请先核对本机训练进程。确认 ' + title + ' 的进程已停止并将任务标记为失败？'));
       }
       if (job.state === 'completed' && !job.registered && job.sha256) {
-        header.append(command('register', '核对并安装', title + '\nSHA-256 ' + job.sha256 + '\n确认通过 LoRA 中心安装并登记，同时关联训练素材集合？'));
+        header.append(command('register', '核对并安装', title + '\nSHA-256 ' + job.sha256 + '\n确认通过 LoRA 中心安装，并将结果、数据集配置和已确认标签登记到素材库？'));
+      } else if (job.registered && !job.recorded) {
+        header.append(command('register', '补登记到素材库', title + '\n确认补登记已安装结果、数据集配置和已确认标签？保留当前集合关联。'));
       }
       row.append(header, element('small', '任务 ' + job.operation_id));
       if (job.reason) row.append(element('p', job.reason));
