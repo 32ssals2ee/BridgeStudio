@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello image intake lora lora_hub meta models preset prompt '
            'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
-           'console webui node_manager model_hub env_manager').split()
+           'console webui node_manager model_hub env_manager training').split()
 GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
     'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js',
@@ -183,6 +183,9 @@ GROUPS['web/static'] += ' work-history.js work-history.css'
 GROUPS['tests'] += ' test_batch_snapshot.py test_studio_works.py work-history.test.cjs'
 GROUPS['docs'] += ' work-history.md'
 GROUPS['docs'] += ' contracts-v1.md contracts-v1.json'
+GROUPS['plugins/training'] = 'store.py backend.py runner.py README.md'
+GROUPS['plugins/training/static'] = 'index.html app.css app.js'
+GROUPS['tests'] += ' test_training.py training.test.cjs'
 
 
 def collect() -> dict[str, bytes]:

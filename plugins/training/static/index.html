@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN" data-bridge-panel="training">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>LoRA 炼制</title>
+  <link rel="stylesheet" href="/static/theme.css" data-bridge-style="theme">
+  <link rel="stylesheet" href="/static/theme-panel.css" data-bridge-style="theme-panel">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="/static/bridge-sdk.js"></script>
+  <script defer src="/static/agent-bindings.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+<main>
+  <header class="row">
+    <h1>LoRA 炼制</h1><span id="instance"></span>
+    <span id="notice" role="status"></span><button id="stop" hidden>停止打标</button>
+  </header>
+  <fieldset id="controls">
+    <section class="row">
+      <label class="grow">数据集<select id="sets"></select></label>
+      <button id="open">打开</button><button id="newSet">新建</button>
+      <label class="grow">名称<input id="name" maxlength="80" placeholder="输入数据集名称"></label>
+      <button id="save" class="primary">保存数据集</button><span id="revision"></span>
+    </section>
+    <div class="columns">
+      <section>
+        <h2>库内图片</h2>
+        <div class="row">
+          <select class="grow" id="collection" aria-label="素材集合"><option value="">全部集合</option></select>
+          <button id="collections">读取集合</button>
+        </div>
+        <label><input id="direct" type="checkbox">直接查素材库（含未同步资源）</label>
+        <div class="row"><input class="grow" type="search" id="query" aria-label="检索图片" placeholder="输入关键词"><button id="search">查找</button></div>
+        <div id="library"></div><button id="more" hidden>加载更多</button>
+      </section>
+      <section>
+        <div class="row"><h2>逐图标注</h2><span id="count"></span></div>
+        <div id="items"></div>
+        <details>
+          <summary>辅助打标</summary>
+          <div class="row"><button id="models">读取可用模型</button><select id="model" aria-label="打标模型"></select></div>
+          <div class="row" id="thresholds">
+            <label>普通阈值<input id="general" type="number" min="0" max="1" step="0.01" value="0.35"></label>
+            <label>角色阈值<input id="character" type="number" min="0" max="1" step="0.01" value="0.85"></label>
+            <label><input id="skipBackground" type="checkbox">透明图排除常见背景词</label>
+          </div>
+          <label id="contextField" hidden>每张图共用的说明<textarea id="context" rows="2" maxlength="2000" placeholder="如角色名、统一用词"></textarea></label>
+          <div class="row"><select id="range" aria-label="处理范围"><option value="missing">未确认且无建议</option><option value="picked">勾选的未确认图片（替换建议）</option></select><button id="suggest">生成待审建议</button></div>
+        </details>
+      </section>
+    </div>
+    <section>
+      <h2>本机训练</h2><p id="backend"></p>
+      <div class="row">
+        <label class="grow">底模<select id="base"></select></label>
+        <label>架构<select id="arch"></select></label>
+        <label>轮数<input type="number" id="epochs" min="1" max="100" required></label>
+        <label>秩<input type="number" id="rank" min="1" max="256" required></label>
+        <label>学习率<input type="number" id="learning_rate" min="0.000001" max="0.1" step="any" required></label>
+        <label>分辨率<input type="number" id="resolution" min="256" max="2048" step="64" required></label>
+        <button id="start" class="primary">开始训练</button>
+      </div>
+    </section>
+    <section>
+      <div class="row"><h2>训练记录</h2><button id="refresh">刷新状态与环境</button><span id="sync" role="status"></span></div>
+      <div id="jobs"></div>
+      <div id="snapshot" hidden></div>
+    </section>
+    <details><summary>训练缓存</summary><div class="row"><button id="usage">查看占用</button><span id="size"></span><button id="clear" disabled>清理可释放缓存</button></div></details>
+  </fieldset>
+  <dialog id="viewer" aria-label="原图预览"></dialog>
+</main>
+</body>
+</html>
