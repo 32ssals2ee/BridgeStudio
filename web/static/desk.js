@@ -24,6 +24,7 @@ function draft(){
 }
 function keepDraft(){
   // selectWf 异步读取完详情与存档后，在替换编辑器之前调用这里。
+  if(draftSelection?.request===selection) draftSelection.checkPanel?.();
   if(state.loading && draftSelection?.request===selection && draftSelection.before!==JSON.stringify(draft())){
     throw Error('读取期间已有新编辑，请重新选择草稿');
   }
@@ -321,8 +322,8 @@ window.MimiDraft=(()=>{
     applyDraft(local);
   }
 
-  async function selectWorkflow(wf,turn){
-    const guard=draftSelection={request:selection+1,before:JSON.stringify(draft())};
+  async function selectWorkflow(wf,turn,checkPanel){
+    const guard=draftSelection={request:selection+1,before:JSON.stringify(draft()),checkPanel};
     try{await selectWf(wf);}
     finally{if(draftSelection===guard) draftSelection=null;}
     requireAdmin();
@@ -535,11 +536,14 @@ window.MimiDraft=(()=>{
     }
     return updates;
   }
-  function apply(patch,preview){
+  function checkPreview(preview){
     checkActive();
     const original=previews.get(preview);
     if(!original || original.detail!==state.detail || original.revision!==current.revision ||
        original.stamp!==stamp() || writing || state.sending) throw changed();
+  }
+  function preparePatch(patch,preview){
+    checkPreview(preview);
     if(!isMap(patch) || !Object.keys(patch).length ||
        Object.keys(patch).some(k=>k!=='params' && k!=='loraDrafts' && !links.includes(k))){
       throw Error('只能回填参数、LoRA 组、素材、参考和选中项');
@@ -568,6 +572,10 @@ window.MimiDraft=(()=>{
         return ref;
       });
     }
+    return {before,local};
+  }
+  function apply(patch,preview){
+    const {before,local}=preparePatch(patch,preview);
     // 撤销后内容可能完全相同，之前并发取得的预览也必须失效。
     previews=new WeakMap();
     if(state.detail){
@@ -577,6 +585,93 @@ window.MimiDraft=(()=>{
     }
     return snapshot();
   }
+  // 参数配方的预览只属于发起操作的同源面板、实例和创作稿。
+  let syncedStyle;
+  window.beginStyleRecipe=(doc,workflow,instance)=>{
+    const panels=window.agentBridgePanels, frame=$('#panelFrame'), host=$('#panelHost');
+    const panelTurn=panels?.generation(), path='/plugin/style/';
+    const picker=$('#instanceSel');
+    function checkPanel(){
+      requireAdmin();
+      if(document.hidden || panels.current()!=='style' || panels.generation()!==panelTurn ||
+         !host || host.hidden || !frame || frame.hidden || !doc || frame.contentDocument!==doc ||
+         frame.dataset.panelUrl!==path || doc.URL!==location.origin+path || picker?.value!==instance || picker.disabled){
+        throw Error('配方面板或实例已切换，请重新预览');
+      }
+    }
+    checkPanel();
+    const preview=snapshot(), same=state.wf===workflow;
+    const visible=same ? visibleLoraFields(state.detail).filter(f=>!f.hidden && !f.lora_model_only) : [];
+    const groups=visible.map(({key,label})=>({key,label,active:preview.content.loraDrafts[key]?.active!==false}));
+    function patchFor(plan,target,content){
+      const patch={params:plan.params};
+      if(plan.has_stack){
+        const group=content.loraDrafts?.[target];
+        if(!group) throw Error('请选择当前可编辑的 LoRA 管理器');
+        const metadata=loraGroupMetadata(group);
+        delete metadata.version;
+        patch.loraDrafts={[target]:{...metadata,stack:plan.lora}};
+      }
+      return patch;
+    }
+    function check(plan,target){
+      checkPanel();
+      if(plan && same){
+        if(plan.has_stack && !groups.some(g=>g.key===target)) throw Error('请选择当前可编辑的 LoRA 管理器');
+        preparePatch(patchFor(plan,target,preview.content),preview);
+      }else checkPreview(preview);
+    }
+    async function finish(result,sync,undo=false){
+      const plan=sync && !undo ? result : null;
+      const target=plan?.target;
+      check(plan,target);
+      if(!same && !plan) return;
+      const prior=draft(), oldUndo=undoEdits.get(workflow);
+      const revert=undo && syncedStyle && syncedStyle.id===result.undo_id && syncedStyle.stamp===stamp();
+      if(!result.dry_run && (result.changed!==false || !same)){
+        // defaults 参与工作流指纹。先重读真实工作流，再恢复未涉及的本页编辑。
+        const detail=state.detail;
+        await selectWorkflow(workflow,generation,checkPanel);
+        if(detail===state.detail) throw Error('工作流未刷新，请重新载入');
+        if(same){
+          const original=revert ? syncedStyle.before : structuredClone(prior);
+          const touched=result.target || result.restored_target;
+          // 在新默认值下保留旧稿的实际执行参数，主面板撤回时也要显式提交旧栈。
+          const group=original.loraDrafts?.[touched];
+          if(group && !revert) group.dirty=true;
+          if(!revert && !original.negative && !original.emptyNegative){
+            const negative=d=>d.fields.find(f=>f.key==='negative')?.default || '';
+            if(negative(detail)!==negative(state.detail)){
+              original.negative=negative(detail);
+              if(!original.negative) original.emptyNegative='negative';
+            }
+          }
+          applyDraft(original);
+          if(revert){
+            undoEdits.delete(workflow);
+            $('#undoDraft').disabled=true;
+          }else if(oldUndo) saveUndo(oldUndo);
+        }
+        checkPanel();
+      }
+      if(plan){
+        const live=result.dry_run ? preview : snapshot();
+        const patch=patchFor(plan,target,live.content);
+        apply(patch,live);
+        if(target) activateLoraField(target,state.detail);
+        if(result.undo_id && same) syncedStyle={id:result.undo_id,before:prior,stamp:stamp()};
+        $('#validation').hidden=true;
+      }
+      await save();
+      if(plan){
+        checkPanel();
+        panels.openTab('gen');
+        if(target) $('#quickSections [data-jump="loraCard"]')?.click();
+        toast('配方已填入创作草稿 · 可撤回');
+      }
+    }
+    return {same,groups,check,finish};
+  };
   const groups=typeof loraParams==='function'?{loraGroups:1,loraParams}:{};
   return Object.freeze({ready,save:()=>save(),snapshot,apply,...groups});
 })();
@@ -719,28 +814,6 @@ function receiveLora(source,data){
   switchPage('gen'); toast('LoRA 已填入草稿，未提交 · 可撤回');
   reply({type:'bridge.lora.result',ok:true});
 }
-function receiveHost(data){
-  const panels=window.agentBridgePanels, frame=$('#panelFrame'), host=$('#panelHost');
-  if(!panels || panels.current()!=='style' || !frame || frame.hidden || !host || host.hidden)return;
-  const path='/plugin/style/';
-  if(frame.dataset.panelUrl!==path || !frame.contentDocument ||
-     frame.contentDocument.URL!==location.origin+path)return;
-  const workflow=data && typeof data.workflow==='string' ? data.workflow.trim() : '';
-  if(!workflow || workflow.length>128)return;
-  const select=typeof selectWf==='function' ? selectWf : window.selectWf;
-  if(typeof select!=='function')return;
-  const keys=Array.isArray(data.param_keys)
-    ? data.param_keys.filter(k=>typeof k==='string').slice(0,200) : [];
-  const posEl=$('#positive'), negEl=$('#negative');
-  const keepPos=posEl?posEl.value:null, keepNeg=negEl?negEl.value:null;
-  const result=select(workflow), request=selection;
-  Promise.resolve(result).then(()=>{
-    if(request!==selection || state.wf!==workflow || state.loading) return;
-    const slot=state.detail?.prompt_slot || 'positive';
-    if(posEl && keepPos && keys.indexOf(slot)<0)posEl.value=keepPos;
-    if(negEl && keepNeg && keys.indexOf('negative')<0)negEl.value=keepNeg;
-  }).catch(error=>toast(error.message));
-}
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin || e.source!==$('#panelFrame').contentWindow)return;
   if(e.data?.type==='bridge.workflows.changed'){
@@ -751,7 +824,6 @@ window.addEventListener('message',e=>{
     }
     return;
   }
-  if(e.data?.type==='bridge.host')receiveHost(e.data);
   if(e.data?.type==='bridge.edit')receiveEdit(e.data);
   if(['bridge.lora.request','bridge.lora','bridge.lora.lab'].includes(e.data?.type)) receiveLora(e.source,e.data);
 });

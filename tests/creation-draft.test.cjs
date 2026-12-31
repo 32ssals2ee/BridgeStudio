@@ -337,6 +337,85 @@ test('a model-only target refuses a versioned dual-weight group and retains the 
   assert.deepEqual(source,sourceGroup('K2',1,false));
 });
 
+function recipePanel(h){
+  const doc={URL:'http://localhost/plugin/style/'};
+  h.context.location={origin:'http://localhost'};
+  h.el('#instanceSel').value='local';
+  h.el('#quickSections [data-jump="loraCard"]').click=()=>{};
+  Object.assign(h.el('#panelFrame'),{contentDocument:doc,dataset:{panelUrl:'/plugin/style/'}});
+  Object.assign(h.context.agentBridgePanels,{current:()=>'style',generation:()=>1,openTab:tab=>assert.equal(tab,'gen')});
+  return ()=>h.context.beginStyleRecipe(doc,h.state.wf,'local');
+}
+
+test('parameter recipe only changes the chosen group, retaining its switch and the other stage through reopen',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const begin=recipePanel(h);
+  const groups={moss:sourceGroup('MOSS',0,true),k2:sourceGroup('K2',1,false)};
+  h.draft.apply({loraDrafts:groups},h.draft.snapshot());await h.draft.save();
+  const original=h.draft.snapshot().content;
+  const plan={target:'k2',has_stack:true,lora:[layer,muted,layer],params:{style_words:'Ink'},dry_run:true};
+  const desk=begin();
+  assert.equal(desk.groups.find(g=>g.key==='k2').active,false);
+  assert.throws(()=>desk.check(plan,'absent'),/管理器/);
+  desk.check(plan,'k2');
+  assert.deepEqual(h.draft.snapshot().content,original);
+  await desk.finish(plan,true);
+  const content=h.draft.snapshot().content;
+  assert.deepEqual(content.loraDrafts.moss,original.loraDrafts.moss);
+  assert.deepEqual(content.loraDrafts.k2.stack,plan.lora);
+  assert.equal(content.loraDrafts.k2.active,false);
+  assert.equal(content.loraDrafts.k2.version,undefined);
+  assert.equal(content.loraActiveKey,'k2');
+  assert.ok(h.context.collectParams(true).k2.every(row=>!row.active));
+  const next=await open(store,'dual');await next.draft.ready();
+  assert.deepEqual(next.draft.snapshot().content,content);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot().content,original);
+});
+
+test('default sync refreshes the workflow and desk undo submits the original stack over the new default',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const begin=recipePanel(h);
+  h.el('#positive').value='pilot';
+  h.fields.get('seed').value='777';
+  h.draft.apply({loraDrafts:{moss:sourceGroup('MOSS',0,false)}},h.draft.snapshot());
+  await h.draft.save();
+  const original=h.draft.snapshot().content;
+  const api=h.context.api;
+  h.context.api=async(path,options)=>{
+    const result=await api(path,options);
+    if(path==='/api/studio/draft') result.fingerprint='after';
+    if(path.startsWith('/api/workflows?')) result.fields.at(-1).default_items=[layer];
+    return result;
+  };
+  const plan={has_stack:true,target:'k2',lora:[layer],params:{text:'ink'},changed:true,undo_id:'one'};
+  await begin().finish(plan,true);
+  const saved=store.documents.get('main').content;
+  assert.equal(saved.fingerprint,'after');
+  assert.equal(saved.params.text,'ink');
+  assert.equal(saved.params.seed,'777');
+  assert.deepEqual(saved.loraDrafts.moss,original.loraDrafts.moss);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(structuredClone(h.context.collectParams(true).k2),[]);
+  assert.equal(h.el('#positive').value,'pilot');
+});
+
+test('parameter recipe rejects stale tickets, pinned fields and late instance switches',async()=>{
+  const h=await open(service());await h.draft.ready();
+  const begin=recipePanel(h),plan={target:'layers',has_stack:true,lora:[layer],params:{text:'ink'},dry_run:true};
+  h.fields.get('seed').dataset.fixed='1';
+  assert.throws(()=>begin().check({...plan,params:{seed:1}},'layers'),/固定/);
+  const edited=begin();h.el('#positive').value='new';
+  await assert.rejects(edited.finish(plan,true),/变化/);
+  const switched=begin();h.el('#instanceSel').value='elsewhere';
+  await assert.rejects(switched.finish(plan,true),/实例/);
+  h.el('#instanceSel').value='local';
+  const hidden=begin();h.el('#panelHost').hidden=true;
+  await assert.rejects(hidden.finish(plan,true),/面板/);
+  assert.equal(h.el('#positive').value,'new');
+  assert.equal(h.state.loraStack.length,0);
+});
+
 test('a style recall edits only requested groups, keeping order, duplicates and pinned inputs through one undo',async()=>{
   const store=service(),h=await open(store,'dual');await h.draft.ready();
   h.fields.get('seed').value='18446744073709551615';h.fields.get('seed').dataset.fixed='1';

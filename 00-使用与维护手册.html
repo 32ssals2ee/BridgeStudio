@@ -1229,11 +1229,13 @@ status = post(url, dict(ref, action=&#x27;status&#x27;))[&#x27;status&#x27;]</co
 <p>首次用 <code>get(url + &#x27;/changes&#x27;, {&#x27;limit&#x27;: 100})</code> 读取变更，后续携带返回的 <code>scope</code> 和 <code>after=next_cursor</code>。每页最多 200 个资源。同一资源的多次变更合并为最新状态。按引用取详情更新本地索引，遇到 <code>deleted_at</code> 标记即移出可见结果，处理成功后保存游标。空页保留原游标。切库时按库分别保存进度。</p>
 <p>首次打开 v1 索引会先在同目录生成 <code>*.v1-*.bak</code> 一致性备份，升级失败时事务回滚。恢复备份前停止写入，保留当前索引及配套日志文件的副本，把备份复制为新的索引文件并指向原对象目录。重新打开后重新同步索引。发布文件期间中断可重试原操作，写入端会清理上次暂存并核验、复用已发布的同内容文件。</p></section><section id="style"><a class="back" href="#home">回到首页 ↑</a><h2>工作流配方 · 保存和撤销参数组合</h2><p>配方是绑定工作流的参数快照，可组合提示词、LoRA 栈和生成参数。</p>
 <ol>
-<li>打开工作流配方，点「新建配方」。填写名称，选工作流，从该工作流默认值开始核对字段，再点「保存配方」。</li>
-<li>已有画风档案时，也可从<a href="#intake">画风档案库</a>点「生成配方」。先核对当前默认工作流。此步写入 <code>style.json</code>，工作流 <code>defaults</code> 由后续切换操作处理。</li>
-<li>按名称或工作流搜索，检查继承内容和覆盖值。对照原工作流和现有 LoRA 栈，逐项检查模型权重与 CLIP 权重，零值也要保留。需要更新创作台时勾选「切换后同步主面板」。</li>
-<li>点配方卡片切换，回创作台检查最终参数。要恢复切换前的设置，点「撤销上次」。ComfyUI 已接收的任务仍需到任务中心核对。</li>
+<li>从画风库打开「参数配方」，点「新建配方」。填写名称、选择工作流和要保存的默认参数。有多个 LoRA 管理器时，选择要读取的一组，再点「保存配方」。</li>
+<li>已有画风档案时，也可从<a href="#intake">画风档案库</a>点「生成配方」。先核对当前默认工作流。旧双阶段档案可分别生成 MOSS 或 K2 配方。此步只写入 <code>style.json</code>。</li>
+<li>按名称或工作流搜索，点击卡片核对继承顺序、参数、停用行、模型及 CLIP 权重。「栈匹配」表示有一组工作流默认栈与配方一致。有多个管理器时按名称和参数键选择目标，或点「取消」。</li>
+<li>临时试用时，在创作台选好配方绑定的工作流，再选「仅填入当前草稿」。回到创作台可继续编辑、撤回或生成。所选组沿用原来的启停开关，其他组保留。草稿专用的临时管理器只支持这条路径。</li>
+<li>要修改后续使用的默认值，选「修改工作流默认值」。勾选「修改工作流默认值时同步主面板」会同时载入创作台。创作台的撤回只影响草稿。恢复工作流默认值请点配方页「撤销上次」，选择工作流并确认。同步后有新编辑时保留当前草稿。已提交的任务到任务中心核对。</li>
 </ol>
+<p>命令行可用 <code>style use 名称 --dry-run</code> 核对参数和可用管理器。多个目标时用 <code>style use 名称 --target ink</code> 指定实际键，保存用 <code>style save 名称 --wf 工作流 --target ink</code>，撤销用 <code>style undo --wf 工作流</code>。接口 <code>POST /api/style/use</code> 支持 <code>dry_run: true</code> 预览，确认时传回 <code>instance_id</code>、<code>revision</code> 和所选 <code>target</code>。</p>
 <p>只需临时试用模型组合时，可从 <a href="#lora">LoRA 中心</a>发送到草稿。</p></section><section id="workflow"><a class="back" href="#home">回到首页 ↑</a><h2>工作流工具台 · 导入、映射和预检</h2><div class="toc"><a href="#workflow-1">选择内置模板</a><a href="#workflow-2">导入 JSON</a><a href="#workflow-3">使用专属控制台</a><a href="#workflow-4">高级维护</a></div><p>打开「工作流 → 工作流工具台」。本机管理员可从「专属控制台」选择工作流，或在「创作 → 出图参数」选好工作流再点「AI 适配」。已在 ComfyUI 调通的工作流，建议先导出原件留存。API JSON 描述提交图，可离线分析。UI JSON 含画布布局，转换时需连接目标 ComfyUI 读取 <code>/object_info</code>。</p>
 <h3 id="workflow-1">选择内置模板</h3>
 <table>
