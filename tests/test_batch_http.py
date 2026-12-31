@@ -1,10 +1,11 @@
 """Exercise the real HTTP host and AI plugin bus against one isolated batch ledger."""
 from contextlib import closing
 from copy import deepcopy
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPResponse
 from http.server import HTTPServer
 import json
 from pathlib import Path
+from select import select
 import shutil
 import sys
 import threading
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tests'), str(ROOT / 'web')]
 import test_batch_ledger as ledger
 import server
-from agentbridge import plugins
+from agentbridge import plugins, sqlite_util
 from agentbridge.services import batch, web
 
 LOCAL = '127.0.0.1'
@@ -68,6 +69,13 @@ class BatchHTTPTests(unittest.TestCase):
             body = json.dumps(body).encode()
         with closing(HTTPConnection(*self.host.server_address, timeout=5)) as connection:
             connection.request(method, path, body, headers)
+            if method == 'POST' and path in (BATCHES, '/api/draft'):
+                # Even a rejected handoff can initialize the ledger. Allow one SQLite
+                # busy interval before the first byte, without resending a possible write.
+                first_byte_timeout = connection.timeout + sqlite_util.BUSY_TIMEOUT_MS / 1000
+                readable, _, _ = select([connection.sock], [], [], first_byte_timeout)
+                if not readable:
+                    raise TimeoutError(f'{method} {path}: no response within {first_byte_timeout:g}s')
             with connection.getresponse() as response:
                 raw = response.read()
                 self.assertEqual(response.status, status, (method, path, raw[:300]))
@@ -121,6 +129,27 @@ class BatchHTTPTests(unittest.TestCase):
         result = self.http(CONTROL, dict(command, job_id=job_id))
         self.assertEqual(result['counts'], {'cancelled': 1, 'accepted': 1})
         self.assertFalse(result['cancel_requested'])
+
+    def test_handoff_first_byte_timeout_is_reported_without_resending(self):
+        wait_for_read = select
+        receipts = []
+
+        def lose_reply(readers, writers, errors, timeout):
+            # Observe the real commit, then simulate a client that missed its reply.
+            client, = readers
+            self.assertEqual(timeout, client.gettimeout() + sqlite_util.BUSY_TIMEOUT_MS / 1000)
+            self.assertTrue(wait_for_read(readers, writers, errors, timeout)[0])
+            with HTTPResponse(client) as response:
+                response.begin()
+                self.assertEqual(response.status, 200)
+                receipts.append(json.loads(response.read())['data'])
+            return [], [], []
+
+        with patch(__name__ + '.select', side_effect=lose_reply):
+            with self.assertRaisesRegex(TimeoutError, 'POST /api/batches'):
+                self.http(BATCHES, self.request)
+            self.assertEqual(receipts, [self.http(DETAIL)])
+        self.assertEqual(self.api.calls, [])
 
     def test_reopen_after_third_receipt_lost_and_finish_twenty_once(self):
         self.api.drop.add(3)
