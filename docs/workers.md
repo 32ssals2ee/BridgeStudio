@@ -36,6 +36,12 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip
 - 其余映射与 `fields` 一一对应，每个字段含 `key`、`type: text` 和可选 `label`。可同时映射 `outfit` 和 `demo.weather` 等最多 32 个字段。同一行共用条目标识，空白字段跳过。单条正文最多 8192 字符。JSON 文件最多 8 MiB，CSV 和 TXT 各 64 MiB，单源最多 25 万条候选。ZIP 另受安装器压缩后 8 MiB、解压后合计 64 MiB 限制。
 - 来源按查询构建临时 SQLite 索引，单页候选正文及元数据合计至多 512 KiB。文件变化会重建，旧游标失效。进程退出时回收索引。提交到历史的内容使用保存的文本和来源版本。
 
+### 从单包试抽到跨库重抽
+
+在源码包根目录打开 `docs/draw-service.md` 的「双来源示例 · 保留角色，只换服装」。按示例从同一清单制作 CSV 角色包与 JSON 服装包，安装后用本机工作台的浏览器会话完成两次预览和一次确认。
+
+清单的 `data.mapping` 将来源字段对应到原始列，如 `{"role":"hero"}`。预览请求的 `sources[].mapping` 将来源字段对应到结果字段，如 `{"role":"character"}`。锁定时填写结果字段 `character`。两个包可以有同名来源和同号条目，排除旧服装时请带上提供者、来源和条目标识。
+
 ### 注册代码扩展
 
 复制[策略清单](../examples/plugins/draw_pick/manifest.json)和[策略入口](../examples/plugins/draw_pick/plugin.py)，或[引擎清单](../examples/plugins/draw_outfits/manifest.json)和[引擎入口](../examples/plugins/draw_outfits/plugin.py)。清单 `draw` 每项指定 `kind`、`id`、`protocol: 1`、独立的 `version` 字符串、`input`、`output`、`fields` 和 `supports`。能力名为 `draw.<kind>.<id>`，在 `provides` 声明版本 1。ID 以小写字母开头，后接小写字母、数字或下划线，最多 64 字符。宿主按插件 ID 绑定提供者。可选 `options` 用插件 settings 的表单描述。只登记实际支持的动作。
@@ -49,6 +55,8 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip
 来源接收 `q`、`scope`、`filters`、`exclude`、`cursor` 和 `limit`。内置读取器支持正文搜索、分类精确匹配和全部标签匹配。排除项已按提供者和来源缩减为条目 ID。声明 `sample` 后可接收 `draw_seed`，用于稳定选择遍历起点，分页时保留种子和筛选条件。每次只传一页，游标按原值回传。
 
 策略和引擎按[公共请求样例](contracts-v1.json)接收抽取种子、数量、范围、锁定、筛选和草稿修订等参数。策略每次最多接收 100 条已获准的候选。每项包含 `provider`、`source_id`、`source_version`、`entry_id`、`field` 和 `text`。来源和引擎只需提供后三项，宿主补齐前三项。可选 `resource` 仅含字符串 `scope`、`resource_id`、`version`，实际读取仍需授权。结果可带 `warnings`、`draw_seed` 和 `message`。无候选、用户取消、条件冲突分别返回空 items 和 `status` 值 `empty`、`cancelled`、`conflict`。非法回包在提交私有变更前触发故障停用。
+
+外部策略请求超过 1 MiB 单帧上限时，宿主按候选原序分组，用独立的确定性子种子调用同一策略，再用原种子交给该策略复选。一次预览可能多次调用插件，每次只能从当次 `candidates` 中选择。依赖全体候选的算法可能得出与单轮不同的结果，预览的 `result.warnings` 会提示分组复选。确认时直接返回预览中最终选定的条目。
 
 宿主本机管理员或本地 CLI 用 `plugins.draw_providers(kind=None)` 查看当前声明。示例调用为 `plugins.call_draw('source', 'styles', {'limit': 10}, provider='draw_pack', version='1.0')`。同名时必须指定提供者，版本不符返回 `draw_version_conflict`，关闭或卸载后返回 `capability_not_found`。第三方入口通过公开 SDK 注册，候选由调用方分页授权后随请求发送。
 

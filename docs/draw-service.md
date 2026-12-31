@@ -31,8 +31,144 @@
 
 扩展来源每页最多 100 条。支持 sample 的来源按同一抽取种子分页，按字段收集候选。普通来源按游标读取，每个来源最多 64 页，超出时提示缩小范围。策略每次收到一个目标字段、至多 100 个已授权候选和来源版本引用。外部引擎局部重抽时 pinned 只含固定项的提供者、来源、版本、条目标识、字段和本次请求中的位置。插件按[独立进程协议](workers.md)校验请求和返回值。
 
+### 长正文与外部策略
+
+数据包单条正文最多 8192 字符，来源每页候选正文与元数据合计最多 512 KiB。宿主可以合并多页或多个来源的候选。发给外部策略的整条 JSON 消息按 UTF-8 计，单帧上限为 1 MiB，包含元数据和进程上下文。
+
+单帧能容纳时，策略一次选出一项。超帧时，宿主按原顺序分组，由同一策略在每组中选取，再用该策略从各组选出的条目中复选。预览回包的 `data.result.warnings` 会提示「候选超过单帧上限，已由同一策略分组选取后复选，结果可能与一次选取不同。」例如按权重抽取时，复选只能比较各组入选项的权重。需要一次比较全部候选时，请先缩小筛选范围，再预览并核对提示。
+
+一次双来源实测中，两个数据包的单条正文分别为 4096 和 8192 个字符。宿主将合并后的 100 条候选分成两组交给外部策略，再复选一次。抽取种子为 `15`，最终选中条目 `99`，确认回包保留了预览中的完整正文。
+
+## 双来源示例 · 保留角色，只换服装
+
+在源码包根目录用 PowerShell 和项目的 Python 环境运行。示例从[只读数据包清单](../examples/plugins/draw_pack/manifest.json)生成两个独立目录和 ZIP。脚本会新建 `draw_demo`。若已有同名目录，请先换到干净的源码副本。两个包的插件版本均为 `1.0.0`，使用 API 2、SDK 1、抽取协议 1。请求中的 `version: '1.0'` 是抽取组件版本。
+
+### 1. 建包并核对映射
+
+| 数据文件 | 数据列 → 来源字段 | 请求映射 → 结果字段 |
+| --- | --- | --- |
+| cast.csv | hero → role | role → character |
+| outfits.json | robe → outfit | outfit → clothes |
+
+清单的 `data.mapping` 用来源字段查原始列，例如 `{"entry_id":"code","role":"hero"}`。预览的 `sources[].mapping` 用来源字段指定结果字段，例如 `{"role":"character"}`。`scope` 和 `locked` 都写结果字段。
+
+~~~powershell
+@'
+import json
+from pathlib import Path
+
+root = Path("draw_demo")
+root.mkdir()
+template = Path("examples/plugins/draw_pack/manifest.json")
+
+def make_pack(provider, filename, key, mapping, content):
+    folder = root / provider
+    folder.mkdir()
+    manifest = json.loads(template.read_text(encoding="utf-8"))
+    manifest.update(id=provider, name=provider)
+    source = manifest["draw"][0]
+    source.update(title=provider, fields=[{"key": key, "type": "text"}],
+                  data={"file": filename, "mapping": mapping})
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (folder / filename).write_text(content, encoding="utf-8")
+
+make_pack("demo_cast", "cast.csv", "role", {"entry_id":"code", "role":"hero"},
+          "code,hero\na,pilot\nb,artist\n")
+make_pack("demo_clothes", "outfits.json", "outfit", {"entry_id":"sku", "outfit":"robe"},
+          json.dumps([{"sku":"a", "robe":"coat"}, {"sku":"b", "robe":"vest"}]))
+'@ | python -I -B -X utf8 -
+if ($LASTEXITCODE) { throw 'Sample creation failed' }
+foreach ($id in 'demo_cast', 'demo_clothes') {
+    python -I -B -X utf8 tools/draw_author.py check "draw_demo/$id"
+    if ($LASTEXITCODE) { throw "check $id" }
+    python -I -B -X utf8 tools/draw_author.py preview "draw_demo/$id" --limit 2
+    if ($LASTEXITCODE) { throw "preview $id" }
+    python -I -B -X utf8 tools/draw_author.py pack "draw_demo/$id" "draw_demo/$id.zip"
+    if ($LASTEXITCODE) { throw "pack $id" }
+}
+~~~
+
+两次 `preview` 应各返回两项，字段分别为 `role`、`outfit`。两个包都保留了来源 ID `styles` 和条目 ID `a`、`b`，靠插件 ID `provider` 区分。`try` 可以试抽单来源的一页。跨来源确认需要同一个本机浏览器会话。
+
+### 2. 预览一组搭配
+
+在独立测试实例启用「测试中心」。用本机管理员进入「管理 → 设置 → 插件与账号 → 插件管理」，依次[安装本地插件包](plugin-management.md) `draw_demo/demo_cast.zip` 和 `draw_demo/demo_clothes.zip`。刷新工作台，打开浏览器开发者工具，在工作台顶层页面的控制台按顺序执行以下三段。保持页面和实例不变。
+
+示例读取独立草稿 `draw-demo` 的实际修订号，首次读取为 0。页面的 `BridgeSDK.api` 返回 HTTP 回包中的 `data`。两次预览都向 `POST /api/extractor/v1/draw/preview` 发送 JSON。
+
+~~~js
+const drawPath = '/api/extractor/v1/draw/';
+const components = await BridgeSDK.api(drawPath + 'providers');
+console.table(components.providers.filter(p =>
+  ['demo_cast', 'demo_clothes'].includes(p.provider) ||
+  (p.provider === 'extractor' && p.kind === 'strategy' && p.id === 'recipe')));
+const {draft_id, revision} = await BridgeSDK.api('/api/draft?draft_id=draw-demo');
+const postDraw = async (action, body) => {
+  const data = await BridgeSDK.api(drawPath + action, {
+    method: 'POST', body: JSON.stringify(body)
+  });
+  if (data.status !== 'ok') throw Error(data.status + ' · ' + data.message);
+  return data;
+};
+const request = {
+  draft_id, revision, draw_seed: 15, count: 1,
+  sources: [
+    {provider: 'demo_cast', id: 'styles', version: '1.0', mapping: {role: 'character'}},
+    {provider: 'demo_clothes', id: 'styles', version: '1.0', mapping: {outfit: 'clothes'}}
+  ],
+  strategy: {provider: 'extractor', id: 'recipe', version: '1.0'},
+  scope: ['character', 'clothes']
+};
+const first = await postDraw('preview', request);
+console.table(first.result.items);
+~~~
+
+检查组件表中的两个来源及内置 `recipe` 策略。策略的 `supports` 包含 `reroll`。首轮 HTTP 回包中，`data.ticket` 在下一步作为 `previous`，`data.result.items` 中同一行的两项均为 `position: 0`。
+
+### 3. 锁定角色，排除刚才的服装
+
+换种子仍可能抽中原服装。为保证这次换装，从首轮结果提取服装的完整三字段引用加入 `exclude`。省略提供者会同时排除角色库里的同号条目。保留两个来源、版本和数量，`position` 从 0 开始。
+
+~~~js
+const itemAt = (preview, field) => preview.result.items.find(
+  item => item.position === 0 && item.field === field);
+const {provider, source_id, entry_id} = itemAt(first, 'clothes');
+const reroll = {
+  ...request, previous: first.ticket, draw_seed: 16, position: 0,
+  locked: ['character'], scope: ['clothes'],
+  exclude: [{provider, source_id, entry_id}]
+};
+const second = await postDraw('preview', reroll);
+console.table(second.result.items);
+if (JSON.stringify(itemAt(first, 'character')) !== JSON.stringify(itemAt(second, 'character')) ||
+    itemAt(second, 'clothes').entry_id === entry_id) throw Error('请核对锁定项和排除条件');
+~~~
+
+### 4. 确认第二次结果
+
+按以上样例运行时，两轮回包中 `source_id` 均为 `styles`，`source_version` 均为 `1.0`。下表是 `result.items` 的实测摘录，每格显示 `entry_id` 和 `text`。
+
+| 字段 | 提供者 | 首轮种子 15 | 重抽种子 16 |
+| --- | --- | --- | --- |
+| character | demo_cast | b · artist | b · artist |
+| clothes | demo_clothes | a · coat | b · vest |
+
+核对角色、服装与来源版本后再执行。第二次成功预览会替换首张票据。向 `POST /api/extractor/v1/draw/apply` 只提交第二次回包的三个字段。
+
+~~~js
+const confirmed = await postDraw('apply', {
+  ticket: second.ticket, draft_id: second.draft_id, revision: second.revision
+});
+console.table(confirmed.result.items);
+~~~
+
+`confirmed.result` 应与 `second.result` 一致。确认消耗票据，草稿修订号保持原值。要把文本写入创作台，按上文的草稿快照流程操作。
+
+- 遇到 `empty`、`conflict`、`cancelled` 时按消息检查筛选、可选服装数量和锁定范围。先停止后续步骤，修正后再预览。
+- HTTP 错误可从 SDK 抛出的 `error.code` 读取。遇到 `forbidden` 核对本机管理员会话，遇到 `capability_ambiguous` 核对提供者，遇到 `capability_not_found` 或 `draw_version_conflict` 重新查询组件和版本。遇到 `draft_conflict` 或 `stale_preview`，刷新工作台后从第 2 步重来。
+
 ## 受控调用与重试
 
-CLI 用 comfyctl extractor draw providers 列出组件，用 comfyctl extractor draw preview --request 后跟同一 JSON 请求。AI 网关使用 provider 为 extractor 的 draw.providers 或 draw.preview，payload 与上述请求相同，沿用网关每次最多 32 项的限制。网关仅返回许可字段及文本、资源和配方版本引用。CLI 与 AI 直接取得抽取结果，浏览器确认票据仅由页面预览签发。
+CLI 用 comfyctl extractor draw providers 列出组件，用 comfyctl extractor draw preview --request 后跟首轮预览的 JSON 请求体。AI 网关使用 provider 为 extractor 的 draw.providers 或 draw.preview，payload 与首轮请求相同，沿用网关每次最多 32 项的限制。网关仅返回许可字段及文本、资源和配方版本引用。CLI 与 AI 直接取得抽取结果。使用 previous 局部重抽和票据确认时，请在同一个本机浏览器会话操作。
 
 提交 /api/batches 或 batch.accept 时，把实际 result 写入每项 draw，工作流 params 填入相应的最终文本和生图参数。也可先保存 content.draw，由同一版本、同一工作流的草稿提供。单条结果可供整批，多条按 position 匹配，明确传入的单项结果优先。沿用原 operation_id 和原请求重试，后台从账本读取实际结果与执行图。来源卸载后可查作品文本和版本，重新抽取需要可用来源和新的操作 ID。
