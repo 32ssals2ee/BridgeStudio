@@ -174,10 +174,15 @@ test('header and previews use independent gradient IDs, with a separate star and
     assert.equal(front.attrs.fill, 'url(#' + mimi.attrs.id + ')');
     assert.equal(fenrir.children[0].attrs['stop-color'], 'var(--fenrir-start)');
     assert.equal(mimi.children[1].attrs['stop-color'], 'var(--mimi-end)');
-    assert.notEqual(rear.attrs.transform, front.attrs.transform);
-    assert.equal(outline.attrs.d, fill.attrs.d);
+    assert.notEqual(rear.attrs.d, front.attrs.d);
+    assert.equal(outline.attrs['fill-rule'], 'evenodd');
+    assert.ok(outline.attrs.d.endsWith(fill.attrs.d));
+    assert.equal(outline.attrs.stroke, undefined);
   }
   assert.equal(ids.size, marks.length * 2);
+  const [, hero, small] = marks;
+  assert.notEqual(hero.children[3].attrs.d, small.children[3].attrs.d);
+  assert.equal(h.header.children[3].attrs.d, small.children[3].attrs.d);
   h.choose('custom');
   const input = h.input('color');
   input.value = '#aBcDeF'; input.input();

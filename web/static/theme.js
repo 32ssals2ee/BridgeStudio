@@ -40,11 +40,17 @@
   }
 
   function drawMark(svg, compact) {
-    const letter = 'M4 218 86 10 132 131 194 23 241 218H201L183 99 123 189 85 98 44 218Z';
-    const sparkle = 'M318 5Q325 48 368 55Q325 62 318 105Q311 62 268 55Q311 48 318 5Z';
+    // The rear right leg is narrower to keep the gap open below the crossing.
+    const fenrir = 'M4 229L80 24Q82 18 88 18H111L149 128L201 39Q204 34 209 34H224L256 229H216L185 114L151 204H134L96 110L54 229Z';
+    const mimi = 'M60 252L134 49Q136 43 142 43H164L204 151L256 64Q259 59 264 59H284L324 252H274L256 144L202 228H187L149 134L112 252Z';
+    // A cutout instead of a stroke preserves the four needle tips at any scale.
+    const sparkle = compact
+      ? 'M356 1C368 45 371 48 415 60C371 72 368 75 356 129C344 75 341 72 297 60C341 48 344 45 356 1Z'
+      : 'M356 1C364 49 367 52 415 60C367 68 364 71 356 129C348 71 345 68 297 60C345 52 348 49 356 1Z';
+    const cutout = 'M356 34Q361 55 382 60Q361 65 356 89Q351 65 330 60Q351 55 356 34Z';
     // Keep each SVG self-contained, including when the settings page is hidden.
     const defs = svgElement('defs', {});
-    function layer(name, offset) {
+    function layer(name, contour) {
       const id = 'mimi-' + name + '-' + marks.length;
       const gradient = svgElement('linearGradient', { id, x1: '22%', y1: '0%', x2: '71%', y2: '100%' });
       gradient.append(
@@ -52,20 +58,14 @@
         svgElement('stop', { offset: '100%', 'stop-color': 'var(--' + name + '-end)' })
       );
       defs.append(gradient);
-      const paint = 'url(#' + id + ')';
-      return svgElement('path', {
-        d: letter, transform: 'translate(' + offset + ' 0)', fill: paint, stroke: paint, 'stroke-width': 7
-      });
+      return svgElement('path', { d: contour, fill: 'url(#' + id + ')' });
     }
-    svg.setAttribute('viewBox', '0 -3 376 228');
-    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('viewBox', '0 0 416 264');
     svg.setAttribute('aria-hidden', 'true');
     svg.classList.add('mimi-mark');
-    const outline = svgElement('path', {
-      d: sparkle, fill: 'none', stroke: 'currentColor', 'stroke-width': compact ? 15 : 11
-    });
-    const fill = svgElement('path', { d: sparkle, fill: 'currentColor', class: 'mimi-fill' });
-    svg.replaceChildren(defs, layer('fenrir', 0), layer('mimi', 47), outline, fill);
+    const outline = svgElement('path', { d: sparkle + cutout, fill: 'currentColor', 'fill-rule': 'evenodd' });
+    const fill = svgElement('path', { d: cutout, fill: 'currentColor', class: 'mimi-fill' });
+    svg.replaceChildren(defs, layer('fenrir', fenrir), layer('mimi', mimi), outline, fill);
     marks.push(svg);
     return svg;
   }
