@@ -37,7 +37,8 @@
   const assets = '/api/intake/assets';
   const indexed = () => picker.value === 'indexed';
   const statusNames = {offline:'原图离线', missing:'原图缺失', modified:'原图已修改', moved:'原图已移动', denied:'原图无访问权限'};
-  let request, renderTimer, resumeAt;
+  let request, renderTimer, resumeAt, first;
+  const comparisons = new Map();
   let scope, cursor, total, items = [], legacy = [], retry = false;
   const dropped = [];
   const say = value => { message.textContent = value; };
@@ -59,6 +60,7 @@
   }
   function closeLibrary() {
     cancelReads();
+    first = null;
     resumeAt = null;
     view.clear();
     items = [];
@@ -172,8 +174,63 @@
     const [scope,relative] = jump.parts;
     return readItem({source:jump.type, scope, relative});
   };
+  // Object URLs on mounted thumbnails expire when the virtual window moves.
+  // Keep the filtered group's source identities for paging and comparison.
+  function previewRow(item) {
+    const row = {external:true, previewOnly:true, kind:'image', source:'preview',
+      name:item.name, relative:item.name, url:item.url};
+    if (item.source === 'asset') {
+      const ref = reference(item);
+      row.preview = assets + '/preview?' + ref + '&size=640';
+      row.url = assets + '/original?' + ref;
+    } else if (!local(item)) {
+      row.checkSource = signal => locate(item, signal);
+    }
+    return row;
+  }
+  function quickView(item) {
+    const index = items.indexOf(item);
+    if (index < 0 || !ui.open || lightbox.open) return;
+    cancelReads();
+    showCount();
+    const rows = items.map(previewRow);
+    return shelf().open(rows[index], rows);
+  }
+  function paintChoice(button, item) {
+    const text = !first ? '对比' : first === item ? '取消 A' : '对比 B';
+    button.textContent = text;
+    button.setAttribute('aria-label', (first ? text : '选为对比 A') + ' · ' + item.name);
+    button.setAttribute('aria-pressed', String(first === item));
+  }
+  function compare(item) {
+    if (!ui.open || lightbox.open || !items.includes(item)) return;
+    const a = first;
+    first = a ? null : item;
+    comparisons.forEach(paintChoice);
+    if (first) return say('已选 A · ' + item.name + '，请选择另一张图片');
+    showCount();
+    if (a === item) return;
+    cancelReads();
+    shelf().compareImages([previewRow(a), previewRow(item)]);
+  }
+  ui.addEventListener('keydown', event => {
+    if (event.isComposing || event.defaultPrevented || lightbox.open) return;
+    if (event.key === 'Escape' && first) {
+      event.preventDefault();
+      compare(first);
+    } else if (event.key === 'Enter' && event.altKey && !event.ctrlKey && !event.metaKey) {
+      const card = event.target.closest('.library-card') || grid.querySelector('.library-card:hover');
+      if (!card) return;
+      event.preventDefault();
+      if (!event.repeat) card.querySelector('.library-preview').click();
+    }
+  });
   function createCard(item) {
+    const card = document.createElement('div');
+    card.className = 'library-card';
     const btn = action('', () => readItem(item));
+    btn.className = 'library-detail';
+    btn.setAttribute('aria-keyshortcuts', 'Alt+Enter');
     const img = new Image();
     img.alt = '';
     img.onerror = () => {
@@ -189,11 +246,30 @@
     btn.append(img, label);
     const url = item.source === 'asset' ? assets + '/preview?' + reference(item) + '&size=320' : item.url;
     window.ShelfGrid.image(img, url);
-    return btn;
+    const preview = document.createElement('button');
+    preview.type = 'button';
+    preview.textContent = '预览';
+    preview.onclick = () => quickView(item);
+    preview.className = 'library-preview';
+    preview.title = '预览（Alt+Enter）';
+    preview.setAttribute('aria-label', '预览 · ' + item.name);
+    const pair = document.createElement('button');
+    pair.type = 'button';
+    pair.onclick = () => compare(item);
+    comparisons.set(item, pair);
+    paintChoice(pair, item);
+    const tools = document.createElement('div');
+    tools.className = 'library-tools';
+    tools.append(preview, pair);
+    card.append(btn, tools);
+    return card;
   }
   const more = action('加载更多', fetchPage);
   const view = window.ShelfGrid({grid, scroller:grid, create:createCard,
-    dispose:card => window.ShelfGrid.release(card.firstElementChild),
+    dispose:(card, item) => {
+      comparisons.delete(item);
+      window.ShelfGrid.release(card.firstElementChild.firstElementChild);
+    },
     nearEnd:() => {
       if (indexed() && !more.hidden && !retry) fetchPage();
     }
@@ -278,6 +354,7 @@
   }
   function refresh(delay = false) {
     cancelReads();
+    first = null;
     resumeAt = null;
     more.hidden = true;
     retry = false;

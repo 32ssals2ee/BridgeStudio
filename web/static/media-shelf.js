@@ -138,12 +138,19 @@
       validMedia(large ? item.preview : item.thumb);
     out.onerror = () => {
       out.hidden = true;
-      if (out.parentNode) out.parentNode.dataset.unavailable = '无法预览';
+      if (out.parentNode) out.parentNode.dataset.unavailable = large && preview && url ?
+        '预览不可用，点 1:1 查看原图' : '无法预览';
     };
     if (url && video && !large && visibility) out.dataset.src = url;
     else if (!video && preview) {
       if (large) originals.set(out, {url});
       win.ShelfGrid.image(out, preview, large);
+    } else if (url && item.checkSource) {
+      const controller = new AbortController();
+      disposers.set(out, () => controller.abort());
+      item.checkSource(controller.signal).then(() => {
+        if (!controller.signal.aborted) out.src = url;
+      }, () => out.onerror?.());
     } else if (url) out.src = url;
     else out.hidden = true;
     return out;
@@ -1419,7 +1426,13 @@
       toggle.setAttribute('aria-expanded',String(!diff.hidden));
     };
     const swap = button('⇄','交换 A 和 B',() => {
-      items.reverse(); images.reverse(); draw();
+      items.reverse(); images.reverse();
+      const failures = panes.map(pane => pane.dataset.unavailable).reverse();
+      panes.forEach((pane, index) => {
+        if (failures[index]) pane.dataset.unavailable = failures[index];
+        else delete pane.dataset.unavailable;
+      });
+      draw();
       if (!diff.hidden) renderCompareDiff(items[0],items[1]);
     });
     function draw() {
@@ -1557,6 +1570,7 @@
     el('shelfPrev').disabled = index === 0;
     el('shelfNext').disabled = index === session.items.length - 1;
     el('shelfPosition').textContent = `${index + 1} / ${session.items.length}`;
+    el('shelfPosition').setAttribute('aria-live', 'polite');
     el('shelfDetailName').textContent = label(item);
     el('shelfDetailPath').textContent = [item.relative,info(item)].filter(Boolean).join(' · ');
     const stage = el('shelfLightboxStage'), original = media(item, true);
