@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
-from . import config, downloads, instances, pathsafe
+from . import config, downloads, instances, model_paths, pathsafe
 from .output import CliError
 
 CATEGORIES = (
@@ -158,7 +158,7 @@ def _inside(base: Path, target: Path) -> bool:
         return False
 
 
-def model_roots(*, include_shared: bool = True) -> list[dict]:
+def model_roots(*, include_shared: bool = True, cfg=None, warnings=None) -> list[dict]:
     """当前实例可扫描的模型根：本地可写根 + 只读共享/附加目录。"""
     out: list[dict] = []
     seen: set[str] = set()
@@ -185,22 +185,23 @@ def model_roots(*, include_shared: bool = True) -> list[dict]:
             row.update(extra)
         out.append(row)
 
-    comfy = config.path("comfy_dir")
+    if cfg is None:
+        cfg = config.load()
+    comfy = config.path("comfy_dir", cfg=cfg)
     models_root = None
     if comfy is not None:
         models_root = Path(os.path.realpath(str(comfy / "models")))
         add("models", "当前实例 models", models_root, writable=True, shared=False, kind="models")
 
-    lora = config.lora_dir()
+    lora = config.path("comfy_lora_dir", cfg=cfg)
     if lora is not None:
         lora_path = Path(os.path.realpath(str(lora)))
         if models_root is None or not _inside(models_root, lora_path):
             add("lora", "当前实例 LoRA 目录", lora_path, writable=True, shared=False, kind="lora")
+        elif lora_path != models_root and out:
+            out[0].setdefault('categories', {})[str(lora_path)] = 'loras'
 
-    try:
-        download_dirs = config.load().get("download_dirs") or []
-    except Exception:
-        download_dirs = []
+    download_dirs = cfg.get("download_dirs") or []
     if isinstance(download_dirs, (list, tuple)):
         for index, raw in enumerate(download_dirs[:32]):
             if not isinstance(raw, str) or not raw.strip():
@@ -212,18 +213,38 @@ def model_roots(*, include_shared: bool = True) -> list[dict]:
                 writable=True, shared=False, kind="extra")
 
     if include_shared:
-        try:
-            shared_rows = instances.shared_model_dirs()
-        except Exception:
-            shared_rows = []
-        for row in shared_rows:
+        for row in instances.shared_model_dirs(cfg=cfg):
             path = _resolve_dir(row.get("resolved") or row.get("path"))
             if path is None:
                 continue
             scope = str(row.get("scope") or "global")
             add(f"shared_{_short_key(path)}", f"共享目录（{scope}）", path,
                 writable=False, shared=True, kind="extra", extra={"scope": scope})
+        for source in model_paths.extra_roots(cfg, warnings):
+            path = source['path']
+            category = source['category']
+            parent = next((r for r in out if path.is_relative_to(r['root'])), None)
+            if parent:
+                parent.setdefault('categories', {}).setdefault(str(path), category)
+                continue
+            add(f"yaml_{_short_key(path)}", f"{source['group']} · {category}", path,
+                writable=False, shared=True, kind="extra",
+                extra=dict(scope='yaml', category=category, is_default=source['is_default']))
     return out
+
+
+def lora_roots(primary: Path | None, roots: list[dict]) -> list[Path]:
+    """Use the same category mapping as the library, retaining the upload root first."""
+    paths = [primary] if primary else []
+    for row in roots:
+        root = Path(row['root'])
+        category = row.get('category') or (canonical_category(root.name) if row['kind'] == 'extra' else None)
+        if row['kind'] == 'lora' or category == 'loras':
+            paths.append(root)
+        elif not category:
+            paths.extend((root / 'loras', root / 'lora'))
+        paths.extend(Path(p) for p, kind in row.get('categories', {}).items() if kind == 'loras')
+    return [p for p in dict.fromkeys(paths) if model_paths.local_dir(p)]
 
 
 def shared_model_dirs_report() -> list[dict]:
@@ -374,12 +395,13 @@ def _walk_root(root: dict, *, parse_metadata: bool, errors: list[dict], counter:
         return []
     root_name = root_path.name
     root_kind = root.get("kind") or "models"
-    root_cat = ALIASES.get(root_name.casefold()) if root_kind == "extra" else None
+    root_cat = root.get('category') or (ALIASES.get(root_name.casefold()) if root_kind == "extra" else None)
+    categories = {Path(p): kind for p, kind in root.get('categories', {}).items()}
     items: list[dict] = []
     depth_reported = False
-    stack: list[tuple[Path, int, tuple[str, ...]]] = [(root_path, 0, ())]
+    stack = [(root_path, 0, (), categories.get(root_path, root_cat))]
     while stack:
-        dirpath, depth, rel_parts = stack.pop()
+        dirpath, depth, rel_parts, folder_cat = stack.pop()
         if counter["count"] >= MAX_FILES:
             break
         try:
@@ -389,7 +411,7 @@ def _walk_root(root: dict, *, parse_metadata: bool, errors: list[dict], counter:
             _add_error(errors, "permission", f"无法读取目录：{dirpath}（{type(exc).__name__}）",
                        root_id=root["id"])
             continue
-        subdirs: list[tuple[Path, int, tuple[str, ...]]] = []
+        subdirs = []
         for entry in entries:
             if counter["count"] >= MAX_FILES:
                 counter["truncated"] = True
@@ -412,7 +434,8 @@ def _walk_root(root: dict, *, parse_metadata: bool, errors: list[dict], counter:
                         _add_error(errors, "depth_limit",
                                    f"目录层级超过 {MAX_DEPTH} 层，已忽略更深内容。", root_id=root["id"])
                     continue
-                subdirs.append((Path(entry.path), depth + 1, rel_parts + (entry.name,)))
+                child = Path(entry.path)
+                subdirs.append((child, depth + 1, rel_parts + (entry.name,), categories.get(child, folder_cat)))
                 continue
             if not is_file:
                 continue
@@ -424,8 +447,8 @@ def _walk_root(root: dict, *, parse_metadata: bool, errors: list[dict], counter:
             if root_kind == "lora":
                 category = "loras"
                 raw_dir = "loras"
-            elif root_kind == "extra" and root_cat:
-                category = root_cat
+            elif folder_cat:
+                category = folder_cat
                 raw_dir = root_name
             elif depth == 0:
                 category = "other"

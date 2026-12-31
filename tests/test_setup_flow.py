@@ -16,9 +16,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'py')]
-from agentbridge import config, plugins, registry
+from agentbridge import config, instances, models_ops, plugins, registry
 from agentbridge.output import CliError
-from agentbridge.services import models, setup
+from agentbridge.services import lora, models, setup
 
 
 def load_plugin_web_api(name: str, plugin: str):
@@ -786,63 +786,226 @@ class SetupFlowTests(unittest.TestCase):
                 setup.import_upload('{"nodes": []}', filename='broken.json')
         self.assertEqual(list(tmp_dir.glob('*.json')), [])
 
-    def test_api_setup_scan_uses_detected_dir_when_comfy_empty(self):
-        api = self.setup_web_api
-        detected = str(self.base / 'DetectedComfyUI')
-        explicit = str(self.base / 'ExplicitComfyUI')
-        scans = []
+    def installation(self, name):
+        root = self.base / name
+        (root / 'comfy').mkdir(parents=True)
+        (root / 'main.py').touch()
+        return root.resolve()
 
+    def scan(self, **query):
         class ScanWeb(FakeWeb):
-            def __init__(self, comfy=''):
-                self.comfy = comfy
-
             def first(self, q, key):
-                return self.comfy if key == 'comfy_dir' else ''
+                return q.get(key, '')
 
             def upstream(self, fn):
                 return []
 
-        def report(*args, **kwargs):
-            scans.append(('workflows', args[0] if args else None,
-                          tuple(kwargs.get('bases')) if 'bases' in kwargs else None))
-            return {'items': [{'path': 'x.json'}], 'truncated': False,
-                    'scanned': 1, 'limit': 2000, 'read_bytes': 10, 'cached': False}
+        with plugins.request_context('admin', '127.0.0.1'):
+            status, response = self.setup_web_api.api_setup_scan(ScanWeb(), query)
+        self.assertEqual(status, 200, response.get('error'))
+        return response['data']
 
-        def loras(d):
-            scans.append(('loras', d, None))
-            return {'exists': True, 'path': 'x', 'count': 1, 'dirs': []}
+    def test_first_launch_only_fills_a_missing_root_once(self):
+        root = self.installation('drive/AI/ComfyUI_windows_portable/ComfyUI')
+        (root / 'models/loras').mkdir(parents=True)
+        (root / 'models/loras/ink.safetensors').touch()
+        api = self.setup_web_api
+        with plugins.request_context('admin', '127.0.0.1'), \
+                patch.object(setup, '_drive_roots', return_value=[self.base / 'drive']) as drives, \
+                patch.object(setup, 'scan_loras') as scan, patch.object(setup, 'scan_workflows_report') as workflows:
+            result = api.paths({}, {'action': 'discover'})
+            self.assertEqual(result['selected'], str(root))
+            self.assertFalse(config.CONFIG_PATH.exists())
+            self.assertEqual(api.paths({}, {'action': 'discover'}), result)
+            fill = dict(action='fill', path=str(root), revision=result['revision'])
+            api.paths({}, fill)
+            config.reset_cache()
+            self.assertTrue(api.paths({}, {'action': 'discover'})['skip'])
+            drives.assert_called_once()
+            scan.assert_not_called()
+            workflows.assert_not_called()
+        self.assertEqual(config.path('comfy_dir'), root)
+        self.assertEqual(config.input_dir(), root / 'input')
+        self.assertEqual(config.output_dir(), root / 'output')
+        self.assertFalse(config.load()['comfy_lora_dir'])
+        self.assertEqual(self.scan()['loras']['count'], 1)
 
-        with patch.object(setup, 'detect_comfy', return_value=[{'path': detected, 'source': '磁盘扫描'}]), \
-                patch.object(setup, 'scan_workflows_report', side_effect=report), \
-                patch.object(setup, 'scan_loras', side_effect=loras), \
-                plugins.request_context('admin', '127.0.0.1'):
-            status, body = api.api_setup_scan(ScanWeb(), {})
-        self.assertEqual(status, 200)
-        self.assertEqual(scans, [('workflows', None, (detected,)), ('loras', detected, None)])
-        self.assertEqual([d['path'] for d in body['data']['comfy_dirs']], [detected])
-        self.assertEqual(body['data']['workflows'], [{'path': 'x.json'}])
-        self.assertEqual(body['data']['loras']['count'], 1)
+    def test_parent_portable_multiple_and_stale_selection(self):
+        parent = self.base / 'my packages'
+        parent.mkdir()
+        self.assertEqual(self.scan(comfy_dir=str(parent))['comfy_dirs'], [])
+        root = self.installation('my packages/renamed/ComfyUI')
+        for directory in (root, root.parent, parent):
+            report = self.scan(comfy_dir=str(directory))
+            self.assertEqual(report['selected'], str(root))
+        other = self.installation('my packages/other')
+        report = self.scan(comfy_dir=str(parent))
+        self.assertEqual({d['path'] for d in report['comfy_dirs']}, {str(root), str(other)})
+        self.assertNotIn('selected', report)
+        self.assertIsNone(report['loras']['path'])
+        with self.assertRaises(CliError):
+            setup.save_setup(dict(comfy_dir=str(parent)))
+        self.assertFalse(config.CONFIG_PATH.exists())
+        chosen = self.scan(comfy_dir=str(other))
+        instances.add_instance(dict(id='second', comfy_dir=str(root)))
+        instances.switch_instance('second')
+        with self.assertRaisesRegex(CliError, '重新检测'):
+            setup.save_setup(dict(comfy_dir=chosen['selected'], revision=chosen['revision']))
+        self.assertEqual(config.path('comfy_dir'), root)
+        self.assertEqual(instances.get_instance('default')['comfy_dir'], '')
 
-        scans.clear()
-        with patch.object(setup, 'detect_comfy') as detect, \
-                patch.object(setup, 'scan_workflows_report', side_effect=report), \
-                patch.object(setup, 'scan_loras', side_effect=loras), \
-                plugins.request_context('admin', '127.0.0.1'):
-            status, body = api.api_setup_scan(ScanWeb(explicit), {})
-        self.assertEqual(status, 200)
-        detect.assert_not_called()
-        self.assertEqual(scans, [('workflows', explicit, None), ('loras', explicit, None)])
-        self.assertEqual(body['data']['comfy_dirs'][0]['source'], 'specified')
+    def test_first_launch_skips_remote_partial_and_concurrent_edits(self):
+        root = self.installation('ComfyUI')
+        with patch.object(setup, '_drive_roots', return_value=[]), \
+                patch.dict(os.environ, COMFYUI_DIR=str(root)):
+            report = setup.discover_paths(startup=True)
+            config.update(lambda cfg: cfg.update(comfy_lora_dir=str(self.base)))
+            with self.assertRaises(CliError):
+                setup.fill_discovered(str(root), report['revision'])
+        self.assertEqual(config.lora_dir(), self.base)
+        self.assertFalse(config.path('comfy_dir'))
+        with patch.object(setup, 'COMFY_SCAN_TOTAL_SECONDS', 0):
+            result = setup.discover_paths(str(root))
+            self.assertTrue(result['truncated'])
+            self.assertNotIn('selected', result)
+        config.update(lambda cfg: cfg.update(remote=True))
+        with patch.object(setup, 'detect_comfy') as detect:
+            self.assertTrue(setup.discover_paths(startup=True)['skip'])
+            with self.assertRaises(CliError):
+                setup.scan_setup(str(root))
+            detect.assert_not_called()
+        for role, peer in [('viewer', '127.0.0.1'), ('admin', '192.0.2.1')]:
+            with plugins.request_context(role, peer), self.assertRaises(CliError):
+                self.setup_web_api.paths({}, {'action': 'pick'})
 
-        scans.clear()
-        with patch.object(setup, 'detect_comfy', return_value=[]), \
-                patch.object(setup, 'scan_workflows_report', side_effect=report), \
-                patch.object(setup, 'scan_loras', side_effect=loras), \
-                plugins.request_context('admin', '127.0.0.1'):
-            status, body = api.api_setup_scan(ScanWeb(), {})
-        self.assertEqual(status, 200)
-        self.assertEqual(scans, [('workflows', None, ()), ('loras', None, None)])
-        self.assertEqual(body['data']['comfy_dirs'], [])
+    def test_old_override_and_explicit_return_to_auto(self):
+        old = self.installation('old')
+        root = self.installation('new/package/ComfyUI')
+        manual = self.base / '手工'
+        manual.mkdir()
+        (manual / 'manual.pt').touch()
+        cfg = dict(comfy_dir=str(old), comfy_lora_dir=str(manual), output_dir=str(self.home),
+                   comfy_python='saved', comfy_start_bat='saved.bat', default_workflow='saved')
+        config.CONFIG_PATH.write_text(json.dumps(cfg), encoding='utf-8')
+        preview = self.scan(comfy_dir=str(root.parent))
+        self.assertEqual(preview['loras']['path'], str(manual))
+        self.assertEqual(preview['loras']['count'], 1)
+        saved = setup.save_setup(dict(comfy_dir=str(root.parent)))
+        self.assertEqual(saved['comfy_dir'], str(root))
+        config.reset_cache()
+        for key in set(cfg) - {'comfy_dir'}:
+            self.assertEqual(config.load()[key], cfg[key])
+        self.assertEqual(config.input_dir(), root / 'input')
+        self.assertEqual(self.scan(lora_auto='1')['loras']['path'], str(root / 'models/loras'))
+        setup.save_setup(dict(comfy_dir=str(root), revision=saved['revision'], lora_auto=True))
+        self.assertEqual(config.lora_dir(), root / 'models/loras')
+        self.assertEqual(config.output_dir(), self.home)
+        self.assertEqual(config.load()['comfy_lora_dir'], '')
+        with self.assertRaises(CliError):
+            setup.save_setup(dict(comfy_dir=str(old), lora_dir=str(self.base / 'missing')))
+        self.assertEqual(config.path('comfy_dir'), root)
+
+    def test_model_roots_match_preview_and_read_only_lora_inventory(self):
+        root = self.installation('ComfyUI')
+        shared = self.base / 'shared'
+        external = self.base / '资源'
+        for folder, name in [(root / 'models/loras', 'local.pt'), (external / 'ink', 'ink.bin'),
+                             (external / 'style/deep', 'deep.safetensors'), (shared / 'loras', 'shared.ckpt'),
+                             (external / 'weights', 'base.safetensors'), (external / 'more', 'more.pt')]:
+            folder.mkdir(parents=True)
+            (folder / name).touch()
+        (root / 'extra_model_paths.yaml').write_text(
+            'one:\n  base_path: ../资源\n  is_default: true\n  loras: |\n    ink\n    style\n    ink\n'
+            '  checkpoints: weights\ntwo:\n  loras:\n    - "' + (external / 'more').as_posix() + '"\n'
+            '    - ../shared/loras\n    - ../资源/missing\nbad:\n  loras: !wrong value\n', encoding='utf-8')
+        config.update(lambda cfg: cfg.update(extra_model_dirs=[str(shared)]))
+        preview = self.scan(comfy_dir=str(root))
+        self.assertTrue(preview['loras']['warnings'])
+        self.assertEqual(preview['loras']['count'], 5)
+        self.assertIsNone(config.path('comfy_dir'))
+        setup.save_setup(dict(comfy_dir=str(root), revision=preview['revision']))
+        config.reset_cache()
+        library = models_ops.scan_models(category='loras')
+        self.assertEqual(library['total'], 5)
+        self.assertEqual(models_ops.scan_models(category='checkpoints')['total'], 1)
+        self.assertEqual({row['name'] for row in library['items']},
+                         {row['file'] for row in lora.scan_loras(source='fs')})
+        self.assertTrue(all(not r['writable'] for r in library['items'] if r['name'] != 'local.pt'))
+        self.assertEqual(config.lora_dir(), root / 'models/loras')
+        self.assertEqual(lora.resolve_lora_name('deep').replace(chr(92), '/'), 'deep/deep.safetensors')
+        self.assertEqual(config.load()['extra_model_dirs'], [str(shared)])
+        self.assertFalse(config.load()['shared_model_dirs'])
+        with patch.object(setup, 'SCAN_TIME_BUDGET', 0):
+            self.assertTrue(setup.scan_loras()['truncated'])
+
+    def test_nested_user_install_competes_with_drive_and_truncation_never_auto_fills(self):
+        first = self.installation('drive/ComfyUI')
+        second = self.installation('home/Downloads/renamed/ComfyUI')
+        with patch.object(setup, '_drive_roots', return_value=[self.base / 'drive']):
+            report = setup.discover_paths(startup=True)
+            self.assertEqual({row['path'] for row in report['comfy_dirs']}, {str(first), str(second)})
+            self.assertNotIn('selected', report)
+            with self.assertRaises(CliError):
+                setup.fill_discovered(str(first), report['revision'])
+            with patch.object(setup, 'COMFY_USER_SCAN_MAX_DIRS', 1):
+                partial = setup.discover_paths(refresh=True)
+            self.assertTrue(partial['truncated'])
+            self.assertNotIn('selected', partial)
+        self.assertFalse(config.CONFIG_PATH.exists())
+
+    def test_external_only_setup_status_and_reopen_after_switch(self):
+        root = self.installation('pack/ComfyUI')
+        external = self.base / 'LoRA 外置'
+        external.mkdir()
+        (external / 'example.pt').touch()
+        (root / 'extra_model_paths.yaml').write_text(
+            'models:\n  base_path: ../..\n  loras: ["LoRA 外置", "LoRA 外置"]\n', encoding='utf-8')
+        setup.save_setup(dict(comfy_dir=str(root)))
+        web = FakeWeb()
+        web.probe = lambda: {'up': False}
+        with plugins.request_context('admin', '127.0.0.1'):
+            status, response = self.setup_web_api.api_setup_status(web, {})
+        self.assertEqual((status, response['data']['lora_state']), (200, 'ready'))
+        self.assertEqual([item['file'] for item in lora.scan_loras(source='fs')], ['example.pt'])
+        second = self.installation('other')
+        instances.add_instance(dict(id='other', comfy_dir=str(second)))
+        instances.switch_instance('other')
+        config.reset_cache()
+        self.assertEqual(self.scan()['loras']['count'], 0)
+        instances.switch_instance('default')
+        config.reset_cache()
+        self.assertEqual(self.scan()['loras']['count'], 1)
+        (root / 'extra_model_paths.yaml').write_text('group:\n  loras: *loop\n', encoding='utf-8')
+        self.assertEqual(self.scan()['loras']['count'], 0)
+
+    def test_same_name_profiles_keep_independent_registration_and_import_ids(self):
+        root = self.installation('ComfyUI')
+        paths = []
+        for profile in ('default', 'bob', 'carol'):
+            path = root / 'user' / profile / 'workflows' / 'same.json'
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'nodes': []}), encoding='utf-8')
+            paths.append(str(path))
+        (root / 'workflows').mkdir()
+        (self.app / 'tools').mkdir()
+        (self.app / 'tools/ui2api.py').touch()
+
+        def convert(command, **kwargs):
+            Path(command[-1]).write_text(json.dumps({'1': {'class_type': 'SaveImage', 'inputs': {}}}))
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with patch.object(setup.subprocess, 'run', side_effect=convert):
+            first = setup.save_setup(dict(comfy_dir=str(root), workflows=[{'path': paths[1]}]))
+            self.assertEqual(first['imported'][0]['id'], 'same')
+            report = self.scan()
+            self.assertEqual(len(report['workflow_roots']), 4)
+            self.assertEqual([r['path'] for r in report['workflows'] if r['registered']], [paths[1]])
+            second = setup.save_setup(dict(comfy_dir=str(root), workflows=[{'path': paths[2]}],
+                                          default_workflow='path:' + paths[2]))
+            self.assertEqual(second['default_workflow'], 'same_2')
+            self.assertEqual(registry.get('same_2')['source_path'], paths[2])
+        with patch.object(setup, 'MAX_PROFILES', 1):
+            self.assertTrue(setup.scan_workflows_report(str(root))['truncated'])
 
     def test_api_setup_import_text_rejects_non_loopback(self):
         api = self.setup_web_api

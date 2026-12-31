@@ -18,11 +18,12 @@ import copy
 import os
 import json
 import re
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from .. import config, registry
+from .. import config, pathsafe, registry
 from ..output import CliError, E_BAD_PARAM, E_NOT_FOUND, E_WF_INVALID, emit_ok
 
 LORA_EXT = {".safetensors", ".ckpt", ".pt", ".bin"}
@@ -209,6 +210,60 @@ def manager_enabled() -> bool:
     return manager_available()
 
 
+def _local_roots():
+    from .. import models_ops
+
+    try:
+        primary = _lora_root()
+    except CliError:
+        roots = models_ops.lora_roots(None, models_ops.model_roots())
+        if not roots:
+            raise
+        return roots
+    return models_ops.lora_roots(primary, models_ops.model_roots())
+
+
+def local_files(roots, *, budget=None):
+    """Walk the same physical files for setup, filesystem listings and name resolution."""
+    from .. import models_ops
+
+    seen = set()
+    for root in roots:
+        stack = [(root, 0)]
+        while stack:
+            folder, depth = stack.pop()
+            if folder in seen:
+                continue
+            if budget and (len(seen) >= budget['dirs'] or time.monotonic() >= budget['deadline']):
+                budget['truncated'] = True
+                return
+            seen.add(folder)
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        if budget:
+                            budget['entries'] -= 1
+                            if budget['entries'] < 0 or time.monotonic() >= budget['deadline']:
+                                budget['truncated'] = True
+                                return
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if pathsafe.is_reparse_info(info) or models_ops._is_hidden(entry.name, info):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if budget and depth >= models_ops.MAX_DEPTH:
+                                budget['truncated'] = True
+                            else:
+                                stack.append((Path(entry.path), depth + 1))
+                        elif entry.is_file(follow_symlinks=False) and os.path.splitext(entry.name)[1].lower() in LORA_EXT:
+                            yield root, Path(entry.path), info.st_size
+            except OSError:
+                if budget:
+                    budget['truncated'] = True
+
+
 def scan_loras(with_meta: bool = False, source: str = "auto") -> list[dict]:
     if source == "manager":
         if not manager_available():
@@ -224,22 +279,20 @@ def scan_loras(with_meta: bool = False, source: str = "auto") -> list[dict]:
             # A missing or stale Manager must not hide local files.
             pass
     try:
-        root = _lora_root()
+        roots = _local_roots()
     except CliError:
         if managed is not None:
             return managed
         raise
     items = []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in LORA_EXT:
-            continue
+    for root, p, size in sorted(local_files(roots)):
         rel_path = p.relative_to(root)
         item = {
             "name": p.stem,
             "file": p.name,
             "rel": str(rel_path).replace("/", "\\"),
             "dir": str(rel_path.parent).replace("\\", "/") if str(rel_path.parent) != "." else "",
-            "size": p.stat().st_size,
+            "size": size,
             "path": str(p),
         }
         if with_meta:
@@ -456,22 +509,21 @@ def batch_index():
 
 def _lora_index() -> dict[str, str]:
     """stem / rel / 文件名 → `<子目录>\\<文件>.safetensors`。"""
-    root = config.lora_dir()
+    try:
+        roots = tuple(_local_roots())
+    except CliError:
+        return {}
     batch = _batch_indices.get()
-    if batch is not None and root in batch:
-        return batch[root]
+    if batch is not None and roots in batch:
+        return batch[roots]
     idx: dict[str, str] = {}
-    if not root or not root.exists():
-        return idx
-    for p in root.rglob("*"):
-        if not p.is_file() or p.suffix.lower() not in LORA_EXTS:
-            continue
+    for root, p, _size in local_files(roots):
         rel = str(p.relative_to(root)).replace("/", "\\")
-        idx[p.stem] = rel
+        idx.setdefault(p.stem, rel)
         idx[rel] = rel
-        idx[rel.rsplit("\\", 1)[-1]] = rel
+        idx.setdefault(p.name, rel)
     if batch is not None:
-        batch[root] = idx
+        batch[roots] = idx
     return idx
 
 

@@ -192,6 +192,11 @@ try{
         <details id="flowInfo"><summary>详情</summary><div id="wfDesc"></div></details>
         <button type="button" class="link" id="chooseSetup" title="配置工作流" aria-label="配置工作流"><svg class="ico" aria-hidden="true"><use href="#bi-gear"/></svg></button>
         <div class="hint" id="wfHint" role="status"></div>
+        <div class="row" id="pathNotice" hidden style="flex-basis:100%">
+          <span id="pathStatus" class="hint" role="status"></span>
+          <button id="pathReview" type="button">选择目录</button>
+          <button id="pathDismiss" type="button">稍后</button>
+        </div>
       </div>
       <div id="flowDrop" hidden><svg class="ico" aria-hidden="true"><use href="#st-upload"/></svg> 加载工作流 JSON 或安装 LoRA</div>
       <div id="quickSections" role="group" aria-label="创作台快速跳转">
@@ -484,6 +489,10 @@ try{
       <div class="card" id="instanceManagerCard">
         <h2>ComfyUI 实例 <button type="button" class="fieldHelp" aria-label="ComfyUI 实例说明" data-help="每个实例对应一个 ComfyUI 地址和安装目录。自动扫描会检查常见安装目录和本地磁盘顶层的 AI、ComfyUI 等目录。也可直接填写含 main.py 和 comfy 的路径。">?</button></h2>
         <div id="instanceManager"></div>
+        <div class="row">
+          <button id="setupPaths" type="button">检测与修改路径</button>
+          <span id="instancePath" class="hint"></span>
+        </div>
         <form id="instanceAddForm" hidden autocomplete="off">
           <div class="row">
             <button id="instScan" type="button">自动扫描</button>
@@ -809,23 +818,33 @@ try{
 
 <div id="setup" class="setup-mask" role="dialog" aria-label="首次设置">
   <div class="setup-box">
-    <div class="row"><h2>首次设置</h2><button id="offlineSetup" type="button">离线进入</button></div>
-    <div class="sub">扫描本机 ComfyUI，选要注册的工作流，保存后即可出图。</div>
+    <div class="row"><h2>路径与工作流</h2><button id="offlineSetup" type="button">暂不设置</button></div>
     <div class="card" id="setupHealthCard" hidden></div>
 
     <div class="step">
-      <h3>① ComfyUI 目录</h3>
+      <h3>① ComfyUI 目录 <button type="button" class="fieldHelp" aria-label="安装目录说明" data-help="可选含 main.py 和 comfy 的安装目录、便携包外层或上一级目录。自动检测只查看本机常用位置，找到多个安装时请选一个。保存只影响当前实例。">?</button></h3>
+      <div class="row">
+        <button id="pickComfy" type="button" class="primary">选择文件夹</button>
+        <button id="detectComfy" type="button">重新检测</button>
+        <button id="cancelDetection" type="button" hidden>取消检测</button>
+        <span class="hint" id="comfyStatus" role="status"></span>
+      </div>
       <div id="comfyList"></div>
       <div class="row" style="margin-top:8px">
-        <input id="comfyManual" placeholder="或手动输入 ComfyUI 所在目录" style="flex:1;min-width:200px">
+        <input id="comfyManual" aria-label="ComfyUI 目录" placeholder="或粘贴安装目录、便携包或上一级目录" style="flex:1;min-width:200px">
         <button id="comfyManualScan" type="button">扫描此目录</button>
       </div>
+      <details id="derivedPaths" hidden style="margin-top:10px"><summary>模型、工作流与输入输出目录</summary><div class="hint" id="pathDetails" style="white-space:pre-line"></div></details>
     </div>
 
     <div class="step">
-      <h3>② LoRA 目录</h3>
+      <h3>② LoRA 目录 <button type="button" class="fieldHelp" aria-label="LoRA 目录说明" data-help="主目录默认随安装目录使用 models/loras，手动修改后可恢复自动。模型库同时读取 extra_model_paths.yaml 中的外置目录，外置来源只读。">?</button></h3>
       <div id="loraInfo" class="hint">扫描后显示</div>
-      <input id="loraManual" placeholder="留空 = <comfy_dir>/models/loras" style="margin-top:8px">
+      <div class="row" style="margin-top:8px">
+        <input id="loraManual" aria-label="LoRA 主目录" placeholder="自动使用 models/loras" style="flex:1;min-width:180px">
+        <button id="loraAuto" type="button">恢复自动</button>
+        <button id="loraScan" type="button">核对目录</button>
+      </div>
     </div>
 
     <div class="step">
@@ -1098,6 +1117,7 @@ try{
 <script src="/static/image-drop.js" defer></script>
 <script src="/static/shelf-reroll.js" defer></script>
 <script src="/static/presets-lora.js" defer></script>
+<script src="/static/setup-paths.js" defer></script>
 <script src="/static/setup.js" defer></script>
 <script src="/static/settings.js" defer></script>
 <script src="/static/plugin-manage.js" defer></script>

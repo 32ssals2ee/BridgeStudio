@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const root = join(__dirname, '..');
-const setupSrc = readFileSync(join(root, 'web/static/setup.js'), 'utf8');
+const setupSrc = ['setup-paths.js','setup.js'].map(name => readFileSync(join(root, 'web/static', name), 'utf8')).join('\n');
 
 function harness(){
   const elements = new Map();
@@ -16,9 +16,9 @@ function harness(){
   function makeEl(id){
     return {
       id, value: '', checked: false, disabled: false, textContent: '', innerHTML: '',
-      style: {}, dataset: {}, options: [], files: [],
+      style: {}, dataset: {}, options: [], files: [], children: [], hidden: true,
       classList: {add(){}, remove(){}, toggle(){}},
-      addEventListener(){}, appendChild(){}, querySelectorAll(){ return []; },
+      addEventListener(){}, appendChild(child){ this.children.push(child); }, querySelectorAll(){ return []; },
       querySelector(){ return null; }, focus(){}, click(){},
     };
   }
@@ -27,13 +27,13 @@ function harness(){
     return elements.get(id);
   }
   const context = {
-    console, URL, Set, Map, Promise,
+    console, URL, URLSearchParams, Set, Map, Promise,
     esc: value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[ch])),
     setTimeout: () => { timerCount += 1; return timerCount; },
     clearTimeout: () => {},
-    location: {search: ''},
+    location: {search: '', href: 'http://localhost/'},
     document: {
       querySelector: sel => sel.startsWith('#') ? el(sel.slice(1)) : null,
       createElement: tag => makeEl(tag),
@@ -53,6 +53,104 @@ function harness(){
     '\nglobalThis.__setup = {setupState, scanSetup, importWfPath, saveSetup, renderWfImportResults, renderWfList, renderDefaultWf};', context);
   return {context, el, apiCalls, setApi(fn){ apiImpl = fn; }};
 }
+
+test('first launch fills only a unique root once, reopening skips discovery', async () => {
+  let saved = '';
+  const actions = [];
+  for(const h of [harness(), harness()]){
+    h.setApi(async (path, opts) => {
+      if(path === '/api/setup/status') return {needs_setup: !saved, instance:'default'};
+      assert.equal(path, '/api/setup/paths');
+      const body = JSON.parse(opts.body);
+      actions.push(body.action);
+      if(body.action === 'discover') return {revision:'r', selected:'root', comfy_dirs:[{path:'root'}]};
+      assert.deepEqual(body, {action:'fill', path:'root', revision:'r'});
+      saved = body.path;
+    });
+    await Promise.all([h.context.checkSetup(), h.context.checkSetup()]);
+    assert.equal(h.el('pathNotice').hidden, true);
+  }
+  assert.deepEqual(actions, ['discover','fill']);
+});
+
+test('cancelling a background lookup or editing a pending scan ignores late results', async () => {
+  const h = harness();
+  let finish;
+  h.setApi(async path => {
+    if(path === '/api/setup/status') return {needs_setup:true, instance:'default'};
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const pending = h.context.checkSetup();
+  await new Promise(resolve => setImmediate(resolve));
+  h.el('pathDismiss').onclick();
+  finish({selected:'old', comfy_dirs:[{path:'old'}]});
+  await pending;
+  assert.equal(h.apiCalls.length, 2);
+  for(const cancel of [true, false]){
+    const scan = h.context.scanSetup('old');
+    h.el('comfyManual').value = 'typed';
+    if(cancel) h.el('cancelDetection').onclick();
+    else h.el('comfyManual').oninput();
+    finish({comfy_dirs:[{path:'old'}], workflows:[{path:'wrong'}]});
+    await scan;
+    assert.equal(h.context.__setup.setupState.picked, null);
+    assert.equal(h.el('comfyManual').value, 'typed');
+    assert.equal(h.context.__setup.setupState.wfs.length, 0);
+  }
+});
+
+test('an empty lookup can recover by folder choice and save the clicked root and revision', async () => {
+  const h = harness();
+  let submitted;
+  h.setApi(async (path, opts) => {
+    if(path === '/api/setup/status') return {needs_setup:true, instance:'default'};
+    if(path === '/api/setup/paths') return JSON.parse(opts.body).action === 'pick'
+      ? {path:'package'} : {comfy_dirs:[]};
+    if(path === '/api/setup/scan?comfy_dir=package') return {comfy_dirs:[{path:'one'},{path:'two'}]};
+    if(path === '/api/setup/scan?comfy_dir=two') return {
+      comfy_dirs:[{path:'two'}], revision:'second', lora_override:'manual', workflows:[]};
+    if(path === '/api/workflows') return {workflows:[]};
+    if(path === '/api/setup/save') { submitted = JSON.parse(opts.body); return {imported:[]}; }
+    throw Error('unexpected ' + path);
+  });
+  await h.context.checkSetup();
+  assert.match(h.el('pathStatus').textContent, /未找到/);
+  await h.el('pathReview').onclick();
+  await h.el('pickComfy').onclick();
+  assert.equal(h.context.__setup.setupState.picked, null);
+  assert.equal(h.el('comfyList').children.length, 2);
+  await h.el('comfyList').children[1].onclick();
+  assert.equal(h.el('comfyManual').value, 'two');
+  assert.equal(h.el('loraManual').value, 'manual');
+  await h.context.saveSetup();
+  assert.equal(submitted.comfy_dir, 'two');
+  assert.equal(submitted.revision, 'second');
+  assert.ok(!('lora_dir' in submitted) && !('lora_auto' in submitted));
+});
+
+test('manual LoRA changes survive a slow response and reset explicitly to automatic', async () => {
+  const h = harness();
+  const saved = [];
+  let finish;
+  h.setApi(async (path, opts) => {
+    if(path === '/api/setup/scan') return new Promise(resolve => { finish = resolve; });
+    if(path === '/api/setup/scan?comfy_dir=root&lora_auto=1') return {comfy_dirs:[{path:'root'}]};
+    if(path === '/api/workflows') return {workflows:[]};
+    if(path === '/api/setup/save') { saved.push(JSON.parse(opts.body)); return {imported:[]}; }
+    throw Error('unexpected ' + path);
+  });
+  const pending = h.context.scanSetup('');
+  h.el('loraManual').value = 'edited';
+  h.el('loraManual').oninput();
+  finish({comfy_dirs:[{path:'root'}], lora_override:'old'});
+  await pending;
+  await h.context.saveSetup();
+  assert.equal(saved[0].lora_dir, 'edited');
+  await h.el('loraAuto').onclick();
+  await h.context.saveSetup();
+  assert.equal(saved[1].lora_auto, true);
+  assert.ok(!('lora_dir' in saved[1]));
+});
 
 test('toggling a workflow row refreshes default-workflow pending options and clears stale default', async () => {
   const h = harness();

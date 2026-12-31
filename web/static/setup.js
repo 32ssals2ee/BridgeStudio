@@ -18,13 +18,6 @@ function wfMetaText(listCount){
     (notice ? ' · ' + notice : '');
 }
 
-async function checkSetup(){
-  try{
-    const s = await api('/api/setup/status');
-    if(s.needs_setup || new URLSearchParams(location.search).get('setup') === '1') await openSetup();
-  }catch(e){}
-}
-
 async function openSetup(){
   try{
     if(typeof history !== 'undefined' && history && typeof history.replaceState === 'function' && typeof location !== 'undefined'){
@@ -35,47 +28,61 @@ async function openSetup(){
       }
     }
   }catch(e){ /* 地址栏清理失败不影响向导打开 */ }
+  $('#pathNotice').hidden = true;
   $('#setup').classList.add('on');
+  $('#setup').scrollTop = 0;
+  $('#comfyManual').value = '';
+  $('#loraManual').value = '';
+  loraEdited = false;
+  if(pendingPaths){
+    clearSetupPaths();
+    showPaths(pendingPaths);
+    pendingPaths = null;
+    return;
+  }
   await scanSetup('');
 }
 
-let setupScanSeq = 0;
-async function scanSetup(comfy){
-  const seq = ++setupScanSeq;
-  $('#setupMsg').textContent = '扫描中…';
-  $('#comfyList').innerHTML = '';
-  $('#wfList').innerHTML = '';
-  $('#wfMeta').textContent = '';
-  setupState.scanTruncated = false;
+async function scanSetup(comfy, refresh = false){
+  const sameRoot = comfy && comfy === setupState.picked;
+  const selected = sameRoot ? new Set(setupState.selected) : null;
+  const pendingDefault = sameRoot ? setupState.defaultPath : '';
+  const defaultId = sameRoot ? setupState.defaultId : '';
+  clearSetupPaths();
+  const seq = setupScanSeq;
+  setupScanning = true;
+  $('#detectComfy').disabled = true;
+  $('#loraScan').disabled = true;
+  $('#comfyStatus').textContent = '正在核对本机目录…';
+  $('#cancelDetection').hidden = false;
   setupState.scanScanned = null;
   setupState.scanLimit = null;
+  const params = new URLSearchParams();
+  if(comfy) params.set('comfy_dir', comfy);
+  if(refresh) params.set('refresh', '1');
+  const manual = $('#loraManual').value.trim();
+  if(loraEdited) params.set(manual ? 'lora_dir' : 'lora_auto', manual || '1');
   try{
-    const d = await api('/api/setup/scan' + (comfy ? '?comfy_dir=' + encodeURIComponent(comfy) : ''));
+    const d = await api('/api/setup/scan' + (params.toString() ? '?' + params : ''));
     if(seq !== setupScanSeq) return;
-    setupState.dirs = d.comfy_dirs || [];
+    showPaths(d);
     setupState.loras = d.loras || {};
     setupState.wfs = d.workflows || [];
     setupState.loaders = d.lora_loaders || [];
     setupState.scanTruncated = !!d.workflows_truncated;
     setupState.scanScanned = d.workflows_scanned != null ? d.workflows_scanned : null;
     setupState.scanLimit = d.workflows_limit != null ? d.workflows_limit : null;
-    setupState.selected = new Set(setupState.wfs.filter(w => w.registered && w.source !== 'framework').map(w => w.path));
-    if(!setupState.picked && setupState.dirs.length) setupState.picked = setupState.dirs[0].path;
-
-    $('#comfyList').innerHTML = setupState.dirs.map(dd =>
-      `<div class="pick ${dd.path===setupState.picked?'on':''}" data-path="${esc(dd.path)}">
-         <span class="nm">${esc(dd.path)}</span><span class="tag">${esc(dd.source)}</span></div>`).join('')
-      || '<div class="hint">没找到 ComfyUI，手动输入下面的路径</div>';
-    $('#comfyList').querySelectorAll('.pick').forEach(el => {
-      el.onclick = async () => {
-        setupState.picked = el.dataset.path;
-        await scanSetup(el.dataset.path);
-      };
-    });
-
+    if(selected && setupState.picked === comfy){
+      setupState.selected = new Set(setupState.wfs.filter(w => selected.has(w.path)).map(w => w.path));
+      if(setupState.wfs.some(w => w.path === pendingDefault)) setupState.defaultPath = pendingDefault;
+      setupState.defaultId = defaultId;
+    }else{
+      setupState.selected = new Set(setupState.wfs.filter(w => w.registered && w.source !== 'framework').map(w => w.path));
+    }
     renderWfList();
-    renderLoraInfo();
-    renderLoaders();
+    if(loraEdited && manual !== $('#loraManual').value.trim()) $('#derivedPaths').hidden = true;
+    else if(setupState.picked) renderLoraInfo();
+    renderLoaders(d.lora_loader);
     // 文件夹筛选：保留用户已选值
     const fsel = $('#wfFolder');
     const curFolder = fsel.value;
@@ -85,15 +92,23 @@ async function scanSetup(comfy){
       folders.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
     if(folders.includes(curFolder)) fsel.value = curFolder;
     await renderDefaultWf();
+    if(seq !== setupScanSeq) return;
     if(!setupState.defaultPath && setupState.defaultId){
-      const hit = setupState.wfs.find(w => w.id === setupState.defaultId || w.name === setupState.defaultId);
+      const hit = setupState.wfs.find(w => w.registered && (w.registered_id || w.id) === setupState.defaultId);
       if(hit){ setupState.defaultPath = hit.path; renderWfList(); }
     }
     const notice = setupScanNotice();
     $('#setupMsg').textContent = `找到 ${setupState.dirs.length} 个 ComfyUI、${setupState.wfs.length} 个工作流、${setupState.loras.count || 0} 个 LoRA` +
       (notice ? `；${notice}` : '');
   }catch(e){
-    if(seq === setupScanSeq) $('#setupMsg').textContent = '扫描失败：' + e.message;
+    if(seq === setupScanSeq) $('#comfyStatus').textContent = '扫描失败：' + e.message;
+  }finally{
+    if(seq === setupScanSeq){
+      setupScanning = false;
+      $('#cancelDetection').hidden = true;
+      $('#detectComfy').disabled = false;
+      $('#loraScan').disabled = false;
+    }
   }
 }
 
@@ -366,8 +381,6 @@ async function importWfPath(){
       path: p, overwrite: $('#wfOverwrite').checked, lora_loader: $('#loraLoader').value || undefined
     })});
     const label = r.name || r.id || p;
-    setupState.defaultId = r.id || '';
-    setupState.defaultPath = '';
     if(r.id){
       setupState.pathImports = (setupState.pathImports || []).filter(x => x.id !== r.id);
       setupState.pathImports.push({id: r.id, name: label, path: p});
@@ -386,7 +399,11 @@ async function importWfPath(){
       ],
     });
     renderWfImportResults();
-    await scanSetup(setupState.picked || '');
+    const current = setupState.picked;
+    await scanSetup(current || '');
+    if(current && current !== setupState.picked) return;
+    setupState.defaultId = r.id || '';
+    setupState.defaultPath = '';
     await renderDefaultWf();
     // scanSetup 会重写 #setupMsg；导入结果需要保留在最终提示里。
     const scanMsg = ($('#setupMsg').textContent || '').trim();
@@ -400,35 +417,43 @@ async function importWfPath(){
 }
 
 bindSetupExtras();
+bindPathControls();
 
 function renderLoraInfo(){
   const l = setupState.loras || {};
-  $('#loraInfo').textContent = l.exists
-    ? `${l.path}（${l.count} 个${l.dirs && l.dirs.length ? '，' + l.dirs.length + ' 个子目录' : ''}）`
-    : '没找到 models/loras 目录';
+  const message = l.exists
+    ? '模型库中找到 ' + l.count + ' 个 LoRA' + (l.truncated ? '（扫描达到上限）' : '')
+    : '尚未找到 LoRA，可填写主目录或稍后设置。';
+  const missing = l.roots?.length && !l.roots.some(row => row.primary);
+  const notes = missing ? ['主目录尚不可用，已列出其他来源'] : [];
+  $('#loraInfo').textContent = [message, ...notes, ...(l.warnings || [])].join('；');
 }
 
-function renderLoaders(){
+function renderLoaders(current){
   const sel = $('#loraLoader');
-  const list = setupState.loaders || [];
+  const list = [...(setupState.loaders || [])];
+  if(current && !list.some(row => row.class_type === current)) list.unshift({class_type:current});
   sel.innerHTML = list.length
     ? list.map(x => `<option>${esc(x.class_type)}</option>`).join('')
     : '<option>Lora Loader (LoraManager)</option>';
+  if(current) sel.value = current;
 }
 
 async function renderDefaultWf(){
+  const seq = setupScanSeq;
   const sel = $('#defaultWf');
   try{
     const r = await api('/api/workflows');
+    if(seq !== setupScanSeq) return;
+    sel.disabled = false;
     const list = (r.workflows || []);
     const missingSlot = list.filter(w => !w.prompt_slot).length;
     $('#defaultWfWarn').textContent = missingSlot
       ? `有 ${missingSlot} 个已注册工作流未识别到提示词槽位（已列出）；选它作默认前请先确认 fields/prompt_slot。`
       : '';
     setupState.defaultId = setupState.defaultId || r.default || '';
-    const regNames = new Set(list.map(w => w.name || w.id));
     const pending = (setupState.wfs || []).filter(w =>
-      setupState.selected.has(w.path) && !w.registered && !regNames.has(w.name));
+      setupState.selected.has(w.path) && !w.registered);
     const label = w => {
       const n = w.name || w.id;
       // 名字里已经写了「非加速」就不再追加，避免出现「非加速（非加速）」
@@ -438,7 +463,8 @@ async function renderDefaultWf(){
     };
     let opts = '<option value="">稍后再说（不设默认）</option>';
     pending.forEach(w => {
-      opts += `<option value="path:${esc(w.path)}">${esc(w.name)}（待导入）</option>`;
+      const display = w.folder ? w.name + ' · ' + w.folder : w.name;
+      opts += `<option value="path:${esc(w.path)}">${esc(display)}（待导入）</option>`;
     });
     opts += list.map(w => `<option value="${esc(w.id)}">${label(w)}</option>`).join('');
     sel.innerHTML = opts;
@@ -447,8 +473,7 @@ async function renderDefaultWf(){
     if(setupState.defaultPath){
       const w = (setupState.wfs || []).find(x => x.path === setupState.defaultPath);
       if(w && w.registered){
-        const hit = list.find(rw => rw.id === w.name || rw.name === w.name);
-        cur = hit ? hit.id : (w.id || w.name);
+        cur = w.registered_id || w.id || w.name;
       }
       if(!cur) cur = 'path:' + setupState.defaultPath;
     }else if(setupState.defaultId){
@@ -456,12 +481,25 @@ async function renderDefaultWf(){
     }
     if(cur && Array.prototype.some.call(sel.options, o => o.value === cur)) sel.value = cur;
   }catch(e){
+    if(seq !== setupScanSeq) return;
+    sel.disabled = true;
     sel.innerHTML = '<option value="">读取失败</option>';
   }
 }
 
 async function saveSetup(){
-  const comfy = ($('#comfyManual').value.trim() || setupState.picked || '').trim();
+  if(setupScanning){
+    $('#setupMsg').textContent = '请等检测完成后再保存。';
+    return;
+  }
+  if(!setupState.picked && $('#comfyManual').value.trim()){
+    const scan = scanSetupManual();
+    const pending = setupScanSeq;
+    await scan;
+    if(pending !== setupScanSeq) return;
+  }
+  const comfy = setupState.picked;
+  const seq = setupScanSeq;
   if(!comfy){ $('#setupMsg').textContent = '请先选或填 ComfyUI 目录'; return; }
   $('#setupMsg').textContent = '保存中（要逐个转换工作流，可能几十秒）…';
   $('#saveSetup').disabled = true;
@@ -473,7 +511,7 @@ async function saveSetup(){
       const framework = w.source === 'framework';
       return {
         path,
-        id: w.id || w.name || undefined,
+        id: w.registered ? (w.registered_id || w.id || w.name) : undefined,
         source: w.source || undefined,
         // 已注册的默认不重复导入，否则会“已存在”失败；勾了覆盖才重导；框架内置始终跳过
         skip: framework || (!!w.registered && !overwrite),
@@ -483,51 +521,34 @@ async function saveSetup(){
     const rows = allRows.filter(x => !x.skip);
     const skipped = allRows.length - rows.length;
     const frameworkSkipped = allRows.filter(x => x.source === 'framework').length;
-    // default_workflow 先留空：导入成功后再用 /api/config 设置，
-    // 这样旧版后端（先校验后导入）也能一次完成。
     const payload = {
       comfy_dir: comfy,
-      lora_dir: $('#loraManual').value.trim() || undefined,
+      revision: setupState.revision,
+      lora_dir: loraEdited ? ($('#loraManual').value.trim() || undefined) : undefined,
+      lora_auto: loraEdited && !$('#loraManual').value.trim() || undefined,
       lora_loader: $('#loraLoader').value || undefined,
-      default_workflow: '',
       workflows: rows.map(({skip, ...rest}) => rest)
     };
-    const importedRows = [];
-    let r;
+    const imported = [];
+    let defaultError = '';
+    const pending = choice.startsWith('path:');
     for(let i = 0; i < Math.max(1, rows.length); i++){
       const current = payload.workflows.slice(i, i + 1);
       if(current.length) $('#setupMsg').textContent = `正在导入 ${i+1}/${rows.length} · ${current[0].path.split(/[\\/]/).pop()}`;
-      r = await api('/api/setup/save', {method:'POST', timeout:170000, body: JSON.stringify({...payload, workflows:current})});
-      importedRows.push(...(r.imported || []));
-      if(!current.length) break;
-    }
-    r.imported = importedRows;
-    const imported = r.imported || [];
-    const failed = imported.filter(x => x.error);
-    let defaultError = '';
-    let wantId = '';
-    if(choice.startsWith('path:')){
-      const target = choice.slice(5);
-      const same = a => String(a || '').replace(/\\/g, '/').toLowerCase() ===
-                        String(target || '').replace(/\\/g, '/').toLowerCase();
-      const idx = rows.findIndex(x => same(x.path));
-      const hit = (idx >= 0 ? imported[idx] : null) ||
-                  imported.find(x => !x.error && same(x.path));
-      if(hit && !hit.error && hit.id) wantId = hit.id;
-      else defaultError = '默认工作流导入失败，未设置；请修好该工作流后在设置页重选';
-    }else if(choice){
-      wantId = choice;
-    }
-    if(wantId){
-      try{
-        await api('/api/config', {method:'POST', body: JSON.stringify({default_workflow: wantId})});
-        setupState.defaultId = wantId;
-      }catch(e){
-        defaultError = '设置默认工作流失败：' + e.message;
+      // Resolve the default in the same instance and request that imports its source.
+      const useDefault = pending ? current[0]?.path === choice.slice(5) : i === 0 && !$('#defaultWf').disabled;
+      const body = {...payload, workflows:current};
+      if(useDefault) body.default_workflow = choice;
+      const result = await api('/api/setup/save', {method:'POST', timeout:170000, body:JSON.stringify(body)});
+      if(seq !== setupScanSeq) return;
+      payload.revision = setupState.revision = result.revision;
+      imported.push(...(result.imported || []));
+      if(useDefault){
+        defaultError = result.default_error || '';
+        setupState.defaultId = result.default_workflow ?? (pending ? '' : choice);
       }
-    }else if(!choice){
-      setupState.defaultId = '';
     }
+    const failed = imported.filter(x => x.error);
     const prior = Array.isArray(setupState.pathImports) ? setupState.pathImports : [];
     let importedText;
     if(!rows.length){
@@ -553,10 +574,16 @@ async function saveSetup(){
       (failed.length ? `，${failed.length} 个失败：${failed.map(f=>f.error).join('；').slice(0,200)}` : '') +
       (defaultError ? `；${defaultError}` : '');
     if(!failed.length && !defaultError){
-      setTimeout(() => { $('#setup').classList.remove('on'); loadWorkflows(); refreshStatus(); }, 900);
+      setTimeout(() => {
+        if(seq !== setupScanSeq) return;
+        closeSetup();
+        loadWorkflows();
+        refreshStatus();
+        if(typeof loadConfig === 'function') loadConfig();
+      }, 900);
     }
   }catch(e){
-    $('#setupMsg').textContent = '保存失败：' + e.message;
+    if(seq === setupScanSeq) $('#setupMsg').textContent = '保存失败：' + e.message;
   }finally{
     $('#saveSetup').disabled = false;
   }

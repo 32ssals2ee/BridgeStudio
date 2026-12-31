@@ -252,8 +252,12 @@ async function loadConfig(){
   try{
     const s = await api('/api/setup/status');
     loadLm(s);
+    $('#instancePath').textContent = s.comfy_dir || '尚未设置本机目录';
     $('#cfgBox').innerHTML = [
       ['ComfyUI 目录', s.comfy_dir || '（未设置）'],
+      ['LoRA 主目录', s.lora_dir || '（未设置）'],
+      ['输入目录', s.input_dir || '（未设置）'],
+      ['输出目录', s.output_dir || '（未设置）'],
       ['ComfyUI 状态', s.comfy_up ? '在线' : '离线'],
       ['已注册工作流', s.workflows + ' 个'],
       ['默认工作流', s.default_workflow || '（未设置）']
@@ -288,8 +292,8 @@ async function saveDefaultWf(){
 }
 
 $('#saveSetup').onclick = saveSetup;
-$('#offlineSetup').onclick = $('#skipSetup').onclick = () => $('#setup').classList.remove('on');
-$('#rescan').onclick = () => scanSetup(setupState.picked || '');
+$('#offlineSetup').onclick = $('#skipSetup').onclick = () => closeSetup();
+$('#rescan').onclick = () => scanSetup($('#comfyManual').value.trim() || setupState.picked || '');
 $('#selAll').onclick = () => { visibleWfs().forEach(w => setupState.selected.add(w.path)); renderWfList(); };
 $('#selNone').onclick = () => { setupState.selected = new Set(); setupState.defaultPath=''; setupState.defaultId=''; renderWfList(); renderDefaultWf(); };
 $('#wfSearch').oninput = renderWfList;
@@ -303,6 +307,7 @@ $('#defaultWf').onchange = () => {
   renderWfList();
 };
 $('#rerunSetup').onclick = openSetup;
+$('#setupPaths').onclick = openSetup;
 $('#freeVram').onclick = async ()=>{
   const b=$('#freeVram'); b.disabled=true; b.textContent='释放中…';
   try{ await api('/api/free',{method:'POST'}); toast('已请求释放显存'); await refreshStatus(); }

@@ -273,9 +273,10 @@ def _archive_instance(instance_id: str) -> dict:
             "active": config.load().get("active_instance")}
 
 
-def shared_model_dirs() -> list[dict]:
+def shared_model_dirs(*, cfg=None) -> list[dict]:
     """只读共享模型目录：全局 shared_model_dirs + 当前实例 extra_model_dirs。"""
-    cfg = config.load()
+    if cfg is None:
+        cfg = config.load()
     out = []
     seen = set()
     raw_global = cfg.get("shared_model_dirs")

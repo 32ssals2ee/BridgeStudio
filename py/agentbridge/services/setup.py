@@ -19,10 +19,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 
-from .. import config, pathsafe, registry
+from .. import config, model_paths, pathsafe, registry
 from ..comfy import ComfyClient
 from ..output import CliError, E_BAD_PARAM, E_NOT_FOUND, emit_ok
 
@@ -36,6 +36,8 @@ COMMON_ROOTS = [
 COMFY_USER_SCAN_DEPTH = 3
 COMFY_USER_SCAN_MAX_DIRS = 3000
 COMFY_SCAN_TOTAL_SECONDS = 6.0
+MAX_PROFILES = 256
+MAX_INSTALLATIONS = 32
 COMFY_USER_SCAN_SECONDS = 4.0
 _COMFY_SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
@@ -98,7 +100,10 @@ class ScanBusy(RuntimeError):
 
 def _looks_like_comfy(p: Path) -> bool:
     try:
-        return (p / "main.py").is_file() and (p / "comfy").is_dir()
+        main = (p / 'main.py').lstat()
+        package = (p / 'comfy').lstat()
+        return (stat.S_ISREG(main.st_mode) and stat.S_ISDIR(package.st_mode)
+                and not pathsafe.is_reparse_info(main) and not pathsafe.is_reparse_info(package))
     except OSError:
         return False
 
@@ -155,30 +160,24 @@ def _user_scan_roots() -> list[Path]:
     return roots
 
 
-def _scan_user_comfy_dirs(add, deadline: float) -> None:
+def _scan_user_comfy_dirs(add, deadline: float) -> bool:
     """有界浅层扫描用户目录，最多 3 层 / 3000 个目录 / 到达 deadline。"""
     visited = 0
     for root in _user_scan_roots():
-        if visited >= COMFY_USER_SCAN_MAX_DIRS or time.time() >= deadline:
-            break
+        if visited >= COMFY_USER_SCAN_MAX_DIRS or time.monotonic() >= deadline:
+            return True
         try:
-            if root.is_symlink() or not root.is_dir():
+            if not model_paths.local_dir(root):
                 continue
             resolved = root.resolve()
         except (OSError, RuntimeError):
             continue
         stack: list[tuple[Path, int]] = [(resolved, 0)]
-        while stack and visited < COMFY_USER_SCAN_MAX_DIRS and time.time() < deadline:
+        while stack and visited < COMFY_USER_SCAN_MAX_DIRS and time.monotonic() < deadline:
             current, depth = stack.pop()
             visited += 1
             if _looks_like_comfy(current):
                 add(current, "用户目录扫描")
-                inner = current / "ComfyUI"
-                try:
-                    if inner.is_dir():
-                        add(inner, "用户目录扫描")
-                except OSError:
-                    pass
                 continue
             if depth >= COMFY_USER_SCAN_DEPTH:
                 continue
@@ -187,8 +186,10 @@ def _scan_user_comfy_dirs(add, deadline: float) -> None:
             try:
                 with os.scandir(current) as it:
                     for idx, entry in enumerate(it):
-                        if (idx & 31) == 0 and time.time() >= deadline:
-                            break
+                        if (idx & 31) == 0 and time.monotonic() >= deadline:
+                            return True
+                        if visited + len(stack) + len(priority) + len(normal) >= COMFY_USER_SCAN_MAX_DIRS:
+                            return True
                         try:
                             low = entry.name.lower()
                             if low in _COMFY_SKIP_DIRS:
@@ -208,6 +209,9 @@ def _scan_user_comfy_dirs(add, deadline: float) -> None:
                 stack.append((child, depth + 1))
             for child in reversed(priority):
                 stack.append((child, depth + 1))
+        if stack:
+            return True
+    return False
 
 
 def _drive_roots():
@@ -222,25 +226,27 @@ def _drive_roots():
                 yield root
 
 
-def _scan_drive_comfy_dirs(add, deadline: float, *, shallow=False) -> None:
+def _scan_drive_comfy_dirs(add, deadline: float, *, shallow=False) -> bool:
     # Only open top-level containers with familiar names. Probe portable packages by exact path.
     roots = [root for root in _drive_roots() if shallow or "C:" <= root.drive <= "H:"]
     if shallow:
         roots.extend(_user_scan_roots())
     containers = {"ai", "aigc", "sd", "stable-diffusion", "ai绘画", "整合包", "软件"}
     bases = deque((root, shallow) for root in roots)
+    truncated = False
     for _ in range(64):
         if not bases:
             break
         root, expand = bases.popleft()
-        if time.time() >= deadline:
-            break
+        if time.monotonic() >= deadline:
+            return True
         try:
             if root.drive.startswith("\\\\") or pathsafe.is_reparse_info(root.lstat()):
                 continue
             with os.scandir(root) as entries:
                 for i, entry in enumerate(entries):
-                    if i >= 512 or time.time() >= deadline:
+                    if i >= 512 or time.monotonic() >= deadline:
+                        truncated = True
                         break
                     name = entry.name.casefold()
                     package = "comfy" in name
@@ -260,71 +266,110 @@ def _scan_drive_comfy_dirs(add, deadline: float, *, shallow=False) -> None:
                         bases.append((child, False))
         except OSError:
             continue
+    return truncated or bool(bases)
 
 
-def detect_comfy(*, shallow=False) -> list[dict]:
+def detect_comfy(*, shallow=False, directory=None, status=None, include_profiles=False) -> list[dict]:
     """在常见位置找 ComfyUI（含 main.py + comfy/ 的目录）。整体限时约 6 秒。"""
-    start = time.time()
-    overall_deadline = start + COMFY_SCAN_TOTAL_SECONDS
-    found: list[dict] = []
-    seen: set[str] = set()
+    start = time.monotonic()
+    deadline = start + COMFY_SCAN_TOTAL_SECONDS
+    found = []
+    seen = set()
+    if status is None:
+        status = {}
+    status['truncated'] = False
 
     def add(p: Path, source: str) -> None:
+        if len(found) >= MAX_INSTALLATIONS or time.monotonic() >= deadline:
+            status['truncated'] = True
+            return
         try:
-            p = Path(p).expanduser()
-            if shallow and (len(found) >= 32 or p.drive.startswith("\\\\") or pathsafe.is_reparse_info(p.lstat())):
+            p = Path(p).expanduser().absolute()
+            if p in seen or not model_paths.local_dir(p) or not _looks_like_comfy(p):
                 return
             rp = p.resolve()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             return
-        if not _looks_like_comfy(rp):
+        if rp in seen:
             return
-        key = os.path.normcase(str(rp))
-        if key in seen:
-            return
-        seen.add(key)
+        seen.add(rp)
         found.append({"path": str(rp), "source": source,
                       "loras": str(rp / "models" / "loras"),
                       "workflows": str(rp / "user" / "default" / "workflows")})
 
-    env = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-    if env:
-        add(Path(env), "环境变量")
+    if directory:
+        try:
+            root = Path(str(directory).strip().strip('"')).expanduser().absolute()
+            if not model_paths.local_dir(root):
+                return []
+            add(root, 'specified')
+            if found:
+                return found
+            # Only inspect direct children plus known portable package paths.
+            with os.scandir(root) as children:
+                for i, entry in enumerate(children):
+                    if i >= 512 or time.monotonic() >= deadline or len(found) >= MAX_INSTALLATIONS:
+                        status['truncated'] = True
+                        break
+                    if not entry.is_dir(follow_symlinks=False) or _entry_is_link_or_reparse(entry):
+                        continue
+                    child = Path(entry.path)
+                    if entry.name.casefold() in _COMFY_SKIP_DIRS:
+                        continue
+                    add(child, '子目录')
+                    add(child / 'ComfyUI', '便携包')
+                    if 'comfy' in entry.name.casefold():
+                        add(child / 'ComfyUI_windows_portable' / 'ComfyUI', '便携包')
+        except (OSError, RuntimeError, ValueError):
+            status['truncated'] = True
+        return sorted(found, key=lambda item: item['path'].casefold())
 
+    for name in ('COMFYUI_DIR', 'COMFY_DIR'):
+        if os.environ.get(name):
+            add(Path(os.environ[name]), '环境变量')
+            add(Path(os.environ[name]) / 'ComfyUI', '环境变量')
     cur = config.path("comfy_dir")
     if cur:
         add(cur, "config.json")
-
     for raw in COMMON_ROOTS:
         add(Path(os.path.expanduser(raw)), "常见目录")
-
-    if not shallow:
-        _scan_user_comfy_dirs(add, min(start + COMFY_USER_SCAN_SECONDS, overall_deadline))
-    _scan_drive_comfy_dirs(add, overall_deadline, shallow=shallow)
+    if not shallow and _scan_user_comfy_dirs(add, min(start + COMFY_USER_SCAN_SECONDS, deadline)):
+        status['truncated'] = True
+    if _scan_drive_comfy_dirs(add, deadline, shallow=shallow):
+        status['truncated'] = True
+    if shallow and include_profiles and not status['truncated']:
+        if _scan_user_comfy_dirs(add, min(time.monotonic() + COMFY_USER_SCAN_SECONDS, deadline)):
+            status['truncated'] = True
     return found
 
 
-def _workflow_roots(base: Path) -> list[tuple[str, Path]]:
+def _workflow_roots(base: Path, status=None) -> list[tuple[str, Path]]:
     """工作流可能落在默认用户目录、其它用户目录或旧版 workflows/。"""
-    roots: list[tuple[str, Path]] = []
-    default = base / "user" / "default" / "workflows"
-    if default.is_dir():
-        roots.append(("user/default/workflows", default))
-    user_root = base / "user"
-    if user_root.is_dir():
+    roots = []
+    user = base / 'user'
+    if not model_paths.local_dir(base.absolute()):
+        return roots
+    if not _is_link_or_reparse_path(user) and user.is_dir():
+        profiles = []
         try:
-            profiles = sorted(user_root.iterdir())
+            with os.scandir(user) as entries:
+                for i, entry in enumerate(entries):
+                    if i >= MAX_PROFILES:
+                        if status is not None:
+                            status['truncated'] = True
+                        break
+                    if entry.is_dir(follow_symlinks=False) and not _entry_is_link_or_reparse(entry):
+                        profiles.append(Path(entry.path))
         except OSError:
-            profiles = []
-        for prof in profiles:
-            if not prof.is_dir() or prof.name == "default":
-                continue
-            wf = prof / "workflows"
-            if wf.is_dir():
-                roots.append((f"user/{prof.name}/workflows", wf))
-    legacy = base / "workflows"
-    if legacy.is_dir():
-        roots.append(("旧版 workflows", legacy))
+            if status is not None:
+                status['truncated'] = True
+        for profile in sorted(profiles, key=lambda p: (p.name != 'default', p.name)):
+            wf = profile / 'workflows'
+            if not _is_link_or_reparse_path(wf) and wf.is_dir():
+                roots.append((f'user/{profile.name}/workflows', wf))
+    legacy = base / 'workflows'
+    if not _is_link_or_reparse_path(legacy) and legacy.is_dir():
+        roots.append(('旧版 workflows', legacy))
     return roots
 
 
@@ -386,7 +431,7 @@ def _default_comfy_paths() -> list[Path]:
 
 
 def _workflow_scan_targets(comfy_dir: str | None = None,
-                           bases: list[str | Path] | None = None) -> list[tuple[str, str, Path]]:
+                           bases: list[str | Path] | None = None, *, status=None) -> list[tuple[str, str, Path]]:
     """默认扫描地址：框架基础工作流目录 + ComfyUI 默认/配置/检测到的活动工作流目录。"""
     targets: list[tuple[str, str, Path]] = []
     seen: set[str] = set()
@@ -415,9 +460,11 @@ def _workflow_scan_targets(comfy_dir: str | None = None,
     else:
         base_list = _default_comfy_paths()
     multi = len(base_list) > 1
+    names = Counter(base.name for base in base_list)
     for base in base_list:
-        for label, root in _workflow_roots(base):
-            add("comfyui", f"{base.name}/{label}" if multi else label, root)
+        for label, root in _workflow_roots(base, status):
+            prefix = str(base) if names[base.name] > 1 else base.name
+            add("comfyui", f"{prefix}/{label}" if multi else label, root)
     return targets
 
 
@@ -620,10 +667,11 @@ def scan_workflows_report(
     已探测到的多个 ComfyUI 目录，避免重复探测。支持嵌套子文件夹。
     返回 `truncated=True` 表示命中任一预算，列表可能不完整。
     """
-    targets = _workflow_scan_targets(comfy_dir, bases=bases)
+    status = {"truncated": False}
+    targets = _workflow_scan_targets(comfy_dir, bases=bases, status=status)
     if not targets:
         return {
-            "items": [], "truncated": False, "scanned": 0, "read_bytes": 0,
+            "items": [], "truncated": status["truncated"], "scanned": 0, "read_bytes": 0,
             "limit": max_files, "cached": False,
         }
 
@@ -631,6 +679,7 @@ def scan_workflows_report(
         key = _scan_cache_key(targets, max_files, max_bytes)
     except OSError:
         key = (tuple((k, l, str(r), 0) for k, l, r in targets), int(max_files), int(max_bytes), (), ())
+    key = (*key, status["truncated"])
     now = time.time()
     with _scan_cache_lock:
         hit = _scan_cache.get(key)
@@ -651,7 +700,8 @@ def scan_workflows_report(
             spec_id = str(spec.get("id") or "")
             if not spec_id:
                 continue
-            registered_ids.add(spec_id)
+            if not spec.get("source_path") and spec.get("_source") != "builtin":
+                registered_ids.add(spec_id)
             for raw in (spec.get("source_path"), spec.get("_file")):
                 src_key = _norm_path_key(raw or "")
                 if src_key:
@@ -718,8 +768,6 @@ def scan_workflows_report(
                     rel = ""
                 folder = label if rel in ("", ".") else f"{label}/{rel}"
                 reg_id = registered_by_path.get(key_name)
-                if reg_id is None and p.stem in registered_ids:
-                    reg_id = p.stem
                 out.append(
                     {
                         "path": str(p),
@@ -737,6 +785,12 @@ def scan_workflows_report(
                 truncated = True
             if truncated:
                 break
+        truncated = truncated or status["truncated"]
+        if not truncated and registered_ids:
+            names = Counter(row['name'] for row in out)
+            for row in out:
+                if not row['registered'] and names[row['name']] == 1 and row['name'] in registered_ids:
+                    row.update(registered=True, registered_id=row['name'])
         out.sort(key=lambda x: (0 if x.get("source") == "framework" else 1,
                                 (x.get("folder") or "").lower(), (x.get("name") or "").lower()))
         result = {
@@ -759,24 +813,118 @@ def scan_workflows(comfy_dir: str | None = None) -> list[dict]:
     return scan_workflows_report(comfy_dir)["items"]
 
 
-def scan_loras(comfy_dir: str | None = None) -> dict:
-    base = Path(comfy_dir) if comfy_dir else config.path("comfy_dir")
-    if not base:
-        return {"exists": False, "path": None, "count": 0, "dirs": []}
-    root = base / "models" / "loras"
-    if not root.exists():
-        return {"exists": False, "path": str(root), "count": 0, "dirs": []}
-    count = 0
-    dirs = []
-    for parent, _, files in os.walk(root):
-        matches = sum(os.path.splitext(name)[1].lower() in (".safetensors", ".ckpt", ".pt")
-                      for name in files)
-        if matches:
-            count += matches
-            relative = Path(parent).relative_to(root)
-            if relative.parts:
-                dirs.append(relative.as_posix())
-    return {"exists": True, "path": str(root), "count": count, "dirs": sorted(dirs)[:30]}
+def scan_loras(comfy_dir: str | None = None, *, cfg=None) -> dict:
+    from .. import models_ops
+    from . import lora
+
+    if cfg is None:
+        cfg = config.load()
+    if comfy_dir:
+        cfg = dict(cfg, comfy_dir=str(comfy_dir))
+    primary = config.path('comfy_lora_dir', cfg=cfg)
+    warnings = []
+    models = models_ops.model_roots(cfg=cfg, warnings=warnings)
+    roots = models_ops.lora_roots(primary, models)
+    budget = dict(dirs=SCAN_MAX_DIRS, entries=50000, deadline=time.monotonic() + SCAN_TIME_BUDGET,
+                  truncated=False)
+    counts = dict.fromkeys(roots, 0)
+    dirs = set()
+    for root, path, _size in lora.local_files(roots, budget=budget):
+        counts[root] += 1
+        if path.parent != root:
+            dirs.add(path.parent.relative_to(root).as_posix())
+    return dict(exists=bool(roots), path=str(primary) if primary else None,
+                count=sum(counts.values()), dirs=sorted(dirs)[:30], truncated=budget['truncated'],
+                roots=[dict(path=str(p), count=n, primary=p == primary) for p, n in counts.items()],
+                models=models, warnings=warnings[:6])
+
+
+def _path_revision(cfg):
+    keys = ('active_instance', 'comfy_dir', 'comfy_lora_dir', 'remote', 'ssh', 'comfy_url', 'setup_done',
+            'input_dir', 'output_dir', 'extra_model_dirs', 'shared_model_dirs', 'default_workflow', 'default_lora_loader')
+    data = json.dumps([cfg.get(k) for k in keys], sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _check_revision(cfg, expected):
+    if expected is not None and expected != _path_revision(cfg):
+        raise CliError('stale', '实例或目录已变化，请重新检测后保存。')
+
+
+_discovery_lock = threading.Lock()
+_startup_cache = None
+
+
+def discover_paths(directory=None, *, startup=False, refresh=False):
+    """Cheap path preview. Startup never enumerates workflows or model files."""
+    global _startup_cache
+    cfg = config.load()
+    revision = _path_revision(cfg)
+    result = dict(revision=revision, instance=cfg['active_instance'], comfy_dirs=[], truncated=False)
+    if cfg.get('remote') or cfg.get('ssh'):
+        return dict(result, remote=True, skip=True)
+    configured = str(cfg.get('comfy_dir') or '').strip()
+    if startup and not needs_setup(cfg):
+        return dict(result, skip=True)
+    if not directory and not refresh and configured:
+        directory = configured
+    key = (cfg.get('_config_path'), revision)
+    with _discovery_lock if startup else contextlib.nullcontext():
+        if startup and _startup_cache:
+            old_key, expires, cached = _startup_cache
+            if old_key == key and time.monotonic() < expires:
+                return cached
+        dirs = detect_comfy(directory=directory, shallow=not directory, status=result,
+                            include_profiles=not directory)
+        result['comfy_dirs'] = dirs
+        if len(dirs) == 1 and not result['truncated']:
+            result['selected'] = dirs[0]['path']
+        if startup:
+            _startup_cache = (key, time.monotonic() + SCAN_CACHE_TTL, result)
+    return result
+
+
+def fill_discovered(path, revision):
+    # Use the server's undisputed candidate. A manual choice follows save_setup instead.
+    result = discover_paths(startup=True)
+    if (not isinstance(path, str) or not path or result.get('selected') != path or result['revision'] != revision
+            or not model_paths.local_dir(Path(path)) or not _looks_like_comfy(Path(path))):
+        raise CliError('stale', '安装目录已变化，请重新检测。')
+
+    def apply(cfg):
+        _check_revision(cfg, revision)
+        if not needs_setup(cfg):
+            raise CliError('stale', '当前实例已有设置，请重新检测。')
+        cfg['comfy_dir'] = path
+
+    config.update(apply)
+    return {'comfy_dir': path}
+
+
+def scan_setup(directory=None, *, refresh=False, lora_dir=None):
+    result = discover_paths(directory, refresh=refresh)
+    if result.get('remote'):
+        raise CliError(E_BAD_PARAM, '远端实例请在设置中配置连接，切换到本机实例后可检测目录。')
+    cfg = config.load()
+    _check_revision(cfg, result['revision'])
+    base = result.get('selected')
+    result['lora_override'] = cfg.get('comfy_lora_dir') or ''
+    result['configured'] = cfg.get('comfy_dir') or ''
+    result['lora_loader'] = cfg.get('default_lora_loader') or ''
+    if base:
+        cfg['comfy_dir'] = base
+        if lora_dir is not None:
+            cfg['comfy_lora_dir'] = _manual_lora(lora_dir) if lora_dir else ''
+        result['loras'] = scan_loras(base, cfg=cfg)
+        result['paths'] = {k: str(config.path(k, cfg=cfg)) for k in ('input_dir', 'output_dir')}
+        result['workflow_roots'] = [str(root) for _, root in _workflow_roots(Path(base))]
+        report = scan_workflows_report(base)
+    else:
+        result['loras'] = dict(exists=False, count=0, dirs=[], path=None)
+        report = scan_workflows_report(bases=[])
+    result.update(workflows=report['items'], workflows_truncated=report['truncated'],
+                  workflows_scanned=report['scanned'], workflows_limit=report['limit'])
+    return result
 
 
 def detect_lora_loaders() -> list[dict]:
@@ -1168,6 +1316,14 @@ def summarize_graph(graph: dict) -> dict:
     return out
 
 
+def _manual_lora(raw):
+    text = str(raw).strip().strip('"')
+    path = Path(os.path.expandvars(os.path.expanduser(text))).absolute()
+    if not text or not model_paths.local_dir(path):
+        raise CliError(E_BAD_PARAM, f"LoRA 目录不可用：{text}")
+    return str(path.resolve())
+
+
 def save_setup(payload: dict) -> dict:
     """保存 ComfyUI 路径，并按选择批量导入工作流。
 
@@ -1176,34 +1332,30 @@ def save_setup(payload: dict) -> dict:
     整个保存在进程内串行；最终只合并本函数负责的字段，不覆盖并发写入的其他配置。
     """
     with _setup_save_lock:
-        from .. import pathsafe
-
+        if not isinstance(payload, dict):
+            raise CliError(E_BAD_PARAM, '设置必须是对象')
+        revision = payload.get('revision')
+        _check_revision(config.load(), revision)
         comfy_dir = str(payload.get("comfy_dir") or "").strip()
         base = None
         if comfy_dir:
-            base = Path(comfy_dir)
-            try:
-                info = base.lstat()
-            except OSError:
-                info = None
-            if (info is None or pathsafe.is_reparse_info(info)
-                    or pathsafe.is_sensitive_path(base) or not _looks_like_comfy(base)):
-                raise CliError(E_BAD_PARAM, f"{comfy_dir} 不像 ComfyUI 目录（要有 main.py 和 comfy/）")
+            status = {}
+            candidates = detect_comfy(directory=comfy_dir, status=status)
+            if len(candidates) != 1 or status['truncated']:
+                raise CliError(E_BAD_PARAM, '请选定一个含 main.py 和 comfy 的 ComfyUI 目录。')
+            base = Path(candidates[0]['path'])
+            if revision and str(base) != comfy_dir:
+                raise CliError('stale', '安装目录已变化，请重新检测。')
 
         changes = {}
         if base is not None:
             changes["comfy_dir"] = str(base.resolve())
-        if payload.get("lora_dir"):
-            lora_raw = str(payload.get("lora_dir") or "").strip()
-            lora_path = Path(lora_raw).expanduser()
-            try:
-                lora_info = lora_path.lstat()
-            except OSError:
-                lora_info = None
-            if (lora_info is None or pathsafe.is_reparse_info(lora_info)
-                    or not lora_path.is_dir() or pathsafe.is_sensitive_path(lora_path)):
-                raise CliError(E_BAD_PARAM, f"LoRA 目录不可用：{lora_raw}")
-            changes["comfy_lora_dir"] = str(lora_path.resolve())
+        if payload.get('lora_auto') is True:
+            if payload.get('lora_dir'):
+                raise CliError(E_BAD_PARAM, '手动路径与恢复自动不能同时指定。')
+            changes['comfy_lora_dir'] = ''
+        elif payload.get("lora_dir"):
+            changes["comfy_lora_dir"] = _manual_lora(payload['lora_dir'])
         if payload.get("lora_loader"):
             changes["default_lora_loader"] = payload["lora_loader"]
 
@@ -1222,8 +1374,15 @@ def save_setup(payload: dict) -> dict:
                 hint="分批保存，或先把不用的工作流移出 workflows 目录。",
             )
         # 所有输入校验通过后才落盘路径，避免校验失败留下半更新配置。
-        saved = config.update(lambda cfg: cfg.update(changes))
-        raw = {k: v for k, v in config.load().items() if not k.startswith("_")}
+        raw = {}
+
+        def apply(cfg):
+            _check_revision(cfg, revision)
+            cfg.update(changes)
+            raw.update(cfg)
+
+        config.update(apply)
+        applied = _path_revision(raw)
         imported = []
         for item in wanted:
             if not isinstance(item, dict):
@@ -1297,27 +1456,30 @@ def save_setup(payload: dict) -> dict:
         mark_done = not wanted or bool(ok)
 
         def finalize(cfg: dict) -> None:
+            _check_revision(cfg, applied)
             if default_requested:
                 cfg["default_workflow"] = resolved_default
             if mark_done:
                 cfg["setup_done"] = True
+            raw.update(cfg)
 
         saved = config.update(finalize)
-        final_cfg = config.load()
         return {
             "config": str(saved),
-            "comfy_dir": final_cfg.get("comfy_dir") or "",
+            "revision": _path_revision(raw),
+            "comfy_dir": raw.get("comfy_dir") or "",
             "imported": imported,
-            "default_workflow": final_cfg.get("default_workflow") or "",
+            "default_workflow": raw.get("default_workflow") or "",
             "default_error": default_error,
         }
 
 
-def needs_setup() -> bool:
-    cfg = config.load()
-    if cfg.get("setup_done"):
+def needs_setup(cfg=None) -> bool:
+    if cfg is None:
+        cfg = config.load()
+    if cfg.get("setup_done") or cfg.get('remote') or cfg.get('ssh'):
         return False
-    return not bool(config.path("comfy_dir"))
+    return not bool(str(cfg.get("comfy_dir") or "").strip())
 
 
 # ---------------- CLI ----------------
@@ -1340,31 +1502,25 @@ def register(sub, root):
 
     c = sp.add_parser("save", help="保存设置（比如 comfy_dir）")
     c.add_argument("--comfy-dir", required=True)
-    c.add_argument("--lora-dir")
+    lora_choice = c.add_mutually_exclusive_group()
+    lora_choice.add_argument("--lora-dir")
+    lora_choice.add_argument("--lora-auto", action="store_true", help="清除手动 LoRA 路径，恢复随安装目录派生")
     c.add_argument("--lora-loader")
     c.set_defaults(handler=run_save)
 
 
 def run_scan(args) -> int:
-    dirs = detect_comfy() if not args.comfy_dir else [{"path": args.comfy_dir, "source": "手动指定"}]
-    target = args.comfy_dir or (str(config.path("comfy_dir")) if config.path("comfy_dir") else None)
-    report = scan_workflows_report(target)
-    wf_list = report["items"]
-    loras = scan_loras(args.comfy_dir)
+    out = scan_setup(args.comfy_dir)
+    dirs = out['comfy_dirs']
+    wf_list = out['workflows']
+    loras = out['loras']
     loaders = detect_lora_loaders()
-    out = {
-        "comfy_dirs": dirs,
-        "workflows": wf_list,
-        "workflows_truncated": report["truncated"],
-        "workflows_scanned": report["scanned"],
-        "loras": loras,
-        "lora_loaders": loaders,
-    }
+    out['lora_loaders'] = loaders
     human = "找到的 ComfyUI 目录：\n" + "\n".join(f"  {d['path']}  ({d['source']})" for d in dirs)
     if wf_list:
         human += f"\n\n工作流 {len(wf_list)} 个，已注册 {sum(1 for w in wf_list if w['registered'])} 个"
-        if report["truncated"]:
-            human += f"\n（已达单次扫描上限 {report['limit']} 个文件，列表可能不完整）"
+        if out["workflows_truncated"]:
+            human += f"\n（已达单次扫描上限 {out['workflows_limit']} 个文件，列表可能不完整）"
     human += f"\nLoRA 目录：{loras.get('path')}（{loras.get('count')} 个）"
     human += "\n可用 LoRA 加载器：" + (", ".join(x["class_type"] for x in loaders) or "（ComfyUI 没在跑，检测不到）")
     emit_ok(out, human=human, as_json=not args.human)
@@ -1382,6 +1538,7 @@ def run_import(args) -> int:
 
 
 def run_save(args) -> int:
-    res = save_setup({"comfy_dir": args.comfy_dir, "lora_dir": args.lora_dir, "lora_loader": args.lora_loader})
+    res = save_setup({"comfy_dir": args.comfy_dir, "lora_dir": args.lora_dir,
+                      "lora_auto": getattr(args, 'lora_auto', False), "lora_loader": args.lora_loader})
     emit_ok(res, human=f"已保存到 {res['config']}\ncomfy_dir = {res['comfy_dir']}", as_json=not args.human)
     return 0
