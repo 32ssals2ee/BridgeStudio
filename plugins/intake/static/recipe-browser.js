@@ -447,6 +447,14 @@ window.RecipeBrowser = (() => {
   function renderContext() {
     context.inert = false;
     context.replaceChildren();
+    const host = window.parent, panels = host?.agentBridgePanels;
+    if (panels?.localAdmin?.() && panels.list?.().some(p => p.id === 'extractor') && host.TestCenter?.open) {
+      context.append(button('按筛选抽取', () => {
+        if (writing || grid.inert || search !== styleSearch.value.trim()) return toast('请等画风库更新完成');
+        const selected = search ? {...filters, q:search} : filters;
+        if (!host.TestCenter.open({draw:{filters:selected}})) toast('请确认测试中心仍可用');
+      }));
+    }
     const reference = filters.relative_to;
     if (reference) context.append(button('定位参照配方', () => select({relative_to:reference})));
     const onReference = reference && recipe?.recipe_id === reference && editable(recipe) && !image && !family;

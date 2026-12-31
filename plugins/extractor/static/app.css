@@ -381,10 +381,15 @@ button.ward-card:hover,button.ward-card[aria-pressed=true]{border-color:var(--ac
 .mix-card .mix-caption{font:inherit;font-size:14px;line-height:1.65;padding:12px;margin:6px 0 14px;border-radius:10px;background:var(--field,var(--bg))}
 .mix-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
 .mix-draw{align-items:end;margin-bottom:12px}
-#mixForm label{display:block;min-width:0;font-size:13px;margin:6px 0}
-#mixForm :is(select,textarea,input:not([type=checkbox])){display:block;min-height:36px;width:100%;min-width:0;background:var(--field,var(--bg));color:var(--fg);border:1px solid var(--line);border-radius:9px;margin-top:5px;padding:7px 9px;font-size:14px}
-#mixForm textarea{resize:vertical;line-height:1.6;padding:10px 12px}
-#mixForm input[type=checkbox]{vertical-align:middle;margin:0 3px 0 0;width:16px;height:16px}
+:is(#mixForm,#drawBox) label{display:block;min-width:0;font-size:13px;margin:6px 0}
+:is(#mixForm,#drawBox) :is(select,textarea,input:not([type=checkbox])){display:block;min-height:36px;width:100%;min-width:0;background:var(--field,var(--bg));color:var(--fg);border:1px solid var(--line);border-radius:9px;margin-top:5px;padding:7px 9px;font-size:14px}
+:is(#mixForm,#drawBox) textarea{resize:vertical;line-height:1.6;padding:10px 12px}
+:is(#mixForm,#drawBox) input[type=checkbox]{vertical-align:middle;margin:0 3px 0 0;width:16px;height:16px}
+#drawBox{overflow-wrap:anywhere}
+#drawBox .hint{white-space:pre-line;margin:8px 0}
+#drawPreview,#drawApply{width:100%;min-height:40px;margin-top:10px}
+#drawResults .mix-tools{margin:8px 0}
+#drawResults .mix-caption{margin-bottom:6px}
 #mixForm .mix-draw label{margin-bottom:0}
 #mixForm #favoriteTarget{width:auto;max-width:36%;margin:0;font-size:12px}
 #mixForm .mix-tools .btn,.mix-tools .btn,#app .mix-card .mix-tools .btn{min-height:32px;font-size:12px;padding:5px 8px}

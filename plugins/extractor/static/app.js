@@ -31,7 +31,12 @@ function bindMix() {
   const native = bindNative(promptApi, forget);
   const kinds = {artist:'画师', character:'角色', coat:'服装', pose:'姿势', scene:'场景', camera:'镜头', reference:'参考图'};
 
-  function view(name) {
+  const crossDraw = embedded && parent.beginDrawDraft && window.bindCrossDraw?.(id => {
+    const {source, ...options} = sourceOptions(false, id);
+    return options;
+  });
+  if (crossDraw) $('#drawOpen').hidden = false;
+  function view(name, draw) {
     if (name !== 'layout' && $('#preview').getAttribute('aria-hidden') === 'false') closePreview();
     for (const tab of views.children) {
       const selected = tab.dataset.view === name;
@@ -40,6 +45,10 @@ function bindMix() {
     }
     $('.statusbar').hidden = $('#entryHistory').hidden = name !== 'layout';
     if (name === 'mixRecords') { loadDrafts(); loadBatches(); }
+    if (crossDraw) {
+      if (name === 'drawBox') crossDraw.open(draw);
+      else crossDraw.leave();
+    }
     window.scrollTo(0, 0);
   }
   views.hidden = $('#mixEntry').hidden = false;
@@ -255,6 +264,7 @@ function bindMix() {
   window.receivePanelData = data => {
     if (working) { incoming = data; return; }
     incoming = null;
+    if (data.draw && crossDraw && !data.draft) return view('drawBox', data.draw);
     if (!data.draft || data.items || data.styleAsset || 'positive' in data || 'negative' in data) view('mixBox');
     run(async () => {
       const draft = data.draft;
@@ -280,6 +290,7 @@ function bindMix() {
           $('#nativeChoice').open = false;
         }
       }
+      if (data.draw && crossDraw) return view('drawBox', data.draw);
       if ('positive' in data || 'negative' in data) applyText(data);
       if (data.items) {
         const items = data.items.filter(x => x.text).map(x => x.text);
@@ -318,12 +329,12 @@ function bindMix() {
     if (mode.value === 'editor') return [text()];
     return positive.value.split(/\r?\n\s*\r?\n/).filter(v => v.trim()).map(value => ({positive:value, negative:negative.value}));
   }
-  function sourceOptions(onlyText) {
-    const source = {source:provider};
-    if (provider === 'pool') source.pool = pool.value;
-    if (provider === 'native') Object.assign(source, native.options());
-    if (provider === 'library') Object.assign(source, {q:query.value.trim(), lib:prompts.value, favorite:starred.checked});
-    if (provider === 'native' || provider === 'wardrobe') Object.assign(source, wardrobe.options(onlyText));
+  function sourceOptions(onlyText, id=provider) {
+    const source = {source:id};
+    if (id === 'pool') source.pool = pool.value;
+    if (id === 'native') Object.assign(source, native.options());
+    if (id === 'library') Object.assign(source, {q:query.value.trim(), lib:prompts.value, favorite:starred.checked});
+    if (id === 'native' || id === 'wardrobe') Object.assign(source, wardrobe.options(onlyText));
     return source;
   }
   function showDraw() {
