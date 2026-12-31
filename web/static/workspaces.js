@@ -23,6 +23,7 @@
   const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',intake:'画风档案 参数配方 导入',prompts:'收藏提示词 例图 随机 重跑',gal:'收藏与标记 标签 筛选 排序 图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',qqcollect:'独立采集 QCE QQ',tag_library:'画师与图鉴 服装 姿势 场景 角色',extractor:'提示词工作台 抽取器 提示词提取 智能搭配 随机跑图 画风 衣橱 LoRA 底模 参数对照 AI 迭代 实验档案',lora:'默认 LoRA 与预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
   words.set='开发者 主题 动效 联动 渲染 界面 插件 实例';
   words.workflow='登记 导入 配置';
+  words.intake+=' 画风族 图片 例图 组合筛选 变种 对照生成';
   words.activity='创作日历 热力图 作品趋势 创作时段';
   const isTraining=cap=>cap?.plugin && /^training[.].+/.test(cap.name);
   function directory(records,query='',{capabilities=[],localAdmin=false}={}){

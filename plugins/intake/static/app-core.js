@@ -326,6 +326,7 @@ function showAuthHint() {
 async function api(path, options) {
   var opts = options || {};
   var requestOpts = { method: opts.method || 'GET', credentials: 'same-origin', cache: 'no-store' };
+  if (opts.signal) requestOpts.signal = opts.signal;
   if (opts.body !== undefined) {
     requestOpts.headers = { 'Content-Type': 'application/json' };
     requestOpts.body = JSON.stringify(opts.body);

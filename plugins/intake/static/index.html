@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#0b0d12">
 <title>画风档案库 · intake</title>
 <link rel="stylesheet" href="/plugin/intake/app.css">
+<link rel="stylesheet" href="/plugin/intake/recipe-browser.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
 <link rel="stylesheet" href="/static/help.css">
 </head>
@@ -35,7 +36,7 @@
   <nav class="tabs" role="tablist" aria-label="功能分区">
     <button type="button" class="tab active" role="tab" id="tab-ingest" aria-selected="true" aria-controls="panel-ingest" data-tab="ingest">入库</button>
     <button type="button" class="tab" role="tab" id="tab-assets" aria-selected="false" aria-controls="panel-assets" data-tab="assets">资源库</button>
-    <button type="button" class="tab" role="tab" id="tab-styles" aria-selected="false" aria-controls="panel-styles" data-tab="styles">画风档案</button>
+    <button type="button" class="tab" role="tab" id="tab-styles" aria-selected="false" aria-controls="panel-styles" data-tab="styles">画风库</button>
     <button class="tab" type="button" id="open-recipes" hidden>参数配方</button>
     <button type="button" class="tab" role="tab" id="tab-prompts" aria-selected="false" aria-controls="panel-prompts" data-tab="prompts">提示词库</button>
     <button type="button" class="tab" role="tab" id="tab-gen" aria-selected="false" aria-controls="panel-gen" data-tab="gen">生图</button>
@@ -129,15 +130,31 @@
     <section class="panel" id="panel-styles" role="tabpanel" aria-labelledby="tab-styles">
       <div class="card toolbar-card">
         <div class="row">
-          <input type="search" id="style-search" placeholder="搜索标题 / 底模 / 提示词" autocomplete="off" spellcheck="false">
+          <input type="search" id="style-search" aria-label="搜索画风" placeholder="搜索标题 / 底模 / 提示词" autocomplete="off" spellcheck="false">
           <button type="button" class="btn" id="style-refresh">刷新</button>
         </div>
         <div class="row style-mode-row">
+          <div id="recipe-views" role="group" aria-label="画风视图" hidden>
+            <button type="button" class="btn" data-view="image">图片</button>
+            <button type="button" class="btn" data-view="recipe">配方</button>
+            <button type="button" class="btn" data-view="family">画风族</button>
+          </div>
+          <button type="button" class="btn ghost" id="style-normal" data-dedupe="toggle" aria-pressed="true">画风档案</button>
           <button type="button" class="btn" id="style-dedupe" data-dedupe="toggle" aria-pressed="false">去重</button>
-          <button type="button" class="btn ghost" id="style-normal" data-dedupe="toggle" aria-pressed="true">画风图库</button>
           <span class="pill" id="dedupe-count" data-dedupe="summary" hidden></span>
         </div>
+        <details id="recipe-filter" hidden><summary>筛选与排序</summary></details>
         <div class="status" id="styles-status" role="status" aria-live="polite"></div>
+      </div>
+      <div id="recipe-browser" hidden>
+        <div class="recipe-actions" id="recipe-context"></div>
+        <div class="recipe-panes">
+          <div id="recipe-results">
+            <div id="recipe-grid" role="group" aria-label="画风列表" tabindex="0"></div>
+            <div class="recipe-actions" id="recipe-pages"></div>
+          </div>
+          <section id="recipe-detail" tabindex="-1" aria-label="画风详情" hidden></section>
+        </div>
       </div>
       <div class="style-list" id="style-list"></div>
       <div class="dedupe-list" id="dedupe-list" data-dedupe="list" hidden></div>
@@ -367,6 +384,10 @@
 <script src="/plugin/intake/app-core.js" defer></script>
 <script src="/plugin/intake/app-ingest.js" defer></script>
 <script src="/plugin/intake/app-styles.js" defer></script>
+<script src="/plugin/intake/recipe-filters.js" defer></script>
+<script src="/plugin/intake/recipe-variants.js" defer></script>
+<script src="/plugin/intake/recipe-draft.js" defer></script>
+<script src="/plugin/intake/recipe-browser.js" defer></script>
 <script src="/plugin/intake/app-gen.js" defer></script>
 <script src="/plugin/intake/app-gallery.js" defer></script>
 <script src="/plugin/intake/app-manage.js" defer></script>

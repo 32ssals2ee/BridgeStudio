@@ -208,6 +208,8 @@ function selectTab(name) {
       if (!dedupeState.loaded) loadDedupe();
     } else if (!stylesLoaded) {
       loadStyles();
+    } else if (styleMode === 'browse') {
+      RecipeBrowser.refreshInventory();
     }
   }
   if (name === 'prompts' && !promptsLoaded) loadPrompts();
@@ -310,7 +312,10 @@ function wire() {
     else loadStyles();
   });
   styleSearch.addEventListener('input', debounce(function () {
-    if (styleMode === 'dedupe') setStyleMode('normal');
+    if (styleMode === 'dedupe') {
+      stylesLoaded = false;
+      return setStyleMode('normal');
+    }
     loadStyles();
   }, 280));
   if (styleDedupeBtn) {
