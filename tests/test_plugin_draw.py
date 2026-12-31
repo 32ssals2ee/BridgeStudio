@@ -140,6 +140,77 @@ class DrawHost(unittest.TestCase):
             plugins.call_draw('source', 'styles', {})
         self.assertEqual(len(plugins.draw_providers()), 3)
 
+    def strategy_frames(self):
+        from agentbridge import worker
+
+        frames = []
+        encode = worker.encode
+
+        def observe(message):
+            frame = encode(message)
+            if message.get('target') == 'draw.strategy.weighted' and 'v' in message:
+                frames.append((len(frame), message['payload']['candidates']))
+            return frame
+
+        self.enterContext(patch.object(worker, 'encode', observe))
+        return frames
+
+    def test_long_strategy_candidates_across_sources(self):
+        from agentbridge.services import draw
+
+        self.add('draw_pick')
+        sources = []
+        expected = {}
+        for provider, width in [('draw_pack', 4096), ('other_pack', 8192)]:
+            folder = self.add('draw_pack', provider)
+            sources.append(dict(provider=provider, id='styles', version='1.0'))
+            lines = ['code,palette,group,labels,chance']
+            for i in range(50):
+                text = '文' * (width - 3) + f'{i:02d}末'
+                expected[provider, str(i)] = text
+                weight = int(provider == 'other_pack' and i == 49)
+                lines.append(f'{i},{text},,,{weight}')
+            (folder / 'styles.csv').write_text('\n'.join(lines), encoding='utf8')
+
+        body = dict(draft_id='main', revision=0, draw_seed=15, scope=['style'], sources=sources,
+                    strategy=dict(provider='draw_pick', id='weighted', version='1.0'))
+        frames = self.strategy_frames()
+        result, components = draw.preview(body, legacy=None)
+        seen = {(row['provider'], row['entry_id']): row['text'] for _, group in frames for row in group}
+        self.assertEqual(seen, expected)
+        self.assertEqual(draw.preview(body, legacy=None), (result, components))
+        item, = result['items']
+        self.assertEqual((item['provider'], item['entry_id'], item['text']),
+                         ('other_pack', '49', expected['other_pack', '49']))
+        self.assertEqual((result['draw_seed'], item['draw_seed']), (15, 15))
+        self.assertEqual((result['strategy_version'], item['source_version']), ('1.0', '1.0'))
+        self.assertTrue(result['warnings'])
+
+    def test_strategy_frame_boundary_includes_worker_envelope(self):
+        from agentbridge import worker
+        from agentbridge.services import draw
+
+        self.add('draw_pick')
+        folder = self.add('draw_pack')
+        text = '文' * 3000
+        lines = ['code,palette,group,labels,chance'] + [f'{i},{text},,,1' for i in range(100)]
+        (folder / 'styles.csv').write_text('\n'.join(lines), encoding='utf8')
+        body = dict(draft_id='main', revision=0, draw_seed=15, scope=['style'], sources=[dict(id='styles')],
+                    strategy=dict(provider='draw_pick', id='weighted'))
+        frames = self.strategy_frames()
+        original = draw.preview(body, legacy=None)
+        (limit, candidates), = frames
+        self.assertEqual(len(candidates), 100)
+        with patch.object(worker, 'MAX_FRAME', limit):
+            self.assertEqual(draw.preview(body, legacy=None), original)
+            self.assertEqual(frames, [(limit, candidates)] * 2)
+        frames.clear()
+        with patch.object(worker, 'MAX_FRAME', limit - 1):
+            result, _ = draw.preview(body, legacy=None)
+        self.assertGreater(len(frames), 1)
+        self.assertTrue(all(size < limit for size, _ in frames))
+        self.assertEqual(result['items'][0]['text'], text)
+
     def test_custom_source_rejects_invalid_reply_before_commit_and_recovers(self):
         folder = self.add('draw_pack')
         meta = manifest(folder)

@@ -1,10 +1,11 @@
 """统一抽取入口。宿主提供发现和隔离；这里负责组合、复现和实际选中项的快照。"""
 from collections import defaultdict
 from copy import deepcopy
+import math
 import random
 import secrets
 
-from .. import plugins, registry
+from .. import plugins, registry, worker
 from ..output import CliError
 from . import draft, prompt_sources
 from .draw_selection import (Outcome, Pool, identifier, identity, incompatible, matches,
@@ -160,22 +161,63 @@ def _load_source(source, spec, request, pools, excluded, warnings):
     raise Outcome('conflict', '候选页过多，请缩小筛选范围或使用支持抽样的来源。')
 
 
-def _external_choice(strategy, request, sources, field, rows, seed, warnings):
-    candidates = [{k: v for k, v in row.items() if k in _ITEM} for row in rows[:100]]
-    payload = dict(sources=sources, strategy=strategy['id'], scope=[field], count=1, draw_seed=seed,
-                   filters={}, exclude=[], locked=[], options=request['options'], candidates=deepcopy(candidates),
-                   draft_id=request['draft_id'], revision=request['revision'])
-    output = _call(strategy, payload, warnings)
+def _strategy_round(strategy, payload, candidates, seed, warnings):
+    data = dict(payload, draw_seed=seed, candidates=deepcopy(candidates))
+    output = _call(strategy, data, warnings)
     selected = output['items']
     if not selected:
         raise Outcome('empty', output.get('message') or '策略未选出条目。')
     if len(selected) != 1:
         raise CliError('invalid_result', '策略返回的条目数量不符。')
     picked = {k: v for k, v in selected[0].items() if k != 'position'}
-    for i, row in enumerate(candidates):
-        if row == picked:
-            return [dict(rows[i], draw_seed=output.get('draw_seed', seed))]
-    raise CliError('invalid_result', '策略返回了候选范围外的条目。')
+    if picked not in candidates:
+        raise CliError('invalid_result', '策略返回了候选范围外的条目。')
+    return picked, output.get('draw_seed', seed)
+
+
+def _external_choice(strategy, request, sources, field, rows, seed, warnings):
+    payload = dict(sources=sources, strategy=strategy['id'], scope=[field], count=1,
+                   filters={}, exclude=[], locked=[], options=request['options'],
+                   draft_id=request['draft_id'], revision=request['revision'])
+
+    def choose(group, round_seed, parts=1):
+        if parts == 1:
+            try:
+                return _strategy_round(strategy, payload, group, round_seed, warnings)
+            except CliError as exc:
+                # 字段大小不均、默认选项或私有数据仍可能超限。只拆宿主发送前的编码失败。
+                if exc.code != 'bad_param' or not isinstance(exc.__context__, worker.FrameLimit) or len(group) <= 2:
+                    raise
+                parts = 2
+
+        notice = '候选超过单帧上限，已由同一策略分组选取后复选，结果可能与一次选取不同。'
+        if notice not in warnings:
+            warnings.append(notice)
+        # 子组使用独立的确定性种子，避免随机策略在各层反复选中相同的相对位置。
+        rng = random.Random(round_seed)
+        finalists = []
+        start = 0
+        for index in range(1, parts + 1):
+            end = index * len(group) // parts
+            try:
+                picked, _ = choose(group[start:end], rng.randrange(prompt_sources.MAX_SEED + 1))
+            except Outcome as exc:
+                if exc.status != 'empty' or (not finalists and index == parts):
+                    raise
+            else:
+                finalists.append(picked)
+            start = end
+        return choose(finalists, round_seed)
+
+    # 逐条计入 UTF-8、JSON 转义与公开元数据，避免先拼出数倍于进程上限的请求。
+    candidates = [{k: v for k, v in row.items() if k in _ITEM} for row in rows]
+    try:
+        size = sum(len(worker.encode(item)) for item in candidates)
+    except worker.FrameLimit:
+        raise CliError('bad_param', '单条策略候选超过进程消息上限。') from None
+    picked, actual_seed = choose(candidates, seed, math.ceil(size / worker.MAX_FRAME))
+    original = next(row for row in rows if identity(row) == identity(picked))
+    return [dict(original, draw_seed=actual_seed)]
 
 
 def _source_draw(request, strategy, sources, fields, fixed, positions, excluded, groups, warnings):
