@@ -25,16 +25,21 @@ function harness(){
   return {context,el,fields,run,studio,listeners,messages};
 }
 
-test('style workflow chips escape both the label and data attribute', () => {
-  const script = src('plugins/style/static/style-page.js');
-  const start = script.indexOf('  function esc(s)');
-  const end = script.indexOf('  function use(name)', start);
-  assert.ok(start > 0 && end > start);
-  const chips = {children: []};
-  const state = {q: '', items: [], current: {}, filter: '', workflows: ['a<b>&"']};
-  vm.runInNewContext(script.slice(start, end) + '\nrender();', {
-    state, window: {}, $: id => id === 'wfChips' ? chips : {children: []}
-  });
+test('style workflow chips escape both the label and data attribute', async () => {
+  const h=harness(), calls=[];
+  const chips=h.el('wfChips');
+  chips.children=[];
+  h.el('grid').children=[];
+  h.el('syncParent').parentElement={};
+  const page=h.context.window;
+  page.parent=page;
+  page.BridgeSDK={async api(path){
+    calls.push(path);
+    return {items:[],workflows:['a<b>&"']};
+  }};
+  h.run(src('plugins/style/static/style-page.js'));
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,['/api/style/list']);
   assert.ok(chips.innerHTML.includes('data-wf="a&lt;b&gt;&amp;&quot;">a&lt;b&gt;&amp;&quot;</div>'));
   assert.ok(chips.innerHTML.includes('>全部</div>'));
 });

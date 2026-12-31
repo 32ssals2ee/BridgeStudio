@@ -404,6 +404,30 @@ test('parameter recipe only changes the chosen group, retaining its switch and t
   assert.deepEqual(h.draft.snapshot().content,original);
 });
 
+test('draw and parameter recipe share revision checks and preserve frozen sources through undo',async()=>{
+  const store=service(), h=await open(store,'dual');
+  await h.draft.ready();
+  const doc={URL:'http://localhost/plugin/extractor/'};
+  h.context.location={origin:'http://localhost'};
+  h.el('#instanceSel').value='local';
+  Object.assign(h.el('#panelFrame'),{contentDocument:doc,dataset:{panelUrl:'/plugin/extractor/'}});
+  Object.assign(h.context.agentBridgePanels,{current:()=>'extractor',generation:()=>1,openTab:tab=>assert.equal(tab,'gen')});
+  const draw=require('../docs/contracts-v1.json').draw.result;
+  const selection=h.context.beginDrawDraft(doc);
+  await selection.apply({draw,params:{text:'chosen'}});
+  assert.throws(()=>selection.check(),/变化/);
+  const original=h.draft.snapshot().content;
+  const begin=recipePanel(h);
+  const plan={target:'k2',has_stack:true,lora:[layer],params:{text:'ink'},dry_run:true};
+  await begin().finish(plan,true);
+  assert.deepEqual(store.documents.get('main').content.draw,draw);
+  assert.equal(h.el('#positive').value,'ink');
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot().content,original);
+  await h.draft.save();
+  assert.deepEqual(store.documents.get('main').content.draw,draw);
+});
+
 test('default sync refreshes the workflow and desk undo submits the original stack over the new default',async()=>{
   const store=service(),h=await open(store,'dual');await h.draft.ready();
   const begin=recipePanel(h);
