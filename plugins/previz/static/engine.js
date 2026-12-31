@@ -5,7 +5,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  function create(catalog) {
+  function create(catalog, onRequestRender) {
     catalog = catalog || {};
 
 
@@ -2744,7 +2744,10 @@
   // ===================== engine state & public helpers =====================
   let needsRender = true;
   state.mossRes = state.mossRes || '1024x1536';
-  function requestRender() { needsRender = true; }
+  function requestRender() {
+    needsRender = true;
+    onRequestRender?.();
+  }
   function getState() {
     return {
       projA: state.projA, projB: state.projB, blendEnabled: state.blendEnabled, blendWeight: state.blendWeight,
@@ -2766,6 +2769,7 @@
       nextObjUid: 1
     });
     state._reservedIds = null;
+    requestRender();
     return getState();
   }
   function applyLightObject(light) {
@@ -2789,7 +2793,7 @@
     state.paperBg = t.bg; state.isDark = t.dark;
     state.colors = { x: t.x, y: t.y, z: t.z, horizon: t.horizon, fov: t.fov, diag: t.diag };
     state.strokeColor = t.stroke;
-    needsRender = true;
+    requestRender();
     return true;
   }
   function setTool(tool) { state.tool = tool; }
@@ -2802,14 +2806,14 @@
     else if (id === 'rect_2pt') { state.yaw = 32; state.pitch = 0; state.roll = 0; }
     else if (id === 'rect_3pt') { state.yaw = 28; state.pitch = -24; state.roll = 0; }
     else if (id === 'axon_iso') { state.yaw = 45; state.pitch = -35; state.roll = 0; }
-    needsRender = true;
+    requestRender();
   }
   function setCanvasMode(mode) {
     state.canvasMode = mode === '3d' ? '3d' : 'sphere';
     if (state.canvasMode === '3d' && PROJ_MAP[state.projA].maxFov > 180) {
       state.projA = 'rect_3pt'; state.fov = 72; state.yaw = 32; state.pitch = -24;
     }
-    needsRender = true;
+    requestRender();
   }
   function applyView(view) {
     if (!view || typeof view !== 'object') return;
@@ -2828,7 +2832,7 @@
     if (p.freeCamPos) state.freeCamPos = { ...state.freeCamPos, ...p.freeCamPos };
     if (typeof p.freeCamHeightM === 'number') state.freeCamPos = { ...state.freeCamPos, y: GROUND_Y + p.freeCamHeightM / UNIT_TO_M };
     if (typeof p.clampAboveGround === 'boolean') state.clampAboveGround = p.clampAboveGround;
-    needsRender = true;
+    requestRender();
   }
   function registerProjection(def) {
     if (!def || typeof def !== 'object' || !def.id || typeof def.project !== 'function') throw new Error('投影定义无效');
@@ -2980,7 +2984,7 @@
         }
       }
     }
-    needsRender = true;
+    requestRender();
     return getState();
   }
   function loadProject(data) {
@@ -3054,7 +3058,7 @@
         state.selectedObjectId = state.selectedObjectIds[state.selectedObjectIds.length - 1] || null;
       }
     }
-    needsRender = true;
+    requestRender();
     return getState();
   }
   function serializeScene() {
@@ -3191,7 +3195,7 @@
     state.sceneObjects = state.sceneObjects.filter(o => o.id !== id);
     state.selectedObjectIds = state.selectedObjectIds.filter(x => x !== id);
     if (state.selectedObjectId === id) state.selectedObjectId = state.selectedObjectIds[state.selectedObjectIds.length - 1] || null;
-    needsRender = true;
+    requestRender();
   }
   function duplicateObject(id) {
     const sel = state.sceneObjects.find(o => o.id === (id || state.selectedObjectId));
@@ -3201,7 +3205,7 @@
     state.selectedObjectId = copy.id;
     state.selectedObjectIds = [copy.id];
     updateNextUid();
-    needsRender = true;
+    requestRender();
     return copy;
   }
   function undoScene() {
@@ -3210,7 +3214,7 @@
     const snap = state.sceneUndoStack.pop();
     state.sceneObjects = JSON.parse(snap);
     updateNextUid();
-    needsRender = true;
+    requestRender();
     return true;
   }
   function redoScene() {
@@ -3218,7 +3222,7 @@
     state.sceneUndoStack.push(JSON.stringify(state.sceneObjects));
     state.sceneObjects = JSON.parse(state.sceneRedoStack.pop());
     updateNextUid();
-    needsRender = true;
+    requestRender();
     return true;
   }
   function makeCanvas() {
@@ -3242,7 +3246,8 @@
   const engine = {
     state, ui,
     get catalog() { return catalog; },
-    get needsRender() { return needsRender; }, set needsRender(v) { needsRender = Boolean(v); },
+    get needsRender() { return needsRender; },
+    set needsRender(v) { if (v) requestRender(); else needsRender = false; },
     requestRender, getState, resetState, getCatalog: () => catalog, setCatalog,
     loadScene, loadProject, serializeScene, serializeProject,
     applyColorTheme, setTool, selectProjection, setCanvasMode, applyView, registerProjection,
