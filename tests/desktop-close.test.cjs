@@ -134,10 +134,13 @@ test('unavailable APIs, rejected saves, invalid answers and unconfirmed handoffs
   }
 });
 
-test('desktop waits for the current or parked creative document and preserves the job decision', async () => {
+function panelPage(active = false) {
   const p = page();
   const noop = () => {};
-  const element = () => ({dataset:{},setAttribute:noop,removeAttribute:noop,appendChild:noop,
+  const dialogs = [];
+  const element = () => ({dataset:{},setAttribute:noop,removeAttribute:noop,appendChild:noop,children:[],
+    append(...items){this.children.push(...items);},remove:noop,
+    showModal(){this.open=true;dialogs.push(this);},close(){this.open=false;this.onclose?.();},
     classList:{add:noop,remove:noop}});
   function frame() {
     const node = {...element(),cloneNode:frame,addEventListener(name,fn){this[name]=fn;}};
@@ -147,19 +150,26 @@ test('desktop waits for the current or parked creative document and preserves th
     }}};
     return node;
   }
-  const creative = frame(), nodes = {panelHost:element(),panelFrame:creative};
+  const nodes = {panelHost:element(),panelFrame:frame()};
   Object.assign(p.window, {addEventListener:noop,history:{pushState:noop},URL,URLSearchParams,
     watchQueue:noop,clearTimeout,setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),requestAnimationFrame:fn=>fn(),
-    document:{readyState:'loading',body:element(),addEventListener:noop,getElementById:id=>nodes[id],
+    document:{readyState:'loading',body:element(),createElement:element,addEventListener:noop,getElementById:id=>nodes[id],
       querySelector:()=>null,querySelectorAll:()=>[]}});
-  p.window.MimiJobs.beforeClose = async () => ({accepted:true,active:true});
+  p.window.MimiJobs.beforeClose = async () => ({accepted:true,active});
   vm.runInNewContext(readFileSync(join(__dirname,'../web/static/panel.js'),'utf8'),p.window);
   const panels = p.window.agentBridgePanels;
-  await panels.refresh({local_admin:true,panels:['creative_studio','extractor'].map(id=>({id,url:'/plugin/'+id+'/'}))});
+  const refresh = (...ids) => panels.refresh({local_admin:true,panels:ids.map(id=>({id,url:'/plugin/'+id+'/'}))});
   async function close(expected) {
     p.run();await tick();
     assert.deepEqual(p.sent.splice(0),['close-result challenge '+expected]);
   }
+  return {...p,panels,refresh,close,dialogs,frame:nodes.panelFrame};
+}
+
+test('desktop waits for the current or parked creative document and preserves the job decision', async () => {
+  const p = panelPage(true);
+  const {panels,close,frame:creative} = p;
+  await p.refresh('creative_studio','extractor');
   await close('active');
   panels.open('creative_studio');creative.load();await tick();
   await close('failed');
@@ -180,4 +190,59 @@ test('desktop waits for the current or parked creative document and preserves th
     return true;
   };
   await close('failed');
+});
+
+test('reloading away from toolflow keeps old and stamped receipts until checked', async () => {
+  const markers = new Map([['toolflow.adapter','solo'],['toolflow.receipt.empty',''],['other.receipt.plain','ignored']]);
+  const storage = {get length(){return markers.size;},key:i=>[...markers.keys()][i],getItem:key=>markers.get(key)};
+  const p = panelPage();
+  p.window.sessionStorage = storage;
+  await p.refresh('extractor');
+  await p.close('idle');
+  await p.refresh('toolflow','extractor');
+  p.panels.open('extractor');p.frame.load();await tick();
+  await p.close('idle');
+  markers.set('toolflow.receipt.plain','old-request');
+  const stamped = JSON.stringify({id:'new-request',stamp:'draft'});
+  markers.set('toolflow.receipt.solo',stamped);
+  await p.close('failed');
+  await p.close('failed');
+  assert.equal(p.dialogs.length,1);
+  assert.equal(p.panels.current(),'extractor');
+  assert.equal(markers.get('toolflow.receipt.plain'),'old-request');
+  assert.equal(markers.get('toolflow.receipt.solo'),stamped);
+  const back = p.dialogs[0].children.find(child=>child.textContent?.includes('返回核对'));
+  back.onclick();
+  assert.equal(p.panels.current(),'toolflow');
+  assert.equal(p.dialogs[0].open,false);
+
+  const next = panelPage();
+  next.window.sessionStorage = storage;
+  markers.delete('toolflow.receipt.solo');
+  await next.close('failed');
+  next.dialogs[0].close();
+  await next.refresh('extractor');
+  await next.close('failed');
+  assert.match(next.dialogs.at(-1).children[0].textContent,/工具台不可用.*诊断/);
+  next.dialogs.at(-1).close();
+  markers.delete('toolflow.receipt.plain');
+  await next.close('idle');
+});
+
+test('a receipt appearing while the creative draft saves still prevents desktop release', async () => {
+  const p = panelPage();
+  await p.refresh('creative_studio','toolflow');
+  p.panels.open('creative_studio');
+  p.frame.load();await tick();
+  let pending = false;
+  p.window.sessionStorage = {get length(){return pending ? 1 : 0;},
+    key:()=>'toolflow.receipt.plain',getItem:()=>'original'};
+  p.frame.contentWindow.beforeCreativeClose = async () => {pending=true;return true;};
+  await p.close('failed');
+  assert.equal(p.dialogs.length,1);
+  assert.equal(p.panels.current(),'creative_studio');
+  p.dialogs[0].children.at(-1).onclick();
+  assert.equal(p.dialogs[0].open,false);
+  assert.equal(pending,true);
+  assert.equal(p.panels.current(),'creative_studio');
 });
