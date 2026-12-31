@@ -1,0 +1,30 @@
+{
+  "id": "sdk_demo",
+  "name": "工作流整理统计",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "requires": [
+    {
+      "provider": "workflow",
+      "capability": "workflow.meta",
+      "version": 1
+    }
+  ],
+  "optional": [],
+  "provides": {
+    "sdk_demo.count": 1
+  },
+  "permissions": {
+    "capabilities": [
+      "workflow:workflow.meta"
+    ]
+  },
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null
+}

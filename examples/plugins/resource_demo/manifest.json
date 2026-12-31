@@ -1,0 +1,20 @@
+{
+  "id": "resource_demo",
+  "name": "读取选定资源",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "requires": [
+    {"provider": "intake", "capability": "asset.source", "version": 1}
+  ],
+  "optional": [],
+  "provides": {"resource_demo.read": 1},
+  "permissions": {"capabilities": ["intake:asset.source"]},
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null
+}

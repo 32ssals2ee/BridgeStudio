@@ -2,20 +2,43 @@
 from __future__ import annotations
 
 import atexit
+import contextvars
 from functools import partial
 import json
 import os
 from pathlib import Path
 import queue
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
-from . import config, plugins
+from . import config, permissions, plugin_contract, plugin_logs, plugins
 from .output import CliError
+from .process_tree import ProcessTree
 
 MAX_FRAME = 1024 * 1024
+MAX_STORE = MAX_FRAME // 4
+PROTOCOL = 1
+MAX_CALLS = 8
+_RESOURCE_KEYS = frozenset(('scope', 'resource_id', 'version'))
+_RESOURCE_TOKEN = re.compile(r'[a-zA-Z0-9_.-]{1,128}')
+_RESOURCE_FIELDS = {
+    'record': ('positive', 'negative', 'model', 'slug', 'source', 'size', 'sampler', 'groups', 'clip', 'vae'),
+    'sampler': ('seed', 'seed_text', 'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise'),
+    'groups': ('stage', 'unet', 'loras'),
+    'loras': ('name', 'model_weight', 'clip_weight', 'active'),
+}
+FAILURES = {
+    'worker_init': '插件进程初始化失败', 'worker_timeout': '插件进程超时',
+    'worker_failed': '插件执行失败', 'worker_protocol': '插件响应格式错误',
+    'worker_limit': '插件超过消息或调用上限', 'worker_start': '插件进程启动失败',
+    'worker_crashed': '插件进程退出或通道中断', 'worker_changed': '插件注册信息已变化',
+    'permission_denied': '插件越权调用', 'worker_storage': '插件私有数据读写失败',
+}
 
 _pending_workers_lock = threading.Lock()
 _pending_workers: list["Worker"] = []
@@ -56,8 +79,63 @@ def retry_pending() -> int:
 def encode(value) -> bytes:
     frame = (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode()
     if len(frame) > MAX_FRAME:
-        raise ValueError('worker JSON 超过 1 MiB')
+        raise FrameLimit('worker JSON 超过 1 MiB')
     return frame
+
+
+class FrameLimit(ValueError):
+    pass
+
+
+def decode(line):
+    return plugin_contract.decode(line.decode('utf-8'))
+
+
+def options(manifest):
+    opts = manifest.get('worker', {})
+    if not isinstance(opts, dict) or opts.keys() - {'startup_timeout', 'timeout', 'max_concurrency', 'max_failures'}:
+        raise ValueError('worker 配置无效或含未知字段')
+
+    def option(key, default, low, high):
+        value = opts.get(key, default)
+        types = (int,) if type(default) is int else (int, float)
+        if type(value) not in types or not low <= value <= high:
+            raise ValueError(f'worker.{key} 需要 {low}..{high} 范围内的数值')
+        return value
+
+    # API 2 旧清单仍可携带该字段。第三方故障统一首次停用。
+    option('max_failures', 3, 1, 100)
+    return (option('startup_timeout', 5.0, 0.05, 60), option('timeout', 30.0, 0.05, 3600),
+            option('max_concurrency', 1, 1, 16))
+
+
+_read_slots = threading.BoundedSemaphore(16)
+
+
+def _host_call(callback, call, deadline):
+    """只读回调沿用来源会话。上游慢时限制等待及遗留读线程数。"""
+    if not _read_slots.acquire(blocking=False):
+        return {'error': 'worker_busy'}
+    result = queue.SimpleQueue()
+    context = contextvars.copy_context()
+
+    def run():
+        try:
+            result.put(context.run(callback, call))
+        except Exception as exc:
+            result.put(exc)
+        finally:
+            _read_slots.release()
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:
+        _read_slots.release()
+        return {'error': 'worker_busy'}
+    answer = result.get(timeout=max(0, deadline - time.monotonic()))
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
 
 
 class _Child:
@@ -66,18 +144,27 @@ class _Child:
     def __init__(self):
         self.requests = queue.SimpleQueue()
         self.replies = queue.SimpleQueue()
-        self.proc = subprocess.Popen(
-            [sys.executable, '-I', '-B', '-X', 'utf8', str(Path(__file__).resolve().with_name('worker_child.py'))],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env=dict(os.environ, AGENT_BRIDGE_HOME=str(config.data_root()), AGENT_BRIDGE_ROOT=str(config.ROOT)),
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-        )
+        self.serial = 0
+        self.stopped = False
+        self.temp = tempfile.TemporaryDirectory(prefix='bridge-worker-')
+        env = {k: v for k, v in os.environ.items() if k.upper() in ('SYSTEMROOT', 'WINDIR', 'PATH', 'LANG')}
+        env.update(TEMP=self.temp.name, TMP=self.temp.name, TMPDIR=self.temp.name, AGENT_BRIDGE_HOME=self.temp.name)
+        try:
+            self.proc = ProcessTree(
+                [sys.executable, '-I', '-B', '-X', 'utf8', str(Path(__file__).resolve().with_name('worker_child.py'))],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                cwd=self.temp.name, env=env, own_helpers=True,
+            )
+        except BaseException:
+            self.temp.cleanup()
+            raise
         self.thread = threading.Thread(target=self._pump, daemon=True)
         try:
             self.thread.start()
         except BaseException:
-            self.proc.kill()
-            self.proc.wait()
+            self.proc.terminate()
+            self.proc.__exit__(*sys.exc_info())
+            self.temp.cleanup()
             raise
 
     def _pump(self):
@@ -87,89 +174,136 @@ class _Child:
                     writer.write(frame)
                     writer.flush()
                     line = reader.readline(MAX_FRAME + 1)
-                    if not line or len(line) > MAX_FRAME or not line.endswith(b'\n'):
+                    if not line:
                         break
                     self.replies.put(line)
         except OSError:
-            pass
+            # EOF 和管道错误统一由等待方报告 worker_crashed。
+            return
         finally:
             self.replies.put(None)
 
-    def exchange(self, frame, timeout, *, starting=False):
-        self.requests.put(frame)
-        try:
-            line = self.replies.get(timeout=timeout)
-        except queue.Empty:
-            phase = '初始化' if starting else '调用'
-            raise CliError('worker_timeout', f'插件进程{phase}超时（{timeout}s）') from None
-        if line is None:
-            raise CliError('worker_crashed', '插件进程退出或通道中断')
-        try:
-            reply = json.loads(line)
-        except (ValueError, RecursionError):
-            reply = None
-        if not isinstance(reply, dict) or not reply.keys() & {'result', 'error', 'failure'}:
-            raise CliError('worker_protocol', '插件进程返回了无效的 JSON 响应')
-        if 'failure' in reply:
-            raise CliError('worker_init' if starting else 'worker_failed', reply['failure'])
-        return reply
+    def exchange(self, request, timeout, *, starting=False, callback=None):
+        self.serial += 1
+        tag = {'v': PROTOCOL, 'id': self.serial}
+        deadline = time.monotonic() + timeout
+        frame = encode({**tag, **request})
+        for count in range(MAX_CALLS + 1):
+            self.requests.put(frame)
+            try:
+                line = self.replies.get(timeout=max(0, deadline - time.monotonic()))
+                if line is None:
+                    raise CliError('worker_crashed', FAILURES['worker_crashed'])
+                if len(line) > MAX_FRAME:
+                    raise CliError('worker_limit', FAILURES['worker_limit'])
+                reply = decode(line)
+                encode(reply)  # 拒绝转义孤代理字符等无法通过宿主 UTF-8 输出的值。
+                if not line.endswith(b'\n') or not isinstance(reply, dict):
+                    raise ValueError('frame')
+                for key, value in tag.items():
+                    actual = reply.pop(key, None)
+                    if type(actual) is not int or actual != value:
+                        raise ValueError('tag')
+                if set(reply) == {'failure'}:
+                    code = reply['failure']
+                    if not isinstance(code, str) or code not in FAILURES:
+                        raise ValueError('failure')
+                    raise CliError(code, FAILURES[code])
+                if set(reply) == {'result', 'changes'} and isinstance(reply['changes'], dict):
+                    return reply
+                if not starting and set(reply) == {'error'}:
+                    err = reply['error']
+                    if (not isinstance(err, dict) or set(err) != {'code', 'message', 'hint'}
+                            or not all(isinstance(s, str) for s in err.values())
+                            or not re.fullmatch('[a-z][a-z0-9_]{0,63}', err['code'])
+                            or err['code'] in FAILURES):
+                        raise ValueError('error')
+                    if err['code'] in ('permission_denied', 'forbidden'):
+                        raise CliError('permission_denied', FAILURES['permission_denied'])
+                    return reply
+                if starting or set(reply) != {'call'} or not callback:
+                    raise ValueError('reply')
+                if count == MAX_CALLS:
+                    break
+                answer = _host_call(callback, reply['call'], deadline)
+                frame = encode({**tag, **answer})
+            except queue.Empty:
+                phase = '初始化' if starting else '调用'
+                raise CliError('worker_timeout', f'插件进程{phase}超时') from None
+            except FrameLimit:
+                raise CliError('worker_limit', FAILURES['worker_limit']) from None
+            except (TypeError, ValueError, RecursionError, OverflowError):
+                raise CliError('worker_protocol', FAILURES['worker_protocol']) from None
+        raise CliError('worker_limit', FAILURES['worker_limit'])
 
     def close(self):
-        """幂等关闭；失败后再次调用会继续 kill/wait/join。"""
-        try:
-            self.requests.put(None)
-        except Exception:
-            pass
-        proc = self.proc
-        last_error: Exception | None = None
-        for attempt in range(3):
-            if proc.poll() is not None:
-                break
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=2)
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-                time.sleep(0.05 * (attempt + 1))
-        if proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=1)
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-        if proc.poll() is None:
-            raise last_error or RuntimeError('插件进程未能退出')
-        try:
+        """进程树停止后释放管道和临时目录。失败仍由 pending 队列接管。"""
+        self.requests.put(None)
+        if not self.stopped:
+            for attempt in range(3):
+                try:
+                    self.proc.terminate()  # 主进程提前退出时也要结束继承管道的辅助进程。
+                    self.proc.wait(timeout=2)
+                    break
+                except (OSError, subprocess.TimeoutExpired):
+                    if attempt == 2:
+                        raise
             self.thread.join(timeout=1)
-        except Exception:
-            pass
-        if self.thread.is_alive():
-            raise RuntimeError('插件进程读线程未退出')
+            if self.thread.is_alive():
+                raise RuntimeError('插件进程读线程未退出')
+            self.proc.__exit__(None, None, None)
+            self.stopped = True
+        # Windows Job 的派生进程在启动器退出后还可能短暂持有工作目录。
+        for attempt in range(6):
+            try:
+                self.temp.cleanup()
+                break
+            except PermissionError:
+                if os.name != 'nt' or attempt == 5:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+
+
+def _resource_selection(data):
+    """从当前请求复制一份选择，避免并发调用共享或改写授权。"""
+    if not isinstance(data, dict):
+        return None
+    handle = {key: data.get(key) for key in _RESOURCE_KEYS}
+    if all(isinstance(value, str) and _RESOURCE_TOKEN.fullmatch(value) for value in handle.values()):
+        return handle
+    return None
+
+
+def _resource_fields(value, field):
+    if isinstance(value, dict):
+        return {key: _resource_fields(value[key], key) for key in _RESOURCE_FIELDS.get(field, ()) if key in value}
+    if isinstance(value, list):
+        return [_resource_fields(entry, field) for entry in value]
+    return value
+
+
+def _resource_result(item, selection):
+    # intake 支持旧整数编号和候选查询。进程只获得指定版本的公开字段。
+    if not isinstance(item, dict) or any(item.get(k) != v for k, v in selection.items()):
+        raise CliError('asset_conflict', '资源引用已变化，请重新选择')
+    result = dict(selection)
+    for key in ('storage', 'collections', 'tags', 'preview_ready'):
+        result[key] = item[key]
+    for key in ('prompt', 'style'):
+        result[key] = _resource_fields(item[key], 'record')
+    return plugins.safe_public(result)
 
 
 class Worker:
     def __init__(self, ctx, entry):
-        opts = ctx.manifest.get('worker', {})
-        if not isinstance(opts, dict) or opts.keys() - {'startup_timeout', 'timeout', 'max_concurrency', 'max_failures'}:
-            raise ValueError('worker 配置无效或含未知字段')
-
-        def option(key, default, low, high):
-            value = opts.get(key, default)
-            types = (int,) if type(default) is int else (int, float)
-            if type(value) not in types or not low <= value <= high:
-                raise ValueError(f'worker.{key} 需要 {low}..{high} 范围内的数值')
-            return value
-
-        self.startup = option('startup_timeout', 5.0, 0.05, 60)
-        self.timeout = option('timeout', 30.0, 0.05, 3600)
-        self.limit = option('max_concurrency', 1, 1, 16)
-        self.threshold = option('max_failures', 3, 1, 100)
-        self.init = encode(dict(root=str(ctx.root.resolve()), entry=str(entry.resolve()), manifest=ctx.manifest,
-                                config=str(Path(config.load()['_config_path']).resolve())))
+        self.ctx = ctx
+        self.startup, self.timeout, self.limit = options(ctx.manifest)
+        self.instance = config.state_root()
+        private = self.instance / 'plugin_data' / ctx.plugin_id
+        if private.resolve() != self.instance.resolve() / 'plugin_data' / ctx.plugin_id:
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        self.source = None
+        self.setup_changes = {}
         self.lock = threading.Lock()
         self.idle = []
         self._children = set()  # 包含正在握手、处理请求和空闲的所有进程
@@ -180,6 +314,17 @@ class Worker:
         self.schema = None
         atexit.register(self.close)
         try:
+            root = ctx.root.resolve()
+            if ctx._managed:
+                # 安装器交换正式目录期间，旧进程及新并发槽的延迟导入必须指向同一代。
+                self.source = tempfile.TemporaryDirectory(prefix='bridge-code-')
+                snapshot = Path(self.source.name) / ctx.plugin_id
+                plugins._check_tree_no_links(root)
+                shutil.copytree(root, snapshot)
+                entry = snapshot / entry.relative_to(ctx.root)
+                root = snapshot
+            manifest = {k: v for k, v in ctx.manifest.items() if k != 'uses'}
+            self.init = dict(root=str(root), entry=str(entry.resolve()), manifest=manifest, private=str(private))
             child = self._start()
         except BaseException:
             with self.lock:
@@ -196,6 +341,8 @@ class Worker:
             if still:
                 track_pending(self)
             else:
+                if self.source:
+                    self.source.cleanup()
                 try:
                     atexit.unregister(self.close)
                 except Exception:
@@ -213,6 +360,9 @@ class Worker:
         with self.lock:
             if self.closed and not self._children and self.active == 0 and self._starting == 0:
                 self.idle.clear()
+                if self.source:
+                    self.source.cleanup()
+                    self.source = None
                 unregister = True
         if unregister:
             _untrack_pending(self)
@@ -221,40 +371,99 @@ class Worker:
             except Exception:
                 pass
 
+    def _state(self):
+        if config.state_root() != self.instance:
+            raise CliError('instance_changed', '实例已切换，请重新加载插件')
+        values = self.ctx.settings.get_all() if self.ctx.settings_schema else {}
+        store = {}
+        if (self.ctx.permissions or {}).get('storage'):
+            store, corrupt = self.ctx.store._read_state(limit=MAX_STORE)
+            if corrupt:
+                raise CliError('worker_storage', FAILURES['worker_storage'])
+        return dict(store=store, settings=values)
+
+    def commit(self, changes):
+        if not changes:
+            return
+        if not (self.ctx.permissions or {}).get('storage') or not plugins.can_write():
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        try:
+            self.ctx.store.update(changes, limit=MAX_STORE)
+        except (OSError, RuntimeError, ValueError, RecursionError):
+            raise CliError('worker_storage', FAILURES['worker_storage']) from None
+
+    def _callback(self, call, *, selection=None):
+        if (not isinstance(call, dict) or set(call) != {'plugin', 'name', 'payload'}
+                or not isinstance(call['plugin'], str) or not isinstance(call['name'], str)
+                or not isinstance(call['payload'], dict)):
+            raise CliError('worker_protocol', FAILURES['worker_protocol'])
+        pid, name = call['plugin'], call['name']
+        allowed = (self.ctx.permissions or {}).get('capabilities', ())
+        if (pid, name) not in permissions.SDK_CAPABILITIES or pid + ':' + name not in allowed:
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        manifest = self.ctx.manifest
+        deps = [*manifest.get('requires', ()), *manifest.get('optional', ())]
+        loaded = plugins.discover()
+        if self.closed or self.ctx not in loaded or config.state_root() != self.instance:
+            return {'error': 'instance_changed'}
+        if not any(r['provider'] == pid and r['capability'] == name and plugin_contract.available(r, loaded)
+                   for r in deps):
+            return {'error': 'capability_not_found'}
+        try:
+            if (pid, name) == ('intake', 'asset.source'):
+                return {'result': self._read_resource(call['payload'], selection)}
+            return {'result': plugins.call_capability(name, call['payload'], plugin=pid)}
+        except CliError as exc:
+            if exc.code in ('forbidden', 'permission_denied'):
+                raise CliError('permission_denied', FAILURES['permission_denied']) from None
+            return {'error': exc.code}
+
+    def _read_resource(self, payload, selection):
+        if (not plugins.can_write() or not plugins.is_loopback(plugins.current_remote())
+                or plugins.browser_session_revoked() or payload.keys() - _RESOURCE_KEYS):
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        if _resource_selection(payload) is None:
+            raise CliError('bad_param', '请提供完整的资源句柄')
+        if payload != selection:
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        reply = plugins.call_capability('asset.source', payload, plugin='intake')
+        result = _resource_result(reply['result'], selection)
+        self._check_resource_context()
+        return {'plugin': 'intake', 'name': 'asset.source', 'result': result}
+
+    def _check_resource_context(self):
+        if plugins.browser_session_revoked():
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        if self.closed or config.state_root() != self.instance or self.ctx not in plugins.discover():
+            raise CliError('instance_changed', '实例已切换，请重新加载插件')
+
     def _start(self):
         with self.lock:
-            if self.closed or self.failures >= self.threshold:
-                reason = '插件已卸载' if self.closed else '插件进程已停用，请重启插件'
-                raise CliError('worker_disabled', reason)
+            if self.closed:
+                raise CliError('worker_disabled', '插件进程已停用')
             self._starting += 1
         try:
             try:
                 child = _Child()
             except (OSError, RuntimeError) as exc:
                 raise CliError('worker_start', '插件进程启动失败') from exc
+            with self.lock:
+                self._children.add(child)
+                closed = self.closed
             try:
-                with self.lock:
-                    self._children.add(child)
-                    closed = self.closed
-                try:
-                    if closed:
-                        raise CliError('worker_disabled', '插件已卸载')
-                    schema = child.exchange(self.init, self.startup, starting=True)['result']
-                    if self.schema is not None and self.schema != schema:
-                        raise CliError('worker_changed', '插件注册信息已变化，请重新发现插件')
+                if closed:
+                    raise CliError('worker_disabled', '插件已卸载')
+                reply = child.exchange({**self.init, **self._state()}, self.startup, starting=True)
+                schema = reply['result']
+                if self.schema is None:
+                    self.setup_changes = reply['changes']
                     self.schema = schema
-                    return child
-                except BaseException:
-                    self._dispose([child])
-                    with self.lock:
-                        if self._children:
-                            track = True
-                        else:
-                            track = False
-                    if track:
-                        track_pending(self)
-                    raise
+                elif self.schema != schema:
+                    raise CliError('worker_changed', '插件注册信息已变化，请重新发现插件')
+                return child
             except BaseException:
+                if self._dispose([child]) is not None:
+                    track_pending(self)
                 raise
         finally:
             with self.lock:
@@ -316,56 +525,70 @@ class Worker:
     def status(self):
         with self.lock:
             return dict(active=self.active, max_concurrency=self.limit, failures=self.failures,
-                        disabled=self.closed or self.failures >= self.threshold)
+                        disabled=self.closed)
+
+    def _fault(self, code, stage):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self.failures += 1
+        plugins._worker_fault(self.ctx, code, stage)
 
     def call(self, target, payload, body=None):
+        request = dict(target=target, payload=payload, body=body,
+                       role=plugins.current_role(), remote=plugins.current_remote())
         try:
-            frame = encode(dict(target=target, payload=payload, body=body,
-                                role=plugins.current_role(), remote=plugins.current_remote()))
+            encode(request)
         except (TypeError, ValueError, RecursionError, OverflowError):
             raise CliError('bad_param', '插件请求必须是 1 MiB 以内的 JSON') from None
         with self.lock:
-            if self.closed or self.failures >= self.threshold:
-                raise CliError('worker_disabled', '插件进程已停用，请重启插件')
+            if self.closed:
+                raise CliError('worker_disabled', '插件进程已停用，请重试启用')
             if self.active >= self.limit:
                 raise CliError('worker_busy', '插件并发已满，请稍后重试')
             self.active += 1
             child = self.idle.pop() if self.idle else None
 
-        # 不持锁启动或等待；每个槽独占管道，崩溃/超时不重放有副作用的调用。
-        healthy = False
+        stage = 'start' if child is None else 'call'
         try:
             if child is None:
                 child = self._start()
-            reply = child.exchange(frame, self.timeout)
-            healthy = True
-            if 'error' in reply:
-                err = reply.get('error')
-                if (isinstance(err, dict) and isinstance(err.get('code'), str)
-                        and isinstance(err.get('message'), str)
-                        and (err.get('hint') is None or isinstance(err.get('hint'), str))):
-                    raise CliError(err['code'], err['message'], err.get('hint') or '')
-                raise CliError('worker_protocol', '插件进程返回了无效错误')
-            return reply['result']
+            stage = 'call'
+            request.update(self._state())
+            selection = None
+            if 'intake:asset.source' in (self.ctx.permissions or {}).get('capabilities', ()):
+                selection = _resource_selection(body if isinstance(target, list) else payload)
+            callback = partial(self._callback, selection=selection) if selection else self._callback
+            reply = child.exchange(request, self.timeout, callback=callback)
+            if selection and 'result' in reply:
+                self._check_resource_context()
+            with self.lock:
+                if self.closed:
+                    raise CliError('worker_disabled', '插件进程已停用')
+                if 'result' in reply:
+                    self.commit(reply['changes'])
+        except CliError as exc:
+            if exc.code in FAILURES:
+                self._fault(exc.code, stage)
+            raise
+        except FrameLimit:
+            raise CliError('bad_param', '请求与插件私有数据合计超过 1 MiB') from None
+        except Exception:
+            self._fault('worker_failed', stage)
+            raise CliError('worker_failed', FAILURES['worker_failed']) from None
         finally:
             with self.lock:
                 self.active -= 1
-                if self.failures < self.threshold:
-                    self.failures = 0 if healthy else self.failures + 1
-                dispose = []
-                if child is not None:
-                    (self.idle if healthy else dispose).append(child)
-                if self.closed or self.failures >= self.threshold:
-                    dispose.extend(self.idle)
-                    self.idle.clear()
-            close_error = self._dispose(dispose)
-            if close_error is not None:
-                print(f'[worker] 回收子进程失败：{type(close_error).__name__}', file=sys.stderr)
-                with self.lock:
-                    still = bool(self._children)
-                if still:
-                    track_pending(self)
+                if not self.closed and child is not None:
+                    self.idle.append(child)
             self._maybe_unregister_atexit()
+        if 'error' in reply:
+            err = reply['error']
+            message = plugins._public_error(plugin_logs._redact(err['message'], 300))
+            hint = plugins._scrub_paths(plugin_logs._redact(err['hint'], 300))
+            raise CliError(err['code'], message, hint)
+        return reply['result']
 
     def restart(self):
         with self.lock:
@@ -400,14 +623,36 @@ class Worker:
             raise err
 
 
-def attach(ctx, entry):
+def attach(ctx, entry, loaded):
     worker = Worker(ctx, entry)
     ctx._worker = worker
     try:
-        for cap in worker.schema['capabilities']:
+        schema = worker.schema
+        if (not isinstance(schema, dict) or set(schema) != {'capabilities', 'routes'}
+                or not all(isinstance(rows, list) and len(rows) <= 128 for rows in schema.values())):
+            raise CliError('worker_protocol', FAILURES['worker_protocol'])
+        protected = {c['name'] for owner in loaded if owner.plugin_id in permissions.OFFICIAL_PLUGINS
+                     for c in owner._capabilities}
+        for cap in schema['capabilities']:
+            if (not isinstance(cap, dict) or set(cap) != {'name', 'title', 'kind', 'scope', 'admin_only', 'version',
+                                                        'path_keys', 'description', 'payload', 'result'}
+                    or type(cap['admin_only']) is not bool or not isinstance(cap['path_keys'], list)):
+                raise CliError('worker_protocol', FAILURES['worker_protocol'])
+            if cap['name'] in protected or cap['name'].split('.')[0] in permissions.CORE_PLUGINS:
+                raise CliError('permission_denied', FAILURES['permission_denied'])
             ctx.register_capability(handler=partial(worker.call, cap['name']), **cap)
-        for method, path in worker.schema['routes']:
-            ctx.register_route(method, path, partial(worker.call, [method, path]))
+        actual = {cap['name']: cap['version'] for cap in ctx._capabilities}
+        if 'provides' in ctx.manifest and actual != ctx.manifest['provides']:
+            raise CliError('worker_changed', FAILURES['worker_changed'])
+        for route in schema['routes']:
+            if (not isinstance(route, list) or len(route) != 4 or not isinstance(route[1], str)
+                    or any(type(flag) is not bool for flag in route[2:])):
+                raise CliError('worker_protocol', FAILURES['worker_protocol'])
+            method, path, local, browser = route
+            handler = partial(worker.call, [method, path])
+            handler.local_browser_only = local
+            handler.browser_session_only = browser
+            ctx.register_route(method, path, handler)
     except BaseException:
         try:
             worker.close()
