@@ -240,9 +240,9 @@ function boot() {
   }
   wire();
   preparePromptTools();
-  // 首屏是普通列表：同步按钮的 ghost / aria-pressed，别让「去重」看起来是选中态。
-  setStyleMode('normal');
   const host = parent !== window && parent.agentBridgePanels;
+  if (!IS_STANDALONE && (!host || host.localAdmin?.())) RecipeBrowser.init();
+  else setStyleMode('normal');
   const recipes = byId('open-recipes');
   if (host && host.list().some(p => p.id === 'style')) {
     recipes.hidden = false;

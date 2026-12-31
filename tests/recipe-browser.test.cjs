@@ -1,0 +1,188 @@
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const test = require('node:test');
+const {setImmediate: settle} = require('node:timers/promises');
+const vm = require('node:vm');
+
+class Element {
+  children = [];
+  classList = {toggle() {}};
+  value = '';
+  textContent = '';
+  scrollTop = 0;
+  clientHeight = 300;
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(key, value) { this[key] = value; }
+  removeAttribute(key) { delete this[key]; }
+  focus() { this.focused = true; }
+  scrollIntoView() {}
+  click() { return this.onclick(); }
+  all() { return [this, ...this.children.flatMap(child => child.all())]; }
+  button(label) {
+    const found = this.all().find(child => child.onclick && child.textContent === label);
+    assert.ok(found, '缺少按钮 ' + label);
+    return found;
+  }
+}
+
+const recipe = {scope:'S', recipe_id:'R', version:'v2', current_version:'v2', title:'水墨',
+  favorite:false, versions:[], images:[], sources:[], related:[]};
+const result = {scope:'S', revision:3, counts:{recipe:1, family:1, image:1}};
+
+function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) {
+  const nodes = new Map();
+  function byId(id) {
+    if (!nodes.has(id)) nodes.set(id, new Element());
+    return nodes.get(id);
+  }
+  const views = byId('recipe-views');
+  const tabs = ['image', 'recipe', 'family'].map(view => Object.assign(new Element(), {dataset:{view}}));
+  views.querySelectorAll = () => tabs;
+  const detail = byId('recipe-detail');
+  detail.hidden = true;
+  byId('recipe-filter').querySelector = () => new Element();
+  const requests = [], drafts = [], errors = [];
+  let filters;
+  const context = vm.createContext({
+    AbortController, AbortSignal, URLSearchParams, addEventListener() {},
+    document:{getElementById:byId, createElement:() => new Element(), querySelectorAll:() => []},
+    sessionStorage,
+    RecipeFilters:{mount(node, handlers) { filters = handlers; return {restore() {}}; }},
+    RecipeDraft:{mount(node, item) { drafts.push(item); }, works() {}}, RecipeVariants:{mount() {}, diffText() {}},
+  });
+  context.window = context;
+  for (const name of ['app-core', 'app-styles', 'recipe-browser']) {
+    const source = readFileSync(join(__dirname, '../plugins/intake/static/' + name + '.js'), 'utf8');
+    vm.runInContext(source, context, {filename:name + '.js'});
+  }
+  context.toast = (message, kind) => { if (kind === 'err') errors.push(message); };
+  context.api = (path, options) => {
+    const query = Object.fromEntries(new URL(path, 'https://example.test').searchParams);
+    requests.push(query);
+    return respond(query, options);
+  };
+  context.RecipeBrowser.init();
+  return {views, tabs, filters, drafts, errors, requests, detail, grid:byId('recipe-grid'),
+    pager:byId('recipe-pages'), search:byId('style-search'), reload:context.loadStyles};
+}
+
+test('a late list response cannot overwrite newer search results', async () => {
+  let finish, firstSignal;
+  const ui = mount((query, {signal}) => {
+    if (JSON.parse(query.filters).q) return {...result, items:[recipe]};
+    firstSignal = signal;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const pending = ui.reload();
+  ui.search.value = '水墨';
+  await ui.reload();
+  assert.equal(firstSignal.aborted, true);
+  finish({...result, items:[]});
+  await pending;
+  assert.ok(ui.grid.all().some(node => node.textContent === recipe.title));
+  assert.equal(ui.grid.inert, false);
+});
+
+test('an interrupted iframe restore and missing comparison still reopen the selected version', async () => {
+  const ref = {scope:'S', recipe_id:'R', version:'v2'};
+  const stored = JSON.stringify({scope:'S', revision:3, view:'recipe', search:'水墨', sort:'newest', filters:{},
+    pages:{}, selected:{recipe:ref}, open:true, compare:{...ref, recipe_id:'missing'}});
+  const records = new Map([['intake.recipe.location', stored]]);
+  const storage = {getItem:key => records.get(key) ?? null, removeItem:key => records.delete(key)};
+  const respond = query => {
+    if (query.recipe_id === 'missing') throw Error('版本不可用');
+    return {...result, items:[recipe], item:recipe};
+  };
+  mount(respond, storage);
+  const ui = mount(respond, storage);
+  await ui.reload();
+  assert.equal(ui.search.value, '水墨');
+  assert.equal(ui.grid.children.length, 1);
+  assert.equal(ui.drafts[0].version, 'v2');
+});
+
+test('keyboard view changes preserve page and scroll until filters change', async () => {
+  const ui = mount(query => ({...result, items:[], next_cursor:query.cursor ? null : 'page-two'}));
+  await ui.reload();
+  await ui.pager.button('下一页').click();
+  assert.equal(ui.pager.button('下一页').disabled, true);
+  ui.grid.scrollTop = 153;
+  ui.views.onkeydown({target:ui.tabs[1], key:'End', preventDefault() {}});
+  await settle();
+  assert.equal(ui.tabs[2].focused, true);
+  assert.equal(ui.requests.at(-1).view, 'family');
+  assert.equal(ui.requests.at(-1).cursor, undefined);
+  ui.tabs[1].click();
+  await settle();
+  assert.equal(ui.requests.at(-1).cursor, 'page-two');
+  assert.equal(ui.grid.scrollTop, 153);
+  ui.filters.change({filters:{favorite:false}, sort:'oldest'});
+  await settle();
+  const query = ui.requests.at(-1);
+  assert.equal(query.cursor, undefined);
+  assert.equal(query.sort, 'oldest');
+  assert.deepEqual(JSON.parse(query.filters), {favorite:false});
+  assert.equal(ui.pager.button('上一页').disabled, true);
+});
+
+test('an image bound to two versions waits for an explicit choice before offering a draft', async () => {
+  const old = {...recipe, version:'v1'};
+  const image = {scope:'S', resource_id:'I', version:'img', recipes:[recipe, old]};
+  const ui = mount(query => {
+    if (query.limit) return {...result, items:[image]};
+    return {...result, item:query.view === 'image' ? image : old};
+  });
+  ui.tabs[0].click();
+  await settle();
+  await ui.grid.children[0].click();
+  assert.equal(ui.drafts.length, 0);
+  assert.equal(ui.requests.some(query => query.view === 'recipe'), false);
+  await ui.detail.button('水墨 · v1').click();
+  assert.deepEqual(ui.requests.at(-1), {view:'recipe', scope:'S', recipe_id:'R', version:'v1'});
+  assert.deepEqual(ui.drafts.map(item => item.version), ['v1']);
+});
+
+test('family detail keeps the filtered variant and only admits known legacy thumbnail paths', async () => {
+  const thumb='/api/intake/thumb?h='+'a'.repeat(40);
+  const match={...recipe, family_id:'F', thumb_url:thumb+'&t='};
+  const main={...match,recipe_id:'main',title:'主画风'};
+  const family={scope:'S',family_id:'F',main,recipe:match,recipes:[main,match],recipe_count:2};
+  const ui=mount(query=>{
+    if (query.limit) return {...result,items:[family,{...family,recipe:{...match,thumb_url:'/api/other'}}]};
+    if (query.view==='family') return {...result,item:{...family,recipe:main}};
+    return {...result,item:match};
+  });
+  await ui.tabs[2].click();
+  assert.deepEqual(ui.grid.all().filter(n=>n.src).map(n=>n.src),[thumb]);
+  assert.ok(ui.grid.all().some(n=>n.textContent==='命中变种'));
+  await ui.grid.children[0].click();
+  assert.equal(ui.requests.at(-1).recipe_id,match.recipe_id);
+  assert.equal(ui.drafts[0].title,match.title);
+});
+
+test('a rejected favorite restores controls and a retry refreshes the selected recipe', async () => {
+  const writes = [];
+  const ui = mount((query, {method, body}) => {
+    if (method === 'POST') {
+      writes.push(structuredClone(body));
+      if (writes.length === 1) throw Error('写入被拒绝');
+      return {...result, revision:4};
+    }
+    const item = {...recipe, favorite:writes.length === 2};
+    return {...result, revision:item.favorite ? 4 : 3, items:[item], item};
+  });
+  await ui.reload();
+  await ui.grid.children[0].click();
+  await ui.detail.button('收藏配方').click();
+  assert.deepEqual(ui.errors, ['写入被拒绝']);
+  assert.equal(ui.views.inert, false);
+  assert.equal(ui.search.disabled, false);
+  assert.equal(ui.detail.button('收藏配方')['aria-pressed'], 'false');
+  await ui.detail.button('收藏配方').click();
+  const payload = {scope:'S', revision:3, action:'favorite', value:true,
+    recipe:{scope:'S', recipe_id:'R', version:'v2'}};
+  assert.deepEqual(writes, [payload, payload]);
+  assert.equal(ui.detail.button('取消收藏配方')['aria-pressed'], 'true');
+});

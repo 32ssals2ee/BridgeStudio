@@ -310,7 +310,10 @@ function wire() {
     else loadStyles();
   });
   styleSearch.addEventListener('input', debounce(function () {
-    if (styleMode === 'dedupe') setStyleMode('normal');
+    if (styleMode === 'dedupe') {
+      stylesLoaded = false;
+      return setStyleMode('normal');
+    }
     loadStyles();
   }, 280));
   if (styleDedupeBtn) {

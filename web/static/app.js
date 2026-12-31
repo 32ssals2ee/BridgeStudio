@@ -114,3 +114,76 @@ const syncWorkspaceStartup = (() => {
     return restore(session);
   };
 })();
+
+// 来源受当前素材面板及其代际约束。草稿票据留在宿主，确认时只交回原对象。
+window.beginRecipeDraft = doc => {
+  const panels = window.agentBridgePanels, draft = window.MimiDraft;
+  const panel = activeEditPanel(doc), detail = state.detail, workflow = state.wf;
+  if (panel?.id !== 'intake' || !panels.localAdmin()) throw Error('请从本机管理员工作台打开画风库');
+  if (!draft?.snapshot || !draft.apply) throw Error('创作草稿服务尚未就绪');
+  if (!workflow || detail?.id !== workflow || state.loading) throw Error('请先在创作台选择工作流');
+  const preview = draft.snapshot(), content = preview.content;
+  if (content.workflow !== workflow) throw Error('创作草稿与当前工作流不匹配');
+  const variant = currentVariant(detail), turn = selection;
+  const fields = detail.fields.filter(f => !f.hidden && fieldVisibleInVariant(f, variant));
+  const groups = visibleLoraFields(detail).filter(f => !f.hidden && !f.lora_model_only);
+  const instance = $('#instanceSel')?.value;
+  let used = false;
+  function check() {
+    const live = activeEditPanel(doc);
+    if (used || live?.id !== 'intake' || live.generation !== panel.generation || !panels.localAdmin() ||
+        state.loading || state.sending || state.detail !== detail || turn !== selection ||
+        instance !== $('#instanceSel')?.value || currentVariant(detail) !== variant || draft !== window.MimiDraft) {
+      throw Error('面板、工作流或实例已变化，请重新预览');
+    }
+    used = true;
+  }
+  function apply(patch, recipe, image) {
+    check();
+    if (recipe) {
+      const {scope, recipe_id, version} = recipe;
+      const selected = content.selected;
+      // 作品索引从 selected 读配方版本，原先选中的资源引用随素材一起保留。
+      patch.selected = {scope, recipe_id, version};
+      const materials = [...(content.materials || [])];
+      for (const item of [selected, image]) {
+        if (!item?.resource_id || !item.scope || !item.version) continue;
+        const {scope, resource_id, version, last_status} = item;
+        const ref = {scope, resource_id, version};
+        if (last_status) ref.last_status = last_status;
+        const index = materials.findIndex(r => r.scope === scope && r.resource_id === resource_id && r.version === version);
+        if (index < 0) materials.push(ref);
+        else if (last_status) materials[index] = ref;
+      }
+      if (materials.length) patch.materials = materials;
+      if (selected && typeof selected === 'object' && !selected.resource_id) {
+        patch.selected = {...selected, ...patch.selected};
+      }
+    }
+    draft.apply(patch, preview);
+    panels.openTab('gen');
+    toast('已填入创作草稿 · 可撤回');
+  }
+  function compare({params, loraDrafts}, axis) {
+    check();
+    if (!window.LoRASweep?.open || $('#sweepDialog').open) throw Error('请先确认测试中心对照实验可用');
+    if (JSON.stringify(draft.snapshot()) !== JSON.stringify(preview)) throw Error('创作草稿有变化，请重新预览');
+    // 用实际提交参数保证角色、种子和未改动的分组一致。替换组不沿用上一组的触发词。
+    const base = {...collectParams(true), ...params};
+    if (loraDrafts) {
+      for (const [key, group] of Object.entries(loraDrafts)) base[key] = checkedLoraStack(group.stack);
+      if (base.__studio_words) {
+        const kept = visibleLoraFields(detail).flatMap(f => loraDrafts[f.key] ? [] : content.loraDrafts[f.key].stack);
+        const words = window.StudioEdits.activeWords(kept);
+        if (words.length) base.__studio_words = words;
+        else delete base.__studio_words;
+      }
+    }
+    return window.LoRASweep.open({...axis, workflow, params:base});
+  }
+  return {workflow, revision:preview.revision, prompt:detail.prompt_slot, negative:detail.negative_slot || 'negative',
+    model:detail.model_slot, variantField:detail.variant_field, params:structuredClone(content.params),
+    fixed:content.fixed || [], seedPlan:content.seedPlan,
+    fields:fields.map(({key,label,type,input}) => ({key,label,type,input})),
+    groups:groups.map(({key,label}) => ({key,label})), apply, compare};
+};

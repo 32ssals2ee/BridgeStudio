@@ -28,8 +28,9 @@ async function jumpToNote() {
       selectTab('prompts'); renderPrompts([item]);
       setStatus(promptsStatus,'已按标记定位 · 刷新返回列表','ok');
     } else {
-      ++stylesSeq; stylesLoaded=true; stylesItems=[item];
-      selectTab('styles'); renderStyles([item]);
+      ++stylesSeq;
+      setStyleMode('normal', [item]);
+      selectTab('styles');
       setStatus(stylesStatus,'已按标记定位 · 刷新返回列表','ok');
     }
   } catch (e) { toast(errText(e),'err'); }
@@ -274,6 +275,7 @@ async function styleToRecipe(item, button) {
 }
 
 async function loadStyles() {
+  if (styleMode === 'browse') return RecipeBrowser.reload();
   var seq = ++stylesSeq;
   setStatus(stylesStatus, '加载画风…', 'busy');
   var query = styleSearch.value.trim();
@@ -287,7 +289,7 @@ async function loadStyles() {
     var items = [...(assets.value?.items || []), ...(data?.items || [])];
     stylesItems = items;
     stylesLoaded = true;
-    if (styleMode === 'dedupe') return;
+    if (styleMode !== 'normal') return;
     renderStyles(items);
     if (assets.status === 'rejected') {
       setStatus(stylesStatus, '统一资源读取失败 · ' + errText(assets.reason), 'warn');
@@ -300,7 +302,7 @@ async function loadStyles() {
     if (seq !== stylesSeq) return;
     stylesLoaded = false;
     stylesItems = [];
-    if (styleMode === 'dedupe') return;
+    if (styleMode !== 'normal') return;
     clear(styleList);
     stylesEmpty.hidden = false;
     setStatus(stylesStatus, '画风加载失败：' + errText(error), 'err');
@@ -479,7 +481,7 @@ async function loadDedupe() {
       );
     }
   } catch (error) {
-    if (seq !== dedupeState.seq) return;
+    if (seq !== dedupeState.seq || styleMode !== 'dedupe') return;
     dedupeState.loaded = false;
     dedupeState.groups = [];
     dedupeState.pages = [];
@@ -491,12 +493,17 @@ async function loadDedupe() {
   }
 }
 
-function setStyleMode(mode) {
-  styleMode = mode === 'dedupe' ? 'dedupe' : 'normal';
+function setStyleMode(mode, located) {
+  if (styleMode === 'browse') RecipeBrowser.leave();
+  if (located) {
+    stylesLoaded = true;
+    stylesItems = located;
+  }
+  styleMode = mode;
   var dedupe = styleMode === 'dedupe';
-  styleList.hidden = dedupe;
+  styleList.hidden = mode !== 'normal';
   dedupeList.hidden = !dedupe;
-  if (dedupe) stylesEmpty.hidden = true;
+  if (mode !== 'normal') stylesEmpty.hidden = true;
   if (dedupeCount) dedupeCount.hidden = !dedupe;
   if (styleDedupeBtn) {
     styleDedupeBtn.classList.toggle('active', dedupe);
@@ -504,9 +511,10 @@ function setStyleMode(mode) {
     styleDedupeBtn.setAttribute('aria-pressed', dedupe ? 'true' : 'false');
   }
   if (styleNormalBtn) {
-    styleNormalBtn.classList.toggle('ghost', dedupe);
-    styleNormalBtn.setAttribute('aria-pressed', dedupe ? 'false' : 'true');
+    styleNormalBtn.classList.toggle('ghost', mode !== 'normal');
+    styleNormalBtn.setAttribute('aria-pressed', String(mode === 'normal'));
   }
+  if (mode === 'browse') return;
   if (dedupe) {
     // 每次点「去重」都强制重扫：库可能在别处改过，缓存失效时也要能手动刷新。
     loadDedupe();
