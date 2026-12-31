@@ -559,6 +559,7 @@ async function fetchStyleCheck(item) {
   try {
     return await api('/api/intake/style-check?' + query);
   } catch (error) {
+    if (MODE === 'embedded') throw error;
     setStatus(genStatus, '本地资源检查失败，按原样载入：' + errText(error), 'warn');
     return null;
   }
@@ -632,6 +633,7 @@ function openStyleCheck(item, check) {
     styleCheckStatus.textContent = notes.join('；');
   }
   if (styleCheckModal) styleCheckModal.hidden = false;
+  styleCheckCancel?.focus();
   return new Promise(function (resolve) {
     styleCheckState.resolve = resolve;
   });
@@ -655,11 +657,14 @@ function styleWithDecisions(item, decisions) {
   var groups = (item.groups || []).map(function (group) {
     var rows = [];
     (group.loras || []).forEach(function (row) {
-      var pick = choices[row.name];
+      var pick = group.active === false || row.active === false ? null : choices[row.name];
       if (pick === '__skip__') return;
       var copy = {};
       Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
-      if (pick && pick !== '__keep__') copy.name = pick;
+      if (pick && pick !== '__keep__' && pick !== row.name) {
+        copy.name = pick;
+        delete copy.version;
+      }
       rows.push(copy);
     });
     var next = {};
@@ -714,11 +719,51 @@ function applyModelReplacement(value, currentModel) {
   return true;
 }
 
-async function applyStyleWithCheck(item) {
+async function previewArchive(item, source) {
+  if (!window.parent.beginRecipeDraft) throw Error('请从本机管理员工作台打开画风库');
+  const draft = window.parent.beginRecipeDraft(document);
+  const active = () => draft.current() && (!source || source.isConnected &&
+    !source.closest('[hidden], details:not([open]), .panel:not(.active)'));
+  let check, warning, replacement;
+  try {
+    check = await fetchStyleCheck(item);
+  } catch (error) {
+    warning = '本地资源检查失败，请核对后再应用 · ' + errText(error);
+  }
+  if (!active()) return;
+  // 检查接口返回整份档案。单独载入时只询问所选阶段，同名行沿用一次选择。
+  const names = new Set(item.groups.filter(group => group.active !== false)
+    .flatMap(group => group.loras.filter(row => row.active !== false).map(row => row.name)));
+  if (!warning && ((!check?.lora_checked && names.size) || (item.model && !check?.model_checked))) {
+    warning = '本地清单不完整，请核对所用模型和 LoRA。';
+  }
+  if (check?.has_missing) {
+    const missing = check.missing_loras.filter(row => names.delete(row.name));
+    const count = missing.length + (check.model_checked && !check.model_local ? 1 : 0);
+    if (count) {
+      const result = await openStyleCheck(item, {...check,missing_loras:missing,missing_count:count});
+      if (result.action !== 'apply' || !active()) return;
+      item = styleWithDecisions(item, result.decisions);
+      if (result.decisions.model !== '__keep__') replacement = result.decisions.model;
+    }
+  }
+  await RecipeDraft.archive(draft, item, replacement, warning);
+}
+
+async function applyStyleWithCheck(item, source) {
   if (!item || styleCheckBusy) return;       // 在途请求 / 弹窗打开中：不重复发起
   styleCheckBusy = true;
   try {
+    if (MODE === 'embedded') {
+      await previewArchive(item, source);
+      return;
+    }
+    if (item.groups?.some(group => group.active === false)) {
+      return setStatus(genStatus,'此表单无法表示整组停用，请在工作台的画风档案中载入。','warn');
+    }
     await applyStyleWithCheckInner(item);
+  } catch (error) {
+    toast(errText(error),'err');
   } finally {
     styleCheckBusy = false;
   }
@@ -790,11 +835,12 @@ async function applyStyleWithCheckInner(item) {
   );
 }
 
-async function styleToGen(item) {
+async function styleToGen(item, source) {
   if (IS_STANDALONE) {
     toast('独立模式不支持生图（没有框架 / ComfyUI）', 'warn');
     return;
   }
+  if (MODE === 'embedded') return applyStyleWithCheck(item, source);
   selectTab('gen');
   try {
     await ensureWorkflows();
@@ -808,7 +854,7 @@ async function openStylePicker() {
   if (!genStyles.length) {
     try {
       var data = await api('/api/intake/styles?limit=200');
-      genStyles = data && Array.isArray(data.items) ? data.items.flatMap(LOGIC.stageChoices) : [];
+      genStyles = data && Array.isArray(data.items) ? data.items.map(LOGIC.archiveStyle).flatMap(LOGIC.stageChoices) : [];
     } catch (error) {
       setStatus(genStatus, '画风加载失败：' + errText(error), 'err');
       return;
