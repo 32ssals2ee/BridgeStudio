@@ -165,7 +165,10 @@ class MergedHost(unittest.TestCase):
                         self.assertEqual(json.loads(raw)['error']['code'], error)
 
         check(True)
-        self._data('/api/plugins/disable', {'id': 'intake'})
+        self.assertEqual(self.request('/api/plugins/disable', {'id': 'intake'})[0], 403)
+        # 用无此核心保护项的合成发行策略复现提供方离线和恢复。
+        with patch.object(plugins.permissions, 'CORE_PLUGINS', plugins.permissions.CORE_PLUGINS - {'intake'}):
+            self._data('/api/plugins/disable', {'id': 'intake'})
         try:
             check(False)
         finally:
@@ -193,7 +196,9 @@ class MergedHost(unittest.TestCase):
         check(True)
         with patch.object(plugins, 'capability_providers', return_value=[{'plugin': 'other'}]):
             check(False)
-        self._data('/api/plugins/disable', {'id': 'run'})
+        self.assertEqual(self.request('/api/plugins/disable', {'id': 'run'})[0], 403)
+        with patch.object(plugins.permissions, 'CORE_PLUGINS', plugins.permissions.CORE_PLUGINS - {'run'}):
+            self._data('/api/plugins/disable', {'id': 'run'})
         try:
             state = check(False)
             state['doc']['series'][0]['pages'][0]['sections'][0]['text'] = 'offline'

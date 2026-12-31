@@ -1,0 +1,26 @@
+{
+  "id": "fault_demo",
+  "name": "隔离故障测试",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "requires": [],
+  "optional": [],
+  "provides": {
+    "fault_demo.run": 1
+  },
+  "permissions": {
+    "storage": true
+  },
+  "worker": {
+    "timeout": 0.5,
+    "max_concurrency": 2
+  },
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null
+}

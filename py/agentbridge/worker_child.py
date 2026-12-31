@@ -1,37 +1,81 @@
 """由 worker.py 以独立解释器启动。导入插件、setup、调用、投影均在这里发生。"""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agentbridge import config, plugins
+from agentbridge import permissions, plugins, sdk
 from agentbridge.output import CliError
-from agentbridge.worker import MAX_FRAME, encode
+from agentbridge.worker import MAX_FRAME, FrameLimit, decode, encode
+
+
+class PendingStore:
+    """只传本插件快照。只有宿主验证过的成功回复才会合并变更。"""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.changes = {}
+        self.values = {}
+
+    def all(self):
+        if not self.ctx.facade.has('storage'):
+            self.ctx.facade.deny('storage', '未授权私有存储')
+        return {**self.values, **self.changes}
+
+    def get(self, key, default=None):
+        return self.all().get(key, default)
+
+    def update(self, values):
+        current = self.all()
+        self.changes.update(values)
+        return {**current, **self.changes}
+
+    def set(self, key, value):
+        self.update({key: value})
+
+
+class Settings:
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def get_all(self):
+        return dict(self.values)
+
+
+def _begin(ctx, request):
+    ctx.store.values = request['store']
+    ctx.store.changes = {}
+    ctx.settings.values = request['settings']
 
 
 def load(init):
     root = Path(init['root'])
-    config.load(init['config'])
-    plugins._in_worker = True  # 禁止从 worker 再发现整套安装，尤其不能递归启动自己
+    plugins._in_worker = True
     private = root / 'deps'
     if private.is_dir():
         if not private.resolve().is_relative_to(root):
             raise ValueError('deps 不能指向插件目录外')
         sys.path.insert(0, str(private))
-    ctx = plugins.PluginContext(root.name, root, init['manifest'])
+    perms = permissions.validate_permissions(init['manifest'].get('permissions'))
+    ctx = plugins.PluginContext(root.name, root, init['manifest'], permissions_decl=perms)
+    ctx._private_root = Path(init['private'])
+    ctx.store = PendingStore(ctx)
+    ctx.settings = Settings()
+    ctx._sdk = sdk.Context(ctx)
+    _begin(ctx, init)
     plugins._setup_local(ctx, Path(init['entry']))
-    if ctx._commands or ctx._hooks or ctx._panels or ctx._statics:
-        raise ValueError('process 插件只支持 JSON 能力和路由')
     if not (ctx._capabilities or ctx._routes):
         raise ValueError('process 插件没有注册能力或路由')
     caps = [{k: v for k, v in cap.items() if k not in ('handler', 'public')} for cap in ctx._capabilities]
     routes = {(method, path): fn for method, path, fn in ctx._routes}
-    return ctx, routes, dict(capabilities=caps, routes=list(routes))
+    metadata = [[method, path, bool(getattr(fn, 'local_browser_only', False)),
+                 bool(getattr(fn, 'browser_session_only', False))] for (method, path), fn in routes.items()]
+    return ctx, routes, dict(capabilities=caps, routes=metadata)
 
 
 def dispatch(ctx, routes, request):
@@ -44,6 +88,39 @@ def dispatch(ctx, routes, request):
         return cap['public'](value) if cap['public'] else value
 
 
+def handle(ctx, routes, request, reader, writer):
+    tag = {'v': request['v'], 'id': request['id']}
+
+    def call_host(plugin, name, payload):
+        writer.write(encode(dict(tag, call=dict(plugin=plugin, name=name, payload=payload))))
+        writer.flush()
+        reply = decode(reader.readline(MAX_FRAME + 1))
+        if 'error' in reply:
+            raise CliError(reply['error'], '宿主能力暂不可用')
+        return reply['result']
+
+    try:
+        _begin(ctx, request)
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as scratch:
+            ctx._sdk._temp = Path(scratch)
+            ctx._sdk._request = call_host
+            result = dispatch(ctx, routes, request)
+        if ctx._permission_denied:
+            return encode(dict(tag, failure='permission_denied'))
+        try:
+            return encode(dict(tag, result=result, changes=ctx.store.changes))
+        except FrameLimit:
+            raise
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return encode(dict(tag, failure='worker_protocol'))
+    except CliError as exc:
+        if ctx._permission_denied:
+            return encode(dict(tag, failure='permission_denied'))
+        return encode(dict(tag, error=dict(code=exc.code, message=exc.message, hint=exc.hint)))
+    finally:
+        ctx._sdk._request = ctx._sdk._temp = None
+
+
 def main():
     # 复制原始管道后移走 fd 0/1，print、原生库日志和 input 不会占用协议通道。
     reader = os.fdopen(os.dup(0), 'rb')
@@ -52,23 +129,29 @@ def main():
         os.dup2(empty.fileno(), 0)
     os.dup2(2, 1)
     with reader, writer:
+        init = decode(reader.readline(MAX_FRAME + 1))
+        tag = {'v': init['v'], 'id': init['id']}
         try:
-            ctx, routes, schema = load(json.loads(reader.readline(MAX_FRAME + 1)))
-            ready = encode({'result': schema})
-        except Exception as exc:
-            writer.write(encode({'failure': f'{type(exc).__name__}: {exc}'[:400]}))
+            ctx, routes, schema = load(init)
+            if ctx._permission_denied:
+                raise permissions.PluginPermissionDenied('初始化越权')
+            ready = encode(dict(tag, result=schema, changes=ctx.store.changes))
+        except permissions.PluginPermissionDenied:
+            writer.write(encode(dict(tag, failure='permission_denied')))
+            return
+        except Exception:
+            writer.write(encode(dict(tag, failure='worker_init')))
             return
         writer.write(ready)
         writer.flush()
         for line in iter(lambda: reader.readline(MAX_FRAME + 1), b''):
+            request = decode(line)
             try:
-                try:
-                    reply = {'result': dispatch(ctx, routes, json.loads(line))}
-                except CliError as exc:
-                    reply = {'error': dict(code=exc.code, message=exc.message, hint=exc.hint, data=exc.data)}
-                frame = encode(reply)
-            except Exception as exc:
-                frame = encode({'failure': f'插件执行或结果编码失败：{type(exc).__name__}'})
+                frame = handle(ctx, routes, request, reader, writer)
+            except FrameLimit:
+                frame = encode(dict(v=request['v'], id=request['id'], failure='worker_limit'))
+            except Exception:
+                frame = encode(dict(v=request['v'], id=request['id'], failure='worker_failed'))
             writer.write(frame)
             writer.flush()
 

@@ -6,10 +6,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
 from collections import deque
+
+from . import config
+from .filelock import atomic_write_json
 
 MAX_ITEMS = 300
 MAX_MESSAGE = 1000
@@ -100,3 +104,38 @@ def reset() -> None:
     """测试隔离用。"""
     with _lock:
         _rings.clear()
+
+
+def _fault_path(pid):
+    return config.global_state_root() / 'plugin_faults' / (pid + '.json')
+
+
+def fault_entry(pid, stage, code):
+    from .worker import FAILURES
+    if stage not in ('start', 'call') or not isinstance(code, str) or code not in FAILURES:
+        stage, code = 'start', 'worker_storage'
+    phase = '初始化' if stage == 'start' else '调用'
+    category = 'permission' if code == 'permission_denied' else 'runtime'
+    return dict(dir=pid, kind='worker_disabled', category=category, stage=stage, code=code, trace='',
+                error=f'{phase}失败，已停用：{FAILURES[code]}（{code}）。修复后请重新启用。')
+
+
+def save_fault(entry):
+    pid = entry['dir']
+    log(pid, 'error', entry['error'], category=entry['category'], detail=entry['stage'])
+    atomic_write_json(_fault_path(pid), {k: entry[k] for k in ('stage', 'code')}, sync=True)
+
+
+def read_fault(pid):
+    try:
+        with _fault_path(pid).open('rb') as fh:
+            data = json.loads(fh.read(1024))
+        return fault_entry(pid, data['stage'], data['code'])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return fault_entry(pid, 'start', 'worker_storage')
+
+
+def clear_fault(pid):
+    _fault_path(pid).unlink(missing_ok=True)

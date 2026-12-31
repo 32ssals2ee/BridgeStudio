@@ -56,16 +56,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__, config, pathsafe
-from . import permissions, plugin_logs, plugin_settings
+from . import permissions, plugin_contract, plugin_logs, plugin_settings
 from .filelock import FileLock, atomic_write_json
 
 API_VERSION = 2
 
-_PLUGIN_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}\Z")
+_PLUGIN_ID = plugin_contract.PLUGIN_ID
 _PLAIN = re.compile(r"[\x00-\x1f\x7f<>]")
 
 # 能力总线：名字 <domain>.<verb>，kind/scope 受控；handler 必须是同步函数。
-CAP_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$")
+CAP_NAME_RE = plugin_contract.CAP_NAME
 CAP_KINDS = {"source", "sink", "inventory", "action"}
 CAP_SCOPES = {"any", "local"}
 _PATH_KEYS = {"path", "file_path", "installed_to", "config_path", "output_dir",
@@ -239,7 +239,8 @@ def _disabled_ids():
     raw = config.load().get("disabled_plugins")
     if not isinstance(raw, (list, tuple, set)):
         return []
-    return sorted({item for item in raw if isinstance(item, str) and _PLUGIN_ID.match(item)})
+    return sorted({item for item in raw if isinstance(item, str) and _PLUGIN_ID.match(item)}
+                  - permissions.CORE_PLUGINS)
 
 
 def _write_disabled(ids):
@@ -327,9 +328,12 @@ def _manifest_info(directory, *, scanning=False):
             raw = fh.read(_MANIFEST_LIMIT + 1)
         if len(raw) > _MANIFEST_LIMIT:
             raise ValueError()
-        data = json.loads(raw.decode("utf-8-sig"))
+        data = plugin_contract.decode(raw.decode("utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError()
+        # 旧 uses 只是联动提示，坏条目仍交给目录逐项过滤。
+        if b'\\u' in raw:
+            json.dumps({k: v for k, v in data.items() if k != 'uses'}, ensure_ascii=False).encode('utf8')
         return data
     except (OSError, ValueError, RecursionError) as exc:
         if scanning and isinstance(exc, OSError):
@@ -596,12 +600,15 @@ class PluginStore:
         finally:
             lock.release()
 
-    def _read_state(self) -> tuple[dict, bool]:
+    def _read_state(self, *, limit=None) -> tuple[dict, bool]:
         if not self.path.exists():
             return {}, False
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
-        except Exception:
+            if limit and self.path.stat().st_size > limit:
+                return {}, True
+            text = self.path.read_text(encoding="utf-8-sig")
+            data = plugin_contract.decode(text) if limit else json.loads(text)
+        except (OSError, RecursionError, ValueError):
             return {}, True
         if not isinstance(data, dict):
             return {}, True
@@ -616,14 +623,16 @@ class PluginStore:
     def set(self, key: str, value: Any) -> None:
         self.update({key: value})
 
-    def update(self, values: dict) -> dict:
+    def update(self, values: dict, *, limit=None) -> dict:
         if not isinstance(values, dict):
             raise TypeError("PluginStore.update 需要 dict")
         with self._locked():
-            data, corrupt = self._read_state()
+            data, corrupt = self._read_state(limit=limit)
             if corrupt:
                 raise RuntimeError(f"插件存储损坏，拒绝覆盖：{self.path.name}")
             data.update(values)
+            if limit and len(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode()) > limit:
+                raise CliError('worker_limit', '插件私有存储超过容量限制')
             atomic_write_json(self.path, data, sync=True)
             return data
 
@@ -651,6 +660,8 @@ class PluginContext:
         self.facade = permissions.PluginFacade(self)
         self.settings = plugin_settings.PluginSettings(self, settings_schema)
         self._worker = None
+        self._private_root = None
+        self._permission_denied = False
         self._retire_callbacks = []
         self._commands: list[Callable] = []
         self._routes: list[tuple[str, str, Callable]] = []
@@ -865,15 +876,17 @@ class PluginContext:
                             kind: str = "action", scope: str = "any",
                             admin_only: bool = False, path_keys=(),
                             public: Callable | None = None, description: str = "",
-                            payload: dict | None = None, result: dict | None = None) -> None:
+                            payload: dict | None = None, result: dict | None = None, version: int = 1) -> None:
         """注册能力（同步 handler；跨插件可发现、可调用）。
 
         `scope="local"` 或 `path_keys` 非空时，非 loopback 调用会被拒绝；
         `admin_only` 拒绝 viewer。`public` 投影默认走 `safe_public`。
         """
         name = str(name or "")
-        if not CAP_NAME_RE.match(name):
+        if len(name) > 128 or not CAP_NAME_RE.match(name):
             raise ValueError(f"能力名不合法：{name!r}（<domain>.<verb>，小写）")
+        if type(version) is not int or not 1 <= version <= 65535:
+            raise ValueError("能力版本必须是 1..65535 的整数")
         kind = str(kind or "action")
         if kind not in CAP_KINDS:
             raise ValueError(f"能力 kind 不支持：{kind!r}")
@@ -894,6 +907,7 @@ class PluginContext:
         desc = str(description or "").strip()[:500]
         self._capabilities.append({
             "name": name,
+            "version": version,
             "title": title,
             "kind": kind,
             "scope": scope,
@@ -918,6 +932,12 @@ class PluginContext:
 
     def state_dir(self, sub: str = "") -> Path:
         """框架数据目录（`.state/<sub>`），插件自己决定是否用。"""
+        if self._private_root is not None:
+            directory = pathsafe.resolve_within(self._private_root, sub)
+            if directory is None:
+                self.facade.deny("fs", "插件私有目录越界")
+            directory.mkdir(parents=True, exist_ok=True)
+            return directory
         return config.state_dir(sub)
 
     def current_role(self) -> str | None:
@@ -1014,10 +1034,12 @@ def _prepare(directory: Path, manifest: dict | None = None) -> tuple[PluginConte
     pid = raw_pid.strip()
     if not _PLUGIN_ID.match(pid):
         raise ValueError(f"插件 id 只能用安全字符（a-z0-9_-）：{pid!r}")
-    if pid != directory.name:
+    if raw_pid != pid or pid != directory.name:
         raise ValueError(f"插件目录名 {directory.name!r} 与 manifest id {pid!r} 不一致")
 
-    api = int(manifest.get("api") or 1)
+    api = manifest.get("api", 1)
+    if type(api) is not int or api < 1:
+        raise ValueError("清单 API 版本格式错误")
     if api > API_VERSION:
         raise ValueError(
             f"插件 API 版本 {api} 高于框架支持的 {API_VERSION}；"
@@ -1030,19 +1052,32 @@ def _prepare(directory: Path, manifest: dict | None = None) -> tuple[PluginConte
             f"插件要求框架 >= {required}，当前 {__version__}；请先升级 agent-bridge"
         )
 
-    entry = directory / str(manifest.get("entry") or "plugin.py")
+    entry_name = manifest.get("entry", "plugin.py")
+    if not isinstance(entry_name, str) or not entry_name.endswith(".py") or Path(entry_name).anchor or ".." in entry_name:
+        raise ValueError("清单 entry 必须是插件内的 Python 相对路径")
+    entry = directory / entry_name
     if not entry.is_file():
         raise FileNotFoundError(f"入口文件不存在：{entry}")
 
     mode = manifest.get("execution", "inprocess")
     if mode not in ("inprocess", "process"):
-        raise ValueError(f"未知的 execution：{mode!r}")
+        raise ValueError("清单 execution 无效")
+    if pid not in permissions.OFFICIAL_PLUGINS:
+        mode = "process"
+        manifest = dict(manifest, execution=mode, group="extension")
+    elif entry_name != "plugin.py" or entry.is_symlink() or _is_reparse(entry.lstat()):
+        raise ValueError("官方插件必须使用发行入口")
+    elif not permissions.is_trusted(pid):
+        from . import plugin_packages
+        if pid in plugin_packages.registry_snapshot()['packages']:
+            raise ValueError('本地包登记与发行插件 ID 冲突')
     if not entry.resolve().is_relative_to(directory.resolve()):
         raise ValueError("插件入口必须在自己的插件目录内")
     if mode == "process" and manifest.get("api") != API_VERSION:
-        raise ValueError("execution=process 要求 api: 2")
+        raise ValueError("execution=process 要求 API 版本 2")
     try:
         perms = permissions.validate_permissions(manifest.get("permissions"))
+        plugin_contract.validate(manifest, perms)
         schema = plugin_settings.validate_schema(manifest.get("settings"))
         ui = _validate_manifest_ui(manifest, pid)
     except (permissions.ManifestError, plugin_settings.SettingsSchemaError) as exc:
@@ -1084,7 +1119,7 @@ def _setup_local(ctx: PluginContext, entry: Path) -> None:
         setup = getattr(module, "setup", None)
         if not callable(setup):
             raise AttributeError("plugin.py 必须定义 setup(ctx)")
-        setup(ctx)
+        setup(getattr(ctx, "_sdk", ctx))
     except BaseException:
         # setup 可能已注册服务、事件或启动任务，失败时只退役本次候选。
         _retire(ctx)
@@ -1201,10 +1236,18 @@ def _scan(previous, errors):
     kept = [previous[e["dir"]] for e in errors]
     skip = set(_disabled_ids()) | {ctx.plugin_id for ctx in kept}
     candidates = []
+    core_only = os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1'
     with os.scandir(base) as it:
         for entry in sorted(it, key=lambda e: e.name):
             if entry.name.startswith(("_", ".")) or entry.name in skip or not _dir_entry_safe(entry):
                 continue
+            if core_only and entry.name not in permissions.CORE_PLUGINS:
+                continue
+            if _PLUGIN_ID.fullmatch(entry.name) and entry.name not in permissions.OFFICIAL_PLUGINS:
+                fault = plugin_logs.read_fault(entry.name)
+                if fault:
+                    errors.append(fault)
+                    continue
             directory = Path(entry.path)
             try:
                 manifest = _manifest_info(directory, scanning=True)
@@ -1238,12 +1281,14 @@ def discover(refresh: bool = False) -> list[PluginContext]:
             except OSError as exc:
                 _errors = _replace_error(_entry_error("", f"插件扫描失败：{type(exc).__name__}", "scan_failed"))
                 return _loaded or []
-            for directory, manifest in candidates:
+            for directory, manifest in plugin_contract.order(candidates):
                 ctx, error = _activate_context(directory, manifest=manifest, publish=False,
-                                               previous=previous.get(directory.name))
+                                               previous=previous.get(directory.name), available=loaded)
                 if ctx is not None:
                     loaded.append(ctx)
                 if error is not None:
+                    if error['kind'] == 'worker_disabled':
+                        _persist_fault(error)
                     error["trace"] = error["trace"][-800:]
                     errors.append(error)
                     action = "刷新失败，保留旧版" if ctx is not None else "跳过"
@@ -1274,16 +1319,30 @@ def discover(refresh: bool = False) -> list[PluginContext]:
         return _loaded
 
 
-def _activate_context(directory: Path, *, manifest=None, publish: bool = True, previous=None):
+def _activate_context(directory: Path, *, manifest=None, publish: bool = True, previous=None,
+                      available=None, installing=False):
     global _loading
     previous_loading = _loading
     _loading = True
     ctx = fallback = None
+    pid = directory.name
+    external = pid not in permissions.OFFICIAL_PLUGINS
+    loaded = (_loaded or ()) if available is None else available
+    started = False
     try:
+        if os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1' and pid not in permissions.CORE_PLUGINS:
+            return None, _entry_error(pid, '仅核心诊断模式', 'core_only')
         ctx, entry = _prepare(directory, manifest)
         if ctx.manifest.get("execution") == "process":
-            from .worker import attach
-            attach(ctx, entry)
+            from . import plugin_packages, worker
+            worker.options(ctx.manifest)
+            ctx._managed = installing or plugin_packages.verify_installed(directory)
+            if plugin_contract.missing(ctx.manifest, loaded) or plugin_contract.creates_cycle(ctx.manifest, loaded):
+                return None, _entry_error(pid, '强依赖缺失、版本不匹配或循环依赖', 'dependency')
+            started = True
+            worker.attach(ctx, entry, loaded)
+            if not installing:
+                ctx._worker.commit(ctx._worker.setup_changes)
         else:
             # 扫描刷新只在本地入口执行失败时回退，仍严格处理清单错误和进程插件。
             if previous is not None and previous.root == directory and previous._worker is None:
@@ -1293,9 +1352,18 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
                 _publish_package(ctx)
         return ctx, None
     except (Exception, SystemExit) as exc:
-        worker = getattr(ctx, "_worker", None)
-        if getattr(worker, "_children", None):
+        process = getattr(ctx, "_worker", None)
+        if getattr(process, "_children", None):
             _retiring_failed.add(ctx)
+        if external:
+            if started:
+                if process is not None and not process.closed:
+                    _retire_context(ctx)
+                code = exc.code if isinstance(exc, CliError) else 'worker_protocol'
+                return None, plugin_logs.fault_entry(pid, 'start', code)
+            message = '清单或插件包校验失败，请核对 API 版本、entry、依赖、settings、permissions 和 worker 配置'
+            plugin_logs.log(pid, 'error', message, category='manifest')
+            return None, dict(_entry_error(pid, message, 'activate'), category='manifest')
         try:
             error_text = f"{type(exc).__name__}: {exc}"
             trace = traceback.format_exc()[-1500:]
@@ -1354,8 +1422,45 @@ def _publish_change(plugin_id, candidate=None):
     if candidate is not None:
         current.append(candidate)
         current.sort(key=lambda ctx: ctx.plugin_id)
-    _publish_loaded(current)
     _errors = [e for e in _errors if e.get("dir") != plugin_id]
+    # 依赖链失效时先撤销所有相关入口，已声明的弱依赖仅改变目录中的可用性。
+    removed = []
+    while True:
+        blocked = [ctx for ctx in current if plugin_contract.missing(ctx.manifest, current)]
+        if not blocked:
+            break
+        removed.extend(blocked)
+        current = [ctx for ctx in current if ctx not in blocked]
+    _publish_loaded(current)
+    for ctx in removed:
+        _retire_context(ctx)
+        _errors = _replace_error(_entry_error(ctx.plugin_id, '强依赖已不可用，请恢复后重试', 'dependency'))
+
+
+def _persist_fault(entry):
+    try:
+        plugin_logs.save_fault(entry)
+    except OSError:
+        pid = entry['dir']
+        entry['error'] += ' 故障记录保存失败。'
+        try:
+            _write_disabled([*_disabled_ids(), pid])
+        except (OSError, ValueError, RuntimeError):
+            entry['error'] += ' 停用状态仅本次运行有效。'
+        plugin_logs.log(pid, 'error', entry['error'], category='storage')
+
+
+def _worker_fault(ctx, code, stage):
+    global _errors
+    with _discover_lock:
+        if ctx not in (_loaded or ()):
+            return  # 并发卸载或替换后，旧请求不能停用新版本。
+        entry = plugin_logs.fault_entry(ctx.plugin_id, stage, code)
+        if _retire_context(ctx):
+            entry['error'] += ' 回收未完成，已排入重试。'
+        _persist_fault(entry)
+        _publish_change(ctx.plugin_id)
+        _errors = _replace_error(entry)
 
 
 def _retire_before_change(old, candidate=None):
@@ -1439,6 +1544,8 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
     global _errors
     with _manage_plugin(plugin_id) as target:
         if not enabled:
+            if plugin_id in permissions.CORE_PLUGINS:
+                raise CliError('forbidden', '核心组件不能关闭')
             if target is None:
                 _plugin_dir(plugin_id, require_manifest_id=False)
             _disable_plugin(plugin_id, target)
@@ -1446,25 +1553,38 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
 
         directory, manifest = _plugin_dir(plugin_id)
         disabled = _disabled_ids()
-        if plugin_id in disabled:
-            _write_disabled([pid for pid in disabled if pid != plugin_id])
         old_err = _error_for(plugin_id) or {}
         if target is not None:
             if old_err.get("kind") == "close_failed":
                 raise CliError("plugin_error", "停止插件失败，请重试关闭或重启服务")
             if old_err.get("kind") != "reload_fallback":
                 return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
+        if any(c.plugin_id == plugin_id for c in _retiring_failed):
+            raise CliError('worker_close_failed', '旧进程回收未完成，请重试关闭')
         candidate, err = _activate_context(directory, manifest=manifest, publish=target is None)
         if candidate is None:
             if target is None:
+                if err and err['kind'] == 'worker_disabled':
+                    _persist_fault(err)
+                elif old_err.get('kind') == 'worker_disabled':
+                    err = dict(old_err, error=err['error'])
                 _errors = _replace_error(err or _entry_error(plugin_id, "插件加载失败", "activate"))
-                return {"id": plugin_id, "enabled": True, "loaded": False, "fallback": False}
+                enabled = plugin_id not in disabled and (err or {}).get('kind') != 'worker_disabled'
+                return {"id": plugin_id, "enabled": enabled, "loaded": False, "fallback": False}
             error = _entry_error(plugin_id, (err or {}).get("error") or old_err.get("error", ""),
                                  "reload_fallback", (err or {}).get("trace") or old_err.get("trace", ""))
             _errors = _replace_error({**old_err, **error})
             return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": True}
         if target is not None:
             _retire_before_change(target, candidate)
+        try:
+            if plugin_id in disabled:
+                _write_disabled([pid for pid in disabled if pid != plugin_id])
+            if candidate._worker is not None:
+                plugin_logs.clear_fault(plugin_id)
+        except (OSError, ValueError, RuntimeError):
+            _retire_context(candidate)
+            raise CliError('plugin_error', '保存插件启用状态失败') from None
         _publish_change(plugin_id, candidate)
         return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
 
@@ -1472,6 +1592,8 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
 def uninstall(plugin_id: str) -> dict:
     global _errors
     from . import plugin_packages
+    if isinstance(plugin_id, str) and plugin_id in permissions.CORE_PLUGINS:
+        raise CliError('forbidden', '核心组件不能卸载')
     with _manage_plugin(plugin_id) as target, plugin_packages._registry_change() as registry:
         directory, _ = _plugin_dir(plugin_id, require_manifest_id=False)
         _check_tree_no_links(directory)
@@ -1546,6 +1668,8 @@ def snapshot() -> dict:
                 "kind": _clean_text(item.get("kind"), 32, "", scrub=True),
                 "category": cat,
             }
+            if item.get('kind') == 'worker_disabled':
+                entry.update(stage=item['stage'], code=item['code'])
             if cat == "manifest":
                 entry["repair"] = "检查 manifest.json 的 settings/permissions/ui 字段格式与示例。"
             elif cat == "permission":
@@ -1573,6 +1697,10 @@ def is_local_admin_context() -> bool:
 def restart_worker(plugin_id: str) -> None:
     """清除单插件熔断并回收空闲进程；下次调用重新初始化，不影响其他插件。"""
     with _manage_plugin(plugin_id) as ctx:
+        if ctx is None and (_error_for(plugin_id) or {}).get('kind') == 'worker_disabled':
+            if not set_enabled(plugin_id, True)['loaded']:
+                raise CliError('worker_init', '重试失败，插件仍处于停用状态')
+            return
         if ctx is None or ctx._worker is None:
             raise CliError("not_found", f"未加载进程插件 {plugin_id}")
         ctx._worker.restart()
@@ -1650,6 +1778,7 @@ def _describe(ctx, cap):
         "plugin_name": ctx.manifest.get("name", ctx.plugin_id),
         "path_keys": list(cap["path_keys"]),
         "name": cap["name"],
+        "version": cap["version"],
         "title": cap["title"],
         "kind": cap["kind"],
         "scope": cap["scope"],
@@ -1801,7 +1930,7 @@ def reload_plugin(plugin_id: str) -> dict:
     """重新加载单个已启用插件：先激活新候选，成功后再退役旧上下文；失败保留旧版。"""
     global _errors
     with _manage_plugin(plugin_id) as old:
-        if plugin_id in _disabled_ids():
+        if plugin_id in _disabled_ids() or plugin_logs.read_fault(plugin_id):
             raise CliError("bad_param", "插件已关闭，请先启用再重新加载")
         directory, manifest = _plugin_dir(plugin_id)
         # 旧上下文在候选成功前保持可用（与 discover(refresh=True) 的 reload_fallback 一致）。
@@ -1815,6 +1944,8 @@ def reload_plugin(plugin_id: str) -> dict:
                 return {"id": plugin_id, "loaded": True, "fallback": True,
                         "version": old.manifest.get("version", ""),
                         "error": _public_error(entry.get("error"))}
+            if entry['kind'] == 'worker_disabled':
+                _persist_fault(entry)
             _errors = _replace_error(entry)
             return {"id": plugin_id, "loaded": False, "error": _public_error(entry.get("error"))}
         if old is not None:
@@ -1857,6 +1988,8 @@ def diagnose_plugins() -> dict:
     from . import plugin_logs, plugin_packages
     snap = snapshot()
     return {
+        "missing_core": sorted(permissions.CORE_PLUGINS - {item['id'] for item in snap['plugins']}),
+        "core_only": os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1',
         "errors": snap.get("errors", []),
         "logs": plugin_logs.stats(),
         "packages": plugin_packages.registry_snapshot().get("packages", {}),

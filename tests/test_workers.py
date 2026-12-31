@@ -90,6 +90,14 @@ class WorkerTests(unittest.TestCase):
         root = patch.object(plugins, 'plugins_root', return_value=self.base)
         root.start()
         self.addCleanup(root.stop)
+        policy = plugins.permissions
+        official = patch.object(policy, 'OFFICIAL_PLUGINS',
+                                policy.OFFICIAL_PLUGINS | {'local', 'aold', 'swap', 'zgate', 'also'})
+        official.start()
+        self.addCleanup(official.stop)
+        state = patch.object(config, 'global_state_root', return_value=self.base.parent / '.state')
+        state.start()
+        self.addCleanup(state.stop)
         self.addCleanup(self.unload)
         self.install('local', LOCAL, execution=None, api=1)
 
@@ -97,10 +105,12 @@ class WorkerTests(unittest.TestCase):
         with patch.object(plugins, 'plugins_root', return_value=self.base / '_absent'):
             plugins.discover(refresh=True)
 
-    def install(self, name, code=PROCESS, *, execution='process', api=2, **options):
+    def install(self, name, code=PROCESS, *, execution='process', api=2, permissions=None, **options):
         d = self.base / name
         d.mkdir()
         manifest = dict(id=name, api=api)
+        if permissions is not None:
+            manifest['permissions'] = permissions
         if execution is not None:
             manifest.update(execution=execution, worker=options)
         (d / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
@@ -264,8 +274,8 @@ import os, ab_private_name
 from .helper import NUMBER
 def setup(ctx):
     ctx.store.set('owner', ctx.plugin_id)
-    ctx.register_capability('test.run', lambda p: [os.getpid(), ab_private_name.VALUE, NUMBER, ctx.config()['synthetic']])
-''')
+    ctx.register_capability('test.run', lambda p: [os.getpid(), ab_private_name.VALUE, NUMBER, hasattr(ctx, 'config')])
+''', permissions={'storage': True})
             (d / 'deps').mkdir()
             (d / 'deps/ab_private_name.py').write_text(f'VALUE = {name!r}')
             (d / 'helper.py').write_text('NUMBER = 17')
@@ -274,7 +284,7 @@ def setup(ctx):
         self.assertEqual(len({results[0][0], results[1][0], os.getpid()}), 3)
         for name, result in zip(('alpha', 'beta'), results):
             self.assertNotIn('agentbridge_plugin_' + name, sys.modules)
-            self.assertEqual(result[1:], [name, 17, 42])
+            self.assertEqual(result[1:], [name, 17, False])
             self.assertEqual(contexts[name].store.get('owner'), name)
         self.assertNotIn('ab_private_name', sys.modules)
         self.assertEqual(sys.path, before)
@@ -304,6 +314,11 @@ def setup(ctx):
         with self.error('worker_crashed'):
             self.call('crash')
         self.assertIsNotNone(proc.poll())
+        self.assertTrue(worker.status()['disabled'])
+        with self.error('capability_not_found'):
+            self.call()
+        plugins.restart_worker('heavy')
+        worker = next(c._worker for c in plugins.discover() if c.plugin_id == 'heavy')
         self.assertNotEqual(self.call()['pid'], proc.pid)
         self.assertEqual(worker.status()['failures'], 0)
         proc = worker.idle[0].proc
@@ -312,16 +327,14 @@ def setup(ctx):
             self.call('hang')
         self.assertLess(time.monotonic() - start, 5)
         self.assertIsNotNone(proc.poll())
-        with self.error('worker_crashed'):
-            self.call('crash')
         self.assertTrue(worker.status()['disabled'])
-        with self.error('worker_disabled'):
+        with self.error('capability_not_found'):
             self.call()
         self.local_ok()
         self.assertEqual(self.call(provider='other')['pid'], other)
         plugins.restart_worker('heavy')
         self.assertEqual(self.call(value=8)['value'], 8)
-        self.assertFalse(worker.status()['disabled'])
+        self.assertTrue(worker.status()['disabled'])  # 旧引用不可复活
         self.assertEqual(self.call(provider='other')['pid'], other)
 
     def test_refresh_with_stuck_startup_and_real_import_exit(self):
@@ -342,10 +355,12 @@ def setup(ctx):
             self.assertEqual([ctx.plugin_id for ctx in refresh.result(timeout=6)], ['local'])
         self.assertLess(time.monotonic() - start, 8)
         errors = {e['dir']: e['error'] for e in plugins.errors()}
-        self.assertIn('初始化超时', errors['blocked'])
+        self.assertIn('worker_timeout', errors['blocked'])
         self.assertIn('进程退出', errors['aborted'])
         self.local_ok()
         (d / 'plugin.py').write_text(PROCESS, encoding='utf-8')
+        self.load('aborted', 'blocked')
+        plugins.restart_worker('blocked')
         self.load('aborted')
         self.assertNotEqual(self.call(provider='blocked')['pid'], os.getpid())
 
@@ -403,10 +418,13 @@ def setup(ctx):
         with self.error('bad_param'):
             self.call('bad')
         self.assertEqual(worker.status()['failures'], 0)
-        for mode in ('fail', 'big'):
-            with self.error('worker_failed'):
+        for mode, code in [('fail', 'worker_failed'), ('big', 'worker_limit')]:
+            with self.error(code):
                 self.call(mode)
-        self.assertTrue(worker.status()['disabled'])
+            self.assertTrue(worker.status()['disabled'])
+            self.load('heavy')
+            plugins.restart_worker('heavy')
+            worker = next(c._worker for c in plugins.discover() if c.plugin_id == 'heavy')
         current = self.load()['heavy']._worker
         self.assertNotEqual(self.call()['pid'], os.getpid())
         proc = current.idle[0].proc
