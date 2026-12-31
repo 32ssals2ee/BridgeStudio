@@ -157,7 +157,7 @@ function styleCard(item) {
     var groupActions = el('div', 'group-actions');
     groupActions.appendChild(copyButton('复制 LoRA 串', group && group.loras_text, 'LoRA 串', 'btn tiny'));
     groupActions.appendChild(copyButton('复制行列表', group && group.loras_rows, '行列表', 'btn tiny'));
-    if (!IS_STANDALONE && (separate || embedded && groups.length > 1)) {
+    if (!IS_STANDALONE && groups.length > 1) {
       const label = separate ? group.stage.toUpperCase() : '第 ' + (index + 1) + ' 组';
       const choice = separate ? choices[index] : LOGIC.stageChoice(item,index);
       if (separate) {
@@ -206,7 +206,7 @@ function styleCard(item) {
   exportBtn.addEventListener('click', function () { exportStyleMd(item); });
   actions.appendChild(exportBtn);
 
-  if (!separate || embedded) {
+  if (!separate || !IS_STANDALONE) {
     var genBtn = el('button', 'btn' + (IS_STANDALONE ? ' ghost' : ''), separate ? '载入两组' : '用于生图');
     genBtn.type = 'button';
     genBtn.addEventListener('click', function () { styleToGen(item, genBtn); });

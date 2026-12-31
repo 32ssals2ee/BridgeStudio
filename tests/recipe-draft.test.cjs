@@ -21,6 +21,7 @@ class Element {
     Object.assign(this,{tag,className,textContent:text || '',hidden:false,value:'',dataset:{},children:[],isConnected:true});
   }
   append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.append(node); return node; }
   replaceChildren(...nodes) {
     for (const child of this.children) child.isConnected=false;
     this.children=nodes;
@@ -30,7 +31,7 @@ class Element {
   after() {}
   focus() {}
   showModal() { this.open=true; }
-  close() { this.open=false; this.onclose(); }
+  close(value) { this.returnValue=value; this.open=false; this.onclose(); }
   remove() { this.isConnected=false; }
   closest() { return null; }
   addEventListener() {}
@@ -106,6 +107,129 @@ function archivePage(check={lora_checked:true}) {
   vm.runInContext(read('plugins/intake/static/app-gen.js'),h.intake);
   return h;
 }
+
+function genPage(slots, groups) {
+  const item={file:'ink.md',archive_status:'complete',archive_version:'v1',archive_groups:groups,
+    positive:'scene',negative:'mist'};
+  const h=archivePage({items:[item],lora_checked:true});
+  const c=h.intake, nodes=new Map();
+  const byId=id=>{
+    if(!nodes.has(id)) nodes.set(id,new Element('div'));
+    return nodes.get(id);
+  };
+  const detail={id:'demo',prompt_slot:'caption',negative_slot:'avoid',fields:[
+    {key:'caption',type:'text',default:'old'}, {key:'avoid',type:'textarea',default:'before'},
+    {key:'seed',type:'seed',default:seed}, ...slots
+  ]};
+  Object.assign(c,{MODE:'frame',BridgeHelp:{field:stub},byId,clear:node=>node.replaceChildren(),
+    genState:{detail,loaded:true,pollSeq:0},genForm:byId('gen-form'),genWorkflow:{value:detail.id},
+    genStatus:byId('status'),genRun:{},genResultBody:byId('result'),genResultStatus:{},
+    selectTab:stub,showProgress:stub,pollGen:stub,setStatus:(node,text,kind)=>Object.assign(node,{text,kind})});
+  h.doc.createElement=tag=>new Element(tag);
+  byId('panel-gen').classList={contains:()=>true};
+  c.renderGenForm(detail);
+  const entry=key=>c.genState.fields.find(e=>e.key===key);
+  for(const row of c.genState.fields) if(row.type==='loras') row.control.value='previous:0.123';
+  const style=c.LOGIC.archiveStyle(item);
+  return {...h,c,item,entry,load:()=>c.styleToGen(style)};
+}
+
+test('direct intake applies actual prompt and stack keys, submits edits and undoes only affected fields',async()=>{
+  const ink={...member('ink',.625),clip_weight:0};
+  const {c,entry,load}=genPage([slot('ink')],[group('unknown',ink,{...member('off'),active:false},ink)]);
+  await load();
+  assert.match(c.genStatus.text,/画风已载入.*ink/);
+  assert.equal(entry('caption').control.value,'scene');
+  assert.equal(entry('avoid').control.value,'mist');
+  const control=entry('ink').control;
+  assert.equal(control.value,'<lora:ink:0.625:0>\n# <lora:off:0.7:0.5>\n<lora:ink:0.625:0>');
+  assert.deepEqual([...c.collectGenParams().ink],['<lora:ink:0.625:0>','<lora:ink:0.625:0>']);
+  control.value=control.value.replace('# <lora:off:0.7','<lora:off:0.3');
+  entry('caption').control.value='edit';
+  let post;
+  c.api=async(path,{body})=>{assert.equal(path,'/api/run'); post=structuredClone(body); return {prompt_id:'p1'};};
+  await c.runGen();
+  assert.deepEqual(post,{workflow:'demo',params:{seed,caption:'edit',avoid:'mist',
+    ink:['<lora:ink:0.625:0>','<lora:off:0.3:0.5>','<lora:ink:0.625:0>']}});
+  entry('seed').control.value='17';
+  c.confirm=()=>false;
+  c.undoGenStyle();
+  assert.equal(entry('caption').control.value,'edit');
+  c.confirm=()=>true;
+  c.undoGenStyle();
+  assert.deepEqual(structuredClone(c.collectGenParams()),{seed:17,caption:'old',avoid:'before',ink:'previous:0.123'});
+});
+
+test('direct intake requires distinct explicit targets even for matching stages and keeps group switches',async()=>{
+  const pair=[group('moss',member('first')),{...group('k2',member('second')),active:false}];
+  const h=genPage([slot('moss'),slot('k2')],pair);
+  const loading=h.load();
+  await new Promise(resolve=>setImmediate(resolve));
+  const selects=h.root.all().filter(e=>e.tag==='select');
+  assert.deepEqual(selects.map(e=>e.value),['','']);
+  await h.click('确认应用');
+  selects[0].value=selects[1].value='k2';
+  await h.click('确认应用');
+  assert.equal(h.entry('caption').control.value,'old');
+  assert.equal(h.entry('k2').control.value,'previous:0.123');
+  selects[1].value='moss';
+  await h.click('确认应用');
+  await loading;
+  assert.equal(h.c.collectGenParams().k2,'<lora:first:0.7:0.5>');
+  assert.deepEqual([...h.c.collectGenParams().moss],[]);
+  h.entry('moss').enabled.checked=true;
+  assert.equal(h.c.collectGenParams().moss,'<lora:second:0.7:0.5>');
+  h.entry('moss').control.value='';
+  assert.deepEqual([...h.c.collectGenParams().moss],[]);
+});
+
+test('direct intake rejects unavailable and duplicate targets, changed forms and stale sources atomically',async()=>{
+  const groups=[group('moss',member('ink'))];
+  for(const slots of [[],[{...slot('ink'),hidden:true}],[{...slot('ink'),lora_model_only:true}],
+      [{...slot('ink'),lora_draft_error:'linked'}],[slot('ink'),{...slot('other'),node:'ink'}]]) {
+    const h=genPage(slots,groups);
+    await h.load();
+    assert.match(h.c.genStatus.text,/目标/);
+    assert.equal(h.entry('caption').control.value,'old');
+    assert.equal(h.c.genState.undoStyle,null);
+  }
+  for(const stale of [true,false]) {
+    const h=genPage([slot('ink')],groups);
+    const loading=h.load();
+    if(stale) h.item.archive_version='v2';
+    else h.entry('caption').control.value='edited';
+    await loading;
+    assert.match(h.c.genStatus.text,/变化/);
+    assert.equal(h.entry('caption').control.value,stale?'old':'edited');
+    assert.equal(h.entry('ink').control.value,'previous:0.123');
+  }
+});
+
+test('direct intake cancels a stage choice and rejects a changed branch before generation',async()=>{
+  const h=genPage([{...slot('left'),targets:{solo:{node:'new'}}},slot('right')],[group('left',member('ink'))]);
+  const loading=h.load();
+  await new Promise(resolve=>setImmediate(resolve));
+  await h.click('取消');
+  await loading;
+  assert.match(h.c.genStatus.text,/取消/);
+  assert.equal(h.entry('left').control.value,'previous:0.123');
+  const mode={key:'mode',type:'select',choices:[{value:'dual'},{value:'solo'}],default:'dual'};
+  const detail=h.c.genState.detail;
+  detail.variant_field='mode';
+  detail.fields.push(mode);
+  detail.fields.find(f=>f.key==='right').variants=['dual'];
+  h.c.renderGenForm(detail);
+  const pending=h.load();
+  await new Promise(resolve=>setImmediate(resolve));
+  const dialog=h.root.children.at(-1);
+  dialog.all().find(e=>e.tag==='select').value='left';
+  await dialog.all().find(e=>e.textContent==='确认应用').onclick();
+  await pending;
+  assert.equal(h.c.collectGenParams().left,'<lora:ink:0.7:0.5>');
+  h.entry('mode').control.value='solo';
+  await h.c.runGen();
+  assert.match(h.c.genStatus.text,/目标已变化/);
+});
 
 test('embedded archive previews the chosen stage, skips unrelated missing files and confirms once',async()=>{
   const h=archivePage({lora_checked:true,has_missing:true,missing_loras:[{name:'other'}]});

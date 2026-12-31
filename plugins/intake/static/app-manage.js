@@ -228,13 +228,14 @@ byId('asset-prev').onclick=()=>{assetPage=Math.max(0,assetPage-1);loadAssets();}
 byId('asset-next').onclick=()=>{assetPage++;loadAssets();};
 byId('asset-trash').onchange=()=>{assetPage=0;loadAssets();};
 function selectTab(name, image) {
+  if (MODE === 'frame' && name !== 'gen') genState.view = {};
   if (byId('asset-info').open) byId('asset-info').close();
   if (name !== 'prompts') {
     for (const dialog of [byId('prompt-reader'), promptEditor]) {
       if (dialog.open) dialog.close();
     }
   }
-  if (MODE === 'embedded') {
+  if (MODE === 'embedded' || name !== 'gen') {
     if (styleCheckBusy && styleCheckState.resolve) closeStyleCheck({action:'cancel'});
     document.querySelector('dialog.archive-preview[open]')?.close();
   }
@@ -422,6 +423,7 @@ function wire() {
     loadWorkflowDetail(genWorkflow.value);
   });
   genFromStyle.addEventListener('click', openStylePicker);
+  byId('gen-undo-style').addEventListener('click', undoGenStyle);
   genStyleApply.addEventListener('click', applyPickedStyle);
   if (styleCheckApply) styleCheckApply.addEventListener('click', applyStyleCheckDecisions);
   if (styleCheckSkip) {
