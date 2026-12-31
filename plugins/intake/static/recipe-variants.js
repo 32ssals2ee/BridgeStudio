@@ -244,6 +244,10 @@ window.RecipeVariants = (() => {
     };
   }
 
+  function groupFields(parent, groups) {
+    return ordered(parent, groups, '阶段', groupEditor, () => ({loras:[]}));
+  }
+
   function editor(recipe, data, save) {
     const form = el('fieldset', 'recipe-section');
     const fields = el('div', 'recipe-fields');
@@ -253,7 +257,7 @@ window.RecipeVariants = (() => {
       inputs[key] = field(fields, text, data[key], ['style_words', 'artist'].includes(key) ? 'textarea' : 'input');
     }
     form.append(fields);
-    const read = ordered(form, data.groups, '阶段', groupEditor, () => ({loras:[]}));
+    const read = groupFields(form, data.groups);
     const feedback = el('div', 'recipe-warn');
     feedback.setAttribute('role', 'alert');
     const submit = promptAction('另存变种', async () => {
@@ -314,5 +318,5 @@ window.RecipeVariants = (() => {
     if (data) container.append(expandable('调整组合', () => editor(recipe, data, save)));
   }
 
-  return {mount, diffText};
+  return {mount, diffText, groupFields};
 })();

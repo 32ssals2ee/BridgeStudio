@@ -82,6 +82,19 @@ function harness(){
   return {context,calls};
 }
 
+test('progress only requests the percentage for the current generation', async () => {
+  const {context} = harness();
+  const requests = [];
+  context.genState = {pollCount:0, pollSeq:1};
+  context.api = async url => {
+    requests.push(url);
+    context.genState.pollSeq++;
+    return {percent:30};
+  };
+  await context.pollGen(1, 'a&b');
+  assert.deepEqual(requests, ['/api/progress?id=a%26b&preview=0']);
+});
+
 test('reopening a workflow recipe submits the ordered active rows with independent CLIP',()=>{
   const {context}=harness();
   const LOGIC=require('../plugins/intake/static/logic.js');
@@ -183,6 +196,50 @@ test('workflow transfer keeps the original archive separate from display groups 
   assert.deepEqual(sent.pop(),{...indexed,model_version:'base'});
   await context.workflowStyleButton(handle).onclick();
   assert.deepEqual(sent.pop(),handle);
+});
+
+test('manual save validates the selected library, keeps empty overrides and retries only on confirmation',async()=>{
+  const {context}=harness();
+  const posts=[], prompts=[], actions=new El('div');
+  const scanState={name:'sky.png',bytes:'image',scope:'library',manual:()=>[]};
+  const targetStyleLib={value:''};
+  const button=()=>new El('button');
+  Object.assign(context,{scanState,IS_STANDALONE:false,parent:context.window,targetStyleLib,
+    libsOfType:()=>[{id:'styles',name:'Styles'}],slugInput:{value:'Sky'},ingestStatus:{},
+    importCard:{querySelector:()=>actions},importResults:Object.assign(new El('div'),{scrollIntoView(){}}),
+    importStyleBtn:button(),importPromptBtn:button(),importBothBtn:button(),
+    setStatus:(node,text)=>{node.textContent=text;},errText:e=>e.message,
+    confirm:text=>prompts.push(text)>1,
+    api:async(path,{body})=>{
+      posts.push({path,body:structuredClone(body)});
+      if(posts.length===1)throw Error('interrupted');
+      return {id:3,scope:'library',resource_id:'ref',version:'v1',duplicate:true};
+    }});
+  for(const script of ['app-ingest','app-styles']) {
+    vm.runInContext(readFileSync(join(__dirname,'../plugins/intake/static/'+script+'.js'),'utf8'),context);
+  }
+  context.invalidateLibraries=()=>{};
+  context.byId('manual-positive').value='boat';
+  context.byId('manual-negative').value='';
+  context.byId('manual-style').value='mist';
+  context.byId('asset-tags').value='lake';
+  const save=()=>context.doImport('style');
+  await save();
+  assert.match(context.byId('manual-status').textContent,/目标库/);
+  targetStyleLib.value='styles';
+  await save();
+  assert.equal(posts.length,0);
+  assert.match(prompts[0],/Styles.*styles/);
+  await save();
+  assert.match(context.byId('manual-status').textContent,/interrupted/);
+  assert.equal(context.byId('manual-style').value,'mist');
+  await Promise.all([save(),save()]);
+  await save();
+  assert.equal(posts.length,2);
+  assert.deepEqual(posts[0],posts[1]);
+  assert.deepEqual(posts[1],{path:'/api/intake/prompts/save',body:{targets:['styles'],scope:'library',
+    slug:'Sky',positive:'boat',negative:'',style_words:'mist',tags:['lake'],groups:[],image_b64:'image',keep_original:false}});
+  assert.match(context.byId('manual-status').textContent,/复用/);
 });
 
 test('prompt rerun retains a lost-receipt warning over reload and gates a second submit',async()=>{
