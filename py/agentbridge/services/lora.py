@@ -507,21 +507,17 @@ def batch_index():
         _batch_indices.reset(token)
 
 
-def _lora_index() -> dict[str, str]:
-    """stem / rel / 文件名 → `<子目录>\\<文件>.safetensors`。"""
+def _lora_index() -> LoraIndex:
+    """Keep separate physical files even when two roots expose the same selector."""
     try:
         roots = tuple(_local_roots())
     except CliError:
-        return {}
+        return LoraIndex([])
     batch = _batch_indices.get()
     if batch is not None and roots in batch:
         return batch[roots]
-    idx: dict[str, str] = {}
-    for root, p, _size in local_files(roots):
-        rel = str(p.relative_to(root)).replace("/", "\\")
-        idx.setdefault(p.stem, rel)
-        idx[rel] = rel
-        idx.setdefault(p.name, rel)
+    files = (p.relative_to(root).as_posix() for root, p, _size in local_files(roots))
+    idx = LoraIndex(files, deduplicate=False)
     if batch is not None:
         batch[roots] = idx
     return idx
@@ -543,8 +539,9 @@ def relative_lora(path: str) -> bool:
 
 class LoraIndex:
     """Prefer a complete Manager path. Relocated files need a unique filename."""
-    def __init__(self, files):
-        self.files = list(dict.fromkeys(_norm_lora(p) for p in files if relative_lora(p)))
+    def __init__(self, files, *, deduplicate=True):
+        paths = (_norm_lora(p) for p in files if relative_lora(p))
+        self.files = list(dict.fromkeys(paths) if deduplicate else paths)
         self.paths = {}
         self.names = {}
         for path in self.files:
@@ -634,21 +631,33 @@ def check_managers(graph, client, available=None, *, remap=None):
     return available
 
 
-def resolve_lora_name(name: str, idx: dict[str, str] | None = None) -> str:
-    """把纯 stem 解析成原生节点要求的 `<子目录>\\<文件名>.safetensors`。"""
+def resolve_lora_name(name: str, idx: LoraIndex | None = None, *, preserve_path=False) -> str:
+    """Resolve active native rows without choosing a directory by enumeration order."""
     raw = str(name or "").strip()
-    if not raw:
+    if not relative_lora(raw):
         return raw
-    probe = raw.replace("/", "\\")
     table = idx if idx is not None else _lora_index()
-    if probe in table:
-        return table[probe]
-    lowered = probe.lower()
-    for ext in LORA_EXTS:
-        if lowered.endswith(ext):
-            probe = probe[: -len(ext)]
-            break
-    return table.get(probe) or table.get(probe.rsplit("\\", 1)[-1]) or raw
+    if not table:
+        return raw
+    requested = _norm_lora(raw)
+    path = requested.lower()
+    matches = table.matches(path)
+    if path.endswith(LORA_EXTS):
+        # A root-level filename is also a complete native selector.
+        exact = [p for p in matches if p.lower() == path]
+        filename = path.rsplit('/', 1)[-1]
+        matches = exact or [p for p in matches if p.rsplit('/', 1)[-1].lower() == filename]
+    if len(matches) > 1:
+        if len(set(matches)) == 1:
+            raise CliError(E_BAD_PARAM, f'多个模型目录有同名 LoRA「{raw}」，请调整目录或文件名，使相对路径唯一。')
+        raise CliError(E_BAD_PARAM, f'有多个同名 LoRA「{raw}」，请选择包含目录和扩展名的完整相对路径。')
+    if not matches:
+        return raw
+    # Keep the selected spelling for exact checks. Studio also retains moved paths.
+    if path.endswith(LORA_EXTS) and matches[0] != requested:
+        if matches[0].lower() == path or (preserve_path and '/' in path):
+            return raw
+    return matches[0].replace('/', '\\')
 
 
 def rebuild_chain(graph: dict, entries: list[dict]) -> dict:
@@ -885,10 +894,7 @@ def insert_studio_loras(graph, params, variant=None):
                 raise CliError(E_BAD_PARAM, 'LoRA 需要模型目录内的相对名称')
             if idx is None:
                 idx = _lora_index()
-            if not name.lower().endswith(tuple(LORA_EXTS)):
-                name = resolve_lora_name(name, idx)
-            elif name.replace('/', chr(92)) in idx:
-                name = idx[name.replace('/', chr(92))]
+            name = resolve_lora_name(name, idx, preserve_path=True)
             new = f'bs_lora_{i}_{j}'
             while new in graph or new == native:
                 new += '_'

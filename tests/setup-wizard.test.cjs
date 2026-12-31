@@ -99,6 +99,30 @@ test('cancelling a background lookup or editing a pending scan ignores late resu
   }
 });
 
+test('cancel releases manual scan immediately and the old request cannot finish its replacement', async () => {
+  const h = harness();
+  const pending = [];
+  h.setApi(path => {
+    if(path === '/api/workflows') return {workflows:[]};
+    return new Promise(resolve => pending.push(resolve));
+  });
+  const button = h.el('comfyManualScan');
+  h.el('comfyManual').value = 'first';
+  const first = button.onclick();
+  h.el('cancelDetection').onclick();
+  assert.equal(button.disabled, false);
+  h.el('comfyManual').value = 'corrected';
+  const second = button.onclick();
+  pending[0]({comfy_dirs:[{path:'first'}]});
+  await first;
+  assert.equal(button.disabled, true);
+  assert.equal(h.context.__setup.setupState.picked, null);
+  pending[1]({comfy_dirs:[{path:'corrected'}]});
+  await second;
+  assert.equal(button.disabled, false);
+  assert.equal(h.context.__setup.setupState.picked, 'corrected');
+});
+
 test('an empty lookup can recover by folder choice and save the clicked root and revision', async () => {
   const h = harness();
   let submitted;

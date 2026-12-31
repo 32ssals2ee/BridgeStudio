@@ -81,6 +81,7 @@ function clearSetupPaths(){
   $('#comfyStatus').textContent = '';
   $('#cancelDetection').hidden = true;
   $('#detectComfy').disabled = false;
+  $('#comfyManualScan').disabled = false;
   $('#loraScan').disabled = false;
   $('#setupMsg').textContent = '';
 }
