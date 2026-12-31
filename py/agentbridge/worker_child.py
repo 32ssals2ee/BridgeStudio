@@ -54,11 +54,13 @@ def _begin(ctx, request):
 
 
 def load(init):
-    from agentbridge.draw_contract import data_only
     root = Path(init['root'])
     plugins._in_worker = True
     private = root / 'deps'
-    mapped = data_only(init['manifest'])
+    mapped = False
+    if 'draw' in init['manifest']:
+        from agentbridge.draw_contract import data_only
+        mapped = data_only(init['manifest'])
     if not mapped and private.is_dir():
         if not private.resolve().is_relative_to(root):
             raise ValueError('deps 不能指向插件目录外')
