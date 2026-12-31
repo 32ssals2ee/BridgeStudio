@@ -135,9 +135,13 @@ def _asset(db, change):
     data = {**(prompt or {}), **(style or {})}
     source = {'type': 'asset', 'resource_id': change['resource_id'], 'version': change['version'],
               'source': data.get('source', '')}
+    # 例图只属于这份来源版本，不参与画风身份比较。
+    image = data.get('example_image')
+    if isinstance(image, dict) and image.keys() == {'scope', 'resource_id', 'version'}:
+        source['image'] = data.pop('example_image')
     source.update({k: data[k] for k in ('author', 'alias', 'aliases', 'note', 'favorite') if k in data})
     title = data.get('slug') or data.get('title') or data.get('style_words') or data.get('positive') or '画风'
-    save(db, origin, data, str(title)[:256], source, asset_id=key,
+    save(db, origin, data, str(title)[:256], source, asset_id=key, image_hash=source.get('image', {}).get('version'),
          favorite=data.get('favorite') or data.get('pinned'))
 
 

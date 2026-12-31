@@ -271,6 +271,8 @@ class ContributionTests(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [self.registry])
         text = contribute(review(positive='水墨', groups=muted, targets=['s']))
         self.assertEqual(resources.source({'id': text['id']})['style']['positive'], '水墨')
+        manual = contribute(review(positive='', style_words='', groups=muted, targets=['s']))
+        self.assertFalse(resources.source({'id': manual['id']})['style']['groups'][0]['loras'][0]['active'])
 
     def test_lora_only_idempotency_trash_and_restore(self):
         groups = [{'loras': [{'name': 'Muted', 'active': False}]},
@@ -361,14 +363,14 @@ class ContributionTests(unittest.TestCase):
                         self.assertNotIn(encoded.encode('ascii'), stored)
 
     def test_original_conflicts_and_retry(self):
-        payload = review(image_b64=ENCODED, keep_original=True, targets=['s', 'p'])
+        payload = review(image_b64=ENCODED, keep_original=True, targets=['s', 'p'], style_words='ink')
         with patch.object(inspect_media, 'inspect_media', return_value=checked()):
             first = contribute(payload)
             self.assertTrue(first['has_original'] and first['preview_ready'])
             key = first['id']
             self.assertEqual(resources.original({'id': [str(key)]})[2], RAW)
             self.assertEqual(contribute(payload), dict(first, duplicate=True))
-            for edits in [dict(positive='改词'), dict(slug='改名'), dict(model='m2'),
+            for edits in [dict(positive='改词'), dict(slug='改名'), dict(model='m2'), dict(style_words='chalk'),
                           dict(sampler={'seed': 1}), dict(size=[1, 2]),
                           dict(groups=[{'loras': [{'name': 'ink'}]}])]:
                 with self.subTest(edits=edits), self.assertRaises(CliError) as err:
@@ -376,6 +378,8 @@ class ContributionTests(unittest.TestCase):
                 self.assertEqual(err.exception.code, 'asset_conflict')
             saved = resources.source({'id': key})
             self.assertEqual(saved['prompt']['positive'], '远山')
+            self.assertNotIn('style_words', saved['prompt'])
+            self.assertEqual(saved['style']['style_words'], 'ink')
             self.assertEqual(saved['tags'], ['ink'])
             self.assertEqual(saved['collections'], ['p', 's'])
             separate = dict(payload, keep_original=False, positive='改词')
@@ -383,6 +387,34 @@ class ContributionTests(unittest.TestCase):
             self.assertNotEqual(new['id'], key)
             self.assertEqual(contribute(separate), dict(new, duplicate=True))
             self.assertEqual(len(resources.list_items({})['items']), 2)
+
+    def test_example_reference_checked_on_write_and_retry(self):
+        index = resources.open_index()
+        scope = resources.index_scope(index.database)
+        first = index.import_image(RAW)
+        words = dict(scope=scope, targets=['s'], style_words='chalk')
+        text = contribute(words)
+        image = dict(scope=scope, resource_id=first['resource_id'], version=first['version'])
+        linked = dict(words, image=image, tags=['new'])
+        for change in (dict(image={}), dict(image=dict(image, scope='stale')),
+                       dict(image=dict(image, version='stale')), dict(image=dict(image, resource_id='unknown')),
+                       dict(image={k: text[k] for k in image}), dict(image_b64=ENCODED), dict(keep_original=True)):
+            with self.subTest(change=change), self.assertRaises(CliError):
+                contribute(dict(linked, **change))
+        with patch.object(assets.AssetIndex, '_touch', side_effect=OSError('interrupted')), self.assertRaises(OSError):
+            contribute(linked)
+        self.assertEqual(len(index.search()), 2)
+        self.assertEqual(index.facets()['tags'], [])
+        saved = contribute(linked)
+        self.assertFalse(saved['duplicate'] or saved['has_original'] or saved['preview_ready'])
+        self.assertEqual(index.get(saved['id'])['variants'], [])
+        self.assertEqual(index.get(first['id'])['collections'], [])
+        index.soft_delete(first['id'])
+        with self.assertRaises(CliError):
+            contribute(linked)
+        index.restore(first['id'])
+        self.assertEqual(contribute(linked), dict(saved, duplicate=True))
+        self.assertEqual(len(resources.list_items({'q': 'chalk'})['items']), 2)
 
     def test_existing_v1_image_and_no_schema_rewrite(self):
         idx = resources.open_index()

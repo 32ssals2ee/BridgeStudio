@@ -268,6 +268,38 @@ class Recipes(unittest.TestCase):
         self.index.restore(self.index.resolve(image['resource_id'], image['version']))
         self.assertEqual(self.page()['counts']['image'], 1)
 
+    def test_registered_example_uses_its_own_terms_and_survives_restore(self):
+        image = self.image(19)
+        body = dict(scope=self.scope, targets=['default-styles'], style_words='charcoal', model='base',
+                    model_version='1', tags=['drawing'], image=image)
+        saved = self.caps['asset.contribute'](body)
+        self.assertTrue(self.caps['asset.contribute'](body)['duplicate'])
+        filters = dict(collection='default-styles', q='charcoal', tags_all=['drawing'], source='text')
+        row, = self.page(filters=filters)['items']
+        self.assertFalse(row['candidate'])
+        self.assertEqual(row['cover']['resource_id'], image['resource_id'])
+        self.assertEqual(row['cover']['version'], image['version'])
+        recipe = ref(row)
+        self.assertEqual(self.detail(recipe)['source']['image'], image)
+        self.assertNotIn('example_image', self.detail(recipe)['snapshot'])
+        self.post('unlink', recipe=recipe, image=image)
+        self.assertEqual(self.detail(recipe)['images'], [])
+        self.post('undo')
+        self.post('rebuild')
+        self.assertEqual(self.detail(recipe)['images'][0]['recipe_version'], recipe['version'])
+        self.post('unlink', recipe=recipe, image=image)
+        self.post('link', recipe=recipe, image=image)
+        self.assertEqual(self.page(filters=filters)['items'], [row])
+        original = self.index.resolve(image['resource_id'], image['version'])
+        self.index.soft_delete(original)
+        self.assertIsNone(self.page(filters=filters)['items'][0]['cover'])
+        self.index.restore(original)
+        self.assertEqual(self.page(filters=filters)['items'], [row])
+        self.index.soft_delete(saved['id'])
+        self.assertEqual(self.page()['counts'], dict(image=1, recipe=0, family=0))
+        self.index.restore(saved['id'])
+        self.assertEqual(self.page(filters=filters)['items'], [row])
+
     def test_folded_manual_sources_can_link_the_selected_snapshot(self):
         image = self.image(12)
         self.page()
