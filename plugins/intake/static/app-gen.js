@@ -25,6 +25,7 @@ function loraFieldText(value) {
 
 function renderGenForm(detail) {
   clear(genForm);
+  resetGenUndo();
   genState.fields = [];
   var fields = detail && Array.isArray(detail.fields) ? detail.fields : [];
   if (!fields.length) {
@@ -36,7 +37,7 @@ function renderGenForm(detail) {
     var key = field && field.key ? String(field.key) : '';
     if (!key) return;
     var type = String(field.type || 'text');
-    var value = field.default;
+    var value = field.default ?? (key === detail.variant_field ? detail.default_variant : undefined);
     var wrap = el('div', 'gen-field');
     var labelText = String(field.label || key) + (field.stale ? '（图里残留值）' : '');
     var label = el('div', 'field-label', labelText);
@@ -73,16 +74,17 @@ function renderGenForm(detail) {
       if (field.max !== undefined && field.max !== null) control.max = String(field.max);
       control.value = value === null || value === undefined ? '' : String(value);
     } else if (type === 'select') {
-      var options = Array.isArray(field.options) ? field.options.map(String) : [];
+      var options = Array.isArray(field.options) ? field.options.map(value => ({value})) : [];
+      if (Array.isArray(field.choices) && field.choices.length) options = field.choices;
       var current = value === null || value === undefined ? '' : String(value);
       if (options.length) {
         control = document.createElement('select');
         options.forEach(function (opt) {
-          var node = el('option', null, opt);
-          node.value = opt;
+          var node = el('option', null, String(opt.label ?? opt.value));
+          node.value = String(opt.value);
           control.appendChild(node);
         });
-        if (current && options.indexOf(current) === -1) {
+        if (current && !options.some(opt => String(opt.value) === current)) {
           var extraOpt = el('option', null, current);
           extraOpt.value = current;
           control.insertBefore(extraOpt, control.firstChild);
@@ -109,28 +111,56 @@ function renderGenForm(detail) {
     control.id = 'gen-f-' + key;
     wrap.appendChild(control);
     genForm.appendChild(wrap);
-    genState.fields.push({ key: key, type: type, control: control });
+    const entry = {key, type, control, field, wrap};
+    wrap.hidden = !!field.hidden;
+    if (type === 'loras') {
+      const toggle = el('label','check');
+      entry.enabled = el('input');
+      entry.enabled.type = 'checkbox';
+      entry.enabled.checked = true;
+      toggle.append(entry.enabled, el('span','', '启用整组 · ' + key));
+      wrap.append(toggle, el('div','hint','每行可写一个 LoRA。行首加 # 停用，删除 # 恢复。'));
+    }
+    genState.fields.push(entry);
   });
+  const mode = genState.fields.find(entry => entry.key === detail.variant_field);
+  if (mode) {
+    const sync = () => {
+      for (const entry of genState.fields) {
+        const {field,wrap} = entry;
+        entry.inactive = !!field.variants?.length && !field.variants.map(String).includes(mode.control.value);
+        wrap.hidden = !!field.hidden || entry.inactive;
+      }
+    };
+    mode.control.addEventListener('change', sync);
+    sync();
+  }
 }
 
 async function loadWorkflowDetail(id) {
+  const request = {};
+  genState.request = request;
+  genState.detail = null;
+  genState.fields = [];
+  resetGenUndo();
+  clear(genForm);
+  genWorkflowPill.textContent = '';
   if (!id) {
-    genState.detail = null;
-    genState.fields = [];
-    clear(genForm);
-    genWorkflowPill.textContent = '';
     setStatus(genStatus, '没有可用工作流。', 'warn');
     return;
   }
   setStatus(genStatus, '加载工作流参数…', 'busy');
   try {
     var detail = await api('/api/workflows?id=' + encodeURIComponent(id));
-    genState.detail = detail && typeof detail === 'object' ? detail : null;
-    genWorkflowPill.textContent = detail && (detail.name || detail.id) ? String(detail.name || detail.id) : id;
+    if (request !== genState.request || id !== genWorkflow.value) return;
+    if (detail?.id !== id) throw Error('工作流已变化，请刷新');
+    genState.detail = detail;
+    genWorkflowPill.textContent = detail.name || id;
     renderGenForm(genState.detail);
     var description = detail && detail.description ? String(detail.description) : '';
     setStatus(genStatus, description || '参数已载入，可以点「生成」。', 'ok');
   } catch (error) {
+    if (request !== genState.request) return;
     genState.detail = null;
     genState.fields = [];
     clear(genForm);
@@ -155,10 +185,7 @@ async function loadWorkflows() {
   var keep = genWorkflow.value;
   clear(genWorkflow);
   if (!list.length) {
-    genState.detail = null;
-    genState.fields = [];
-    clear(genForm);
-    genWorkflowPill.textContent = '';
+    await loadWorkflowDetail('');
     setStatus(genStatus, '框架没有配置任何工作流。', 'warn');
     return;
   }
@@ -180,8 +207,8 @@ async function loadWorkflows() {
 }
 
 function ensureWorkflows() {
-  if (genState.loaded) return Promise.resolve();
   if (genState.pending) return genState.pending;
+  if (genState.loaded) return Promise.resolve();
   genState.pending = loadWorkflows().then(function (value) {
     genState.pending = null;
     return value;
@@ -196,6 +223,14 @@ function readGenField(entry) {
   var control = entry.control;
   if (entry.type === 'bool') return control.checked;
   var raw = String(control.value === null || control.value === undefined ? '' : control.value).trim();
+  if (entry.type === 'loras') {
+    if (!entry.enabled.checked) return [];
+    if (!raw && !entry.target) return undefined;
+    // 数组中的每行仍由 registry.parse_lora_specs 解析。空数组显式覆盖默认栈。
+    const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    if (entry.field.virtual || lines.length !== 1) return lines;
+    return lines[0];
+  }
   if (raw === '') return undefined;
   if (entry.type === 'seed') {
     if (!/^-?\d+$/.test(raw)) return undefined;
@@ -217,6 +252,7 @@ function readGenField(entry) {
 function collectGenParams() {
   var params = {};
   genState.fields.forEach(function (entry) {
+    if (entry.wrap.hidden) return;
     var value = readGenField(entry);
     if (value === undefined) return;
     params[entry.key] = value;
@@ -479,14 +515,18 @@ async function pollGen(seq, promptId) {
 
 async function runGen() {
   if (genState.running) return;
+  if (styleCheckBusy) return setStatus(genStatus, '正在核对画风，请稍后生成。', 'warn');
   var workflow = genWorkflow.value;
   if (!workflow) {
     setStatus(genStatus, '先选一个工作流。', 'warn');
     return;
   }
-  if (!genState.detail || !genState.fields.length) {
+  if (genState.detail?.id !== workflow || !genState.fields.length || genState.pending) {
     setStatus(genStatus, '工作流参数还没载入，稍后再点生成。', 'warn');
     return;
+  }
+  if (genState.fields.some(entry => !entry.wrap.hidden && entry.target && entry.target !== genLoraTarget(entry.field))) {
+    return setStatus(genStatus, '工作流模式切换后 LoRA 目标已变化，请切回原模式或重新载入。', 'warn');
   }
   var params = collectGenParams();
 
@@ -521,27 +561,118 @@ async function runGen() {
   pollGen(seq, promptId);
 }
 
-function fillGenFromStyle(item) {
-  if (!item) return;
-  if (!genState.detail) {
-    setStatus(genStatus, '还没有载入工作流，无法套用画风。', 'warn');
-    return;
+function genLoraTarget(field) {
+  const detail = genState.detail;
+  const mode = genState.fields.find(entry => entry.key === detail.variant_field);
+  const target = field.targets?.[mode?.control.value || detail.default_variant];
+  const node = String(target?.node || field.node || '').trim();
+  const input = target?.input || field.input;
+  if (!node || !['loras','lora_name'].includes(input) || field.lora_draft_error) return '';
+  return JSON.stringify([node,input]);
+}
+
+function genGroupText(group) {
+  return group.stack.map(row => {
+    if (!row.name?.trim() || /[:<>\r\n]/.test(row.name) || !Number.isFinite(row.strength) || !Number.isFinite(row.clipStrength)) {
+      throw Error('画风中的 LoRA 名称或权重无法写入，请核对档案。');
+    }
+    const tag = LOGIC.groupText({loras:[{
+      name:row.name, model_weight:row.strength, clip_weight:row.clipStrength
+    }]});
+    return (row.active ? '' : '# ') + tag;
+  }).join('\n');
+}
+
+function genSnapshot(entry) {
+  return {value:entry.control.value, enabled:entry.enabled?.checked, target:entry.target};
+}
+
+function writeGenField(entry, {value,enabled,target}) {
+  const control = entry.control;
+  if (control.options && !Array.from(control.options).some(option => option.value === value)) {
+    const option = el('option','',value);
+    option.value = value;
+    control.append(option);
   }
-  var params = LOGIC.buildRunParams(item, {});
-  var applied = [];
-  genState.fields.forEach(function (entry) {
-    if (!Object.prototype.hasOwnProperty.call(params, entry.key)) return;
-    var value = params[entry.key];
-    if (entry.type === 'loras') entry.control.value = loraFieldText(value);
-    else if (entry.type === 'bool') entry.control.checked = !!value;
-    else entry.control.value = value === null || value === undefined ? '' : String(value);
-    applied.push(entry.key);
-  });
-  if (!applied.length) {
-    setStatus(genStatus, '当前工作流没有 positive / lora_stack 字段可载入（' + (item.title || item.file) + '）。', 'warn');
-    return;
+  control.value = value;
+  if (entry.enabled) {
+    entry.enabled.checked = enabled;
+    entry.target = target;
   }
-  setStatus(genStatus, '已从画风载入：' + (item.title || item.file) + '（' + applied.join(' / ') + '）', 'ok');
+}
+
+function resetGenUndo() {
+  genState.undoStyle = null;
+  byId('gen-undo-style').hidden = true;
+}
+
+function undoGenStyle() {
+  const changes = genState.undoStyle;
+  if (!changes || styleCheckBusy) return;
+  if (changes.some(({entry,after}) => entry.wrap.hidden || (after.target && after.target !== genLoraTarget(entry.field)))) {
+    return setStatus(genStatus,'请切回载入画风时的模式再撤回。','warn');
+  }
+  if (changes.some(({entry,after}) => JSON.stringify(genSnapshot(entry)) !== JSON.stringify(after)) &&
+      !window.confirm('已编辑载入的字段。撤回会还原这些字段，继续吗？')) return;
+  for (const {entry,before} of changes) writeGenField(entry,before);
+  resetGenUndo();
+  setStatus(genStatus,'已撤回画风载入。','ok');
+}
+
+// 直开页用当前表单承接与嵌入页相同的档案补丁，不写入宿主创作草稿。
+function beginGenArchive(item) {
+  const {detail, fields:entries} = genState;
+  if (!detail || genState.pending || detail.id !== genWorkflow.value) throw Error('请先载入工作流参数。');
+  const visible = entries.filter(entry => !entry.wrap.hidden);
+  const byKey = new Map(visible.map(entry => [entry.key,entry]));
+  if (new Set(entries.map(entry => entry.key)).size !== entries.length) throw Error('工作流存在重复字段，请核对后再载入。');
+  const prompt = detail.prompt_slot || 'positive', negative = detail.negative_slot || 'negative';
+  const groups = [], targets = new Set();
+  for (const entry of entries) {
+    const {field,key,type} = entry;
+    if (type !== 'loras' || entry.inactive) continue;
+    const target = genLoraTarget(field);
+    if (target && targets.has(target)) throw Error('当前 LoRA 组的目标重复，请核对工作流。');
+    targets.add(target);
+    if (field.hidden || field.lora_model_only || !target || !key.trim() ||
+        (field.virtual && !key.startsWith('studio_loras_')) ||
+        ['__proto__','prototype','constructor','negative',prompt,negative].includes(key)) continue;
+    groups.push({key,label:field.label && field.label !== key ? field.label + ' · ' + key : key});
+  }
+  if (item.groups.some(group => group.loras.length) && !groups.length) {
+    throw Error('当前模式没有可用的双路 LoRA 目标组，请核对工作流。');
+  }
+  if (prompt === negative && (item.positive || item.negative)) throw Error('正向和负向指向同一字段，请核对工作流。');
+  const snapshot = () => JSON.stringify(entries.map(entry => [genSnapshot(entry),entry.control.checked]));
+  const before = snapshot();
+  const view = genState.view;
+  const current = () => view === genState.view && entries === genState.fields && detail === genState.detail && !genState.pending &&
+    detail.id === genWorkflow.value && byId('panel-gen').classList.contains('active') && before === snapshot();
+  const fixed = visible.filter(entry => !['text','textarea','string'].includes(entry.type)).map(entry => entry.key);
+  function applyArchive({params,loraDrafts = {}}) {
+    if (!current()) throw Error('生图表单已变化，请重新载入画风。');
+    const changes = [];
+    for (const [key,value] of Object.entries(params)) {
+      const entry = byKey.get(key);
+      if (!entry || !['text','textarea','string','select'].includes(entry.type)) throw Error('无法写入字段 · ' + key);
+      changes.push({entry, before:genSnapshot(entry), after:{value}});
+    }
+    for (const [key,group] of Object.entries(loraDrafts)) {
+      if (!groups.some(field => field.key === key)) throw Error('LoRA 目标组已变化，请重新载入。');
+      const entry = byKey.get(key);
+      if (entry.field.virtual && group.stack.length > 128) throw Error('每个临时 LoRA 组最多支持 128 行。');
+      const after = {value:genGroupText(group), enabled:group.active !== false, target:genLoraTarget(entry.field)};
+      changes.push({entry, before:genSnapshot(entry), after});
+    }
+    for (const {entry,after} of changes) writeGenField(entry,after);
+    genState.undoStyle = changes;
+    byId('gen-undo-style').hidden = false;
+    setStatus(genStatus, '画风已载入 · ' + styleLabel(item) + ' → ' + changes.map(c => c.entry.key).join(' / '), 'ok');
+  }
+  return {form:true, workflow:detail.id, prompt, negative, groups, fields:visible.map(entry => entry.field),
+    params:collectGenParams(), fixed, loraGroups:1, current, applyArchive,
+    reportError:message => setStatus(genStatus,message,'err'),
+    cancel:() => setStatus(genStatus,'已取消本次画风载入。','warn')};
 }
 
 /* ---------------- 画风本地资源检查 / 替换弹窗 ---------------- */
@@ -556,13 +687,7 @@ async function fetchStyleCheck(item) {
   if (!file && !path) return null;
   var query = 'file=' + encodeURIComponent(file);
   if (path) query += '&path=' + encodeURIComponent(path);
-  try {
-    return await api('/api/intake/style-check?' + query);
-  } catch (error) {
-    if (MODE === 'embedded') throw error;
-    setStatus(genStatus, '本地资源检查失败，按原样载入：' + errText(error), 'warn');
-    return null;
-  }
+  return api('/api/intake/style-check?' + query);
 }
 
 function closeStyleCheck(result) {
@@ -679,49 +804,19 @@ function styleWithDecisions(item, decisions) {
 }
 
 function findModelField(currentModel, replacement) {
-  var keys = ['unet', 'model', 'ckpt', 'checkpoint', 'model_name', 'base_model'];
-  var fields = genState.fields || [];
-  var index;
-  for (index = 0; index < fields.length; index += 1) {
-    var entry = fields[index];
-    if (entry.type === 'select' && keys.indexOf(String(entry.key || '').toLowerCase()) !== -1) return entry;
-  }
-  if (!currentModel && !replacement) return null;
-  for (index = 0; index < fields.length; index += 1) {
-    var field = fields[index];
-    if (field.type !== 'select' || !field.control || !field.control.options) continue;
-    for (var opt = 0; opt < field.control.options.length; opt += 1) {
-      var value = String(field.control.options[opt].value);
-      if (value === String(currentModel || '') || value === String(replacement || '')) return field;
-    }
-  }
-  return null;
-}
-
-function applyModelReplacement(value, currentModel) {
-  var field = findModelField(currentModel, value);
-  if (!field || !field.control) return false;
-  var control = field.control;
-  var exists = false;
-  for (var index = 0; index < control.options.length; index += 1) {
-    if (String(control.options[index].value) === String(value)) {
-      exists = true;
-      break;
-    }
-  }
-  if (!exists) {
-    var option = document.createElement('option');
-    option.textContent = String(value);
-    option.value = String(value);
-    control.appendChild(option);
-  }
-  control.value = String(value);
-  return true;
+  const keys = ['unet','model','ckpt','checkpoint','model_name','base_model'];
+  const fields = genState.fields.filter(entry => entry.type === 'select' && !entry.wrap.hidden);
+  const models = fields.filter(entry => keys.includes(entry.key.toLowerCase()) ||
+    Array.from(entry.control.options || []).some(option => option.value === replacement ||
+      (currentModel && option.value === currentModel)));
+  if (models.length > 1) throw Error('当前工作流有多个底模，请先明确主模型映射。');
+  return models[0];
 }
 
 async function previewArchive(item, source) {
-  if (!window.parent.beginRecipeDraft) throw Error('请从本机管理员工作台打开画风库');
-  const draft = window.parent.beginRecipeDraft(document);
+  const embedded = MODE === 'embedded';
+  if (embedded && !window.parent.beginRecipeDraft) throw Error('请从本机管理员工作台打开画风库');
+  const draft = embedded ? window.parent.beginRecipeDraft(document) : beginGenArchive(item);
   const active = () => draft.current() && (!source || source.isConnected &&
     !source.closest('[hidden], details:not([open]), .panel:not(.active)'));
   let check, warning, replacement;
@@ -730,7 +825,10 @@ async function previewArchive(item, source) {
   } catch (error) {
     warning = '本地资源检查失败，请核对后再应用 · ' + errText(error);
   }
-  if (!active()) return;
+  if (!active()) {
+    if (!embedded) setStatus(genStatus,'生图表单已变化，请重新载入画风。','warn');
+    return;
+  }
   // 检查接口返回整份档案。单独载入时只询问所选阶段，同名行沿用一次选择。
   const names = new Set(item.groups.filter(group => group.active !== false)
     .flatMap(group => group.loras.filter(row => row.active !== false).map(row => row.name)));
@@ -742,9 +840,13 @@ async function previewArchive(item, source) {
     const count = missing.length + (check.model_checked && !check.model_local ? 1 : 0);
     if (count) {
       const result = await openStyleCheck(item, {...check,missing_loras:missing,missing_count:count});
-      if (result.action !== 'apply' || !active()) return;
+      if (result.action !== 'apply' || !active()) {
+        if (!embedded) setStatus(genStatus,'已取消本次画风载入。','warn');
+        return;
+      }
       item = styleWithDecisions(item, result.decisions);
       if (result.decisions.model !== '__keep__') replacement = result.decisions.model;
+      if (!embedded && replacement) draft.model = findModelField(check.model,replacement)?.key;
     }
   }
   await RecipeDraft.archive(draft, item, replacement, warning);
@@ -754,85 +856,15 @@ async function applyStyleWithCheck(item, source) {
   if (!item || styleCheckBusy) return;       // 在途请求 / 弹窗打开中：不重复发起
   styleCheckBusy = true;
   try {
-    if (MODE === 'embedded') {
-      await previewArchive(item, source);
-      return;
-    }
-    if (item.groups?.some(group => group.active === false)) {
-      return setStatus(genStatus,'此表单无法表示整组停用，请在工作台的画风档案中载入。','warn');
-    }
-    await applyStyleWithCheckInner(item);
+    if (IS_STANDALONE) return toast('独立模式不支持生图（没有框架 / ComfyUI）','warn');
+    if (MODE === 'frame') setStatus(genStatus,'请核对画风和目标字段。','');
+    await previewArchive(item,source);
   } catch (error) {
-    toast(errText(error),'err');
+    if (MODE === 'embedded') toast(errText(error),'err');
+    else setStatus(genStatus,errText(error),'err');
   } finally {
     styleCheckBusy = false;
   }
-}
-
-async function applyStyleWithCheckInner(item) {
-  if (!item) return;
-  if (styleCheckState.resolve) return;       // 上一次弹窗还开着：不重复发起
-  if (IS_STANDALONE) {
-    toast('独立模式不支持生图（没有框架 / ComfyUI）', 'warn');
-    return;
-  }
-  var check = await fetchStyleCheck(item);
-  if (!check) {
-    fillGenFromStyle(item);
-    setStatus(genStatus, '本地资源检查失败，已按原样载入画风。', 'warn');
-    return;
-  }
-  if (!check.has_missing) {
-    fillGenFromStyle(item);
-    var coverage = [];
-    if (check.lora_checked) coverage.push('LoRA');
-    if (check.model_checked) coverage.push('底模');
-    if (!check.checked) {
-      setStatus(genStatus, '画风已载入；本地清单不可用，未做缺失检查。', 'warn');
-    } else {
-      setStatus(
-        genStatus,
-        '画风已载入；本地 ' + (coverage.join(' / ') || '资源') + ' 检查通过。',
-        'ok'
-      );
-    }
-    return;
-  }
-
-  var result = await openStyleCheck(item, check);
-  if (!result || result.action !== 'apply') {
-    setStatus(
-      genStatus,
-      result && result.action === 'skip'
-        ? '已选择不使用该画风，参数保持不变。'
-        : '已取消，参数保持不变。',
-      'warn'
-    );
-    return;
-  }
-
-  var decisions = result.decisions || {};
-  var modified = styleWithDecisions(item, decisions);
-  fillGenFromStyle(modified);
-
-  var modelNote = '';
-  if (check.model_checked && !check.model_local) {
-    var modelValue = String(decisions.model || '');
-    if (modelValue && modelValue !== '__keep__'
-        && !applyModelReplacement(modelValue, check.model)) {
-      modelNote = '；当前工作流没有可写的主模型字段，底模替换未应用';
-    }
-  }
-  var skipped = 0;
-  Object.keys(decisions.loras || {}).forEach(function (name) {
-    if (decisions.loras[name] === '__skip__') skipped += 1;
-  });
-  setStatus(
-    genStatus,
-    '已按替换载入画风：' + styleLabel(item) + '（缺 ' + String(check.missing_count || 0)
-      + ' 项' + (skipped ? '，跳过 ' + skipped + ' 个 LoRA' : '') + modelNote + '）',
-    'ok'
-  );
 }
 
 async function styleToGen(item, source) {
@@ -842,23 +874,21 @@ async function styleToGen(item, source) {
   }
   if (MODE === 'embedded') return applyStyleWithCheck(item, source);
   selectTab('gen');
-  try {
-    await ensureWorkflows();
-  } catch (error) {
-    return;
-  }
+  if (!genState.loaded || genState.pending) await ensureWorkflows();
+  if (!genState.loaded || !byId('panel-gen').classList.contains('active')) return;
   await applyStyleWithCheck(item);
 }
 
 async function openStylePicker() {
-  if (!genStyles.length) {
-    try {
-      var data = await api('/api/intake/styles?limit=200');
-      genStyles = data && Array.isArray(data.items) ? data.items.map(LOGIC.archiveStyle).flatMap(LOGIC.stageChoices) : [];
-    } catch (error) {
-      setStatus(genStatus, '画风加载失败：' + errText(error), 'err');
-      return;
-    }
+  try {
+    const data = await api('/api/intake/styles?limit=200');
+    genStyles = data.items.map(LOGIC.archiveStyle).flatMap(item => {
+      const stages = LOGIC.stageChoices(item);
+      return stages.length > 1 ? [item,...stages] : stages;
+    });
+  } catch (error) {
+    setStatus(genStatus, '画风加载失败：' + errText(error), 'err');
+    return;
   }
   clear(genStyleSelect);
   if (!genStyles.length) {

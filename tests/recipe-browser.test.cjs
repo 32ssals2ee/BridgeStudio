@@ -12,10 +12,22 @@ class Element {
   textContent = '';
   scrollTop = 0;
   clientHeight = 300;
+  open = false;
+  constructor(tagName = '') { this.tagName = tagName.toUpperCase(); }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
-  setAttribute(key, value) { this[key] = value; }
-  removeAttribute(key) { delete this[key]; }
+  setAttribute(key, value) {
+    if (key === 'class') this.className = value;
+    else if (key === 'open') this.open = true;
+    else this[key] = value;
+  }
+  removeAttribute(key) {
+    if (key === 'class') this.className = '';
+    else if (key === 'open') this.open = false;
+    else delete this[key];
+  }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose?.(); }
   focus() { this.focused = true; }
   querySelector() { return null; }
   addEventListener() {}
@@ -45,12 +57,24 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
   const detail = byId('recipe-detail');
   detail.hidden = true;
   byId('recipe-filter').querySelector = () => new Element();
+  const body = new Element('body');
+  const document = {
+    body,
+    getElementById: byId,
+    createElement: tag => new Element(tag),
+    querySelectorAll: () => [],
+    querySelector(selector) {
+      assert.equal(selector, 'dialog.archive-preview[open]');
+      return body.all().find(node => node.tagName === 'DIALOG' &&
+        String(node.className || '').split(/\s+/).includes('archive-preview') && node.open) || null;
+    },
+  };
   const requests = [], drafts = [], errors = [];
   let filters;
   const context = vm.createContext({
     AbortController, AbortSignal, URLSearchParams,
     addEventListener(type, callback) { if (type === 'mimi:performance') this.performanceChange = callback; },
-    document:{getElementById:byId, createElement:() => new Element(), querySelectorAll:() => []},
+    document,
     sessionStorage,
     RecipeFilters:{mount(node, handlers) { filters = handlers; return {restore() {}, summary() {}}; }},
     RecipeDraft:{mount(node, item) { drafts.push(item); }, works() {}}, RecipeVariants:{mount() {}, diffText() {}},
@@ -71,7 +95,7 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
   return {views, tabs, filters, drafts, errors, requests, detail, byId, studioButton:context.studioButton,
     host:context.parent, grid:byId('recipe-grid'),
     pager:byId('recipe-pages'), search:byId('style-search'), reload:context.loadStyles,
-    context:byId('recipe-context'), reopen:() => context.selectTab('styles')};
+    context:byId('recipe-context'), document, reopen:() => context.selectTab('styles')};
 }
 
 test('a late list response cannot overwrite newer search results', async () => {
@@ -156,6 +180,25 @@ test('returning to the studio dismisses only an accepted prompt, and opening sty
   ui.reopen();
   assert.equal(reader.open,false);
   assert.equal(editor.open,false);
+});
+
+test('leaving generation closes an open archive preview while gen keeps it in frame mode', async () => {
+  const ui = mount(() => ({...result, items:[]}));
+  assert.equal(ui.host.MODE, 'frame');
+  const preview = ui.document.createElement('dialog');
+  preview.className = 'asset-info archive-preview';
+  ui.document.body.append(preview);
+  assert.equal(ui.document.querySelector('dialog.archive-preview[open]'), null);
+  preview.showModal();
+  assert.equal(ui.document.querySelector('dialog.archive-preview[open]'), preview);
+  ui.host.genState.loaded = true;
+  ui.host.selectTab('gen');
+  assert.equal(preview.open, true);
+  assert.equal(ui.document.querySelector('dialog.archive-preview[open]'), preview);
+  ui.reopen();
+  assert.equal(preview.open, false);
+  assert.equal(ui.document.querySelector('dialog.archive-preview[open]'), null);
+  await settle();
 });
 
 test('a parked browser picks up a workflow save in all views with one list request', async () => {

@@ -147,7 +147,8 @@ window.RecipeDraft = (() => {
       }
       const exact = draft.groups.find(field => field.key === stage);
       const suggested = exact?.key || (draft.groups.length === 1 ? draft.groups[0].key : '');
-      select.value = certain ? suggested : '';
+      const canSuggest = draft.form ? draft.groups.length === 1 : certain;
+      select.value = canSuggest ? suggested : '';
       label.append(select);
       box.append(label);
       return select;
@@ -158,7 +159,9 @@ window.RecipeDraft = (() => {
       selects.forEach((select, index) => {
         if (optional && select.selectedIndex === select.children.length - 1) return;
         const key = select.value;
-        if (!key || Object.hasOwn(result, key)) throw Error('请为每组 LoRA 选择不同的目标组');
+        if (!draft.groups.some(group => group.key === key) || Object.hasOwn(result, key)) {
+          throw Error('请为每组 LoRA 选择不同的目标组');
+        }
         const group = data.groups[index];
         const stack = group.loras.map(row => {
           const entry = {name:row.name, active:row.active, strength:row.model_weight, clipStrength:row.clip_weight};
@@ -295,7 +298,8 @@ window.RecipeDraft = (() => {
 
   function previewHeader(form, heading, draft) {
     const seeds = draft.fields.filter(f => f.type === 'seed').map(f => f.key + ' ' + draft.params[f.key]);
-    form.append(el('strong','', heading + ' · ' + draft.workflow + ' · 草稿修订 ' + draft.revision),
+    const context = draft.form ? '生图表单' : '草稿修订 ' + draft.revision;
+    form.append(el('strong','', heading + ' · ' + draft.workflow + ' · ' + context),
       el('div','recipe-meta','当前正向 · ' + (draft.params[draft.prompt] || '空')),
       el('div','recipe-meta','当前种子 · ' + (seeds.join(' / ') || '工作流默认')));
   }
@@ -365,7 +369,10 @@ window.RecipeDraft = (() => {
         clip_weight:row.clip_weight ?? row.model_weight}))});
     });
     if (groups.length) dialog.append(el('div','recipe-meta','只替换所选目标组，其他组和种子沿用当前草稿。'));
-    if (groups.some(group => !known(group.stage))) {
+    if (draft.form && groups.length && draft.groups.length > 1) {
+      dialog.append(el('div','recipe-warn','当前模式有多个 LoRA 目标组，请为每组选择对应字段。'));
+    }
+    if (!draft.form && groups.some(group => !known(group.stage))) {
       dialog.append(el('div','recipe-warn','档案缺少阶段信息，请手动选择目标组。'));
     }
     if (groups.length < item.groups.length) dialog.append(el('div','recipe-warn','空组或已全部跳过的组沿用当前草稿。'));
@@ -396,6 +403,14 @@ window.RecipeDraft = (() => {
     const {params:base,prompts} = archivePrompts(dialog,draft,item,replacement);
     const fields = el('div','recipe-fields');
     const mapped = archiveGroups(dialog,fields,draft,item);
+    // 独立表单只有唯一落点且来源完整时沿用一键载入。其余情况先核对再写入。
+    if (draft.form && draft.groups.length === 1 && item.archive_status === 'complete' &&
+        item.groups.length === 1 && item.groups[0].loras.length && !warning && !replacement &&
+        prompts.every(({use}) => !use.disabled)) {
+      const {loraDrafts} = mapped();
+      const params = selectedPrompts(base,prompts,draft);
+      return verifyArchive(item).then(() => draft.applyArchive({params,loraDrafts}));
+    }
     const status = el('div','recipe-warn'), bar = el('div','recipe-actions');
     status.setAttribute('role','alert');
     const confirm = button('确认应用', async () => {
@@ -416,21 +431,25 @@ window.RecipeDraft = (() => {
       try {
         if (item.archive_version) await verifyArchive(item);
         if (!dialog.open) return;
-        dialog.close();
+        dialog.close('confirmed');
       } catch (error) {
         if (!dialog.open) return;
-        dialog.close();
-        return toast(errText(error),'err');
+        dialog.close('failed');
+        return (draft.reportError || toast)(errText(error),'err');
       }
       try { draft.applyArchive(patch, target.slots?.[0]); }
-      catch (error) { toast(errText(error),'err'); }
+      catch (error) { (draft.reportError || toast)(errText(error),'err'); }
     },true);
     bar.append(confirm,button('取消',()=>dialog.close()));
     dialog.append(fields,status,bar);
     document.body.append(dialog);
     dialog.showModal();
     return new Promise(resolve => {
-      dialog.onclose = () => { dialog.remove(); resolve(); };
+      dialog.onclose = () => {
+        if (!dialog.returnValue) draft.cancel?.();
+        dialog.remove();
+        resolve();
+      };
     });
   }
 
