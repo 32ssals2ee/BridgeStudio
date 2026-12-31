@@ -40,7 +40,8 @@ function harness() {
   const window = new Element('window'), body = new Element('body');
   const tab = new Element('tab'), buttons = new Element('tools'), actions = new Element('actions');
   const lightbox = new Element('dialog');
-  const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,'#shelfLightbox':lightbox,main:body};
+  const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,'#shelfLightbox':lightbox,
+    '#instanceSel':{value:'local'},main:body};
   const posts = [], messages = [], opened = [], gets = [];
   const fileInput = new Element('input');
   const record = {kind:'vault',scope:'lib-A',path:'images/one.png',size:140,mtime:7,name:'one.png'};
@@ -55,6 +56,8 @@ function harness() {
     api:async (path, options)=>{
       if (options?.method === 'POST') return context.post(path, JSON.parse(options.body));
       gets.push(path);
+      if (path==='/api/instances') return {active:app.instance || 'local'};
+      if (path==='/api/plugins') return {local_admin:true,plugins:app.plugins || [{id:'gallery'},{id:'intake'}]};
       if (path.startsWith('/api/intake/assets?')) return app.assets?.(new URLSearchParams(path.split('?')[1]), options.signal) ??
         {scope:'index', items:[], counts:{total:0}, next_cursor:null};
       if (path.startsWith('/api/intake/gallery?')) return {total:1,items:[record]};
@@ -186,6 +189,51 @@ test('a library with an identically named replacement cannot reuse an old previe
   assert.equal(h.opened[0].relative,'images/one.png');
   assert.equal(h.posts[0][1].path,'images/one.png');
   assert.ok(h.gets.some(s=>s.includes('library=lib-A')));
+});
+
+test('tab suspension releases thumbnails but preserves filter, position and A until the context changes',async()=>{
+  for (const reason of ['instance','plugin','closed']) {
+    const h = harness();
+    const visibility = hidden => {
+      h.context.document.hidden = hidden;
+      return h.context.document.events.visibilitychange();
+    };
+    await h.browse();
+    h.picker.value = 'vault'; h.search.value = 'one'; h.picker.onchange();
+    h.grid.scrollTop = 120;
+    h.grid.firstElementChild.find('对比').onclick();
+    const image = h.grid.firstElementChild.firstElementChild.firstElementChild;
+    await visibility(true);
+    assert.ok(image.released);
+    assert.equal(h.grid.children.length,0);
+    await visibility(false);
+    assert.ok(h.dialog.open);
+    assert.equal(h.picker.value,'vault'); assert.equal(h.search.value,'one');
+    assert.equal(h.grid.scrollTop,120);
+    assert.ok(h.grid.firstElementChild.find('取消 A'));
+    await visibility(true);
+    if (reason==='instance') h.app.instance = 'other';
+    if (reason==='plugin') h.app.plugins = [{id:'gallery'}];
+    if (reason==='closed') h.dialog.close();
+    await visibility(false);
+    assert.equal(h.dialog.open,false);
+    assert.equal(h.grid.children.length,0);
+  }
+});
+
+test('minimizing a temporary set revokes and recreates blob URLs without scanning',async()=>{
+  const h = harness(), revoked = [];
+  let serial = 0;
+  h.context.URL.createObjectURL = () => 'blob:' + ++serial;
+  h.context.URL.revokeObjectURL = url => revoked.push(url);
+  h.drop([{name:'one.png',size:42},{name:'two.png',size:50}]);
+  h.context.document.hidden = true;
+  await h.context.document.events.visibilitychange();
+  assert.deepEqual(revoked.sort(),['blob:1','blob:2']);
+  h.context.document.hidden = false;
+  await h.context.document.events.visibilitychange();
+  assert.equal(h.grid.firstElementChild.firstElementChild.firstElementChild.src,'blob:3');
+  assert.equal(h.posts.length,0);
 });
 
 test('a delayed scan cannot reopen the shelf after navigation',async()=>{
