@@ -87,6 +87,7 @@ GROUPS['tests'] += ' test_batch_worker.py test_batch_http.py test_batch_prepared
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
 GROUPS['tests'] += ' inspector-ui.test.cjs'
 GROUPS['web/static'] += ' creative-bridge.js workspaces.js workspaces.css'
+GROUPS['tests'] += ' workspaces.test.cjs workspace-startup.test.cjs'
 GROUPS['web/static'] += ' creation-stats.js creation-stats.css'
 GROUPS['web/static'] += ' studio-edits.js'
 GROUPS['py/agentbridge/services'] += ' studio_edits.py'

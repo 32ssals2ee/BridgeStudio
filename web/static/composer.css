@@ -1,8 +1,7 @@
-/* Keep the jump rail outside the editable cards and their scroll paths. */
+/* Keep section shortcuts above the editable grid at every workspace width. */
 #tab-gen.active {
   container:composer / inline-size;
-  grid-template-columns:minmax(0,1fr) 60px;
-  grid-template-areas:"strip jump" "flow jump" "modules jump";
+  grid-template-areas:"strip" "flow" "jump" "modules";
 }
 #tab-gen > .workstrip {grid-area:strip; min-height:38px}
 #composerGrid {grid-area:modules}
@@ -65,12 +64,10 @@
 #flowDrop {position:fixed;inset:10%;z-index:55;color:var(--accent);font-weight:650;font-size:20px;background:color-mix(in srgb,var(--card) 96%,transparent);border:2px dashed var(--accent);border-radius:8px;display:grid;place-content:center;justify-items:center;gap:14px;pointer-events:none}
 #flowDrop .ico {width:42px;height:42px}
 #quickSections {
-  grid-area:jump; position:sticky; top:0; display:flex; flex-direction:column; gap:5px; padding:4px;
-  max-height:calc(100dvh - 165px); overflow:auto; scrollbar-width:thin; z-index:4;
-  border-radius:14px; background:var(--panel); border:1px solid var(--rim);
+  grid-area:jump; display:flex; align-items:center; gap:4px; overflow:auto; scrollbar-width:thin;
 }
-#quickSections button {flex-direction:column; gap:5px; padding:8px 2px; flex:none; border:0; background:transparent; color:var(--dim); font-size:11px}
-#quickSections button .ico {width:18px; height:18px; transition:transform .22s var(--ease)}
+#quickSections button {flex:none; gap:5px; padding:5px 9px; border:0; background:transparent; color:var(--dim); font-size:13px}
+#quickSections button .ico {transition:transform .22s var(--ease)}
 #quickSections button:is(:hover,[aria-current=true]) {background:var(--accent-soft); color:var(--accent)}
 #quickSections button:focus-visible {outline-offset:-2px}
 :root[data-motion=on] #quickSections button:hover .ico {transform:translateY(-2px)}
@@ -165,9 +162,8 @@
   #tab-gen #positive {min-height:clamp(200px,28dvh,420px)}
 }
 @media(max-width:760px) {
-  #tab-gen.active {grid-template-columns:minmax(0,1fr); grid-template-areas:"strip" "jump" "flow" "modules"}
-  #quickSections {position:static; flex-direction:row; justify-content:space-between; max-height:none; gap:1px}
-  #quickSections button {flex:1; min-width:38px; padding:5px 1px; font-size:11px}
+  #quickSections {justify-content:space-between; gap:1px}
+  #quickSections button {flex:1; min-width:max-content; padding-inline:2px; font-size:12px}
   #tab-gen .workstrip {gap:4px}
   #tab-gen .workstrip h2 {font-size:17px; gap:6px}
   #tab-gen .workstrip button {flex:none; font-size:12px; padding:6px}
@@ -180,7 +176,8 @@
   #flowBar #flowImport {margin-right:auto}
 }
 @media(max-width:580px) {
-  #tab-gen .workstrip #toolEdit .ico, #tab-gen .workstrip #openQueue .ico {display:block}
+  #quickSections button .ico {display:none}
+  #tab-gen .workstrip #toolEdit .ico {display:block}
   #tab-gen .workstrip #toolEdit span {display:none}
   #flowBar summary {padding-inline:6px}
   #wfMetaTools {right:8px}
@@ -188,7 +185,7 @@
   #tab-gen #positive, #tab-gen #negative {font-size:16px}
 }
 @media(max-width:420px) {
-  #tab-gen .workstrip #openQueue span, #flowBar #flowAdapt .ico, #flowManage summary .ico:first-child {display:none}
+  #flowBar #flowAdapt .ico, #flowManage summary .ico:first-child {display:none}
   #flowBar #flowAdapt, #flowBar #flowImport, #flowBar summary {padding-inline:5px;gap:4px}
 }
 @media(max-width:355px) {

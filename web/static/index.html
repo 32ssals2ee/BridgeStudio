@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-7daTJ2LpbYy/osJwjBaOKRSb8D6DQTclSIfF0dBGAS4='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="theme-color" content="#101c23">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Bridge Studio · 创作工作台</title>
+<title>MIMI Studio · 创作工作台</title>
 <script>
 /* 登录令牌只在服务端换取 HttpOnly cookie：页面一拿到就把地址栏里的 ?t= 抹掉，
    其余参数（tab/setup）原样保留。这一步必须在任何请求之前完成。 */
@@ -96,7 +96,7 @@ try{
         <path fill="var(--accent2)" d="M15 35V21l15-11 8 5-15 11v9z"/>
         <path fill="var(--accent)" d="M26 29c4-1 8-4 12-8v14H26z"/>
       </svg>
-      <span>Bridge <b>Studio</b></span>
+      <span>MIMI <b>Studio</b></span>
     </h1>
     <div class="studioSession">
       <div class="connection"><div class="dot" id="dot"></div><div class="meta" id="hdr">连接中…</div></div>
@@ -117,18 +117,54 @@ try{
     <div id="studioWindow" hidden>
       <button data-caption="min" aria-label="最小化" title="最小化"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
       <button data-caption="max" aria-label="最大化或还原" title="最大化或还原"><svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/></svg></button>
-      <button data-caption="close" aria-label="收起到托盘" title="收起到托盘"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M3 13 13 3"/></svg></button>
+      <button data-caption="close" aria-label="关闭窗口" title="关闭窗口"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M3 13 13 3"/></svg></button>
     </div>
   </header>
   <div id="mobilePanels" role="navigation" aria-label="插件面板"></div>
 
-  <main>
+  <nav aria-label="工作区">
+    <div class="navGroup" aria-hidden="true">工作区</div>
+    <button data-tab="workflow"><svg class="ico" aria-hidden="true"><use href="#st-workflow"/></svg>工作流列表</button>
+    <button data-tab="gen" class="active" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#bi-gen"/></svg>创作台</button>
+    <button data-tab="presets"><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg>提示词预设</button>
+    <button data-tab="gal"><svg class="ico" aria-hidden="true"><use href="#bi-gal"/></svg>图库</button>
+    <button data-tab="activity"><svg class="ico" aria-hidden="true"><use href="#bi-activity"/></svg>创作统计</button>
+    <button data-tab="lora" id="defaultLoraTab" hidden><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg>工作流默认 LoRA</button>
+    <button data-tab="stat"><svg class="ico" aria-hidden="true"><use href="#bi-stat"/></svg>运行状态</button>
+    <button data-tab="queue"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg>任务中心</button>
+    <div id="panelGroup" class="navGroup" aria-hidden="true" hidden>扩展工作台</div>
+  </nav>
+
+  <main tabindex="-1">
+    <section id="tab-workflow" aria-labelledby="workflowHeading">
+      <div class="workstrip">
+        <h2 id="workflowHeading">工作流</h2>
+        <button id="workspaceSetup" type="button">配置工作流</button>
+        <button id="workspaceImport" type="button" class="primary">导入工作流</button>
+      </div>
+      <div class="card">
+        <input id="workspaceFilter" type="search" aria-label="搜索已登记工作流" placeholder="搜索名称或工作流 ID">
+        <div id="workflowList" class="workspaceItems"></div>
+        <div id="workflowMatches" class="hint" role="status"></div>
+      </div>
+    </section>
+
+    <section id="tab-presets" aria-labelledby="presetHeading">
+      <div class="workstrip">
+        <h2 id="presetHeading">提示词预设</h2>
+        <button id="workspacePresets" type="button">管理预设</button>
+      </div>
+      <div class="card">
+        <input id="presetFilter" type="search" aria-label="筛选当前工作流可用的提示词预设" placeholder="搜索可用预设">
+        <div id="presetList" class="workspaceItems"></div>
+        <div id="presetMatches" class="hint" role="status"></div>
+      </div>
+    </section>
     <!-- 出图 -->
     <section id="tab-gen" class="active">
       <div class="workstrip"><h2><svg class="ico" aria-hidden="true"><use href="#st-sparkles"/></svg> 创作台</h2><span id="activeName">还未选择工作流</span>
         <div id="composerTools"></div>
-        <button id="toolEdit" title="工作流工具台" aria-label="工作流工具台"><svg class="ico" aria-hidden="true"><use href="#bi-toolflow"/></svg><span>工作流工具台</span></button>
-        <button id="openQueue" title="任务中心" aria-label="任务中心"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg><span>任务中心</span> <b id="jobCount">0</b></button>
+        <button id="toolEdit" hidden title="工作流工具台" aria-label="工作流工具台"><svg class="ico" aria-hidden="true"><use href="#bi-toolflow"/></svg><span>工作流工具台</span></button>
       </div>
 
       <div class="card flowCard" id="flowBar">
@@ -202,7 +238,7 @@ try{
 
       <div class="card" id="loraCard">
         <div class="row lora-head"><h2><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg> LoRA <span id="loraCount">0 / 0</span> <button type="button" class="fieldHelp" aria-label="LoRA说明" data-help="点「添加」搜索本机 LoRA。模型权重调节画面效果，CLIP 权重影响提示词编码。多个管理器可切换分组，每组单独调整。">?</button></h2>
-          <button type="button" data-panel-open="lora_hub" title="LoRA 中心" aria-label="LoRA 中心"><svg class="ico" aria-hidden="true"><use href="#st-folder-open"/></svg></button>
+          <button type="button" data-panel-open="lora_hub" hidden title="LoRA 中心" aria-label="LoRA 中心"><svg class="ico" aria-hidden="true"><use href="#st-folder-open"/></svg></button>
           <button type="button" id="addModel" aria-expanded="false" aria-controls="modelBrowser"><svg class="ico" aria-hidden="true"><use href="#st-plus"/></svg> 添加</button>
         </div>
         <div class="row" id="loraStackBar" hidden>
@@ -259,16 +295,10 @@ try{
       </div>
     </section>
     <section id="tab-queue">
-      <div class="workstrip"><h2>任务中心</h2><button id="refreshQueue">刷新</button><button id="rerunUnfinished" disabled>重跑未完成</button><button id="clearQueue" class="danger" disabled>清空等待队列</button></div>
+      <div class="workstrip"><h2>任务中心</h2><button id="refreshQueue">刷新</button><button id="rerunUnfinished" disabled>重跑未完成</button><button id="clearQueue" class="danger" disabled>清空等待队列</button><button id="drawerClose" type="button" hidden aria-label="收起任务抽屉" title="收起任务抽屉"><svg class="ico" aria-hidden="true"><use href="#st-chevron-down"/></svg></button></div>
       <div id="queueNotice" class="hint" role="status" hidden></div>
-      <div class="card" id="backgroundTasksCard">
-        <h2>后台任务</h2>
-        <div id="backgroundTasks"></div>
-      </div>
-      <div class="card" id="downloadQueueCard">
-        <h2>模型下载队列</h2>
-        <div id="downloadQueue"></div>
-      </div>
+      <div class="card"><h2>正在运行与等待中</h2><div id="liveJobs"></div></div>
+      <div class="card"><h2>最近 20 条执行记录</h2><div id="pastJobs"></div></div>
       <div class="card" id="queueRerolls" hidden>
         <h2>本页重抽回执</h2>
         <div id="queueRerollReceipts" aria-live="polite"></div>
@@ -279,8 +309,13 @@ try{
         <div id="memoryNotice" class="hint" role="status" hidden></div>
         <div id="memoryJobs"></div>
       </div>
-      <div class="card"><h2>正在运行与等待中</h2><div id="liveJobs"></div></div>
-      <div class="card"><h2>最近 20 条执行记录</h2><div id="pastJobs"></div>
+      <div class="card" id="backgroundTasksCard">
+        <h2>后台任务</h2>
+        <div id="backgroundTasks"></div>
+      </div>
+      <div class="card" id="downloadQueueCard">
+        <h2>模型下载队列</h2>
+        <div id="downloadQueue"></div>
       </div>
     </section>
 
@@ -582,7 +617,7 @@ try{
 
       <div class="card expert-only">
         <h2>工作流字段编辑 <button type="button" class="fieldHelp" aria-label="工作流字段编辑说明" data-help="用工作流工具台导入、分析和编辑字段或默认值。也可通过旧字段编辑器载入工作流，node 和 input 分别对应 API 图里的节点 ID 与输入名。">?</button></h2>
-        <div class="row"><button id="feOpenToolflow" type="button">打开工作流工具台</button></div>
+        <div class="row"><button id="feOpenToolflow" hidden type="button">打开工作流工具台</button></div>
         <details class="advanced">
           <summary>旧字段编辑器（兼容保留）</summary>
           <div class="row">
@@ -710,7 +745,7 @@ try{
         <textarea readonly rows="12" id="comfyText" aria-label="日志内容"></textarea>
         <div class="row"><button id="askLog">问 AI</button><span id="logFeedback" role="status"></span></div>
         <div id="logQuestion" hidden>
-          <div class="row"><select id="logModel" aria-label="AI 模型"></select><button data-panel-open="creative_studio">配置模型</button></div>
+          <div class="row"><select id="logModel" aria-label="AI 模型"></select><button data-panel-open="creative_studio" hidden>配置模型</button></div>
           <label>待发送的日志片段<textarea id="logExcerpt" rows="5" maxlength="12000"></textarea></label>
           <textarea id="logAsk" rows="2" maxlength="4000" aria-label="问题">请分析报错的可能原因，并给出排查步骤。</textarea>
           <div class="row"><button id="logSend" class="primary">确认发送</button><button id="logCancel" disabled>停止</button><button id="copyReply">复制回复</button></div>
@@ -746,23 +781,30 @@ try{
     <div class="panel-recovery" role="alert"><span>面板加载失败</span><button id="panelRetry" type="button">重新加载</button></div>
   </div>
 
-  <div id="genbar">
-    <button type="button" id="chainOpen" aria-haspopup="dialog">工作流串联</button>
-    <div class="runOptions"><label for="copies">次数</label><input id="copies" type="number" value="1" min="1" max="16" aria-label="生成次数"><select id="seedPlan" aria-label="种子策略"><option value="fixed">固定种子</option><option value="random">随机种子</option><option value="step">逐张递增</option></select></div>
-    <button id="preflight"><svg class="ico" aria-hidden="true"><use href="#bi-check"/></svg>预检</button><button class="primary" id="go" disabled title="Ctrl / ⌘ + Enter" aria-keyshortcuts="Control+Enter Meta+Enter">✦ 生成</button>
-    <button id="stop" title="中断上游当前正在执行的任务"><svg class="ico" aria-hidden="true"><use href="#bi-stop"/></svg>全局中断</button>
-  </div>
-
-  <nav aria-label="工作区">
-    <div class="navGroup" aria-hidden="true">工作区</div>
-    <button data-tab="gen" class="active" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#bi-gen"/></svg>创作</button>
-    <button data-tab="queue"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg>任务</button>
-    <button data-tab="activity"><svg class="ico" aria-hidden="true"><use href="#bi-activity"/></svg>创作统计</button>
-    <button data-tab="gal"><svg class="ico" aria-hidden="true"><use href="#bi-gal"/></svg>图库</button>
-    <button data-tab="lora" id="defaultLoraTab" hidden><svg class="ico" aria-hidden="true"><use href="#bi-lora"/></svg>工作流默认 LoRA</button>
-    <button data-tab="stat"><svg class="ico" aria-hidden="true"><use href="#bi-stat"/></svg>状态</button>
-    <div id="panelGroup" class="navGroup" aria-hidden="true" hidden>扩展工作台</div>
-  </nav>
+  <aside id="workspaceContext" aria-labelledby="contextTitle" hidden>
+    <div class="contextHead">
+      <h2 id="contextTitle">上下文</h2>
+      <button id="contextClose" type="button" aria-label="收起上下文" title="收起上下文"><svg class="ico" aria-hidden="true"><use href="#st-x"/></svg></button>
+    </div>
+    <div class="contextBody">
+      <strong id="contextName"></strong>
+      <div id="contextInfo"></div>
+      <div id="contextActions"></div>
+    </div>
+  </aside>
+  <div id="taskDrawer" role="region" aria-label="任务抽屉" hidden></div>
+  <footer id="workspaceBar">
+    <div id="genbar">
+      <button type="button" id="chainOpen" aria-haspopup="dialog" title="工作流串联" aria-label="工作流串联"><svg class="ico" aria-hidden="true"><use href="#st-workflow"/></svg><span>工作流串联</span></button>
+      <div class="runOptions"><label for="copies">次数</label><input id="copies" type="number" value="1" min="1" max="20" aria-label="生成次数"><select id="seedPlan" aria-label="种子策略"><option value="fixed">固定种子</option><option value="random">随机种子</option><option value="step">逐张递增</option></select></div>
+      <button id="preflight" title="预检" aria-label="预检"><svg class="ico" aria-hidden="true"><use href="#bi-check"/></svg><span>预检</span></button>
+      <button class="primary" id="go" disabled title="Ctrl / ⌘ + Enter" aria-keyshortcuts="Control+Enter Meta+Enter">✦ 生成</button>
+      <button id="stop" title="中断上游当前正在执行的任务" aria-label="全局中断"><svg class="ico" aria-hidden="true"><use href="#bi-stop"/></svg><span>全局中断</span></button>
+    </div>
+    <button id="openQueue" type="button" title="任务抽屉" aria-label="任务抽屉" aria-controls="taskDrawer" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#bi-queue"/></svg><span>任务</span><b id="jobCount">0</b></button>
+    <span id="workspaceNotice" role="status"></span><button id="workspaceRetry" type="button" hidden>重试</button>
+    <button id="contextToggle" type="button" title="上下文" aria-label="上下文" aria-controls="workspaceContext" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#bi-panel"/></svg><span>上下文</span></button>
+  </footer>
 </div>
 
 <div id="setup" class="setup-mask" role="dialog" aria-label="首次设置">

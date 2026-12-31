@@ -136,10 +136,11 @@ test('prompt-craft reference trace is visible and stays bounded',()=>{
 test('grouped navigation keeps plugins independent',()=>{
   const src=['creative_studio','previz','gen','workflow','toolflow','lora','lora_hub','sample_extension'].map(key=>({key,title:key}));
   const result=directory(src);
-  assert.deepEqual(result.map(g=>g.title),['创作','工作流','模型','更多']);
-  assert.deepEqual(result[0].list.map(x=>x.key),['creative_studio','gen']);
+  assert.deepEqual(result.map(g=>g.title),['工作流','创作','素材','管理']);
+  assert.deepEqual(result[1].list.map(x=>x.key),['gen','creative_studio']);
+  assert.deepEqual(result[3].list.map(x=>x.key),['sample_extension']);
   assert.equal(directory(src,'构图')[0].list[0].key,'previz');
-  assert.equal(directory(src.slice(1))[0].list.some(x=>x.key==='previz'),true);
+  assert.equal(directory(src.slice(1))[1].list.some(x=>x.key==='previz'),true);
 });
 
 async function studioHarness(state={},workflow,host={}){
