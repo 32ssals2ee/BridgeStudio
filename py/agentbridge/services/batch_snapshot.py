@@ -63,7 +63,9 @@ def _draft_links(content):
         links['selected'] = content['selected']
     groups = content.get('loraDrafts')
     if isinstance(groups, dict):
-        links['loraDrafts'] = {key: {'stack': group['stack']} for key, group in groups.items()
+        # Keep the private editor state, including independent switches and future source metadata.
+        # Only the restore projection may send supported fields back to the workbench.
+        links['loraDrafts'] = {key: group for key, group in groups.items()
                                if isinstance(group, dict) and isinstance(group.get('stack'), list)}
     return links
 

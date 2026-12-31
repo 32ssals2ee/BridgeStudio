@@ -100,7 +100,9 @@ class SnapshotTests(unittest.TestCase):
     def test_draft_links_only_for_exact_revision_and_workflow(self):
         ref = dict(scope='library', resource_id='r1', version='v2')
         entry = dict(name='moss', active=False, strength=0.123456789, clipStrength=0)
-        groups = {'look': {'stack': [entry, entry]}}
+        groups = {'look': {'stack': [entry, entry]},
+                  'side': dict(stack=[dict(entry, active=True, version='r1')], active=False,
+                               stage='moss', order=0, version='archive-1', future={'origin': 'a'})}
         content = dict(workflow='moss', materials=[dict(ref, location='omit')], references=[],
                        selected={'recipe_id': 'look', 'version': 'v2', 'scope': 'library'},
                        loraDrafts=groups, params={'seed': 88}, extension='omit')
