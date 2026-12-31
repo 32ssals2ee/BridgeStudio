@@ -3,7 +3,7 @@
   "name": "测试中心",
   "version": "3.0.0",
   "api": 2,
-  "min_framework_version": "0.32.0",
+  "min_framework_version": "0.33.0",
   "entry": "plugin.py",
   "description": "多库浏览与收藏、随机搭配与画风组合、批量预览、参数对照与 AI 迭代",
   "author": "agent-bridge",

@@ -6,5 +6,5 @@
   "description": "上传本地图片到 ComfyUI 的 input 目录（img2img / inpaint / 参考图）",
   "author": "agent-bridge",
   "entry": "plugin.py",
-  "min_framework_version": "0.32.0"
+  "min_framework_version": "0.33.0"
 }
