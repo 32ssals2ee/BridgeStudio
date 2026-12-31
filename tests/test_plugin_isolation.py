@@ -283,6 +283,46 @@ def setup(ctx):
         saved = plugins.call_capability('asset.contribute', data, plugin='intake')['result']
         return {key: saved[key] for key in ('scope', 'resource_id', 'version')}
 
+    def test_contract_resource_round_trip(self):
+        from agentbridge.services import batch
+
+        sample = json.loads((self.app / 'docs/contracts-v1.json').read_bytes())
+        draw = sample['draw']['result']['items'][0]
+        reference = draw['resource']
+        self.assertEqual(sample['resource'], dict(reference, storage='managed'))
+        self.assertTrue(all(isinstance(value, str) and value for value in reference.values()))
+        handle = self.resource(draw['text'])
+        requests = {case['name']: case['request'] for case in sample['cases'] if case['name'] in ('accept', 'retry')}
+        for request in requests.values():
+            request['target'] = config.active_instance()['id']
+            item = request['items'][0]['draw']['items'][0]
+            self.assertEqual(item['resource'], reference)
+            # 仅替换样本已有的占位值，避免测试自行补齐缺失字段。
+            item['resource'] = {key: handle[key] for key in item['resource']}
+        accepted = batch.accept(requests['accept'])
+        self.assertEqual(batch.accept(requests['retry']), accepted)
+        batch.pause(accepted['operation_id'])
+
+        probe = """
+import json, sys
+sys.path.insert(0, 'py')
+from agentbridge import plugins
+from agentbridge.services import batch
+with plugins.request_context('admin', '127.0.0.1'):
+    print(json.dumps(batch.get(sys.argv[1], include_inputs=True)['request']))
+"""
+        result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', '-c', probe, accepted['operation_id']],
+                                cwd=self.app, timeout=20, check=True, capture_output=True,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        restored = json.loads(result.stdout)
+        self.assertEqual(restored, requests['accept'])
+        selection = restored['items'][0]['draw']['items'][0]['resource']
+        self.example('resource_demo')
+        record = plugins.call_capability('resource_demo.read', selection, plugin='resource_demo')['result']
+        self.assertEqual(selection, handle)
+        self.assertEqual({key: record[key] for key in handle}, handle)
+        self.assertEqual(record['style']['positive'], draw['text'])
+
     def test_sdk_selected_resource(self):
         handle = self.resource('sample', sampler={'seed_text': '18446744073709551615'},
                                groups=[{'loras': [{'name': 'ink', 'model_weight': 0.7}]}])
