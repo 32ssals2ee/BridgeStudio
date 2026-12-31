@@ -17,9 +17,9 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: AssemblyTitle("Bridge Studio")]
-[assembly: AssemblyProduct("Bridge Studio Desktop")]
-[assembly: AssemblyDescription("Bridge Studio · 创作工作台")]
+[assembly: AssemblyTitle("MIMI Studio")]
+[assembly: AssemblyProduct("MIMI Studio Desktop")]
+[assembly: AssemblyDescription("MIMI Studio · 创作工作台")]
 [assembly: AssemblyVersion("0.33.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
@@ -59,7 +59,7 @@ namespace BridgeDesktop
             catch (Exception ex)
             {
                 MessageBox.Show("桌面组件初始化失败，请检查 desktop 目录与 WebView2 运行时。\n" + ex.GetType().Name,
-                    "Bridge Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    "MIMI Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
         }
@@ -166,7 +166,7 @@ namespace BridgeDesktop
         {
             service = local;
             secondary = popup;
-            Text = popup ? "Bridge Studio · 工具" : "Bridge Studio";
+            Text = popup ? "MIMI Studio · 工具" : "MIMI Studio";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -177,7 +177,7 @@ namespace BridgeDesktop
             if (!popup) WindowState = FormWindowState.Maximized;
             state = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
                 ForeColor = Color.FromArgb(226, 232, 242), Font = new Font("Microsoft YaHei UI", 12),
-                Text = "Bridge Studio\n\n正在打开工作台…" };
+                Text = "MIMI Studio\n\n正在打开工作台…" };
             view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
             Controls.Add(view);
             Controls.Add(state);
@@ -492,7 +492,7 @@ namespace BridgeDesktop
             CloseNative();
             Failed = true;
             if (!Visible) Show();
-            state.Text = "Bridge Studio\n\n" + message + "\n\n请关闭此窗口后重试。";
+            state.Text = "MIMI Studio\n\n" + message + "\n\n请关闭此窗口后重试。";
             state.Visible = true;
             state.BringToFront();
             view.Visible = false;
@@ -841,9 +841,9 @@ namespace BridgeDesktop
             // Defer the modal prompt until after the WebView event callback returns.
             BeginInvoke((Action)delegate {
                 if (closed || MessageBox.Show(this, "是否用默认浏览器打开外部页面？\n" + u.GetLeftPart(UriPartial.Authority),
-                        "Bridge Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                        "MIMI Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 try { Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true }); }
-                catch (Exception) { MessageBox.Show(this, "未能打开外部链接。", "Bridge Studio"); }
+                catch (Exception) { MessageBox.Show(this, "未能打开外部链接。", "MIMI Studio"); }
             });
         }
 

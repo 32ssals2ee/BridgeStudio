@@ -76,7 +76,8 @@ _CLOSE_COMMANDS = {
 }
 _desktop_callbacks = (None, None)
 
-_MENU_OPEN = "打开 Bridge Studio 面板"
+_PRODUCT = "MIMI Studio"
+_MENU_OPEN = f"打开 {_PRODUCT} 面板"
 _MENU_FOLDER = "打开程序所在目录"
 _MENU_EXIT = "退出后台服务"
 
@@ -251,11 +252,12 @@ class TrayIcon:
     MENU_FOLDER = _MENU_FOLDER
     MENU_EXIT = _MENU_EXIT
 
-    def __init__(self, url: str, *, title: str = "Bridge Studio",
+    def __init__(self, url: str, *, title: str = _PRODUCT,
                  root_dir: str | Path | None = None,
                  on_exit=None, opener=None):
         self.url = str(url)
-        self.title = str(title)
+        # Older web hosts pass the previous default explicitly.
+        self.title = _PRODUCT if title == "Bridge Studio" else str(title)
         self.root_dir = Path(root_dir) if root_dir else None
         self.on_exit = on_exit
         self._desktop_open, self._desktop_exit = _desktop_callbacks

@@ -24,7 +24,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 <a href="#ai"><strong>交给 AI</strong><span>只读查询、授权范围和结果核对</span></a>
 <a href="#build"><strong>开发与发行</strong><span>插件维护、源码包、便携版与安装器</span></a>
 </div><p><a href="#contents" style="color:white">全部章节</a>　<a href="#restore" style="color:white">卸载与恢复</a>　<a href="#features" style="color:white">插件速查</a></p></header>
-<section id="start"><a class="back" href="#home">回到首页 ↑</a><h2>安装与首次启动</h2><div class="toc"><a href="#start-1">安装 Windows 版</a><a href="#start-2">选择登录方式</a><a href="#start-3">确认打开的是哪一份 Studio</a><a href="#start-4">第一次连接 ComfyUI</a><a href="#start-5">局域网访问</a><a href="#start-6">从源码运行</a></div><p>已有旧版先<a href="#care">退出托盘后台并备份</a>，再按<a href="#restore">升级指南</a>选择升级或迁移。第一次安装从 <a href="https://github.com/LeafOwO/BridgeStudio/releases">GitHub Releases</a> 取得所需附件和同一版本的 <code>SHA256SUMS</code>。</p>
+<section id="start"><a class="back" href="#home">回到首页 ↑</a><h2>安装与首次启动</h2><div class="toc"><a href="#start-1">安装 Windows 版</a><a href="#start-2">选择登录方式</a><a href="#start-3">确认打开的是哪一份 Studio</a><a href="#start-4">第一次连接 ComfyUI</a><a href="#start-5">局域网访问</a><a href="#start-6">从源码运行</a></div><p>已有旧版先<a href="#care">退出托盘后台并备份</a>，再按<a href="#restore">升级指南</a>选择升级或迁移。从 <a href="https://github.com/LeafOwO/BridgeStudio/releases">GitHub Releases</a> 取得所需附件和同一版本的 <code>SHA256SUMS</code>。下表是已发布的 Bridge Studio v0.33.1 附件。安装独立版时，请核对安装器标题为「MIMI Studio 安装程序」。</p>
 <table>
 <tr><th>附件</th><th>适用场景</th><th>解压或安装后的入口</th></tr>
 <tr><td><code>BridgeStudio-v0.33.1-win64-setup.exe</code></td><td>Windows x64 日常使用，按当前用户安装</td><td>开始菜单中的 Bridge Studio</td></tr>
@@ -35,9 +35,9 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 <div class="lang">powershell</div><pre><code>Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.33.1-*</code></pre>
 <h3 id="start-1">安装 Windows 版</h3>
 <ol>
-<li><strong>安装包</strong>。双击安装器，点「立即安装」。默认安装到 <code>%LOCALAPPDATA%\Programs\Bridge Studio</code>，当前用户即可安装。<strong>便携包</strong>。完整解压到新的本机可写 NTFS 目录，保持 EXE、<code>runtime</code>、<code>desktop</code> 和 <code>MANIFEST.json</code> 同处一份副本。维护工具需要本机目录，避开网络共享、压缩包内部和目录联接。</li>
+<li><strong>安装包</strong>。双击安装器，点「立即安装」。MIMI Studio 默认安装到 <code>%LOCALAPPDATA%\Programs\MIMI Studio</code>，开始菜单和「已安装的应用」中显示为「MIMI Studio」。与 Bridge Studio 并存时，请为两者各选一个独立目录。<strong>便携包</strong>。完整解压到新的本机可写 NTFS 目录，保持 EXE、<code>runtime</code>、<code>desktop</code> 和 <code>MANIFEST.json</code> 同处一份副本。维护工具需要本机目录，避开网络共享、压缩包内部和目录联接。</li>
 <li>在程序根目录运行下方版本命令，应显示 <code>agent-bridge 0.33.1</code>。Windows 包自带 Python。安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需要 Microsoft Edge WebView2 Evergreen Runtime。</li>
-<li>共享电脑或使用反向代理的用户先按下一节设置登录。个人电脑可从开始菜单或 <code>Bridge Studio.exe</code> 打开。想用系统浏览器时，选择 <code>启动面板.cmd</code>。同一实例只启动一次。</li>
+<li>共享电脑或使用反向代理的用户先按下一节设置登录。个人电脑可从开始菜单打开。独立版沿用 <code>Bridge Studio.exe</code> 和 <code>卸载 Bridge Studio.exe</code> 文件名，双击前请核对所在目录。想用系统浏览器时，选择 <code>启动面板.cmd</code>。同一实例只启动一次。</li>
 </ol>
 <div class="lang">powershell</div><pre><code>.\runtime\python.exe -I -B -X utf8 py/main.py --version</code></pre>
 <h3 id="start-2">选择登录方式</h3>
@@ -48,6 +48,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 }</code></pre>
 <p>首次启动缺少可用身份时，Studio 会将新管理员 token 写入该实例的 <code>config.json</code>。需要显式登录时在本机查看并保管令牌。终端输出只用于核对地址和端口。<a href="#security">隐私与认证</a></p>
 <h3 id="start-3">确认打开的是哪一份 Studio</h3>
+<p>桌面端从所在目录读取 <code>config.json</code>，默认在本目录的 <code>.state</code> 中保存资料，浏览数据放在 <code>.state/desktop/WebView2</code>。同时启动两个版本时，先在其中一份的 <code>config.json</code> 设置不同的 <code>web_port</code>，例如 <code>{&quot;web_port&quot;: 8197}</code>。已有配置只改该字段。为各自的 <code>data_dir</code> 选用独立位置，避免两个后台写入同一份库。</p>
 <ul>
 <li>默认网页地址为 <code>http://127.0.0.1:8196/</code>。改过端口时以 <code>config.json</code> 的 <code>web_port</code>、前台启动终端或桌面服务状态中的 <code>port=</code> 为准。桌面窗口本身不显示端口。</li>
 <li>在 Windows 包根的 PowerShell 运行 <code>&amp; &#x27;.\Bridge Studio.exe&#x27; --status | Out-Host</code> 检查桌面服务。首次关窗会询问并记住选择。右键托盘图标可修改关窗行为、恢复询问或退出后台服务。<a href="#desktop">桌面服务和托盘</a></li>
@@ -495,7 +496,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>原图/缩略图/原始数据的版权归原作者 ギア（@giaaibusi，<code>https://ai-pose-gallery.pages.dev/</code>），中文版由 Anhao 维护；<strong>非商业使用，再分发/转载/再售以原作者条款为准</strong>。本插件与上游无隶属或背书关系。</li>
 <li>当前版本参考库仅做浏览、复制参考信息与设为 3D 参考底图（仅当前会话），不写入工程 JSON，也不把 2D 参考图自动转成 3D 关节角度。</li>
 </ul>
-<p><a href="#previz">工程格式、CLI 参数和接口权限</a> · <a href="#creative-studio">创作中心的区域与分镜</a></p></section><section id="desktop"><a class="back" href="#home">回到首页 ↑</a><h2>Windows x64 桌面与后台</h2><div class="toc"><a href="#desktop-1">选择启动方式</a><a href="#desktop-2">关闭主窗口</a><a href="#desktop-3">查状态和端口</a><a href="#desktop-4">打开 ComfyUI 与拖出图片</a><a href="#desktop-5">维护程序与构建</a></div><p>Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。直接双击 <code>Bridge Studio.exe</code> 打开工作台，渲染异常可退出后用 <code>--cpu</code> 尝试软件渲染。</p>
+<p><a href="#previz">工程格式、CLI 参数和接口权限</a> · <a href="#creative-studio">创作中心的区域与分镜</a></p></section><section id="desktop"><a class="back" href="#home">回到首页 ↑</a><h2>Windows x64 桌面与后台</h2><div class="toc"><a href="#desktop-1">选择启动方式</a><a href="#desktop-2">关闭主窗口</a><a href="#desktop-3">查状态和端口</a><a href="#desktop-4">打开 ComfyUI 与拖出图片</a><a href="#desktop-5">维护程序与构建</a></div><p>Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。从开始菜单选择「MIMI Studio」或双击对应目录中的 <code>Bridge Studio.exe</code> 打开工作台，渲染异常可退出后用 <code>--cpu</code> 尝试软件渲染。</p>
 <h3 id="desktop-1">选择启动方式</h3>
 <table>
 <tr><th>启动方式</th><th>重新打开</th><th>退出</th></tr>
@@ -503,7 +504,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td><code>Bridge Studio.exe --start</code></td><td>仅启动后台，单击托盘图标打开桌面工作台</td><td>托盘右键或确认是 <code>background</code> 后使用 <code>--stop</code></td></tr>
 <tr><td><code>启动面板.cmd</code> 或 <code>bin\comfyctl-web.cmd</code></td><td>默认带 <code>--tray</code>，在终端核对地址</td><td>回到启动终端或使用托盘菜单</td></tr>
 </table>
-<p>桌面固定回环监听，网页脚本遵循 <code>config.json</code> 的 <code>web_host</code>。手动运行 <code>py/main.py web</code> 时可加 <code>--tray</code>。托盘仅在 Windows 生效，后台图标可在任务栏设置中显示，图标初始化失败时可从浏览器访问实际端口。右键「打开程序所在目录」可确认副本。</p>
+<p>不同目录的副本各有自己的后台、托盘和 WebView2 数据。并行运行时请分别设置 <code>config.json</code> 的 <code>web_port</code>，并使用独立数据目录。桌面固定回环监听，网页脚本遵循 <code>config.json</code> 的 <code>web_host</code>。手动运行 <code>py/main.py web</code> 时可加 <code>--tray</code>。托盘仅在 Windows 生效，后台图标可在任务栏设置中显示，图标初始化失败时可从浏览器访问实际端口。右键「打开程序所在目录」可确认副本。</p>
 <h3 id="desktop-2">关闭主窗口</h3>
 <p>第一次点 × 时选择并记住关窗行为。右键托盘图标，在「关闭主窗口时」里可以改选或选择「恢复询问（默认）」。取消会保留窗口和原设置。最小化只收起窗口到任务栏。</p>
 <ul>
@@ -661,8 +662,9 @@ $a.Hash -eq $b.Hash</code></pre>
 仍需确认的事项：</code></pre></section><section id="restore"><a class="back" href="#home">回到首页 ↑</a><h2>升级、回退与保留数据卸载</h2><div class="toc"><a href="#restore-1">Windows 安装或原位升级</a><a href="#restore-2">ZIP 迁移与版本回退</a><a href="#restore-3">源码目录原位维护</a><a href="#restore-4">安装版卸载与恢复</a><a href="#restore-5">便携版卸载与恢复</a><a href="#restore-6">处理中断或非零退出码</a></div><p>先记下版本和程序根，核对同版 <code>SHA256SUMS</code>，按<a href="#care">维护指南</a>停止写入、退出托盘后台并在包外备份用户资料。卸载会处理随包文档，可提前把离线手册另存到包外。</p>
 <table>
 <tr><th>当前情况</th><th>建议入口</th></tr>
+<tr><td>保留 Bridge Studio，同时使用 MIMI Studio</td><td>为独立版选择空目录。需要旧资料时，从备份复制，并检查配置指向的外置库。</td></tr>
 <tr><td>已安装或想修复缺失的程序文件</td><td>运行同版或新版 Windows 安装器，核对目录，点「升级或修复」。</td></tr>
-<tr><td>便携版想转为安装版</td><td>运行安装器，点「选择目录」，定位原 <code>Bridge Studio.exe</code> 和 <code>MANIFEST.json</code> 所在目录。</td></tr>
+<tr><td>便携版想转为安装版</td><td>运行安装器，点「选择目录」，定位已备份的便携副本中 <code>Bridge Studio.exe</code> 和 <code>MANIFEST.json</code> 所在目录。</td></tr>
 <tr><td>想保留便携方式、换目录，或原包不受安装器支持</td><td>ZIP 完整解压到新空目录，用备份副本迁移。</td></tr>
 <tr><td>想回到旧版本</td><td>恢复旧程序和匹配的旧数据快照。</td></tr>
 <tr><td>只需撤销便携版卸载</td><td>在原目录用保留的卸载器预览恢复。</td></tr>
@@ -670,9 +672,9 @@ $a.Hash -eq $b.Hash</code></pre>
 <p><strong>共享电脑和反向代理</strong>请在新版本首次启动前检查 <code>config.json</code> 中的 <code>local_auto_login</code>。缺省时允许符合条件的本机直连页面建立管理员会话。已有的布尔值 <code>false</code> 继续生效。更改后重启并用新会话核实。<a href="#security">登录与安全</a></p>
 <h3 id="restore-1">Windows 安装或原位升级</h3>
 <ol>
-<li>运行 <code>BridgeStudio-v0.33.1-win64-setup.exe</code>。首次安装可用当前用户的默认目录，或选本机 NTFS 空目录后点「立即安装」。每个 Windows 账户登记一份安装版。</li>
-<li>已有登记时检查安装器定位的目录。首次从官方便携版升级也可把安装包放进原目录运行。支持的旧版以<a href="companions/desktop/portable-manifests.json">官方便携包清单</a>为准。源码、重打包版本或损坏的清单请走新目录迁移。</li>
-<li>点「升级或修复」。安装器按程序清单处理文件，不靠读取配置寻找外部资源，也不代为迁移个人数据库。安装完成后从开始菜单启动，核对版本、工作流、图库和外置库。</li>
+<li>核对标题为「MIMI Studio 安装程序」。首次安装可用 <code>%LOCALAPPDATA%\Programs\MIMI Studio</code>，或选本机 NTFS 空目录后点「立即安装」。同一账户下两个产品各自登记，升级或修复时只定位本产品的安装目录。</li>
+<li>要转换官方便携版，手动选择已备份的副本目录，核对提示后确认。转换会替换该目录的程序，并沿用配置、实例和资料。若要保留原版，请取消转换，改用空目录。已登记的 Bridge Studio 目录及其子目录受保护。支持的历史版本见<a href="companions/desktop/portable-manifests.json">官方便携包清单</a>。源码、重打包版本或损坏的清单请走新目录迁移。</li>
+<li>更新已有副本时点「升级或修复」。安装器按程序清单处理文件，不靠读取配置寻找外部资源，也不代为迁移个人数据库。安装完成后从开始菜单启动，核对版本、工作流、图库和外置库。</li>
 <li>遇到文件修改、同名冲突、硬链接、联接、占用或降级提示，先检查原件并另存修改。安装中断时保留 <code>.bridge-setup.pending</code> 和 <code>.bridge-setup-*</code>，在启动 Studio 前用同一安装包和目录重试。</li>
 </ol>
 <h3 id="restore-2">ZIP 迁移与版本回退</h3>
@@ -680,7 +682,7 @@ $a.Hash -eq $b.Hash</code></pre>
 <h3 id="restore-3">源码目录原位维护</h3>
 <p>按<a href="#build">发行指南</a>核对源码包摘要，停机后在目标目录运行 <code>tools/upgrade.py</code>，先加 <code>--dry-run</code> 预览。使用独立配置目录时，沿用启动时的 <code>AGENT_BRIDGE_HOME</code>。工具读取该配置中的 <code>data_dir</code>，按全局 <code>.state/plugin_registry.json</code> 保留已明确卸载的扩展和独立安装的官方扩展。核心组件随主程序更新。需要装回或更新扩展时，见<a href="#plugin-manage">插件管理</a>。</p>
 <h3 id="restore-4">安装版卸载与恢复</h3>
-<p>从 Windows「设置 → 应用 → 已安装的应用」搜索 Bridge Studio，或按 Win + R 输入 <code>ms-settings:appsfeatures</code>。选择「卸载」，也可双击原目录的 <code>卸载 Bridge Studio.exe</code>。检查目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。</p>
+<p>从 Windows「设置 → 应用 → 已安装的应用」搜索 MIMI Studio，或按 Win + R 输入 <code>ms-settings:appsfeatures</code>。选择「卸载」，也可双击原目录的 <code>卸载 Bridge Studio.exe</code>。旧版 Bridge Studio 有自己的卸载条目，两版的卸载器文件名相同。检查产品名、目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。</p>
 <p>安装版命令行只提供以下只读预览，不签发票据。个人资料、修改项、卸载器、清单和既有备份留在原处。</p>
 <div class="lang">powershell</div><pre><code>&amp; &#x27;.\卸载 Bridge Studio.exe&#x27; --dry-run | Out-Host</code></pre>
 <h3 id="restore-5">便携版卸载与恢复</h3>
@@ -2051,7 +2053,7 @@ Get-Content -LiteralPath $sums</code></pre>
 <h3 id="build-6">Windows 安装器</h3>
 <p><code>--setup</code> 可选。编译器只内嵌刚从公开白名单和运行时锁生成的完整 ZIP。<code>--verify</code> 离线核对内嵌 ZIP 与逐文件摘要，退出码应为 0。它无法证明安装器来源，上传前还需独立核对发行文件。使用 <code>BridgeStudio-v版本号-win64-setup.exe</code> 命名，并与 ZIP 一起列入 <code>SHA256SUMS</code>。设置页只优先选择匹配发布标签、名称和下载地址的安装器。</p>
 <p>发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 <code>BridgeStudio/MANIFEST.json</code> 的原始字节 SHA-256，按 ZIP 文件名加入 <code>companions/desktop/portable-manifests.json</code>。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。</p>
-<p>使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和单独的临时 HKCU 项中调用确认按钮使用的计划，检查同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。</p>
+<p>使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。</p>
 <div class="lang">powershell</div><pre><code>$previous = Read-Host &#x27;已核实的旧版便携 ZIP 路径&#x27;
 $setupTests = Join-Path $out &#x27;setup-tests&#x27;
 New-Item -ItemType Directory -Path $setupTests -ErrorAction Stop | Out-Null

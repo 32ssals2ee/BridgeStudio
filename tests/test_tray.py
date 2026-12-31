@@ -48,7 +48,10 @@ class TrayUnitTests(unittest.TestCase):
             opener=lambda target: (calls.append(target), opened.set()),
             on_exit=lambda: (calls.append("exit"), exited.set()),
         )
-        self.assertEqual(icon.MENU_OPEN, "打开 Bridge Studio 面板")
+        self.assertEqual(icon.MENU_OPEN, "打开 MIMI Studio 面板")
+        self.assertEqual(icon.title, "MIMI Studio")
+        self.assertEqual(tray.TrayIcon(icon.url, title="Bridge Studio").title, icon.title)
+        self.assertEqual(tray.TrayIcon(icon.url, title="自定义").title, "自定义")
         self.assertIn("退出后台服务", icon.MENU_EXIT)
         self.assertFalse(icon._handle_command(999))
         self.assertFalse(icon._handle_command(tray.ID_PAUSE))

@@ -283,6 +283,7 @@ TrayIcon.start = record_icon
             self.assertEqual(hashlib.sha256((self.root / path).read_bytes()).hexdigest(), digest)
         pe = (self.root / EXE).read_bytes()
         self.assertIn((SOURCE / 'before-close.js').read_bytes(), pe)
+        self.assertIn('MIMI Studio Desktop'.encode('utf-16le'), pe)
         subprocess.run([self.session, self.root.parent / 'prefs/close-action'], cwd=self.root.parent,
                        env=self.env, timeout=10, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(struct.unpack_from('<H', pe, struct.unpack_from('<I', pe, 60)[0] + 92)[0], 2)
@@ -381,6 +382,27 @@ TrayIcon.start = record_icon
         self.command('--start', expected=(4,))
         self.command('--stop', expected=(3,))
         self.assertEqual(self.command('--status', root=other), identity)
+        # The same command and protocol must address separate copies on separate ports.
+        with reserve() as second:
+            self.configure(second.getsockname()[1])
+        external = self.root.parent / 'external'
+        cfg = json.loads((self.root / 'config.json').read_bytes())
+        cfg.update(active_instance='local', instances=[dict(id='local')], data_dir=str(external))
+        (self.root / 'config.json').write_text(json.dumps(cfg), encoding='utf-8')
+        legacy_config = (other / 'config.json').read_bytes()
+        profile = other / '.state/desktop/WebView2/profile'
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        profile.write_bytes(b'legacy')
+        with self.subTest('distinct roots'):
+            self.assertNotEqual(self.command('--start'), identity)
+            self.assertEqual(self.command('--status', root=other), identity)
+            self.assertEqual((other / 'config.json').read_bytes(), legacy_config)
+            self.assertEqual(profile.read_bytes(), b'legacy')
+            self.assertFalse((self.root / '.state/desktop/WebView2').exists())
+            self.assertTrue((external / '.state/instances/local').is_dir())
+            self.assertFalse((other / '.state/instances/local').exists())
+            self.command('--stop')
+            self.assertEqual(self.command('--status', root=other), identity)
         self.command('--stop', root=other)
 
     def session_line(self, process, timeout):

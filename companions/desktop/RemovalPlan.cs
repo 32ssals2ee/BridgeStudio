@@ -53,6 +53,7 @@ namespace BridgeRemoval
         internal void Scan(bool undo, bool installed = false)
         {
             restore = undo;
+            Registration.CheckLegacy(Root);
             gate.Idle();
             string rootId = files.PinDirectory(Root, false);
             Check(String.Equals(executable, Path.Combine(Root, Self), StringComparison.Ordinal),
@@ -118,7 +119,7 @@ namespace BridgeRemoval
             });
             Digest = Hash(snapshot.ToString());
             string verb = restore ? "恢复" : "卸载";
-            Summary = "Bridge Studio " + meta["version"] + "  ·  " + verb + "预览\r\n" + Root + "\r\n" +
+            Summary = Registration.Product + " " + meta["version"] + "  ·  " + verb + "预览\r\n" + Root + "\r\n" +
                 "待" + verb + " " + Count + " 个程序文件（" + (actions.Sum(x => x.Length) / 1048576.0).ToString("F1") +
                 " MiB），其中插件文件 " + actions.Count(x => x.Name.StartsWith("plugins/")) + " 个；变更或缺失 " + kept.Count + " 个。\r\n" +
                 "保留：配置、.state、库、工作流、用户文件、非随包插件、修改项、卸载器和清单。\r\n" +

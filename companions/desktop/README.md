@@ -1,6 +1,6 @@
 # Windows x64 桌面与后台
 
-Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。直接双击 `Bridge Studio.exe` 打开工作台，渲染异常可退出后用 `--cpu` 尝试软件渲染。
+Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。从开始菜单选择「MIMI Studio」或双击对应目录中的 `Bridge Studio.exe` 打开工作台，渲染异常可退出后用 `--cpu` 尝试软件渲染。
 
 ## 选择启动方式
 
@@ -10,7 +10,7 @@ Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 �
 | `Bridge Studio.exe --start` | 仅启动后台，单击托盘图标打开桌面工作台 | 托盘右键或确认是 `background` 后使用 `--stop` |
 | `启动面板.cmd` 或 `bin\comfyctl-web.cmd` | 默认带 `--tray`，在终端核对地址 | 回到启动终端或使用托盘菜单 |
 
-桌面固定回环监听，网页脚本遵循 `config.json` 的 `web_host`。手动运行 `py/main.py web` 时可加 `--tray`。托盘仅在 Windows 生效，后台图标可在任务栏设置中显示，图标初始化失败时可从浏览器访问实际端口。右键「打开程序所在目录」可确认副本。
+不同目录的副本各有自己的后台、托盘和 WebView2 数据。并行运行时请分别设置 `config.json` 的 `web_port`，并使用独立数据目录。桌面固定回环监听，网页脚本遵循 `config.json` 的 `web_host`。手动运行 `py/main.py web` 时可加 `--tray`。托盘仅在 Windows 生效，后台图标可在任务栏设置中显示，图标初始化失败时可从浏览器访问实际端口。右键「打开程序所在目录」可确认副本。
 
 ## 关闭主窗口
 

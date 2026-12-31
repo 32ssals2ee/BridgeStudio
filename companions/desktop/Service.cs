@@ -15,7 +15,7 @@ namespace BridgeDesktop
 {
     internal sealed class Conflict : InvalidOperationException
     {
-        internal Conflict() : base("服务归属或端口冲突。请先关闭旧实例；未接管或强制结束任何进程。") { }
+        internal Conflict() : base("服务归属或端口冲突。请核对本副本 config.json 的 web_port，并为同时运行的副本指定不同端口。") { }
     }
 
     // All launchers for the same physical copy serialize discovery, bind and stop.
@@ -374,7 +374,7 @@ namespace BridgeDesktop
         {
             if (!File.Exists(Python) || !File.Exists(Path.Combine(Root, "desktop", "desktop_host.py")) ||
                 !File.Exists(Path.Combine(Root, "web", "server.py")))
-                throw new InvalidOperationException("请从完整的 Bridge Studio 便携版目录启动。");
+                throw new InvalidOperationException("请从完整的 MIMI Studio 程序目录启动。");
             var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
             lifetime = new StreamWriter(input, Encoding.ASCII);
             using (var reply = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable))

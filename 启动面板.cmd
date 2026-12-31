@@ -2,7 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 for %%V in (HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY PYTHONPATH PYTHONHOME) do set "%%V="
-title agent-bridge panel
+title MIMI Studio
 cd /d "%~dp0"
 set "AGENT_BRIDGE_HOME=%~dp0."
 set "AGENT_BRIDGE_ROOT=%~dp0."
