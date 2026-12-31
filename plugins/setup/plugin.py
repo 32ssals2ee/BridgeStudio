@@ -4,8 +4,9 @@ from agentbridge.services import setup as svc
 
 
 def setup(ctx):
-    from .web_api import HANDLERS
+    from .web_api import HANDLERS, paths
     ctx.web_handlers = HANDLERS
+    ctx.register_route("POST", "/api/setup/paths", paths)
     ctx.register_command(svc.register)
     add = ctx.register_capability
 
