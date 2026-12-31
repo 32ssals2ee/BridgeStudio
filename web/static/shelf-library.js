@@ -476,24 +476,38 @@
   }
   const libraryTools = $('#shelfLibraryTools');
   if (libraryTools) libraryTools.append(action('库内图片',()=>browse()),action('临时查看',()=>input.click()));
-  const manageIndex = async () => {
+  const scanPreference = () => 'mimi.gallery.auto.' + $('#instanceSel').value;
+  const loadScans = async () => {
     const {mountScans} = await import('/static/shelf-scans.js');
-    if (!visible()) return;
     if (!scans) {
       const dialog = document.createElement('dialog');
       dialog.className = 'shelf-scans';
       dialog.setAttribute('aria-labelledby','scanTitle');
       dialog.innerHTML = `<h2 id="scanTitle">索引管理</h2>
         <select aria-label="扫描目录"></select>
-        <label><input type="checkbox"> 本次会话在生成结束或图库发现输出目录变化时增量更新</label>
+        <label><input type="checkbox"> 自动更新当前实例输出目录（在此浏览器记住，隐藏时暂停）</label>
         <p role="status"></p>
         <div><button data-start>增量扫描 / 续扫</button><button data-pause>暂停</button><button data-full>全量核对</button></div>
         <div><button data-show>查看已索引图片</button><button data-close>关闭</button></div>`;
       document.body.append(dialog);
-      scans = mountScans({api, dialog, browse, visible, reading:() => !!request});
+      scans = mountScans({api, dialog, browse, visible, reading:() => !!request, scanPreference});
     }
-    return scans.open();
+    return scans;
   };
+  const manageIndex = async () => {
+    const index = await loadScans();
+    if (visible()) return index.open();
+  };
+  async function restoreIndex() {
+    if (scans) return scans.restore();
+    if (!$('#instanceSel').value || !window.agentBridgePanels?.ready() || !window.agentBridgePanels.localAdmin()) return;
+    try {
+      if (!window.localStorage.getItem(scanPreference())) return;
+      await (await loadScans()).restore();
+    } catch (error) { console.warn('自动更新暂未恢复', error.message); }
+  }
+  window.addEventListener('shelf:access', restoreIndex);
+  if (window.MutationObserver) new MutationObserver(restoreIndex).observe($('#instanceSel'), {childList:true});
   libraryTools?.append(action('索引管理', manageIndex));
   ui.querySelector('[data-bottom]').append(action('索引管理', manageIndex));
   const dataFor = item => ({positive:item.positive || '',negative:item.negative || '',settings:item.settings || {},

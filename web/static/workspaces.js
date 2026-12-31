@@ -254,6 +254,7 @@
   function updateOptions(panels,local){
     snapshot=panels;localAdmin=local;capabilities=[];
     root.MediaShelf?.trainingAvailable?.(false);
+    root.dispatchEvent?.(new CustomEvent('shelf:access'));
     nav.querySelector('button[data-tab="activity"]').hidden=!local;
     options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim(),button:b}));
     options.push({key:'set',tab:'set',title:'设置'});
