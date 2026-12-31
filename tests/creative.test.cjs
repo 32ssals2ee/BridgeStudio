@@ -453,6 +453,141 @@ async function skillHarness(){
   };
   return h;
 }
+function loadStudioLibrary(ctx){
+  const fs=require('node:fs'),vm=require('node:vm');
+  Object.assign(ctx,{URLSearchParams,AbortController});
+  ctx.document.createElementNS=(_,tag)=>ctx.document.createElement(tag);
+  vm.runInContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/library.js'),'utf8'),ctx);
+}
+
+test('material paging binds the search to its scope and rejects a different recipe revision or archive',async()=>{
+  const {ctx}=await studioHarness();loadStudioLibrary(ctx);
+  const calls=[];
+  const ref={scope:'local',recipe_id:'left',version:'historical'};
+  const groups=[{stage:'k2',active:false,loras:[{name:'ink',model_weight:.8,clip_weight:.3,active:true}]},
+    {stage:'moss',loras:[{name:'ink',version:'b',active:false}]}];
+  const item={...ref,snapshot:{groups,model:'base',model_version:'v2'}};
+  let response={items:[item],scope:ref.scope,revision:7,counts:{recipe:26},next_cursor:'a+b/='};
+  ctx.BridgeSDK.api=async url=>{calls.push(new URL(url,'https://example.invalid').searchParams);return response;};
+  const first=await ctx.materialPage('recipe','ink & wash',{});
+  response={...response,revision:8};
+  await assert.rejects(ctx.materialPage('recipe','ink & wash',first.next),/索引已变化/);
+  await assert.rejects(ctx.materialPage('recipe','ink & wash',first.position),/索引已变化/);
+  assert.equal(calls[1].get('scope'),'local');assert.equal(calls[1].get('cursor'),'a+b/=');
+  assert.deepEqual(JSON.parse(calls[1].get('filters')),{q:'ink & wash'});
+  response={scope:'local',revision:7,item};
+  assert.equal(await ctx.readRecipe(ref,7),item);
+  assert.equal(calls.at(-1).get('version'),'historical');
+  for(const bad of [{scope:'other'},{recipe_id:'right'},{version:'head'}]){
+    response.item={...item,...bad};await assert.rejects(ctx.readRecipe(ref,7),/配方或来源/);
+  }
+  const {archive}=ctx.recipeWorkflow(item,'同名','ink');
+  assert.deepEqual(archive.archive_groups,groups);assert.equal(archive.archive_version,ref.version);
+  assert.equal(archive.model_version,'v2');assert.equal(archive.scope,undefined);
+  const old={library_id:'one',path:'a/twin.md',file:'twin.md',archive_version:'1'};
+  response={items:[{...old,library_id:'two'},{...old,archive_version:'2'}]};
+  await assert.rejects(ctx.checkArchive(old),/档案已变更/);
+});
+
+test('gallery does not downgrade denied reads and uses only exact originals for indexed selections',async()=>{
+  const {ctx}=await studioHarness();loadStudioLibrary(ctx);
+  const calls=[];
+  ctx.BridgeSDK.api=async path=>{calls.push(path);throw Object.assign(Error('denied'),{status:403});};
+  await assert.rejects(ctx.materialPage('gallery','',{}),/denied/);
+  assert.deepEqual(calls,['/api/gallery/sources']);
+  const one={scope:'left',relative:'twin.png',version:'1:2',kind:'image'};
+  const sources=['left','right'].map(scope=>({scope,name:'Twin',available:true}));
+  const a=ctx.imageChoice('gallery',one,{sources}),b=ctx.imageChoice('gallery',{...one,scope:'right'},{sources});
+  assert.notEqual(a.label,b.label);assert.notEqual(a.thumb,b.thumb);
+  const item={scope:'local',kind:'image',resource_id:'a+b',version:'sha',last_status:'offline',id:40};
+  const choice=ctx.imageChoice('index',item,{scope:'local'});
+  assert.match(choice.label,/原图离线/);assert.match(choice.thumb,/resource_id=a%2Bb&version=sha/);
+  assert.throws(()=>ctx.imageChoice('index',item,{scope:'foreign'}),/索引/);
+  const reads=[];
+  ctx.fetch=async url=>{reads.push(url);return {ok:false,status:404};};
+  ctx.BridgeSDK.api=async()=>({...item,version:'different'});
+  await assert.rejects(ctx.originalImage(choice),/版本已变化/);
+  ctx.BridgeSDK.api=async()=>({...item,variants:[{role:'preview',mime:'image/webp'}]});
+  await assert.rejects(ctx.originalImage(choice),/原图离线/);assert.equal(reads.length,0);
+  ctx.BridgeSDK.api=async()=>({...item,variants:[{role:'original',mime:'image/png'}]});
+  await assert.rejects(ctx.originalImage(choice),/原图离线/);
+  assert.deepEqual(reads,['/api/intake/assets/original?scope=local&resource_id=a%2Bb&version=sha']);
+});
+
+test('legacy image hosts page by offset and recheck the selected output before reading',async()=>{
+  const {ctx}=await studioHarness();loadStudioLibrary(ctx);
+  const row={scope:'main',relative:'old.png',mtime:1,size:100};
+  const calls=[];
+  ctx.BridgeSDK.api=async path=>{
+    if(path==='/api/gallery/sources')throw Object.assign(Error('no route'),{status:404});
+    calls.push(path);return {scope:'main',items:[{...row}],count:2};
+  };
+  const first=await ctx.materialPage('gallery','old',{});
+  const last=await ctx.materialPage('gallery','old',first.next);
+  assert.match(calls[1],/offset=1/);assert.equal(last.next,null);
+  const choice=ctx.imageChoice('gallery',last.items[0],last);
+  row.mtime++;
+  await assert.rejects(ctx.originalImage(choice),/文件已变化/);
+  assert.match(calls.at(-1),/file=old.png/);
+});
+
+test('tag refresh keeps manual edits and ignores results after switching away and back',async()=>{
+  const {ctx,S,get,text}=await studioHarness();loadStudioLibrary(ctx);
+  S.mode='反推';
+  const source=S.image={name:'sample.png',models:['demo'],model:'demo',original:'png',resource:{scope:'a',resource_id:'b'},
+    version:'old',metadata:{parameters:'manual'},result:{items:[{name:'sky',score:.6}],model:'demo'}};
+  ctx.editor();
+  const buttons=()=>get('editor').children.flatMap(n=>n.children||[]).filter(n=>n.tag==='button');
+  const redo=()=>buttons().find(n=>text(n)==='重新打标').onclick();
+  const requests=[];let finish;
+  ctx.BridgeSDK.api=async(path,opts)=>{
+    requests.push(JSON.parse(opts.body));return new Promise(done=>finish=done);
+  };
+  const pending=redo();
+  assert.equal(requests[0].refresh,true);assert.deepEqual(requests[0].resource,source.resource);
+  assert.equal(requests[0].version,'old');
+  const pg=S.p;ctx.newPage();ctx.go(S.s,pg);
+  finish({items:[{name:'late',score:1}]});await pending;
+  assert.equal(source.result.items[0].name,'sky');assert.equal(source.busy,false);
+  const second=redo();finish({items:[]});await second;
+  assert.equal(source.result.items.length,0);assert.equal(source.metadata.parameters,'manual');
+});
+
+test('explicit vision redo preserves the chat attachment and drops a late result after changing images',async()=>{
+  const {ctx,S,payloads}=await skillHarness();S.lookup=false;
+  const image=S.image={name:'one.png',image:'jpeg',resource:{scope:'s',relative:'one.png'},version:'v1'};
+  const attachment=S.attachment={name:'draft',text:'private draft'};
+  const api=ctx.BridgeSDK.api;
+  let finish;
+  ctx.BridgeSDK.api=(path,opts)=>path.endsWith('/poll')?new Promise(done=>finish=done):api(path,opts);
+  const pending=ctx.ask('vision','反推画面',undefined,undefined,false,{refresh:true,image});
+  await new Promise(setImmediate);
+  const [sent]=payloads;
+  assert.equal(sent.refresh,true);assert.equal(sent.image,'jpeg');assert.equal(sent.version,'v1');
+  assert.deepEqual(sent.resource,image.resource);assert.doesNotMatch(sent.prompt,/private draft/);
+  S.image={name:'two.png'};finish({status:'done',text:'late'});await pending;
+  assert.equal(S.attachment,attachment);assert.equal(ctx.conversation().messages.length,1);
+  assert.equal(S.task,null);
+});
+
+test('translation refresh requires review and discards replies for edited or locked sections',async()=>{
+  const h=await skillHarness(),{ctx,S,payloads}=h;S.lookup=false;
+  const x=S.p.sections[0],selection={selectionStart:0,selectionEnd:3};
+  x.translation='approved';h.reply='new';
+  await ctx.assistSection(x,selection,true,true);
+  assert.equal(payloads[0].refresh,true);assert.equal(x.translation,'approved');
+  assert.equal(S.p.pending[0].text,'new');assert.equal(x.text,'sky');
+  const api=ctx.BridgeSDK.api;
+  ctx.BridgeSDK.api=(path,opts)=>{
+    if(path.endsWith('/poll'))x.text='new draft';
+    return api(path,opts);
+  };
+  await ctx.assistSection(x,selection,true);
+  assert.equal('refresh' in payloads[1],false);assert.equal(S.p.pending.length,1);
+  x.locked=true;await ctx.assistSection(x,selection,true,true);
+  assert.equal(payloads.length,2);assert.equal(x.text,'new draft');
+});
+
 test('side chat keeps history, drafts, attachments and edits separate until explicit carry',async()=>{
   const h=await skillHarness(),{S,ctx}=h;
   S.s.chats.push({id:'main',messages:[{role:'user',content:'private'}]});

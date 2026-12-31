@@ -301,10 +301,10 @@ function assistant(){
       btn('估算用量',()=>ask('chat',promptBox.value,undefined,undefined,true)),options));
   messages.scrollTop=messages.scrollHeight;
 }
-function assistSection(x,a,translate){
+function assistSection(x,a,translate,refresh=false){
   if(x.locked)return notify('请先解锁本段');
   const l=a.selectionStart,r=a.selectionEnd;
-  return ask(translate?'translate':'polish',translate?'中英文互译，保留原意':'润色并补充视觉细节',{x,l,r});
+  return ask(translate?'translate':'polish',translate?'中英文互译，保留原意':'润色并补充视觉细节',{x,l,r},undefined,false,{refresh});
 }
 async function stopAI(){
   const task=S.task;if(!task)return;
@@ -329,19 +329,23 @@ function proposedScenes(raw,manga){
     return {...M.rect(x,y,w,h),...text};
   });
 }
-async function ask(mode,request,focus,targets,estimateOnly=false){
+async function ask(mode,request,focus,targets,estimateOnly=false,{refresh=false,image}={}){
   const pg=S.p,s=S.s,current=conversation(),draft=S.drafts[current?.id||s.id];
+  const page=S.pageRequest,inspection=S.inspectRequest,original=focus?.x.text;
+  const stale=()=>page!==S.pageRequest||pg!==S.p||
+    (image&&(image!==S.image||inspection!==S.inspectRequest))||
+    (focus&&(!pg.sections.includes(focus.x)||focus.x.locked||focus.x.text!==original));
   await tuning;
   if(S.binding)return notify('正在更新本机 Agent 绑定，请稍候');
   if(S.task||S.estimating)return notify('上一条请求尚未结束');
-  if(pg!==S.p||conversation()!==current)return notify('对话已变化，请重新确认');
+  if(stale()||conversation()!==current)return notify('对话已变化，请重新确认');
   if(!estimateOnly&&!request.trim())return notify('请输入创作要求');
   const drafting=mode==='skill',side=!!S.side;
   if(side&&!drafting&&mode!=='chat')return notify('请先回主对话再编辑文稿');
   if(!drafting&&request.length>65536&&[...request].length>65536)throw Error('单条消息最多 65536 字，请拆分或存为技能');
   const first=S.config.models.find(m=>m.id===S.model);
   if(!first)return settingsView();
-  const attachment=drafting?null:S.attachment;
+  const attachment=drafting?null:image||S.attachment;
   if(first.agent&&attachment?.image)return notify('本机 Agent 只支持文字，请移除图片或选择看图模型');
   const chain=[first,...(S.fallback&&!first.agent?S.config.models.filter(m=>m!==first&&!m.agent).slice(0,7):[])];
   const isolated=side||drafting;
@@ -376,8 +380,8 @@ async function ask(mode,request,focus,targets,estimateOnly=false){
     payload.rev=S.rev;
     estimate=await api('estimate',payload);
   }finally{S.estimating=false;}
-  if(S.p!==pg||conversation()!==current||S.model!==first.id||draft!==S.drafts[current?.id||s.id]||
-     (drafting?!modal.open:attachment!==S.attachment))return notify('对话已变化，请重新确认');
+  if(stale()||conversation()!==current||S.model!==first.id||draft!==S.drafts[current?.id||s.id]||
+     (drafting?!modal.open:!image&&attachment!==S.attachment))return notify('对话已变化，请重新确认');
   const context=first.context;
   const usage='首轮文本约 '+estimate.tokens+' token，其中技能约 '+estimate.skills+
     (context?'。占首选模型 '+context+' 的 '+Math.ceil(100*estimate.tokens/context)+'%':'')+
@@ -398,19 +402,26 @@ async function ask(mode,request,focus,targets,estimateOnly=false){
   if(drafting)dialog('整理技能草稿',draftPreview,btn('停止',stopAI));
   let reply=null;
   try{
-    const result=await api('start',{...payload,image:attachment?.image,confirm:true});
+    const result=await api('start',{...payload,image:attachment?.image,confirm:true,
+      resource:image?.resource,version:image?.version,refresh:refresh||undefined});
     task.id=result.id;
+    const obsolete=()=>!!(image||focus)&&stale();
+    if(obsolete()||task.cancel){await api('poll',{id:task.id,stop:true});return;}
     if(!drafting){
       c.messages.push({role:'user',content:request});
-      if(S.drafts[c.id]===request)S.drafts[c.id]='';
+      if(!image&&!focus&&S.drafts[c.id]===request)S.drafts[c.id]='';
       if(S.attachment===attachment)S.attachment=null;
       if(!side)change('AI 对话');
       assistant();
     }
     for(;;){
       await new Promise(resolve=>setTimeout(resolve,320));
-      const r=await api('poll',{id:task.id,stop:!!task.cancel});
-      if(task.cancel)break;
+      const stop=!!task.cancel||obsolete();
+      const r=await api('poll',{id:task.id,stop});
+      if(task.cancel||obsolete()){
+        if(!stop&&!task.cancel&&r.status==='running')await api('poll',{id:task.id,stop:true});
+        break;
+      }
       task.latest=r;
       if(r.status==='running'){
         if(drafting)draftPreview.textContent=r.text||'正在整理…';

@@ -12,7 +12,7 @@ function library(){
       },'line'));
     }
     box.append(btn('随机搭配',promptPreview,'line'),btn('批次草稿',promptDrafts,'line'),btn('选择素材标签',tagsView,'line'),btn('图库选图',galleryView,'line'),
-      unifiedAssets(),
+      btn('画风配方与档案',()=>materialPicker(false),'line'),unifiedAssets(),
       btn('导入创作台正文',async()=>{
         const info=await bridge.request('creative.inspect',{});addText(info.params[info.slot]||'','创作台');
       },'line'));
@@ -219,43 +219,301 @@ function tagsView(){
   window.addEventListener('message',receive);modal.addEventListener('close',()=>window.removeEventListener('message',receive),{once:true});
   dialog('素材中心 · 选择标签',frame);
 }
+const archivePath='/api/intake/styles',recipePath='/api/intake/recipes',imageIndex='/api/intake/assets';
+const materialURL=(path,params)=>path+'?'+new URLSearchParams(params);
+const shortKey=value=>String(value||'').slice(0,10);
+const archiveLabel=it=>[it.library_name||it.library_id,it.path||it.file,shortKey(it.archive_version)].filter(Boolean).join(' · ');
 async function assetSource(name){
+  if(name==='画风档案'){
+    const data=await BridgeSDK.api(archivePath+'?limit=500');
+    if(data.hint)throw Error('画风库未连接');
+    return data.items.map(it=>({...it,name:it.title+' · '+archiveLabel(it)}));
+  }
   const get=path=>BridgeSDK.api('/api/'+path);
   const type=name==='LoRA 预设'?'lora':'prompt';
   let data;
   if(name==='抽取器'){
     const libs=await get('extractor/v1/libraries');
     data=libs.libraries.length?await get('extractor/v1/entries?limit=80&library='+encodeURIComponent(libs.libraries.map(x=>x.id).join(','))):{};
-  }else data=await get(name==='画风档案'?'intake/styles?limit=100':'presets?type='+type);
+  }else data=await get('presets?type='+type);
   return data.items||[];
 }
-async function assets(name,it){
-    const get=path=>BridgeSDK.api('/api/'+path);
-    const type=name==='LoRA 预设'?'lora':'prompt';
-    let d=it;
-    if(name==='抽取器')d=await get('extractor/v1/entry?library='+encodeURIComponent(it.library_id)+'&id='+encodeURIComponent(it.id));
-    if(name.endsWith('预设'))d=(await get('presets?type='+type+'&name='+encodeURIComponent(it.name))).preset;
-    const value=d.positive||d.prompt||d.text||d.content||d.entry?.text||d.prompt_text||d.trigger||'';
-    if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items);
-    dialog(name,el('pre','',JSON.stringify(d,null,2)),row(
-      workflowEnabled()?btn('发到工作流',()=>workflowDestination(workflowAsset(name,it,d,value))):null,
-      type==='lora'?btn('在创作台编辑',()=>workflowPicker(d.items)):null,
-      value?btn('追加到正文',()=>{modal.close();addText(value,name);}):null,
-      value?btn('设为系列画风',()=>{S.s.style=value;modal.close();change('系列画风',true);}):null,
-      btn('存入本系列笔记',()=>{S.s.notes+='\n'+JSON.stringify(d);modal.close();change('记录素材',true);})));
+async function checkArchive(it){
+  const {items}=await BridgeSDK.api(materialURL(archivePath,{q:it.file,limit:500}));
+  const matches=items.filter(x=>x.library_id===it.library_id&&x.path===it.path&&x.file===it.file);
+  const [found]=matches;
+  if(matches.length!==1||!it.archive_version||found.archive_version!==it.archive_version||
+     found.archive_status!==it.archive_status||JSON.stringify(found.archive_groups)!==JSON.stringify(it.archive_groups))
+    throw Error('画风档案已变更或离线，请刷新后重新选择');
 }
-async function galleryView(){
-  const data=await BridgeSDK.api('/api/images?limit=60&offset=0');
-  const list=el('div','gallery');
-  for(const x of data.items||[]){
-    const path=x.relative||x.rel||x.file||x.path;if(!path||!/\.(png|jpeg|jpg|webp)$/i.test(path))continue;
-    const img=el('img');img.src='/api/image?path='+encodeURIComponent(path);img.loading='lazy';
-    const b=btn('',async()=>{
-      const r=await fetch(img.src);if(!r.ok)throw Error('图片读取失败');
-      modal.close();await inspectImage(new File([await r.blob()],path,{type:r.headers.get('Content-Type')||'image/png'}));
-    },'',path);b.append(img);list.append(b);
+async function readRecipe({scope,recipe_id,version},revision,signal){
+  const data=await BridgeSDK.api(materialURL(recipePath,{view:'recipe',scope,recipe_id,version}),{signal});
+  const item=data.item;
+  if(!scope||!recipe_id||!version||data.scope!==scope||data.revision!==revision||
+     item?.scope!==scope||item.recipe_id!==recipe_id||item.version!==version||!item.snapshot)
+    throw Error('配方或来源已变化，请刷新后重新选择');
+  return item;
+}
+function recipeWorkflow(item,title,positive){
+  const {loras,model,model_version,params,negative}=item.snapshot;
+  const groups=item.snapshot.groups??(Array.isArray(loras)?[{stage:'unknown',loras}]:[]);
+  if(!Array.isArray(groups)||groups.some(group=>!Array.isArray(group?.loras)))
+    throw Error('画风分组格式待确认，请先核对配方');
+  if(!groups.some(group=>group.loras.length))return {title,positive,negative,params};
+  // Toolflow interprets a top-level scope as an asset reference, not a recipe.
+  return {title,archive:{title,model,model_version,archive_groups:groups,archive_version:item.version,archive_status:'complete'}};
+}
+function materialActions({title,record,positive,style,workflow,verify}){
+  const page=S.p,series=S.s,generation=S.pageRequest;
+  const actions=row();
+  function updateSeries(key,value,label){
+    const doc={...S.doc,series:S.doc.series.map(s=>s===series?{...s,[key]:value}:s)};
+    if(new TextEncoder().encode(JSON.stringify(doc)).length>8*1024*1024)throw Error('导入后工程超过 8 MiB，请先清理内容');
+    series[key]=value;modal.close();change(label,true);
   }
-  dialog('图库',list.children.length?list:hint('未找到可用图片'));
+  let pending=false;
+  const action=(label,apply)=>btn(label,async()=>{
+    if(pending)return;
+    pending=true;
+    try{
+      if(verify)await verify();
+      if(!modal.open||!actions.isConnected||S.pageRequest!==generation||page!==S.p||series!==S.s)return;
+      if(conflict)throw Error('请先解决工程版本冲突');
+      return await apply();
+    }finally{pending=false;}
+  });
+  if(positive)actions.append(action('追加到正文',()=>{
+    M.importPrompts(S.doc,series,page,[{title:[...title].slice(0,256).join(''),text:positive}],false);
+    S.mode='写词';modal.close();change('导入素材',true);
+  }));
+  if(style)actions.append(action('设为系列画风',()=>{
+    if(!M.validPrompt(style))throw Error('画风超过 100 万字');
+    updateSeries('style',style,'系列画风');
+  }));
+  if(workflowEnabled())actions.append(action('发到工作流',workflow));
+  actions.append(action('存入本系列笔记',()=>{
+    const notes=series.notes+'\n'+JSON.stringify(record);
+    if([...notes].length>32000)throw Error('系列笔记最多 32000 字');
+    updateSeries('notes',notes,'记录素材');
+  }));
+  return actions;
+}
+async function assets(name,it){
+  const page=S.pageRequest,request=S.assetRequest=(S.assetRequest||0)+1;
+  const get=path=>BridgeSDK.api('/api/'+path);
+  const type=name==='LoRA 预设'?'lora':'prompt';
+  let d=it;
+  if(name==='抽取器')d=await get('extractor/v1/entry?library='+encodeURIComponent(it.library_id)+'&id='+encodeURIComponent(it.id));
+  if(name.endsWith('预设'))d=(await get('presets?type='+type+'&name='+encodeURIComponent(it.name))).preset;
+  if(page!==S.pageRequest||request!==S.assetRequest)return;
+  const archive=name==='画风档案';
+  const value=d.positive||d.prompt||d.text||d.content||d.entry?.text||d.prompt_text||d.trigger||d.style_words||'';
+  if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items);
+  const title=archive?[name,archiveLabel(it),it.title].join(' · '):name;
+  dialog(name,hint(title),el('pre','',JSON.stringify(d,null,2)),materialActions({title,record:d,positive:value,
+    style:value,verify:archive?()=>checkArchive(it):null,
+    workflow:()=>workflowDestination(workflowAsset(name,it,d,value))}),
+    ...(type==='lora'?[btn('在创作台编辑',()=>workflowPicker(d.items))]:[]));
+}
+function recipeDetail(item,revision,open){
+  const {scope,recipe_id,version,snapshot}=item;
+  const title=['画风配方',shortKey(recipe_id),shortKey(version),item.title].join(' · ');
+  const versions=select(item.versions.map(v=>[v.version,[v.version===item.current_version?'当前':'历史',v.title,
+    v.created_at,shortKey(v.version)].join(' · ')]),version,v=>open({scope,recipe_id,version:v}),'配方版本');
+  const words=[...new Set([snapshot.style_words,snapshot.artist].filter(v=>typeof v==='string'&&v.trim()))].join(', ');
+  const positive=[snapshot.positive,words,snapshot.trigger].find(v=>typeof v==='string'&&v.trim());
+  const detail=el('div','materialDetail',el('strong','',title),versions);
+  const sources=item.sources.filter(x=>x.recipe_version===version);
+  for(const x of sources.length?sources:[item.source]){
+    const kind={asset:'资源库',manual:'手工配方',style:'工作流预设','intake-style':'画风档案'}[x.type];
+    detail.append(hint([kind,x.library_name,x.file,x.workflow,x.source].filter(Boolean).join(' · ')));
+  }
+  if(item.candidate)detail.append(hint('候选配方，请核对模型、画风词和阶段'));
+  const record={scope,recipe_id,version,title:item.title,snapshot};
+  const verify=async()=>{
+    const latest=await readRecipe(item,revision);
+    if(JSON.stringify(latest.snapshot)!==JSON.stringify(snapshot))throw Error('配方内容已变化，请重新选择');
+  };
+  detail.append(materialActions({title,record,positive,style:words||positive,
+    workflow:()=>workflowDestination(recipeWorkflow(item,title,positive)),verify}),
+    el('pre','',JSON.stringify(snapshot,null,2)));
+  return detail;
+}
+
+const imageIssues={offline:'原图离线',missing:'原图缺失',modified:'原图已修改',moved:'原图已移动',denied:'原图无访问权限'};
+function imageChoice(kind,item,page){
+  const {scope,relative,resource_id,version}=item;
+  if(page.legacy){
+    if(!relative||scope!==page.scope)throw Error('输出目录已变化，请刷新');
+    const thumb=materialURL('/api/image',{path:relative});
+    return {ref:{scope,relative},title:relative,label:'默认输出 · 兼容模式',thumb,legacy:item};
+  }
+  if(!scope||!version||item.kind!=='image')throw Error('图片缺少来源或版本，请刷新');
+  if(kind==='index'){
+    if(scope!==page.scope||!resource_id)throw Error('资源索引已变化，请刷新');
+    const ref={scope,resource_id,version};
+    const title=item.slug||item.caption||'资源 #'+item.id;
+    const label=[item.storage==='external'?'外部引用':'库内托管',shortKey(resource_id),shortKey(version),imageIssues[item.last_status]].filter(Boolean).join(' · ');
+    return {ref,title,label,thumb:materialURL(imageIndex+'/preview',{...ref,size:320})};
+  }
+  if(!relative)throw Error('图片缺少相对路径');
+  const ref={scope,relative,version};
+  const source=page.sources.find(x=>x.scope===scope);
+  if(!source)throw Error('图库来源已变化，请刷新');
+  return {ref,title:relative,label:source.name+' · '+shortKey(scope),thumb:materialURL('/api/gallery/thumb',{...ref,size:320})};
+}
+async function originalImage({ref,title,label,legacy,thumb},signal){
+  const {scope,resource_id,relative,version}=ref;
+  let url=materialURL('/api/gallery/file',ref),name=relative;
+  if(legacy){
+    const data=await BridgeSDK.api(materialURL('/api/images',{kind:'image',file:relative,limit:1}),{signal});
+    const [fresh]=data.items;
+    if(data.scope!==scope||fresh?.relative!==relative||fresh.size!==legacy.size||fresh.mtime!==legacy.mtime)
+      throw Error('默认输出或文件已变化，请重新选择');
+    url=thumb;
+  }else if(resource_id){
+    const data=await BridgeSDK.api(materialURL(imageIndex,ref),{signal});
+    if(data.scope!==scope||data.resource_id!==resource_id||data.version!==version||data.kind!=='image')
+      throw Error('资源版本已变化，请刷新');
+    const original=data.variants.find(v=>v.role==='original');
+    const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[original?.mime];
+    if(!ext)throw Error(imageIssues[data.last_status]||'没有可用的 PNG、JPEG 或 WebP 原图');
+    name='资源-'+data.id+'.'+ext;
+    url=materialURL(imageIndex+'/original',ref);
+  }
+  const response=await fetch(url,{signal,cache:'no-store'});
+  if(!response.ok)throw Error(response.status===403?'原图无访问权限':'原图离线、缺失或版本已变化，请刷新后重试');
+  const blob=await response.blob();
+  return {file:new File([blob],name,{type:blob.type}),origin:label+' · '+title,
+    resource:resource_id?{scope,resource_id}:{scope,relative},version};
+}
+async function materialPage(kind,q,position,signal){
+  const limit=24,offset=position.offset||0;
+  const get=(path,params)=>BridgeSDK.api(materialURL(path,params),{signal});
+  if(kind==='archive'){
+    const data=position.archives||await get(archivePath,{q,limit:500});
+    if(data.hint)throw Error('画风库未连接');
+    const total=data.items.length;
+    return {items:data.items.slice(offset,offset+limit),total,position:{offset,archives:data},
+      next:offset+limit<total?{offset:offset+limit,archives:data}:null,
+      note:total===500?'已达档案查询上限，请按文件名或关键词缩小范围':''};
+  }
+  if(kind==='gallery'){
+    let sources;
+    if(!position.legacy){
+      try{sources=await BridgeSDK.api('/api/gallery/sources',{signal});}
+      catch(e){if(position.snapshot||e.status!==404)throw e;}
+    }
+    // Only a host without the multi-source API may use the older output list.
+    if(!sources){
+      const data=await get('/api/images',{kind:'image',q,limit,offset});
+      if(position.scope&&position.scope!==data.scope)throw Error('输出目录已变化，请刷新');
+      const end=offset+data.items.length;
+      return {...data,legacy:true,total:data.count,position:{legacy:true,scope:data.scope,offset},
+        next:end<data.count?{legacy:true,scope:data.scope,offset:end}:null};
+    }
+    const offline=sources.items.filter(x=>x.available===false).map(x=>x.name);
+    let data;
+    try{data=await get('/api/gallery/list',{kind:'image',q,limit,...position});}
+    catch(e){
+      if(offline.length)throw Error('来源离线 · '+offline.join('、')+'。请重新连接或切换到已索引图片');
+      throw e;
+    }
+    if(!data.snapshot||position.snapshot&&position.snapshot!==data.snapshot)throw Error('图库已变化，请刷新');
+    return {items:data.items,sources:sources.items,total:data.count,position:{offset,snapshot:data.snapshot},
+      next:data.more?{offset:offset+data.items.length,snapshot:data.snapshot}:null,
+      note:[offline.length?'来源离线 · '+offline.join('、'):'',data.pending?data.pending+' 项待提取，可再次搜索':''].filter(Boolean).join(' · ')};
+  }
+  const recipe=kind==='recipe',view=recipe?'recipe':'image';
+  const params={view,limit,filters:JSON.stringify(q?{q}:{})};
+  if(position.scope)params.scope=position.scope;
+  if(position.cursor)params.cursor=position.cursor;
+  const data=await get(recipe?recipePath:imageIndex,params);
+  if(!data.scope||position.scope&&position.scope!==data.scope||position.revision!=null&&position.revision!==data.revision)
+    throw Error('索引已变化，请刷新');
+  const current={scope:data.scope,revision:data.revision,cursor:position.cursor};
+  return {...data,total:data.counts[recipe?'recipe':'total'],position:current,
+    next:data.next_cursor?{...current,cursor:data.next_cursor}:null};
+}
+function galleryView(){return materialPicker(true);}
+function materialPicker(images){
+  S.assetRequest=(S.assetRequest||0)+1;
+  const page=S.pageRequest,root=el('div','unified'),content=div(),status=hint('');
+  const sources=images?[['gallery','图库 · 全部来源'],['index','已索引图片']]:[['recipe','画风配方'],['archive','画风档案']];
+  const source=select(sources,sources[0][0],search,'资料来源');
+  const query=field('',images?'搜索文件名或提示词':'搜索名称或画风词',()=>{},'search');
+  query.className='grow';query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)search();};
+  status.setAttribute('role','status');
+  root.append(row(source,query,btn('搜索',search)),status,content);
+  dialog(images?'图库选图':'画风配方与档案',root);
+  let request,term;
+  // A queued close event may arrive after the next picker has already opened.
+  modal.addEventListener('close',()=>{
+    if(!modal.open||!root.isConnected)request?.abort();
+  },{once:true});
+  async function load(fn){
+    request?.abort();request=new AbortController();
+    const {signal}=request;
+    const live=()=>!signal.aborted&&modal.open&&root.isConnected&&page===S.pageRequest;
+    status.textContent='正在读取…';
+    try{await fn(signal,live);}
+    catch(e){if(live())status.textContent=e.message;}
+  }
+  function search(){
+    term=query.value.trim();
+    query.placeholder=source.value==='index'?'搜索提示词、模型或 LoRA':images?'搜索文件名或提示词':'搜索名称或画风词';
+    query.setAttribute('aria-label',query.placeholder);
+    return show({},[]);
+  }
+  function show(position,previous){
+    const kind=source.value;
+    content.replaceChildren();
+    return load(async(signal,live)=>{
+      const data=await materialPage(kind,term,position,signal);
+      if(!live())return;
+      const list=el('div','materialList'+(images?' gallery':'')),nav=row();
+      const count=data.items.length?'第 '+(previous.length+1)+' 页 · 共 '+data.total+' 项':'暂无匹配记录';
+      const summary=[count,data.note].filter(Boolean).join(' · ');
+      const back=()=>{request.abort();content.replaceChildren(nav,list);status.textContent=summary;};
+      function open(ref){
+        content.replaceChildren(btn('返回列表',back));
+        return load(async(signal,active)=>{
+          const item=await readRecipe(ref,data.revision,signal);
+          if(!active())return;
+          status.textContent='';content.append(recipeDetail(item,data.revision,open));
+        });
+      }
+      function choose(choice){
+        return load(async(signal,active)=>{
+          const before=S.inspectRequest;
+          const selected=await originalImage(choice,signal);
+          if(!active()||before!==S.inspectRequest)return;
+          modal.close();await run(inspectImage)(selected.file,selected);
+        });
+      }
+      for(const item of data.items){
+        if(images){
+          if(item.relative&&!/\.(png|jpe?g|webp)$/i.test(item.relative))continue;
+          const choice=imageChoice(kind,item,data),img=el('img');
+          img.loading='lazy';img.alt='';img.src=choice.thumb;
+          const button=btn('',()=>choose(choice),'',choice.label+' · '+choice.title);
+          button.append(img,choice.title,hint(choice.label));list.append(button);
+        }else if(kind==='recipe'){
+          if(item.scope!==data.scope||!item.recipe_id||!item.version)throw Error('配方来源已变化，请刷新');
+          const button=btn(item.title,()=>open(item));
+          button.append(hint([item.model,item.style_words,shortKey(item.recipe_id),shortKey(item.version)].filter(Boolean).join(' · ')));
+          list.append(button);
+        }else{
+          const button=btn(item.title,()=>assets('画风档案',item));button.append(hint(archiveLabel(item)));list.append(button);
+        }
+      }
+      if(previous.length)nav.append(btn('上一页',()=>show(previous.at(-1),previous.slice(0,-1))));
+      if(data.next)nav.append(btn('下一页',()=>show(data.next,[...previous,data.position])));
+      status.textContent=summary;content.replaceChildren(nav,list);
+      if(data.items.length&&!list.children.length)list.append(hint('本页没有可用的 PNG、JPEG 或 WebP 图片'));
+    });
+  }
+  return search();
 }
 function dataURL(f){
   return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f);});
@@ -292,84 +550,115 @@ async function attachFile(f){
   if(s!==S.s||chat!==conversation()||seq!==S.fileRequest)return;
   S.attachment=attachment;assistant();
 }
-async function inspectImage(f){
+async function inspectImage(f,{origin,resource,version}={}){
   const seq=S.inspectRequest=(S.inspectRequest||0)+1;
+  const mode=S.mode;
+  if(S.image?.busy){S.image.busy=false;editor();}
   const img=await createImageBitmap(f);
   const useOriginal=f.size<4100000&&img.width*img.height<=24000000&&/^image\/(png|jpeg|webp)$/.test(f.type);
   let image;
   try{image=scaledCanvas(img,1536,true).toDataURL('image/jpeg',.87);}
   finally{img.close();}
-  if(seq!==S.inspectRequest)return;
-  S.image={name:f.name,image,file:f,small:!useOriginal};S.mode='反推';render();
-  const current=S.image;
-  if(useOriginal){
-    current.original=await dataURL(f);
-    current.metadata=(await api('inspect',{image:current.original})).metadata;
-  }
-  current.models=(await api('models')).items;
-  if(S.image===current&&S.mode==='反推')editor();
+  if(seq!==S.inspectRequest||S.mode!==mode)return;
+  const current={name:f.name,image,file:f,small:!useOriginal,origin,resource,version};
+  S.image=current;S.mode='反推';render();
+  const live=()=>seq===S.inspectRequest&&S.image===current;
+  try{
+    if(useOriginal){
+      const original=await dataURL(f);
+      if(!live())return;
+      current.original=original;
+      const result=await api('inspect',{image:original});
+      if(!live())return;
+      current.metadata=result.metadata;
+    }
+  }catch(e){if(live())current.warning=e.message;}
+  if(!live())return;
+  try{
+    const data=await api('models');
+    if(live())current.models=data.items;
+  }catch(e){if(live())current.modelError=e.message;}
+  if(live()&&S.mode==='反推')editor();
 }
 function visionView(root){
   const source=S.image;
   root.append(row(btn('导入图片',()=>pick('image/*',inspectImage),'primary'),btn('从图库选择',galleryView)));
-  const drop=el('div','drop',source?source.name:'拖入或粘贴图片');
+  const drop=el('div','drop',source?source.origin||source.name:'拖入或粘贴图片');
   drop.ondragover=e=>e.preventDefault();drop.ondrop=run(e=>{e.preventDefault();return inspectImage(e.dataTransfer.files[0]);});
   root.append(drop);if(!source)return;
   const img=el('img','photo');img.src=source.image;
   const attachment={name:source.name,image:source.image};
-  root.append(img,row(btn('视觉模型反推',()=>{
+  const analyze=refresh=>{
     if(S.side)return notify('请先回主对话再反推');
-    S.attachment=attachment;return ask('vision','反推画面');
-  }),
-    btn('添加到对话',()=>{S.attachment=attachment;assistant();})));
+    return ask('vision','反推画面',undefined,undefined,false,{refresh,image:source});
+  };
+  root.append(img,row(btn('视觉模型反推',()=>analyze(false)),btn('重新反推',()=>analyze(true)),
+    btn('添加到对话',()=>{S.fileRequest=(S.fileRequest||0)+1;S.attachment=attachment;assistant();})));
   if(workflowEnabled())root.append(row(btn('工作流反查',()=>workflowImage(source.file)),
     btn('用作参考图',()=>workflowImage(source.file,true))));
   if(source.small)root.append(hint('未提取原图元数据，打标时会单独转换为 PNG'));
+  if(source.warning)root.append(hint(source.warning));
   for(const [k,v] of Object.entries(source.metadata||{})){
-    const box=area(v,'原图参数');root.append(el('strong','sub',k),box,btn('加入文稿',()=>addText(box.value,'原图参数')));
+    const box=area(v,'原图参数',text=>source.metadata[k]=text);
+    root.append(el('strong','sub',k),box,btn('加入文稿',()=>addText(box.value,'原图参数')));
   }
   const model=select(source.models||[],source.model,v=>source.model=v,'本地打标模型');
   const device=select([['cpu','CPU'],['auto','自动选择'],['cuda','CUDA'],['dml','DirectML']],S.tagDevice||'cpu',v=>S.tagDevice=v,'打标设备');
-  const start=btn(source.busy?'打标中…':'运行打标',async()=>{
+  async function tag(refresh){
     if(source.busy)return;
-    source.busy=true;source.model=model.value;start.disabled=model.disabled=device.disabled=true;
+    const seq=S.inspectRequest;
+    const live=()=>seq===S.inspectRequest&&S.image===source;
+    source.busy=true;source.model=model.value;start.disabled=redo.disabled=model.disabled=device.disabled=true;
     start.textContent='打标中…';
     try{
       const input=source.original||await tagImage(source.file);
-      const result=await api('inspect',{image:input,model:model.value,device:device.value});
-      source.result={...result,model:model.value,device:device.value};
+      if(!live())return;
+      const result=await api('inspect',{image:input,model:model.value,device:device.value,
+        resource:source.resource,version:source.version,refresh});
+      if(live())source.result={...result,model:model.value,device:device.value};
+    }catch(e){
+      if(live())throw e;
     }finally{
-      source.busy=false;
-      if(S.image===source&&S.mode==='反推')editor();
+      if(live()){
+        source.busy=false;
+        if(S.mode==='反推')editor();
+      }
     }
-  });
-  start.disabled=model.disabled=device.disabled=!!source.busy;
+  }
+  const start=btn(source.busy?'打标中…':'运行打标',()=>tag(false)),redo=btn('重新打标',()=>tag(true));
+  start.disabled=redo.disabled=model.disabled=device.disabled=!!source.busy;
   const guide=window.BridgeHelp.button(
     '把 WD14 的 model.onnx 和配套的 selected_tags.csv 放在 .state/creative_studio/models/模型名/ 下，运行环境需安装 numpy 和 onnxruntime。打标后可分别调整普通标签和角色标签的置信阈值，数值越大，保留的标签越少。','本地打标');
-  root.append(row(el('strong','sub','本地打标'),guide),source.models?.length?row(model,device,start):hint('未检测到 WD14。'));
+  root.append(row(el('strong','sub','本地打标'),guide),source.models?.length?row(model,device,start,redo):
+    hint(source.modelError||(source.models?'未检测到 WD14。':'正在读取模型列表…')));
   if(source.result){
     const result=source.result;
     const fallback=['cuda','dml'].includes(result.device)&&result.provider_used==='CPUExecutionProvider';
     root.append(hint(result.model+' · '+result.provider_used+(fallback?'（所选设备不可用，已改用 CPU）':'')+
       (result.has_transparency?' · 检测到透明像素':'')));
     const tags=div(),chosen=new Set(),controls=row();
+    const filters=source.filters??={general:.35,character:.85,skipBackground:false,excluded:new Set()};
     function filter(){
       chosen.clear();tags.replaceChildren();
       for(const t of result.items){
-        if(t.score<(t.character?character:general))continue;
-        if(skipBackground&&/^(white|black|gray|grey|simple|transparent)_background$/i.test(t.name))continue;
-        chosen.add(t.name);tags.append(check(t.name+' '+t.score.toFixed(2),true,on=>on?chosen.add(t.name):chosen.delete(t.name)));
+        if(t.score<(t.character?filters.character:filters.general))continue;
+        if(result.has_transparency&&filters.skipBackground&&/^(white|black|gray|grey|simple|transparent)_background$/i.test(t.name))continue;
+        const enabled=!filters.excluded.has(t.name);
+        if(enabled)chosen.add(t.name);
+        tags.append(check(t.name+' '+t.score.toFixed(2),enabled,on=>{
+          if(on){filters.excluded.delete(t.name);chosen.add(t.name);}
+          else{filters.excluded.add(t.name);chosen.delete(t.name);}
+        }));
       }
     }
-    let general=.35,character=.85,skipBackground=false;
-    if(result.has_transparency)controls.append(check('排除常见背景标签',false,v=>{skipBackground=v;filter();}));
-    for(const c of [false,true]){
-      const a=field(c?character:general,'置信阈值',v=>{if(c)character=+v;else general=+v;filter();},'range');
-      a.min=0;a.max=1;a.step=.01;a.value=c?character:general;controls.append(hint(c?'角色':'普通'),a);
+    if(result.has_transparency)controls.append(check('排除常见背景标签',filters.skipBackground,v=>{filters.skipBackground=v;filter();}));
+    for(const [key,label] of [['general','普通'],['character','角色']]){
+      const a=field(filters[key],label+'置信阈值',v=>{filters[key]=+v;filter();},'range');
+      a.min=0;a.max=1;a.step=.01;a.value=filters[key];controls.append(hint(label),a);
     }
     filter();root.append(controls,tags,btn('加入选中标签',()=>addText([...chosen].join(', '),'反推标签')));
   }
 }
 window.addEventListener('paste',e=>{
-  if(S.mode==='反推'&&e.clipboardData.files.length)run(inspectImage)(e.clipboardData.files[0]);
+  if(S.mode==='反推'&&!modal.open&&e.clipboardData.files.length)run(inspectImage)(e.clipboardData.files[0]);
 });

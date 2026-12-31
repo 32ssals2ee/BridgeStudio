@@ -1,14 +1,16 @@
 """Optional local WD14 float32 tagger. Keep at most one model resident."""
 import base64
 import csv
+import hashlib
 import io
 import json
 import math
 import threading
 import zlib
 
+from agentbridge import plugins
 from agentbridge.media_meta import png_without_text, sniff_image
-from .assistant import data_image
+from .assistant import analyze, data_image
 from .workspace import require, ident
 
 _gate = threading.Lock()
@@ -25,14 +27,22 @@ def _expire():
             _session = _expiry = None
 
 
+def _version(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _providers(ort, device):
+    require(device in ('auto', 'cpu', 'cuda', 'dml'), '未知推理设备')
+    available = ort.get_available_providers()
+    return [v for k, v in _GPU.items() if device in ('auto', k) and v in available] + [_CPU]
+
+
 def _runner(ort, path, device):
     """Caller holds _gate. Replace the previous model before allocating another."""
     global _session
-    require(device in ('auto', 'cpu', 'cuda', 'dml'), '未知推理设备')
-    available = ort.get_available_providers()
-    providers = [v for k, v in _GPU.items() if device in ('auto', k) and v in available] + [_CPU]
-    stat = path.stat()
-    key = (path.resolve(), stat.st_size, stat.st_mtime_ns, tuple(providers))
+    providers = _providers(ort, device)
+    key = (path.resolve(), _version(path), tuple(providers))
     if _session and _session[0] == key:
         return _session[1]
     _session = None
@@ -115,9 +125,9 @@ def models(base):
 
 
 def inspect(base, p):
-    global _expiry
     from PIL import Image
     data = base64.b64decode(data_image(p['image']).split(',')[1], validate=True)
+    digest = hashlib.sha256(data).hexdigest() if p.get('model') else None
     fields = {}
     if sniff_image(data) == 'png':
         try:
@@ -140,10 +150,39 @@ def inspect(base, p):
     d = root / ident(p['model'])
     require(d.resolve().parent == root and all((d/name).resolve().parent == d.resolve()
             for name in ('model.onnx','selected_tags.csv','profile.json')))
+    refresh = p.get('refresh', False)
+    require(type(refresh) is bool)
+    device = p.get('device', 'cpu')
+    options = _profile(d/'profile.json')
+    versions = _versions(d)
+    inputs = [digest, image.size, p.get('resource'), p.get('version'), p['model'], versions,
+              options, device, _providers(ort, device), ort.__version__, np.__version__, Image.__version__]
+
+    def check_versions():
+        require(versions == _versions(d) and options == _profile(d/'profile.json'),
+                '打标模型或设置已变化，请重新打标', 'version_conflict')
+
+    def run():
+        result = _tag(image, d, device, options, np, ort)
+        check_versions()
+        return result
+
+    result = analyze(base, 'creative.wd14.v1', inputs, run, refresh=refresh,
+                     cancelled=plugins.browser_session_revoked)
+    require(result and not plugins.browser_session_revoked(), '当前会话已失效', 'forbidden')
+    check_versions()
+    return result
+
+
+def _versions(directory):
+    return [_version(directory/name) for name in ('model.onnx', 'selected_tags.csv')]
+
+
+def _tag(image, d, device, options, np, ort):
+    global _expiry
     require(_gate.acquire(blocking=False), '打标模型正在使用中')
     try:
-        options = _profile(d/'profile.json')
-        runner = _runner(ort, d/'model.onnx', p.get('device', 'cpu'))
+        runner = _runner(ort, d/'model.onnx', device)
         node = runner.get_inputs()[0]
         size, nchw = _input_layout(node)
         tile, transparent = _prepare(image, size, options)

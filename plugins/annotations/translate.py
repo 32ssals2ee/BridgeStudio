@@ -10,12 +10,14 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from agentbridge import plugins
 from agentbridge.output import CliError
 from agentbridge.win_dpapi import dpapi as _shared_dpapi
 from .store import identity, require, string
 
 TIMEOUT = 15
 MAX_RESPONSE = 65536
+TRANSLATE_PROMPT = '只翻译用户提供的文字，保留权重和分隔符，只输出译文。目标语言：'
 
 
 def endpoint(raw):
@@ -94,7 +96,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 def complete(settings, key, text, limiter):
     url = urlsplit(endpoint(settings['base_url']))
     body = json.dumps({'model': settings['model'], 'stream': False, 'messages': [
-        {'role': 'system', 'content': '只翻译用户提供的文字，保留权重和分隔符，只输出译文。目标语言：' + settings['target']},
+        {'role': 'system', 'content': TRANSLATE_PROMPT + settings['target']},
         {'role': 'user', 'content': text}]}, ensure_ascii=False).encode('utf-8')
     require(len(body) <= 32768, '选中文字过长，请分段翻译。')
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'Connection': 'close'}
@@ -224,8 +226,10 @@ class Translator:
 
     def translate(self, data):
         kind, key = identity(data)
-        require(set(data) <= {'type', 'id', 'text', 'revision'} and 'text' in data,
+        require(set(data) <= {'type', 'id', 'text', 'revision', 'refresh', 'version'} and 'text' in data,
                 '只接受来源标识和选中文字。')
+        require(type(data.get('refresh', False)) is bool)
+        version = string(data.get('version', ''), 256)
         text = string(data['text'], 6000)
         require(text.strip() and len(text.encode('utf-8')) <= 24000,
                 '请选中 1–6000 字的待译文本。')
@@ -237,7 +241,25 @@ class Translator:
             secret = self._secret(settings)
             require(not (settings.get('needs_key') or settings.get('protected')) or secret,
                     '本进程没有可用密钥，请在本机重新输入、勾选记住，或为免密接口清除密钥。')
-        result = complete(settings, secret, text, self.limiter)
         digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        # The first component is the library/workflow for scoped annotation IDs.
+        scope = json.loads(key)[0] if kind != 'style' else ''
+        inputs = [plugins.current_role(), kind, scope, version, digest, settings['base_url'],
+                  settings['model'], settings.get('revision'), TRANSLATE_PROMPT, settings['target']]
+
+        def request():
+            return complete(settings, secret, text, self.limiter)
+
+        try:
+            from agentbridge.services.ai_cache import fetch
+        except ModuleNotFoundError as exc:
+            if exc.name != 'agentbridge.services.ai_cache':
+                raise
+            result = request()
+        else:
+            result = fetch(self.store.path.parent, 'annotations.translate', inputs, request,
+                           refresh=data.get('refresh', False), cancelled=plugins.browser_session_revoked)
+        require(result and not plugins.browser_session_revoked(), '当前会话已失效，请重新打开翻译窗口。')
         return self.store.update(dict(type=kind, id=key),
-                                 translated=(result, digest, settings['target']))
+                                 translated=(result, digest, settings['target']),
+                                 revision=settings.get('revision', ''))
