@@ -29,6 +29,7 @@ from ..output import (
     E_COMFY_TIMEOUT,
     E_INTERNAL,
     E_NOT_FOUND,
+    E_UPLOAD_FAILED,
     E_VALIDATION,
     E_WF_INVALID,
     E_WF_NOT_FOUND,
@@ -64,6 +65,11 @@ HTTP_BY_CODE = {
     "source_overlap": 409,
     "restore_conflict": 409,
     "gallery_io": 503,
+    "batch_not_found": 404,
+    "operation_conflict": 409,
+    "target_changed": 409,
+    "remote_not_allowed": 403,
+    "batch_busy": 503,
 }
 
 
@@ -202,7 +208,7 @@ def _apply_hook_result(
 
 def prepare_submission(workflow: str, params: dict, *, dry_run: bool = False,
                        remote: str | None = None, client: ComfyClient | None = None,
-                       extra_fields: tuple[dict, ...] = ()) -> dict:
+                       extra_fields: tuple[dict, ...] = (), include_defaults: bool = False) -> dict:
     """构建 graph 并跑 before_run；不提交。"""
     spec = registry.get(workflow)
     if extra_fields:
@@ -239,7 +245,10 @@ def prepare_submission(workflow: str, params: dict, *, dry_run: bool = False,
     # 对外只报用户真正传的参数，不把整份 defaults 回显
     user_params = {k: v for k, v in staged.items() if k in params}
 
-    return prepare_graph(spec, graph, user_params)
+    prepared = prepare_graph(spec, graph, user_params)
+    if include_defaults:
+        prepared['params'] = {**staged, **prepared['params']}
+    return prepared
 
 
 def prepare_graph(spec: dict, graph: dict, user_params: dict, *, rebuild: Callable | None = None) -> dict:
@@ -322,7 +331,8 @@ def submit(workflow: str, params: dict, *, dry_run: bool = False, validate: bool
 
 def submit_prepared(prepared: dict, *, validate: bool, expected_target: tuple[str, str] | None,
                     client: ComfyClient | None, expected_graph_hash: str | None = None,
-                    require_receipt: bool = False) -> dict:
+                    require_receipt: bool = False, receipt_job_id: str | None = None,
+                    before_send: Callable[[], None] | None = None) -> dict:
     """只接收服务端 prepare 结果，调用方固定同一实例客户端。"""
     graph = prepared['graph']
     if validate:
@@ -333,12 +343,19 @@ def submit_prepared(prepared: dict, *, validate: bool, expected_target: tuple[st
     if expected_target is not None and expected_target != submission_target():
         raise CliError("stale_preview", "当前实例已切换，请重新预览。")
     client = client or ComfyClient()
-    if require_receipt:
+    if before_send:
+        before_send()
+    if require_receipt or receipt_job_id is not None:
         from . import queue
+        extra = {}
+        if receipt_job_id is not None:
+            extra['extra_data'] = {'bridge_job_id': receipt_job_id}
         try:
-            pid = client.submit(graph, require_receipt=True)
+            pid = client.submit(graph, require_receipt=True, **extra)
             queue._require_id(pid)
         except (CliError, OSError) as exc:
+            if isinstance(exc, CliError) and exc.code == 'prompt_rejected':
+                raise
             raise CliError('receipt_unknown', '提交回执未确认，请先到任务中心核对，勿重复提交。') from exc
     else:
         pid = client.submit(graph)
@@ -348,6 +365,44 @@ def submit_prepared(prepared: dict, *, validate: bool, expected_target: tuple[st
         "status": "queued",
         "params": prepared['params'],
     }
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+class BatchClient(ComfyClient):
+    """保留通用预检与严格提交，额外检查批次上传和 HTTP 拒绝证据。"""
+
+    def __init__(self, base_url: str):
+        super().__init__(base_url=base_url)
+        # 通用 post 将所有非成功状态合并为 comfy_http_error，在转换前核实明确拒绝。
+        self._session.hooks['response'].append(self._check_prompt)
+
+    @staticmethod
+    def _check_prompt(response, **kwargs):
+        if response.request.path_url != '/prompt' or response.request.method != 'POST':
+            return
+        try:
+            reply = response.json(object_pairs_hook=_unique_object)
+        except ValueError as exc:
+            raise CliError('receipt_unknown', '提交回执格式无效') from exc
+        if (response.status_code in (400, 422) and isinstance(reply, dict)
+                and 'prompt_id' not in reply and reply.get('error')):
+            raise CliError('prompt_rejected', '上游已拒绝任务')
+        if response.status_code != 200:
+            raise CliError('receipt_unknown', '提交状态未确认')
+
+    def upload_image(self, path, **kwargs):
+        # 后一项的同名文件不能覆盖前一项已冻结的输入。
+        kwargs.update(overwrite=False, require_receipt=True)
+        result = super().upload_image(path, **kwargs)
+        if not registry.valid_input_ref(result['ref']):
+            raise CliError(E_UPLOAD_FAILED, '上传引用无效')
+        return result
 
 
 # 图库重抽只接收服务端已投影的最终图。与通用提交隔离，不调用插件或暂存图片。
@@ -373,13 +428,6 @@ def _reroll_target(url=None):
     except Exception:
         pass
     raise CliError("forbidden", "重抽仅允许配置中的本机回环 ComfyUI。")
-
-
-def _unique_object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return obj
 
 
 def _reroll_http(target, body: bytes | None = None):
