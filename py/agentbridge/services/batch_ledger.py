@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
+from contextvars import ContextVar
 import hashlib
 import json
 import sqlite3
@@ -17,8 +18,33 @@ from ..output import CliError, E_BAD_PARAM, E_VALIDATION, E_WF_INVALID
 from . import queue, run_api
 
 MAX_BATCH = 50
+MAX_RECENT = 100
 BATCH_NOT_FOUND = 'batch_not_found'
 _FINAL = {'completed', 'cancelled', 'failed'}
+_UNPREPARED = object()
+_gateway = ContextVar('batch_gateway', default=None)
+
+
+@contextmanager
+def gateway_access(name):
+    """标准流网关核准本次调用后，只开放对应能力和当前回环实例。"""
+    if (name not in ('batch.accept', 'batch.get') or _gateway.get() is not None
+            or plugins.current_role() is not None or plugins.current_remote() is not None):
+        raise CliError('forbidden', '仅允许本机网关调用')
+    target = run_api.submission_target()
+    if not remote.url_loopback(target[1]):
+        raise CliError('not_local', '网关仅支持本机实例')
+    token = _gateway.set((name, target))
+    try:
+        yield
+    finally:
+        _gateway.reset(token)
+
+
+def _check_gateway_target(target, url):
+    scope = _gateway.get()
+    if scope and scope[1] != (target, url):
+        raise CliError('target_changed', '请核对并切回原计算实例')
 
 
 def _schema(db):
@@ -41,6 +67,10 @@ def _schema(db):
         CREATE TABLE IF NOT EXISTS snapshots (
             job_id TEXT PRIMARY KEY, params TEXT NOT NULL, graph TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS blocks (
+            operation_id TEXT PRIMARY KEY, code TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS batch_created ON batches(created);
         CREATE INDEX IF NOT EXISTS receipts ON jobs(prompt_id) WHERE prompt_id IS NOT NULL;
         CREATE INDEX IF NOT EXISTS unfinished ON jobs(operation_id)
             WHERE status NOT IN ('completed','cancelled','failed');
@@ -49,13 +79,17 @@ def _schema(db):
 
 
 @contextmanager
-def _ledger():
-    if not plugins.is_local_admin_context():
+def _ledger(capability=None):
+    scope = _gateway.get()
+    if scope is not None:
+        if (scope[0] != capability or plugins.current_role() is not None or plugins.current_remote() is not None):
+            raise CliError('forbidden', '超出本次网关授权范围')
+    elif not plugins.is_local_admin_context():
         raise CliError('forbidden', '批次服务仅限本机管理员')
     try:
         path = config.global_state_dir('batches') / 'ledger.sqlite3'
         with closing(sqlite_util.connect(path)) as db:
-            sqlite_util.ensure_schema(db, path, 'batches-v1', _schema)
+            sqlite_util.ensure_schema(db, path, 'batches-v1-blocks', _schema)
             db.row_factory = sqlite3.Row
             yield db
     except (sqlite3.Error, OSError) as exc:
@@ -87,15 +121,18 @@ def _target(target, url=None, *, active=True):
     if (not instance or (url is not None and instance['comfy_url'] != url)
             or (active and cfg['active_instance'] != target)):
         raise CliError('target_changed', '请核对并切回原计算实例')
+    _check_gateway_target(target, instance['comfy_url'])
     remote.check_allowed(instance['comfy_url'], cfg, instance)
     return instance['comfy_url']
 
 
 def _batch(db, operation_id):
-    row = db.execute('''SELECT batch_id, operation_id, target, url, paused, cancel_requested, created
-                        FROM batches WHERE operation_id=?''', (_identifier(operation_id),)).fetchone()
+    row = db.execute('''SELECT batch_id, operation_id, target, url, paused, cancel_requested, created, code AS blocked
+                        FROM batches LEFT JOIN blocks USING(operation_id)
+                        WHERE operation_id=?''', (_identifier(operation_id),)).fetchone()
     if row is None:
         raise CliError(BATCH_NOT_FOUND, '找不到对应批次')
+    _check_gateway_target(row['target'], row['url'])
     return row
 
 
@@ -119,7 +156,10 @@ def _summary(db, operation_id, include_inputs=False):
             for item, snapshot in zip(items, snapshots, strict=True):
                 item.update(params=json.loads(snapshot['params']), graph_hash=snapshot['graph_hash'])
     counts = Counter(item['status'] for item in items)
-    finished = counts.keys() <= _FINAL
+    progress = {'total': len(items), 'done': sum(counts[state] for state in _FINAL)}
+    finished = progress['done'] == progress['total']
+    if batch['blocked'] and not finished:
+        result['blocked'] = batch['blocked']
     if counts['receipt_unknown']:
         status = 'receipt_unknown'
     elif not finished and result['cancel_requested']:
@@ -129,42 +169,86 @@ def _summary(db, operation_id, include_inputs=False):
     else:
         priority = ('submitting', 'running', 'submitted', 'accepted', 'failed', 'cancelled', 'completed')
         status = next(key for key in priority if counts[key])
-    return dict(result, status=status, finished=finished, counts=dict(counts), items=items)
+    return dict(result, status=status, finished=finished, counts=dict(counts), progress=progress, items=items)
 
 
 def get(operation_id: str, *, include_inputs: bool = False) -> dict:
     """纯本地查询。显式读取输入时附原请求、最终参数和执行图版本。"""
-    with _ledger() as db:
+    with _ledger(None if include_inputs else 'batch.get') as db:
         return _summary(db, operation_id, include_inputs)
 
 
-def _freeze(request, url):
+def recent(limit: int = 20) -> list[dict]:
+    """最近 limit 个批次及全部未结束批次，同一读快照内去重。"""
+    with _ledger() as db, sqlite_util.read_tx(db):
+        if type(limit) is not int or not 0 <= limit <= MAX_RECENT:
+            raise CliError(E_BAD_PARAM, f'最近批次数须为 0 至 {MAX_RECENT}')
+        operations = db.execute('''WITH latest AS (
+                                      SELECT operation_id FROM batches ORDER BY created DESC, rowid DESC LIMIT ?
+                                  )
+                                  SELECT operation_id FROM batches WHERE operation_id IN (
+                                      SELECT operation_id FROM latest UNION SELECT operation_id FROM jobs
+                                      WHERE status NOT IN ('completed','cancelled','failed')
+                                  ) ORDER BY created DESC, rowid DESC''', (limit,))
+        return [_summary(db, row[0]) for row in operations]
+
+
+def tray(paused=None):
+    """托盘聚合只读状态列。批量控制及其摘要在同一事务中完成。"""
+    transaction = sqlite_util.read_tx if paused is None else sqlite_util.immediate_tx
+    with _ledger() as db, transaction(db):
+        if paused is not None:
+            db.execute('''UPDATE batches SET paused=? WHERE NOT cancel_requested AND operation_id IN (
+                              SELECT operation_id FROM jobs WHERE status NOT IN ('completed','cancelled','failed')
+                          )''', (paused,))
+        row = db.execute('''SELECT COUNT(*) AS active, COALESCE(SUM(paused),0) AS paused,
+                                   COALESCE(SUM(remaining),0) AS remaining, COALESCE(SUM(unknowns),0) AS receipt_unknown
+                            FROM batches JOIN (
+                                SELECT operation_id, COUNT(*) AS remaining, SUM(status='receipt_unknown') AS unknowns
+                                FROM jobs WHERE status NOT IN ('completed','cancelled','failed') GROUP BY operation_id
+                            ) USING(operation_id)''').fetchone()
+        return dict(row)
+
+
+def _check_prepared(prepared, workflow):
+    if (not isinstance(prepared, dict) or prepared.get('submitted') is not False
+            or not isinstance(prepared.get('spec'), dict) or prepared['spec'].get('id') != workflow
+            or not isinstance(prepared.get('params'), dict)):
+        raise CliError(E_BAD_PARAM, '请提供对应工作流的未提交预检结果')
+    graph = prepared.get('graph')
+    if not isinstance(graph, dict) or not graph or any(
+        not isinstance(node, dict) or not isinstance(node.get('class_type'), str)
+        or not node['class_type'].strip() or not isinstance(node.get('inputs'), dict) for node in graph.values()
+    ):
+        raise CliError(E_WF_INVALID, '执行图无效')
+    registry.validate_workflow_value(graph)
+    registry.validate_workflow_value(prepared['params'])
+
+
+def _freeze(request, url, prepared):
     target = request['target']
     jobs, snapshots = [], []
-    with run_api.BatchClient(base_url=url) as client:
+    with (run_api.BatchClient(base_url=url) if prepared is _UNPREPARED else nullcontext()) as client:
         for position, item in enumerate(request['items']):
-            if (not isinstance(item, dict) or not isinstance(item.get('workflow'), str)
-                    or not isinstance(item.get('params'), dict) or not isinstance(item.get('draw', {}), dict)):
-                raise CliError(E_BAD_PARAM, '请核对工作流、参数和抽取结果')
             _target(target, url)
-            prepared = run_api.prepare_submission(item['workflow'], item['params'], client=client,
-                                                  include_defaults=True)
-            graph = prepared['graph']
-            if not graph or any(not isinstance(node, dict) or not isinstance(node.get('class_type'), str)
-                                or not isinstance(node.get('inputs'), dict) for node in graph.values()):
-                raise CliError(E_WF_INVALID, '执行图无效')
-            raw = _encode(graph)
+            result = prepared
+            if prepared is _UNPREPARED:
+                result = run_api.prepare_submission(item['workflow'], item['params'], client=client,
+                                                    include_defaults=True)
+            _check_prepared(result, item['workflow'])
+            raw = _encode(result['graph'])
             job_id = uuid.uuid4().hex
             jobs.append((job_id, request['operation_id'], position, item['workflow'], hashlib.sha256(raw).hexdigest()))
-            snapshots.append((job_id, _encode(prepared['params']).decode(), raw.decode()))
+            snapshots.append((job_id, _encode(result['params']).decode(), raw.decode()))
     _target(target, url)
     return jobs, snapshots
 
 
 def _existing(db, operation_id, digest):
-    row = db.execute('SELECT request_hash FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
+    row = db.execute('SELECT request_hash, target, url FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
     if row is None:
         return None
+    _check_gateway_target(row['target'], row['url'])
     if row[0] != digest:
         raise CliError('operation_conflict', '操作 ID 已用于其他输入', '请核对原批次')
     return _summary(db, operation_id)
@@ -172,7 +256,16 @@ def _existing(db, operation_id, digest):
 
 def accept(request: dict) -> dict:
     """先按原始输入去重；整批图与抽取结果提交成功后才返回 accepted。"""
-    with _ledger() as db:
+    return _accept(request, _UNPREPARED)
+
+
+def accept_prepared(request: dict, prepared: dict) -> dict:
+    """仅供受信适配器在服务端预检后调用。幂等键不含展开随机种子后的执行图。"""
+    return _accept(request, prepared)
+
+
+def _accept(request, prepared):
+    with _ledger('batch.accept' if prepared is _UNPREPARED else None) as db:
         if not isinstance(request, dict):
             raise CliError(E_BAD_PARAM, '批次必须是 JSON 对象')
         registry.validate_workflow_value(request)
@@ -186,10 +279,19 @@ def accept(request: dict) -> dict:
         target = _identifier(request.get('target'))
         if not isinstance(request.get('items'), list) or not 1 <= len(request['items']) <= MAX_BATCH:
             raise CliError(E_BAD_PARAM, f'批次须包含 1 至 {MAX_BATCH} 项')
-        if 'draft_id' in request or 'revision' in request:
+        if prepared is not _UNPREPARED and len(request['items']) != 1:
+            raise CliError(E_BAD_PARAM, '预检结果只能接管单项任务')
+        if prepared is not _UNPREPARED or 'draft_id' in request or 'revision' in request:
             _identifier(request.get('draft_id'))
             if type(request.get('revision')) is not int or request['revision'] < 0:
                 raise CliError(E_BAD_PARAM, '草稿版本无效')
+        for item in request['items']:
+            if (not isinstance(item, dict) or not isinstance(item.get('workflow'), str)
+                    or not item['workflow'].strip() or not isinstance(item.get('params'), dict)
+                    or not isinstance(item.get('draw', {}), dict)):
+                raise CliError(E_BAD_PARAM, '请核对工作流、参数和抽取结果')
+            if 'graph' in request or 'prepared' in request or 'graph' in item or 'prepared' in item:
+                raise CliError(E_BAD_PARAM, '批次请求不能直接指定执行图或预检结果')
         lock = _lock(operation_id, timeout=30)
         try:
             lock.acquire()
@@ -203,7 +305,7 @@ def accept(request: dict) -> dict:
             if existing:
                 return existing
             url = _target(target)
-            jobs, snapshots = _freeze(request, url)
+            jobs, snapshots = _freeze(request, url, prepared)
             with sqlite_util.immediate_tx(db):
                 db.execute('''INSERT INTO batches(operation_id, batch_id, target, url, created, request_hash, request)
                               VALUES(?,?,?,?,?,?,?)''',
@@ -231,8 +333,8 @@ def resume(operation_id: str) -> dict:
     return _set_paused(operation_id, False)
 
 
-def cancel(operation_id: str, *, job_id: str | None = None) -> dict:
-    """本地未发项立即取消。上游任务仅在定向取消或终态得到确认后结案。"""
+def cancel(operation_id: str, *, job_id: str | None = None, defer: bool = False) -> dict:
+    """未发项立即取消。defer 时仅登记上游取消请求，交由后台核对。"""
     with _ledger() as db:
         with sqlite_util.immediate_tx(db):
             _batch(db, operation_id)
@@ -245,6 +347,8 @@ def cancel(operation_id: str, *, job_id: str | None = None) -> dict:
                           status=CASE WHEN status='accepted' THEN 'cancelled' ELSE status END
                           WHERE operation_id=? AND (? IS NULL OR job_id=?)
                           AND status NOT IN ('completed','failed','cancelled')''', (operation_id, job_id, job_id))
+            if defer:
+                return _summary(db, operation_id)
         return _process(db, operation_id, check=True, limit=0)
 
 
@@ -252,9 +356,11 @@ class _Stopped(Exception):
     """预检期间有人暂停了批次或取消了本项。"""
 
 
-def _claim(db, batch, job):
+def _claim(db, batch, job, stopping):
     _target(batch['target'], batch['url'])
     with sqlite_util.immediate_tx(db):
+        if stopping():
+            raise _Stopped
         changed = db.execute('''UPDATE jobs SET status='submitting' WHERE job_id=? AND status='accepted'
                                 AND NOT cancel_requested AND operation_id IN
                                 (SELECT operation_id FROM batches WHERE operation_id=? AND NOT paused)''',
@@ -276,10 +382,12 @@ def _record(db, batch, job, status, pid=None, *, code=None, outputs=None):
                    (status, pid, code, json.dumps(outputs) if outputs else None, job['job_id']))
 
 
-def _dispatch(db, batch, client, limit):
+def _dispatch(db, batch, client, limit, stopping):
     operation_id = batch['operation_id']
     target = (batch['target'], batch['url'])
     for _ in range(limit):
+        if stopping():
+            break
         job = db.execute('''SELECT jobs.*, params, graph FROM jobs JOIN batches USING(operation_id)
                             JOIN snapshots USING(job_id)
                             WHERE operation_id=? AND status='accepted' AND NOT paused
@@ -293,7 +401,7 @@ def _dispatch(db, batch, client, limit):
             result = run_api.submit_prepared(
                 prepared, validate=True, expected_target=target, client=client,
                 expected_graph_hash=job['graph_hash'], receipt_job_id=job['job_id'],
-                before_send=lambda: _claim(db, batch, job))
+                before_send=lambda: _claim(db, batch, job, stopping))
         except _Stopped:
             continue
         except CliError as exc:
@@ -368,7 +476,7 @@ def _matches(job, pid, row):
     return hashlib.sha256(_encode(row[2])).hexdigest() == job['graph_hash']
 
 
-def _evidence(client, jobs):
+def _evidence(client, jobs, stopping):
     live = defaultdict(list)
     candidates = defaultdict(set)
     snapshot = client.queue()
@@ -383,6 +491,8 @@ def _evidence(client, jobs):
             if isinstance(_tag(row), str):
                 candidates[_tag(row)].add(row[1])
     history = {}
+    if stopping():
+        return
     if any(job['prompt_id'] not in live for job in jobs):
         history = client.history_all(limit=MAX_BATCH * 2)
         if not isinstance(history, dict):
@@ -392,6 +502,8 @@ def _evidence(client, jobs):
             if isinstance(tag, str):
                 candidates[tag].add(pid)
     for job in jobs:
+        if stopping():
+            return
         # 图和种子都可能相同。丢失回执时必须有唯一的本次投递标记及一致的图。
         pid = job['prompt_id']
         if not pid:
@@ -423,7 +535,7 @@ def _evidence(client, jobs):
             yield job, pid, status, []
 
 
-def _cancel_upstream(db, batch, job, client, pid, status):
+def _cancel_upstream(db, batch, job, client, pid, status, stopping):
     _target(batch['target'], batch['url'], active=False)
     directed = client.has_jobs_api()
     if not directed and status != 'submitted':
@@ -433,6 +545,8 @@ def _cancel_upstream(db, batch, job, client, pid, status):
     _target(batch['target'], batch['url'], active=False)
     # 取消写请求本身也可能丢失回执。先占位，后续核对只读。
     with sqlite_util.immediate_tx(db):
+        if stopping():
+            return
         sent = db.execute('''UPDATE jobs SET cancel_sent=1 WHERE job_id=? AND prompt_id=?
                              AND cancel_requested AND NOT cancel_sent''', (job['job_id'], pid))
         if not sent.rowcount:
@@ -448,23 +562,38 @@ def _cancel_upstream(db, batch, job, client, pid, status):
         _record(db, batch, job, 'cancelled', pid)
 
 
-def _reconcile(db, batch, client, jobs):
-    for job, pid, status, outputs in _evidence(client, jobs):
+def _reconcile(db, batch, client, jobs, stopping):
+    for job, pid, status, outputs in _evidence(client, jobs, stopping):
         if status == 'submitted' and job['status'] == 'running':
             status = 'running'
         if status != job['status']:
             _record(db, batch, job, status, pid, outputs=outputs)
         if job['cancel_requested'] and not job['cancel_sent'] and status not in _FINAL:
-            _cancel_upstream(db, batch, job, client, pid, status)
+            _cancel_upstream(db, batch, job, client, pid, status, stopping)
 
 
-def _process(db, operation_id, *, check, limit):
+def _process(db, operation_id, *, check, limit, stopping=lambda: False):
     batch = _batch(db, operation_id)
     lock = _lock(operation_id, timeout=0)
     try:
         lock.acquire()
     except TimeoutError:
         return dict(_summary(db, operation_id), busy=True)
+    try:
+        blocked = _advance(db, batch, check, limit, stopping)
+        if blocked != batch['blocked']:
+            with sqlite_util.immediate_tx(db):
+                if blocked:
+                    db.execute('INSERT OR REPLACE INTO blocks VALUES(?,?)', (operation_id, blocked))
+                else:
+                    db.execute('DELETE FROM blocks WHERE operation_id=?', (operation_id,))
+    finally:
+        lock.release()
+    return _summary(db, operation_id)
+
+
+def _advance(db, batch, check, limit, stopping):
+    operation_id = batch['operation_id']
     blocked = None
     try:
         with sqlite_util.immediate_tx(db):
@@ -480,20 +609,15 @@ def _process(db, operation_id, *, check, limit):
             with run_api.BatchClient(base_url=batch['url']) as client:
                 if pending:
                     try:
-                        _reconcile(db, batch, client, pending)
+                        _reconcile(db, batch, client, pending, stopping)
                     except (CliError, OSError) as exc:
                         # 历史不可用时仍可预检和投递其余从未发送的项。
                         blocked = exc.code if isinstance(exc, CliError) else 'comfy_io'
                 if send:
-                    _dispatch(db, batch, client, limit)
+                    _dispatch(db, batch, client, limit, stopping)
     except (CliError, OSError) as exc:
         blocked = exc.code if isinstance(exc, CliError) else 'comfy_io'
-    finally:
-        lock.release()
-    result = _summary(db, operation_id)
-    if blocked:
-        result['blocked'] = blocked
-    return result
+    return blocked
 
 
 def dispatch(operation_id: str, *, limit: int = MAX_BATCH) -> dict:
@@ -510,10 +634,20 @@ def reconcile(operation_id: str) -> dict:
         return _process(db, operation_id, check=True, limit=0)
 
 
-def recover() -> list[dict]:
-    """宿主在启动和后续调度时调用。跳过正在投递的操作，保留暂停和未知回执。"""
+def recover(*, stopping=lambda: False, on_error=None) -> list[dict]:
+    """按接管顺序核对与派发。后台可在批次之间和发送前中止，并独立报告每批故障。"""
     with _ledger() as db:
         operations = db.execute('''SELECT operation_id FROM batches WHERE operation_id IN
                                 (SELECT operation_id FROM jobs WHERE status NOT IN ('completed','cancelled','failed'))
-                                ORDER BY created''').fetchall()
-        return [_process(db, row[0], check=True, limit=MAX_BATCH) for row in operations]
+                                ORDER BY created, rowid''').fetchall()
+        results = []
+        for row in operations:
+            if stopping():
+                break
+            try:
+                results.append(_process(db, row[0], check=True, limit=MAX_BATCH, stopping=stopping))
+            except Exception as exc:
+                if on_error is None:
+                    raise
+                on_error('recover', exc)
+        return results

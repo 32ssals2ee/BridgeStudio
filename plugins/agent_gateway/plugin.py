@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from contextlib import nullcontext
 from pathlib import Path
 import re
 import sys
@@ -43,6 +44,8 @@ MAX_NODES = 4096
 NOTES = 'type id favorite color tags note translation digest target updated'
 PAGE = 'items total offset limit more count next_cursor cursor libraries library_id library_ids include_text'
 JOB = 'prompt_id status workflow submitted nodes'
+BATCH_SUMMARY = 'operation_id batch_id target status paused finished cancel_requested counts items progress'
+BATCH_CALLS = {('batch', 'batch.accept'), ('batch', 'batch.get')}
 POLICY = {
     ('creative_studio', 'creative.catalog'): ('read', 'limit offset', 'version count items'),
     ('creative_studio', 'creative.page'): ('read', 'id!', 'version id title positive negative items'),
@@ -68,6 +71,8 @@ POLICY = {
     ('queue', 'queue.detail'): ('read', 'prompt_id!', 'prompt_id status source summary limited missing'),
     ('queue', 'queue.cancel_pending'): ('cancel', 'prompt_id!', 'prompt_id cancelled state phase'),
     ('batch', 'batch.list'): ('read', 'limit', 'items'),
+    ('batch', 'batch.accept'): ('submit', 'operation_id! target! draft_id revision items!', BATCH_SUMMARY),
+    ('batch', 'batch.get'): ('read', 'operation_id!', BATCH_SUMMARY),
     ('gallery', 'image.latest'): ('read', 'limit', 'items'),
     ('gallery', 'gallery.list'): ('read', 'limit offset query favorite', 'scope items more offset'),
     ('gallery', 'gallery.favorite'): ('write', 'file! enabled!', 'favorite'),
@@ -133,6 +138,10 @@ ERRORS = {
     'usage_error': '仅支持无参数、--help、--list、--jsonl、--session。', 'duplicate_id': '批内 id 必须唯一。',
     'capability_failed': '调用未正常完成；写操作请先核对结果，勿自动重试。',
     'gateway_unavailable': '网关或宿主不可用。', 'invalid_result': '结果不可安全编码，请先核对执行状态。',
+    'operation_conflict': '操作 ID 已用于其他输入，请按原 ID 查询。',
+    'target_changed': '请核对原实例及其上游地址。',
+    'batch_not_found': '请核对操作 ID 和批次接管状态。',
+    'batch_busy': '正在接管，请稍后按原操作 ID 查询。',
 }
 PROVIDER_CODES = set('bad_param forbidden not_found workflow_not_found workflow_invalid path_denied image_missing comfy_down comfy_timeout comfy_http_error unavailable unsupported busy timeout conflict stale_root annotation_error workflow_validation_failed validation_failed not_pending uncertain'.split())
 
@@ -220,6 +229,26 @@ def project(value, allowed, depth=0, budget=None, *, detail_path=None):
     return value
 
 
+def project_batch(result, allowed):
+    # These rows have a narrower schema than the general child field list.
+    budget = [MAX_OUTPUT, 16384]
+
+    def scalars(row, fields):
+        require(type(row) is dict, 'invalid_result')
+        require(all(row[k] is None or type(row[k]) in (str, int, bool) for k in fields & row.keys()), 'invalid_result')
+        return project(row, fields, budget=budget)
+
+    summary = scalars(result, allowed - {'items', 'counts', 'progress'})
+    states = {'accepted', 'submitting', 'submitted', 'running', 'completed', 'failed', 'cancelled', 'receipt_unknown'}
+    summary['counts'] = scalars(result.get('counts'), states)
+    summary['progress'] = scalars(result.get('progress'), {'total', 'done'})
+    items = result.get('items')
+    require(type(items) is list and len(items) <= MAX_ITEMS, 'invalid_result')
+    fields = {'job_id', 'status', 'prompt_id', 'cancel_requested'}
+    summary['items'] = [scalars(item, fields) for item in items]
+    return summary
+
+
 def describe():
     providers = sorted(ctx.plugin_id for ctx in plugins.discover() if not SENSITIVE.search(ctx.plugin_id))
     rows = []
@@ -265,6 +294,8 @@ def validate(payload, fields):
             require(type(value) is bool)
         elif key == 'params':
             require(type(value) is dict)
+        elif key == 'revision':
+            require(type(value) is int and value >= 0)
         elif key in ('tags', 'keys', 'items', 'loras'):
             require(type(value) is list and len(value) <= 100)
         elif key in ('seed', 'cursor', 'id', 'node') and type(value) is int:
@@ -346,6 +377,23 @@ def dispatch(req):
     payload = req.get('payload', {})
     validate(payload, fields)
     destination = None
+    access = nullcontext()
+    batch_call = (provider, name) in BATCH_CALLS
+    if batch_call:
+        require(__name__ == '__main__', 'forbidden')
+        from agentbridge import config
+        from agentbridge.services import batch
+
+        config.reset_cache()  # The same JSONL process can outlive an instance switch.
+        upstream = local_upstream()
+        require(upstream, 'not_local')
+        if name == 'batch.accept':
+            require(payload['target'] == config.get('active_instance'), 'target_changed')
+            require(('draft_id' in payload) == ('revision' in payload))
+            for item in payload['items']:
+                require(type(item) is dict and item.keys() <= {'workflow', 'params', 'draw'})
+            destination = upstream
+        access = batch.gateway_access(name)
     if name in COMFY:
         destination = local_upstream()
         require(destination, 'not_local')
@@ -358,11 +406,18 @@ def dispatch(req):
     global _destination
     _destination = destination
     try:
-        result = plugins.call_capability(name, payload, plugin=provider)
+        with access:
+            result = plugins.call_capability(name, payload, plugin=provider)
+    except CliError as exc:
+        if batch_call and exc.code in ('operation_conflict', 'batch_not_found', 'batch_busy', 'target_changed', 'not_local'):
+            raise Failure(exc.code) from exc
+        raise
     finally:
         _destination = None
     require(result['plugin'] == provider and result['name'] == name, 'invalid_result')
     require(isinstance(result['result'], (dict, list)), 'invalid_result')
+    if batch_call:
+        return dict(provider=provider, name=name, result=project_batch(result['result'], set(outputs.split())))
     path = () if (provider, name) == ('queue', 'queue.detail') else None
     return dict(provider=provider, name=name,
                 result=project(result['result'], set(outputs.split()), detail_path=path))

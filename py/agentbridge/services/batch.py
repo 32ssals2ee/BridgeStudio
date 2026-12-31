@@ -14,16 +14,85 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import config, registry
+from .. import config, plugins, registry
 from ..comfy import ComfyClient
 from ..output import CliError, E_BAD_PARAM, E_COMFY_DOWN, E_WF_INVALID, emit_ok
+from . import batch_ledger, batch_worker
 from .batch_ledger import (
-    BATCH_NOT_FOUND, MAX_BATCH, accept, cancel, dispatch, get, pause, reconcile, recover, resume,
+    BATCH_NOT_FOUND, MAX_BATCH, cancel, dispatch, gateway_access, get, pause, recent, reconcile, recover,
 )
 from .prompt import _scenes, render
 
 POOL_EXHAUSTED = "pool_exhausted"
 
+
+def accept(request: dict) -> dict:
+    result = batch_ledger.accept(request)
+    batch_worker.wake()
+    return result
+
+
+def accept_prepared(request: dict, prepared: dict) -> dict:
+    result = batch_ledger.accept_prepared(request, prepared)
+    batch_worker.wake()
+    return result
+
+
+def resume(operation_id: str) -> dict:
+    result = batch_ledger.resume(operation_id)
+    batch_worker.wake()
+    return result
+
+
+def detail(payload: dict) -> dict:
+    if set(payload) != {'operation_id'}:
+        raise CliError(E_BAD_PARAM, '查询只接受操作 ID')
+    return get(payload['operation_id'])
+
+
+def list_recent(payload: dict) -> dict:
+    if payload.keys() - {'limit'}:
+        raise CliError(E_BAD_PARAM, '批次列表只接受最近批次数')
+    return {'batches': recent(payload.get('limit', 20))}
+
+
+def control(payload: dict) -> dict:
+    action = payload.get('action')
+    operation_id = payload.get('operation_id')
+    if set(payload) == {'action', 'operation_id'}:
+        if action == 'pause':
+            return pause(operation_id)
+        if action == 'resume':
+            return resume(operation_id)
+    elif set(payload) != {'action', 'operation_id', 'job_id'} or not payload['job_id']:
+        raise CliError(E_BAD_PARAM, '请核对批次控制参数')
+    if action != 'cancel':
+        raise CliError(E_BAD_PARAM, '批次支持暂停、恢复或取消，仅取消可指定子任务')
+    result = cancel(operation_id, job_id=payload.get('job_id'), defer=True)
+    batch_worker.wake()
+    return result
+
+
+def _tray(paused=None):
+    # 托盘在宿主线程中运行。已有的请求上下文必须保留其原有权限。
+    if plugins.current_role() is None and plugins.current_remote() is None:
+        with plugins.request_context('admin', '127.0.0.1'):
+            return batch_ledger.tray(paused)
+    return batch_ledger.tray(paused)
+
+
+def tray_summary() -> dict:
+    return _tray()
+
+
+def tray_pause() -> dict:
+    return _tray(True)
+
+
+def tray_resume() -> dict:
+    result = _tray(False)
+    batch_worker.wake()
+    return result
 
 
 def _used_path(pool_id: str) -> Path:
