@@ -160,14 +160,13 @@ test('experiment panels hide main without dropping active parameters or includin
   assert.equal(params.other_variant,undefined);
 });
 
-test('batch preserves decimal seed precision and stops on a partial failure',async()=>{
+test('generate hands the complete ordered batch to enqueue with decimal seed precision',async()=>{
   const h=harness();h.studio();h.el('positive').value='example';h.el('copies').value='3';h.el('seedPlan').value='step';
   const seed=h.el('seed');seed.dataset={k:'seed',seed:''};seed.value='9223372036854775807';h.fields.push(seed);
-  const sent=[],followed=[];let message;
-  h.context.toast=m=>message=m;h.context.followJob=id=>followed.push(id);
-  h.context.post=async(path,data)=>{assert.equal(path,'/api/run');sent.push(data.params.seed);if(sent.length===2)throw Error('stop');return {prompt_id:'sample'};};
-  await h.context.generate();assert.deepEqual(sent,['9223372036854775807','9223372036854775808']);assert.deepEqual(followed,['sample']);
-  assert.match(message,/1\/3/);assert.equal(h.context.state.sending,false);
+  const sent=[];
+  h.context.enqueue=async(wf,batch)=>sent.push([wf,Array.from(batch,p=>p.seed)]);
+  await h.context.generate();
+  assert.deepEqual(sent,[['demo',['9223372036854775807','9223372036854775808','9223372036854775809']]]);
 });
 
 test('step changes only unlocked seeds in the selected variant',async()=>{
@@ -252,7 +251,8 @@ test('gallery uses the chosen visible slot and ignores stale responses',async()=
 });
 
 test('invalid count does not submit',async()=>{
-  const h=harness();h.studio();h.el('positive').value='example';h.el('copies').value='17';let calls=0;h.context.post=()=>calls++;
+  const h=harness();h.studio();h.el('positive').value='example';h.el('copies').value='21';h.el('seedPlan').value='fixed';
+  let calls=0;h.context.enqueue=()=>calls++;
   await h.context.generate();assert.equal(calls,0);
 });
 
