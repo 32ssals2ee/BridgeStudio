@@ -240,7 +240,11 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
 }
 
 /* 插件管理（设置页） */
-.plugin-manage-row { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+.pm-views { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.pm-views button { font-size: 13px; padding: 6px 10px; }
+.pm-digest { font-family: monospace; user-select: all; }
+.plugin-manage-row { padding: 12px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; }
+.plugin-manage-row .hint { margin: 0; }
 .plugin-manage-row:last-child { border-bottom: 0; }
 .plugin-manage-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .plugin-manage-name { font-weight: 650; color: var(--fg); }
@@ -250,7 +254,9 @@ button[aria-pressed=true], .chip.active, #recentJobs button.active { background:
 .pm-error { color: var(--err); }
 .plugin-manage-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 0; }
 .plugin-manage-error { color: var(--err); font-size: 13px; overflow-wrap: anywhere; }
-.plugin-manage-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.plugin-manage-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 2px; }
+.plugin-manage-actions button { font-size: 13px; padding: 6px 12px; }
+#pluginPackageFile { flex: 1 1 160px; }
 .pm-group-title { margin: 12px 0 2px; font-weight: 620; }
 .pm-error-banner { color: var(--err); font-size: 13px; padding: 8px 10px; border: 1px solid var(--err); border-radius: var(--r-sm); margin-bottom: 8px; overflow-wrap: anywhere; }
 #pluginManageFilter { flex: 1; min-width: 180px; }

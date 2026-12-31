@@ -221,6 +221,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
                 panels.append({"id": _clean_text(p.get("id"), 64, "", scrub=True),
                                "title": _clean_text(p.get("title"), 40, "", scrub=True)})
         trusted = permissions.is_trusted(pid)
+        valid_contract = ctx is not None
         if ctx is not None:
             perm_info = permissions.summary(ctx.permissions, trusted)
             settings_count = len(ctx.settings_schema or [])
@@ -228,7 +229,15 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             drops = len(ctx._drops)
         else:
             raw_perms = meta.get("permissions")
-            perm_info = {"declared": isinstance(raw_perms, dict), "trusted": trusted, "permissions": {}}
+            perm_info = permissions.summary(None, trusted)
+            if meta.get('id') == pid:
+                try:
+                    declared = permissions.validate_permissions(raw_perms)
+                    perm_info = permissions.summary(declared, trusted)
+                    plugin_contract.validate(meta, declared)
+                    valid_contract = True
+                except ValueError:
+                    error_text = error_text or '插件权限或依赖声明不合法'
             raw_settings = meta.get("settings")
             settings_count = len(raw_settings) if isinstance(raw_settings, list) else 0
             ui_slots = 0
@@ -264,7 +273,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
         })
         if kind == 'worker_disabled':
             item['fault'] = {k: err_entry[k] for k in ('stage', 'code')}
-        if ctx is not None:
+        if valid_contract:
             if meta.get('sdk') == 1:
                 item.update({key: meta[key] for key in ('sdk', 'data_version', 'health', 'cleanup')})
             item["dependencies"] = _dependencies(pid, meta.get("uses"), provided, valid_id, valid_capability)
@@ -272,6 +281,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
                 for ref in meta.get(key, ()):
                     item["dependencies"].append(dict(ref, required=key == 'requires', operation=ref['capability'],
                                                      available=plugin_contract.available(ref, loaded)))
+        if ctx is not None:
             for dep in item["dependencies"]:
                 if dep["available"]:
                     impacts[dep["provider"]].append(dict(plugin=pid, name=item["name"],

@@ -132,6 +132,8 @@ SMALL_BODY_POST = {"/api/setup/import": MAX_SETUP_IMPORT_BODY, "/api/setup/save"
                    "/api/plugins/uninstall": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/reload": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/rollback": MAX_PLUGIN_MANAGE_BODY,
+                   "/api/plugins/restore": MAX_PLUGIN_MANAGE_BODY,
+                   "/api/plugins/install-repository": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/logs/clear": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/install-local": 12 * 1024 * 1024,
                    "/api/instances": MAX_PLUGIN_MANAGE_BODY,
@@ -986,6 +988,14 @@ def api_plugins(q):
     else:
         errors = [dict(e) for e in snap["errors"]]
         catalog = [dict(item) for item in snap["catalog"]]
+    extra = {}
+    if local_admin:
+        from agentbridge import plugin_repository
+        try:
+            plugin_packages.management_catalog(catalog)
+            extra['repository'] = plugin_repository.listing(catalog)
+        except CliError as exc:
+            extra.update(repository=[], repository_error=exc.message)
     return ok(
         {
             "plugins": snap["plugins"],
@@ -994,6 +1004,7 @@ def api_plugins(q):
             "panels": snap["panels"],
             "errors": errors,
             "catalog": catalog,
+            **extra,
         }
     )
 
@@ -1003,17 +1014,17 @@ def _require_plugin_admin():
         raise CliError("forbidden", "仅本机管理员可管理插件。")
 
 
-def _plugin_body(body, *, confirm=False):
+def _plugin_body(body, *, confirm=False, extra=()):
     if not isinstance(body, dict):
         raise CliError("bad_param", "请求体必须是 JSON 对象")
     allowed = {"id", "confirm"} if confirm else {"id"}
-    if set(body) - allowed:
+    if set(body) - allowed - set(extra):
         raise CliError("bad_param", "请求包含未知字段")
     pid = body.get("id")
     if not isinstance(pid, str) or not pid:
         raise CliError("bad_param", "缺少插件 id")
     if confirm and body.get("confirm") is not True:
-        raise CliError("bad_param", "卸载需要 confirm: true")
+        raise CliError("bad_param", "此操作需要 confirm: true")
     return pid
 
 
@@ -1032,7 +1043,14 @@ def api_plugins_enable(q, body):
 @route("POST", "/api/plugins/uninstall")
 def api_plugins_uninstall(q, body):
     _require_plugin_admin()
-    return ok(plugins.uninstall(_plugin_body(body, confirm=True)))
+    pid = _plugin_body(body, confirm=True, extra=('archive_data',))
+    archive_data = body.get('archive_data', False)
+    if type(archive_data) is not bool:
+        raise CliError('bad_param', 'archive_data 必须是布尔值')
+    return ok(plugins.uninstall(pid, archive_data=archive_data))
+
+
+api_plugins_uninstall.local_browser_only = True
 
 
 # ---------------- 多实例 / 任务中心 / 下载队列 / 插件平台扩展 ----------------
@@ -1324,7 +1342,7 @@ def api_plugins_install_local(q, body):
         data = base64.b64decode(raw, validate=True)
     except (binascii.Error, ValueError):
         raise CliError("bad_param", "archive_base64 不是合法 base64") from None
-    result = plugin_packages.install_local(data, confirm=True, upgrade=body.get("upgrade") is True, activate=True)
+    result = plugin_packages.install_local(data, confirm=True, upgrade=body.get('upgrade', False), activate=True)
     return _package_response(result, "安装")
 
 
@@ -1337,6 +1355,34 @@ def _package_response(result, action):
 
 
 api_plugins_install_local.local_browser_only = True
+
+
+@route('POST', '/api/plugins/restore')
+def api_plugins_restore(q, body):
+    _require_local_admin()
+    pid = _plugin_body(body, confirm=True)
+    return _package_response(plugin_packages.restore_local(pid, confirm=True), '装回')
+
+
+api_plugins_restore.local_browser_only = True
+
+
+@route('POST', '/api/plugins/install-repository')
+def api_plugins_install_repository(q, body):
+    _require_local_admin()
+    from agentbridge import plugin_repository
+    pid = _plugin_body(body, confirm=True, extra=('version', 'sha256', 'upgrade'))
+    version, digest = body.get('version'), body.get('sha256')
+    upgrade = body.get('upgrade', False)
+    if not isinstance(version, str) or not isinstance(digest, str) or type(upgrade) is not bool:
+        raise CliError('bad_param', '请指定仓库版本、摘要和有效的升级选项')
+    data = plugin_repository.read_package(pid, version, digest)
+    result = plugin_packages.install_local(data, confirm=True, upgrade=upgrade, activate=True,
+                                           expected_sha256=digest, selection=(pid, version))
+    return _package_response(result, '仓库安装')
+
+
+api_plugins_install_repository.local_browser_only = True
 
 
 @route("POST", "/api/plugins/rollback")

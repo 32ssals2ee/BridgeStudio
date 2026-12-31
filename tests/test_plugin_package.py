@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
     import plugin_package as pkg
     import source_release as release
+    from agentbridge import plugin_receipt
+    from agentbridge.output import CliError
 
 
 def write(root, name, data):
@@ -125,6 +127,95 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(self.cli(*install)['action'], 'reinstall')
         self.assertFalse(self.cli('upgrade', '--package', out, *target, code=2)['ok'])
         self.untouched()
+
+    def stage_tool_package(self, pid='hello', **overrides):
+        source = dict(self.source)
+        if overrides:
+            key = f'plugins/{pid}/manifest.json'
+            source[key] = json.dumps(dict(json.loads(source[key]), **overrides)).encode()
+        out = self.work / f'{pid}.zip'
+        staging = self.work / f'staging-{pid}'
+        with patch.object(release, 'checked_source', return_value=(self.version, source)):
+            pkg.build_plugin(pid, out)
+        with zipfile.ZipFile(out) as archive:
+            for name in archive.namelist():
+                write(staging, name, archive.read(name))
+        hashes = {f'plugins/{pid}/{name}': hashlib.sha256(raw).hexdigest()
+                  for name, raw in payload(source, pid).items()}
+        hashes[f'plugins/{pid}_extra/plugin.py'] = '0' * 64
+        write(self.host, 'MANIFEST.json', json.dumps({'files': hashes}).encode())
+        return staging
+
+    def test_host_verifies_tool_package_and_installed_tree(self):
+        staging = self.stage_tool_package()
+        receipt = (staging / pkg.RECEIPT).read_bytes()
+        self.assertEqual(plugin_receipt.verify(staging, self.host), json.loads(receipt))
+        folder = staging / 'files'
+        plugin_receipt.verify_tree(folder, 'hello', self.host)
+        write(folder, pkg.RECEIPT, receipt)
+        plugin_receipt.verify_tree(folder, 'hello', self.host)
+        with self.assertRaises(CliError):
+            plugin_receipt.verify_tree(folder, 'console', self.host)
+        write(folder, pkg.RECEIPT, b'{}')
+        with self.assertRaises(CliError):
+            plugin_receipt.verify_tree(folder, 'hello', self.host)
+        (folder / pkg.RECEIPT).unlink()
+        write(folder, '__pycache__/plugin.pyc', b'cache')
+        with self.assertRaises(CliError):
+            plugin_receipt.verify_tree(folder, 'hello', self.host)
+
+    def test_host_requires_trusted_exact_inventory(self):
+        staging = self.stage_tool_package('console')
+        anchor = self.host / 'MANIFEST.json'
+        files = json.loads(anchor.read_bytes())['files']
+        anchor.unlink()
+        with self.assertRaises(CliError) as error:
+            plugin_receipt.verify(staging, self.host)
+        self.assertEqual(error.exception.code, 'forbidden')
+        missing = dict(files)
+        del missing['plugins/console/static/app.js']
+        extra = {**files, 'plugins/console/other.py': '0' * 64}
+        for inventory in ({}, missing, extra):
+            anchor.write_text(json.dumps({'files': inventory}), encoding='utf-8')
+            with self.assertRaises(CliError) as error:
+                plugin_receipt.verify(staging, self.host)
+            self.assertEqual(error.exception.code, 'forbidden')
+        anchor.write_text(json.dumps({'files': files}), encoding='utf-8')
+        # A self-consistent package and receipt cannot replace the release hashes.
+        path = staging / pkg.RECEIPT
+        receipt = json.loads(path.read_bytes())
+        modified = b'print(1)'
+        write(staging, 'files/plugin.py', modified)
+        receipt['files']['plugin.py'] = hashlib.sha256(modified).hexdigest()
+        path.write_text(json.dumps(receipt), encoding='utf-8')
+        with self.assertRaises(CliError) as error:
+            plugin_receipt.verify(staging, self.host)
+        self.assertEqual(error.exception.code, 'forbidden')
+        with self.assertRaises(CliError):
+            plugin_receipt.verify_tree(staging / 'files', 'console', self.host)
+
+    def test_host_rejects_extra_content_and_malformed_receipts(self):
+        staging = self.stage_tool_package()
+        extra = write(staging, 'manifest.json', b'{}')
+        with self.assertRaises(CliError):
+            plugin_receipt.verify(staging, self.host)
+        extra.unlink()
+        path = staging / pkg.RECEIPT
+        receipt = json.loads(path.read_bytes())
+        path.unlink()
+        with self.assertRaises(CliError):
+            plugin_receipt.verify(staging, self.host)
+        for update in ({'id': []}, {'api': True}, {'min_host': '0.1.0'}, {'unknown': 1}):
+            path.write_text(json.dumps(dict(receipt, **update)), encoding='utf-8')
+            with self.assertRaises(CliError):
+                plugin_receipt.verify(staging, self.host)
+
+    def test_host_rejects_incompatible_official_packages(self):
+        for pid, overrides in [('console', {'api': 3}), ('hello', {'min_framework_version': '99.0.0'})]:
+            staging = self.stage_tool_package(pid, **overrides)
+            with self.assertRaises(CliError) as error:
+                plugin_receipt.verify(staging, self.host)
+            self.assertEqual(error.exception.code, 'bad_param')
 
     def test_all_project_plugins_and_nested_files(self):
         with patch.object(release, 'checked_source', return_value=(self.version, self.source)):

@@ -77,6 +77,8 @@ function manageHarness() {
     return elements.get(id);
   };
   const state = { catalog: [], localAdmin: true, calls: [], confirmations: [], toasts: [], panelsRefreshed: 0, loadExtrasCalls: 0, opened: [], confirmResult: true };
+  const upload = new El();
+  upload.append(get('pluginPackageFile'), get('pluginPackageInstall'));
   const context = {
     console, Promise, JSON, Array, Object, String, Number,
     document: {
@@ -109,7 +111,7 @@ function manageHarness() {
   return {
     context, get, state,
     mgr: context.window.agentBridgePluginManage,
-    setResponse(data) { state.response = data; state.handler = null; },
+    setResponse(data) { state.handler = (path, opts) => opts.method === 'POST' ? data : state.response; },
     setHandler(fn) { state.handler = fn; },
     setCatalog(catalog, localAdmin = true) {
       state.response = {catalog, local_admin: localAdmin};
@@ -163,21 +165,22 @@ test('settings plugin management structure and read-only rendering', async () =>
 
 test('plugin management actions send exact bodies, toast variants and refresh panels', async () => {
   const h = manageHarness();
-  const core = pluginItem({id: 'core', name: 'Core', group: 'core'});
+  const core = pluginItem({id: 'core', name: 'Core', group: 'core', core: true});
   const fallback = pluginItem({id: 'fb', name: 'Fallback', fallback: true, error: '旧版错误'});
   const off = pluginItem({id: 'off', name: 'Off', status: 'disabled', enabled: false, loaded: false});
-  h.setCatalog([core, fallback, off], true);
+  h.setCatalog([core, fallback, off, pluginItem()], true);
   await h.mgr.load();
   const box = h.get('pluginManageBox');
-  // disable core
-  h.setResponse({id: 'core', enabled: false, loaded: false});
-  buttonFor(rowFor(box, 'core'), '关闭').click();
+  const coreRow = rowFor(box, 'core');
+  assert.equal(buttonFor(coreRow, '关闭'), undefined);
+  assert.equal(buttonFor(coreRow, '卸载'), undefined);
+  h.setResponse({id: 'alpha', enabled: false, loaded: false});
+  buttonFor(rowFor(box, 'alpha'), '关闭').click();
   await new Promise(r => setTimeout(r, 0));
-  assert.match(h.state.confirmations.at(-1), /关闭「Core」/);
+  assert.match(h.state.confirmations.at(-1), /关闭「Alpha」/);
   assert.match(h.state.confirmations.at(-1), /立即停止加载/);
-  assert.match(h.state.confirmations.at(-1), /核心底座模块/);
   const disableCall = h.state.calls.find(c => c.path === '/api/plugins/disable');
-  assert.deepEqual(disableCall.body, {id: 'core'});
+  assert.deepEqual(disableCall.body, {id: 'alpha'});
   assert.equal(h.state.panelsRefreshed, 1);
   assert.equal(h.state.loadExtrasCalls, 1);
   // uninstall warnings
@@ -193,6 +196,7 @@ test('plugin management actions send exact bodies, toast variants and refresh pa
   assert.ok(h.state.toasts.some(t => t.includes('临时目录')));
   // fallback retry failure toast
   await h.mgr.load();
+  buttonFor(box, '已安装（4）').click();
   const fbRow = rowFor(h.get('pluginManageBox'), 'fb');
   assert.ok(buttonFor(fbRow, '重试加载'));
   h.setResponse({id: 'fb', enabled: true, loaded: true, fallback: true});
@@ -206,6 +210,160 @@ test('plugin management actions send exact bodies, toast variants and refresh pa
   buttonFor(offRow2, '启用').click();
   await new Promise(r => setTimeout(r, 0));
   assert.ok(h.state.toasts.some(t => t.includes('加载失败')));
+});
+
+test('removed packages can be restored but stay disabled, with separate explicit data archival', async () => {
+  const h = manageHarness();
+  const box = h.get('pluginManageBox');
+  const active = pluginItem({source: 'official', compatible: true});
+  const removed = {...active, status: 'removed', loaded: false, can_restore: true,
+    data_archive: 'alpha-1', archive: 'alpha-1', sha256: 'a'.repeat(64)};
+  const snapshot = {catalog: [active], local_admin: true, panels: [], plugins: []};
+  h.setHandler(path => path === '/api/plugins' ? snapshot : {id: 'alpha', removed: true});
+  await h.mgr.load();
+  buttonFor(rowFor(box, 'alpha'), '查看').click();
+  const body = h.get('pluginDetailBody');
+  assert.match(body.textContent, /来源官方/);
+  const archive = buttonFor(body, '卸载并归档私有数据');
+  h.state.confirmResult = false;
+  archive.click();
+  assert.match(h.state.confirmations.at(-1), /当前实例.*私有数据/);
+  assert.ok(!h.state.calls.some(c => c.body));
+  h.state.confirmResult = true;
+  snapshot.catalog = [removed, {...removed, id: 'missing', can_restore: false}];
+  archive.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.state.calls.find(c => c.body).body, {id:'alpha', confirm:true, archive_data:true});
+  assert.equal(h.get('pluginDetailDialog').open, false);
+  assert.match(h.get('pluginManageHint').textContent, /加载失败 0/);
+  buttonFor(box, '已卸载（2）').click();
+  const row = rowFor(box, 'alpha');
+  assert.deepEqual(allButtons(row).map(b => b.textContent), ['查看', '装回']);
+  assert.equal(buttonFor(rowFor(box, 'missing'), '装回'), undefined);
+  buttonFor(row, '查看').click();
+  assert.ok(body.textContent.includes('plugin-data-removed/alpha-1'));
+  assert.ok(body.textContent.includes(removed.sha256));
+  h.get('pluginDetailDialog').close();
+  snapshot.catalog = [{...active, status:'disabled', loaded:false}];
+  h.setHandler(path => path === '/api/plugins' ? snapshot : {id:'alpha', loaded:false});
+  buttonFor(row, '装回').click();
+  await new Promise(setImmediate);
+  assert.match(h.state.confirmations.at(-1), /启用/);
+  const restore = h.state.calls.filter(c => c.body).at(-1);
+  assert.equal(restore.path, '/api/plugins/restore');
+  assert.deepEqual(restore.body, {id:'alpha', confirm:true});
+  assert.ok(buttonFor(rowFor(box, 'alpha'), '启用'));
+});
+
+test('repository binds install and upgrade to version and digest and recovers from rejected updates', async () => {
+  const h = manageHarness();
+  const box = h.get('pluginManageBox');
+  const pkg = {id:'tool', version:'2.1', compatible:true, installed:false, official:false, update:false, sha256:'b'.repeat(64)};
+  const snapshot = {catalog:[], local_admin:true, repository:[pkg, {...pkg, id:'bad', compatible:false}]};
+  h.setHandler(path => path === '/api/plugins' ? snapshot : {id:'tool', version:pkg.version, loaded:true});
+  await h.mgr.load();
+  buttonFor(box, '插件仓库（2）').click();
+  assert.match(rowFor(box, 'bad').textContent, /不兼容/);
+  assert.equal(buttonFor(rowFor(box, 'bad'), '安装'), undefined);
+  const install = buttonFor(rowFor(box, 'tool'), '安装');
+  h.state.confirmResult = false;
+  install.click();
+  assert.match(h.state.confirmations.at(-1), /tool.*2[.]1/);
+  assert.ok(h.state.confirmations.at(-1).includes(pkg.sha256));
+  assert.ok(!h.state.calls.some(c => c.body));
+  h.state.confirmResult = true;
+  snapshot.catalog = [pluginItem({id:'tool', source:'repository', version:pkg.version})];
+  snapshot.repository = [
+    {...pkg, installed:true, version:'1.0'},
+    {...pkg, installed:true, update:true, version:'3.0', sha256:'a'.repeat(64)},
+    {...pkg, installed:true, update:true, compatible:false, version:'4.0'}
+  ];
+  install.click();
+  install.click();
+  await new Promise(setImmediate);
+  const posts = h.state.calls.filter(c => c.body);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, '/api/plugins/install-repository');
+  assert.deepEqual(posts[0].body, {id:'tool', version:'2.1', sha256:pkg.sha256, upgrade:false, confirm:true});
+  buttonFor(box, '插件仓库（3）').click();
+  assert.match(box.textContent, /已安装 v2[.]1/);
+  assert.equal(allButtons(box).filter(button => button.textContent === '更新').length, 1);
+  buttonFor(box, '可用更新（1）').click();
+  h.setHandler(path => {
+    if (path === '/api/plugins') return snapshot;
+    throw new Error('摘要不匹配');
+  });
+  buttonFor(rowFor(box, 'tool'), '更新').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.state.calls.filter(c => c.body).at(-1).body,
+    {id:'tool', version:'3.0', sha256:'a'.repeat(64), upgrade:true, confirm:true});
+  assert.ok(h.state.toasts.includes('摘要不匹配'));
+  assert.equal(buttonFor(rowFor(box, 'tool'), '更新').disabled, false);
+  snapshot.repository_error = '索引读取失败';
+  snapshot.local_admin = false;
+  await h.mgr.load();
+  assert.match(box.textContent, /索引读取失败/);
+  assert.equal(buttonFor(rowFor(box, 'tool'), '更新').disabled, true);
+});
+
+test('diagnostics shows fault codes, granted capabilities and rollback target', async () => {
+  const h = manageHarness();
+  const box = h.get('pluginManageBox');
+  const item = pluginItem({status:'disabled', loaded:false, previous_version:'0.9', source:'local',
+    fault:{stage:'handle', code:'worker_failed'}, error:'进程异常',
+    permissions:{declared:true, permissions:{capabilities:['intake:asset.source']}}});
+  h.setCatalog([item, pluginItem({id:'other'})]);
+  await h.mgr.load();
+  buttonFor(box, '诊断（1）').click();
+  assert.equal(rowFor(box, 'other'), undefined);
+  const row = rowFor(box, 'alpha');
+  assert.ok(buttonFor(row, '重试'));
+  buttonFor(row, '查看').click();
+  const body = h.get('pluginDetailBody');
+  assert.match(body.textContent, /handle.*worker_failed/);
+  assert.match(body.textContent, /intake:asset.source/);
+  h.get('pluginDetailDialog').close();
+  buttonFor(row, '回滚').click();
+  await new Promise(setImmediate);
+  assert.match(h.state.confirmations.at(-1), /0[.]9/);
+  assert.deepEqual(h.state.calls.find(c => c.path === '/api/plugins/rollback').body, {id:'alpha', confirm:true});
+  h.setHandler(path => path === '/api/plugins' ? {catalog:[pluginItem()], local_admin:true} : {loaded:true});
+  buttonFor(rowFor(box, 'alpha'), '重试').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.state.calls.find(c => c.path === '/api/plugins/enable').body, {id:'alpha'});
+  assert.ok(buttonFor(rowFor(box, 'alpha'), '关闭'));
+});
+
+test('local upload explicitly opts into upgrade, unlocks after failed reads and respects read-only mode', async () => {
+  const h = manageHarness();
+  const input = h.get('pluginPackageFile');
+  const install = h.get('pluginPackageInstall');
+  const upgrade = buttonFor(input.parentNode, '升级本地插件');
+  input.files = [{name:'tool.zip'}];
+  h.setCatalog([], false);
+  await h.mgr.load();
+  assert.ok(install.disabled && upgrade.disabled && input.disabled);
+  h.context.fileToBase64 = async () => { throw new Error('读取文件失败'); };
+  upgrade.click();
+  assert.equal(h.state.confirmations.length, 0);
+  h.setCatalog([]);
+  await h.mgr.load();
+  upgrade.click();
+  await new Promise(setImmediate);
+  assert.ok(h.state.toasts.includes('读取文件失败'));
+  assert.equal(upgrade.disabled, false);
+  h.context.fileToBase64 = async file => file.name === 'tool.zip' ? 'YWJj' : '';
+  h.setHandler(path => path === '/api/plugins' ? {catalog:[], local_admin:true} : {id:'tool', version:'2.0'});
+  upgrade.click();
+  install.click();
+  await new Promise(setImmediate);
+  assert.match(h.state.confirmations.at(-1), /升级.*tool[.]zip/);
+  const uploads = () => h.state.calls.filter(c => c.path === '/api/plugins/install-local');
+  assert.equal(uploads().length, 1);
+  assert.deepEqual(uploads()[0].body, {archive_base64:'YWJj', confirm:true, upgrade:true});
+  install.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(uploads()[1].body, {archive_base64:'YWJj', confirm:true});
 });
 
 test('plugin details and both destructive prompts explain the affected operations', async () => {
@@ -287,6 +445,7 @@ test('plugin management detail dialog, focus, filter, errors and busy lock', asy
   assert.ok(h.get('pluginManageBox').textContent.includes('读取插件信息失败'));
   assert.ok(rowFor(h.get('pluginManageBox'), 'alpha'));
   assert.ok(h.get('pluginManageBox').textContent.includes('列表可能过期'));
+  assert.ok(buttonFor(rowFor(box, 'alpha'), '卸载').disabled);
   // busy prevents double click and disables buttons during POST
   h.setCatalog([alpha, pluginItem({id: 'b', name: 'B'})], true);
   await h.mgr.load();

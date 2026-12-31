@@ -17,51 +17,14 @@ import zipfile
 import zlib
 
 # -I and the portable ._pth both omit the script directory.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'py')]
 import source_release
-
-RECEIPT = 'PLUGIN_PACKAGE.json'
-FORMAT = 'agent-bridge-plugin/1'
-MIN_HOST = '0.9.0'
-MAX_FILES = 512
-MAX_BYTES = 32 << 20
-
-
-class PackageError(ValueError):
-    pass
-
-
-def _require(condition, message):
-    if not condition:
-        raise PackageError(message)
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        _require(key not in result, f'duplicate JSON key: {key}')
-        result[key] = value
-    return result
-
-
-def _json(raw):
-    obj = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique)
-    _require(isinstance(obj, dict), 'expected a JSON object')
-    return obj
-
-
-def _encode(value):
-    return (json.dumps(value, sort_keys=True, indent=2) + '\n').encode()
-
-
-def _hashes(files):
-    return {key: hashlib.sha256(data).hexdigest() for key, data in files.items()}
-
-
-def _version(value):
-    _require(isinstance(value, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value),
-             f'invalid version: {value!r}')
-    return tuple(map(int, value.split('.')))
+from agentbridge.plugin_receipt import (
+    FORMAT, MAX_BYTES, MAX_FILES, MIN_HOST, RECEIPT, PackageError,
+    _check_paths, _compatible, _encode, _hashes, _json, _plain, _require, _tree, _version,
+    check_receipt, describe,
+)
 
 
 def _plugin_id(pid):
@@ -70,37 +33,12 @@ def _plugin_id(pid):
     return pid
 
 
-def _check_paths(names):
-    # Check the original names, before pathlib/ZipFile can normalize aliases.
-    seen = {}
-    for name in names:
-        parts = name.split('/')
-        for n, part in enumerate(parts, 1):
-            _require(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', part) and not part.endswith('.')
-                     and not re.fullmatch('(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])', part.split('.')[0])
-                     and part.lower() not in (RECEIPT.lower(), '__pycache__'), f'invalid path: {name!r}')
-            path = '/'.join(parts[:n])
-            entry = (path, n == len(parts))
-            _require(seen.setdefault(path.lower(), entry) == entry, f'path collision: {name}')
-
-
 def _describe(pid, files):
-    _check_paths(files)
     # A receipt cannot expand ownership to arbitrary local files. Older
     # releases may legitimately have fewer paths than today's allowlist.
     extra = set(files) - _bundled_files(_plugin_id(pid))
     _require(not extra, f'unmanaged files: {sorted(extra)}')
-    _require('manifest.json' in files and 'plugin.py' in files, 'missing manifest.json or plugin.py')
-    manifest = _json(files['manifest.json'])
-    _require(manifest.get('id') == pid, 'plugin id mismatch')
-    _require(manifest.get('entry', 'plugin.py') == 'plugin.py', 'invalid entry')
-    version = manifest.get('version')
-    _version(version)
-    api = manifest.get('api', 1)
-    _require(type(api) is int and api >= 1, 'invalid plugin API')
-    minimum = max(MIN_HOST, manifest.get('min_framework_version', MIN_HOST), key=_version)
-    return {'format': FORMAT, 'id': pid, 'version': version, 'api': api,
-            'min_host': minimum, 'files': _hashes(files)}
+    return describe(pid, files)
 
 
 def _bundled_files(pid):
@@ -118,8 +56,8 @@ def _validate(pid, tree, *, bundled=False):
     receipt = files.pop(RECEIPT, None)
     meta = _describe(pid, files)
     if receipt is not None or not bundled:
-        _require(receipt is not None and _encode(_json(receipt)) == _encode(meta),
-                 'package metadata, file list or SHA-256 mismatch')
+        _require(receipt is not None, 'missing package receipt')
+        check_receipt(meta, _json(receipt))
     for name, data in files.items():
         if name.endswith('.py'):
             compile(data.decode('utf-8-sig'), name, 'exec', dont_inherit=True)
@@ -202,19 +140,6 @@ def build_plugin(pid, out, *, dry_run=False):
                 file_count=len(files), sha256=hashlib.sha256(data.getbuffer()).hexdigest())
 
 
-def _plain(path, *, directory=True, optional=False):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        if optional:
-            return False
-        raise
-    valid = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
-    _require(valid and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
-             f'not a plain {"directory" if directory else "file"}: {path}')
-    return True
-
-
 def _constants(path):
     _plain(path, directory=False)
     # Do not import the host, load configuration, discover plugins or run setup.
@@ -244,36 +169,6 @@ def _target(target, pid):
         _require(not any(p.name.lower() == pid and p.name != pid for p in plugins.iterdir()),
                  'plugin directory case mismatch')
     return plugins / pid, (host.get('__version__'), min(api, host.get('API_VERSION', api)))
-
-
-def _compatible(meta, host):
-    version, api = host
-    _require(_version(version) >= _version(meta['min_host']),
-             f'host {version} too old; need {meta["min_host"]}')
-    _require(api >= meta['api'], f'host API {api} too old; need {meta["api"]}')
-
-
-def _tree(root):
-    """Read only the selected directory; reject links before descending."""
-    files = {}
-    size = 0
-
-    def visit(folder):
-        nonlocal size
-        _plain(folder)
-        for child in folder.iterdir():
-            name = child.relative_to(root).as_posix()
-            if stat.S_ISDIR(child.lstat().st_mode):
-                before = len(files)
-                visit(child)
-                _require(len(files) > before, f'unmanaged empty directory: {name}')
-            else:
-                _plain(child, directory=False)
-                size += child.stat().st_size
-                _require(size <= MAX_BYTES and len(files) < MAX_FILES, 'installed tree exceeds limits')
-                files[name] = child.read_bytes()
-    visit(root)
-    return files
 
 
 def _history(live):
