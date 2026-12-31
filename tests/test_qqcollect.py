@@ -1565,6 +1565,47 @@ class RegressionTests(Isolated):
         self.assertEqual(self.invoke("status")["counts"]["images"], 0)
         self.assertFalse(path.exists())
 
+    def test_delete_compensation_failure_is_explicit(self):
+        self._check_move_failure("delete", "mark_deleted")
+
+    def test_restore_compensation_failure_is_explicit(self):
+        self._check_move_failure("restore", "mark_restored")
+
+    def _check_move_failure(self, action, method):
+        md5, png = self.seed_collected()
+        store = sys.modules["agentbridge_plugin_qqcollect.qqcollect_core.store"].Store
+        original = self.root / "images" / GROUP / (md5 + ".png")
+        trash = self.root / "trash" / GROUP / original.name
+        if action == "restore":
+            self.invoke("delete", {"md5": md5})
+        src, dst = (original, trash) if action == "delete" else (trash, original)
+        before = store(self.root).image(md5, include_deleted=True)
+        primary = CliError("bad_param", "db fail")
+        move = shutil.move
+        moves = []
+
+        def fail_reverse(source, target):
+            moves.append((Path(source), Path(target)))
+            if len(moves) == 2:
+                raise PermissionError("busy")
+            return move(source, target)
+
+        with patch.object(store, method, side_effect=primary) as mark, patch.object(shutil, "move", fail_reverse):
+            with self.assertRaises(CliError) as exc:
+                self.invoke(action, {"md5": md5})
+        mark.assert_called_once()
+        self.assertEqual(moves, [(src, dst), (dst, src)])
+        self.assertEqual(exc.exception.code, "plugin_error")
+        self.assertIn("补偿失败", exc.exception.message)
+        self.assertIs(exc.exception.__cause__, primary)
+        self.assertFalse(src.exists())
+        self.assertEqual(dst.read_bytes(), png)
+        after = store(self.root).image(md5, include_deleted=True)
+        self.assertEqual(after["deleted_at"], before["deleted_at"])
+        self.assertEqual(after["trash_name"], before["trash_name"])
+        self.assertEqual(after["deleted_at"] is not None, action == "restore")
+        self.assertEqual(after["trash_name"] or "", trash.name if action == "restore" else "")
+
     def test_seen_prune_and_qce_limits(self):
         store_mod = sys.modules["agentbridge_plugin_qqcollect.qqcollect_core.store"]
         store = store_mod.Store(self.root)

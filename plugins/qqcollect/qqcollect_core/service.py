@@ -758,6 +758,14 @@ class CollectorService(FileJobsMixin):
             raise CliError("bad_param", "待删文件路径越界。")
         return path
 
+    def _compensate_move(self, source: Path, target: Path, *, action: str) -> None:
+        if not source.is_file():
+            raise OSError(f"{action}: 源文件不存在")
+        if target.exists():
+            raise OSError(f"{action}: 目标文件已存在")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(target))
+
     def _move_to_trash(self, group_code: str, file_name: str, md5: str) -> str:
         src = self._image_path(group_code, file_name)
         if not src.is_file():
@@ -778,11 +786,11 @@ class CollectorService(FileJobsMixin):
         try:
             if not self.store.mark_deleted(md5, name, int(time.time())):
                 raise CliError("not_found", "图片记录不存在或已移走。")
-        except Exception:
+        except Exception as primary:
             try:
-                shutil.move(str(dst), str(src))
-            except OSError:
-                pass
+                self._compensate_move(dst, src, action="删除补偿")
+            except OSError as compensation:
+                raise CliError("plugin_error", f"删除数据库提交失败，且文件补偿失败：{type(compensation).__name__}") from primary
             raise
         return name
 
@@ -948,11 +956,11 @@ class CollectorService(FileJobsMixin):
         try:
             if not self.store.mark_restored(md5):
                 raise CliError("not_found", "待删记录不存在。")
-        except Exception:
+        except Exception as primary:
             try:
-                shutil.move(str(dst), str(src))
-            except OSError:
-                pass
+                self._compensate_move(dst, src, action="恢复补偿")
+            except OSError as compensation:
+                raise CliError("plugin_error", f"恢复数据库提交失败，且文件补偿失败：{type(compensation).__name__}") from primary
             raise
         return {"md5": md5, "restored": True}
 
