@@ -670,7 +670,7 @@ $a.Hash -eq $b.Hash</code></pre>
 </ul></section><section id="plugin-manage"><a class="back" href="#home">回到首页 ↑</a><h2>插件管理 · 启停、安装与恢复</h2><div class="toc"><a href="#plugin-manage-1">临时关闭和恢复</a><a href="#plugin-manage-2">安装本地包或找回已卸载插件</a><a href="#plugin-manage-3">排障</a><a href="#plugin-manage-4">操作权限与结果</a><a href="#plugin-manage-5">代码位置</a><a href="#plugin-manage-6">Manifest 可选字段</a><a href="#plugin-manage-7">HTTP 接口</a><a href="#plugin-manage-8">配置与状态文件</a><a href="#plugin-manage-9">生命周期与联动</a><a href="#plugin-manage-10">测试与回归命令</a><a href="#plugin-manage-11">新插件扩展清单</a></div><p>在「设置 → 插件管理」找到插件，点「查看」核对 ID、版本、执行方式、错误和停用影响。已登录用户可查目录，启停、重载和安装等操作需要本机管理员。安装和卸载前先备份插件目录与个人数据。</p>
 <h3 id="plugin-manage-1">临时关闭和恢复</h3>
 <ol>
-<li>在详情中检查受影响的操作。例如关闭 <code>run</code> 后创作中心仍能写稿，但出图入口不可用。关闭 <code>intake</code> 会影响图库读图与入库、测试中心、LoRA 中心、Civitai 和采集器的部分操作。影响列表依据已加载插件的 <code>uses</code> 声明，动态调用还需自行核对。</li>
+<li>在详情中检查受影响的操作。宿主保护生图、资源与系统核心，拒绝关闭、卸载或用第三方 ZIP 覆盖。扩展的影响列表来自已加载插件的 <code>uses</code>、<code>requires</code> 和 <code>optional</code> 声明。</li>
 <li>点「关闭」后观察面板和目标操作，确认无关插件仍可用。关闭状态写入 <code>config.json</code> 的 <code>disabled_plugins</code>，重启仍生效。要恢复时点「启用」，再从原入口重复一次只读操作。</li>
 <li>「加载失败」先核对清单、依赖和入口，修正后点「重试」。显示「旧版运行中」时旧上下文仍在提供服务，修复后点「重试加载」。若显示「停止失败」，先查占用，再点「重试关闭」。</li>
 </ol>
@@ -717,8 +717,8 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td><code>web/server.py</code></td><td><code>GET /api/plugins</code> 目录投影、管理 POST 路由、错误体/权限/413 文案</td></tr>
 <tr><td><code>web/static/plugin-manage.js</code></td><td>设置页插件管理卡片、详情弹窗、动作与请求序列控制</td></tr>
 <tr><td><code>web/static/panel.js</code></td><td>面板列表稳健刷新（<code>refresh()</code> / <code>ready()</code> 导出、旧入口清理、空列表处理）</td></tr>
-<tr><td><code>web/static/settings.js</code>、<code>web/static/desk.js</code></td><td>按 manifest <code>group</code> 分组；面板未加载入口提示；旧字段编辑器入口检查</td></tr>
-<tr><td><code>plugins/*/manifest.json</code></td><td>15 个核心底座模块声明 <code>&quot;group&quot;: &quot;core&quot;</code>；其余默认扩展工作台</td></tr>
+<tr><td><code>web/static/settings.js</code>、<code>web/static/desk.js</code></td><td>按宿主目录分组，显示面板与操作入口</td></tr>
+<tr><td><code>py/agentbridge/permissions.py</code></td><td>CORE_PLUGINS 保护核心，OFFICIAL_PLUGINS 决定同进程资格，TRUSTED_BUILTINS 保留旧门面权限</td></tr>
 <tr><td>测试</td><td><code>tests/test_plugin_management.py</code>、<code>tests/plugin-manage-ui.test.cjs</code> 与既有回归套件</td></tr>
 </table>
 <h3 id="plugin-manage-6">Manifest 可选字段</h3>
@@ -726,10 +726,10 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><th>字段</th><th>类型</th><th>规则</th></tr>
 <tr><td><code>description</code></td><td>string</td><td>插件简介；管理页列表截取前 80 字符作摘要，详情显示最多 300 字符；非字符串按空处理</td></tr>
 <tr><td><code>homepage</code></td><td>string</td><td>可选插件库或项目页，仅允许 http 或 https、无用户名密码、无空白和控制字符、长度不超过 300；非法值按空忽略</td></tr>
-<tr><td><code>group</code></td><td>string</td><td>精确等于 <code>core</code> 归核心底座模块；其余或缺省归扩展工作台</td></tr>
+<tr><td><code>group</code></td><td>string</td><td>历史分组提示，第三方 ZIP 声明核心会被拒绝</td></tr>
 <tr><td><code>author</code></td><td>string</td><td>可选作者名，最多 80 字符；非字符串按空处理</td></tr>
 <tr><td><code>uses</code></td><td>array</td><td>调用方按操作声明 <code>provider</code> 与 <code>operation</code>，通过能力联动时填写 <code>capability</code>。直接依赖插件路由可省略能力名。详见<a href="#plugins">插件开发说明</a></td></tr>
-<tr><td><code>permissions</code></td><td>object</td><td>可选权限声明：<code>fs</code>（<code>read</code>/<code>write</code> 列表）、<code>http</code>（精确来源白名单）、<code>git</code>/<code>python</code>/<code>shell</code>/<code>storage</code>/<code>system</code>/<code>metrics</code>/<code>gallery</code> 布尔；未知字段拒绝加载</td></tr>
+<tr><td><code>permissions</code></td><td>object</td><td>进程 SDK 支持 <code>capabilities</code>、<code>fs</code>、<code>http</code> 与 <code>storage</code>，详见<a href="#workers">授权范围</a></td></tr>
 <tr><td><code>settings</code></td><td>array</td><td>可选声明式设置 schema（字段见 <code>docs/plugin-dev.md</code>）；非法 schema 在加载时报错并进入诊断</td></tr>
 <tr><td><code>ui</code></td><td>object</td><td>可选 UI 贡献点：<code>titlebar</code> / <code>status</code> 数组，每项 <code>{id,label,url,title?,order?}</code>，<code>url</code> 限本插件 <code>/plugin/&lt;id&gt;/</code></td></tr>
 </table>
@@ -772,7 +772,7 @@ $a.Hash -eq $b.Hash</code></pre>
 <tr><td>旧版运行中（重载失败）</td><td>旧上下文继续服务</td><td>旧能力保留</td><td>查看、重试加载、关闭、卸载、插件库</td></tr>
 <tr><td>停止失败</td><td>旧上下文保留，错误标记 close_failed</td><td>旧能力可能降级</td><td>查看、重试关闭、卸载、插件库</td></tr>
 </table>
-<p>停用或卸载只影响目标上下文。无关插件的初始化计数和独立进程 PID 应保持稳定。关闭 <code>run</code> 期间旧接口 <code>POST /api/run</code> 返回 503。关闭 <code>annotations</code> 后图库标记可能显示为空，相关静态资源请求可能返回 404。启用后用原入口检查恢复情况和重复按钮。</p>
+<p>强依赖离线时，宿主同时撤销依赖它的入口。恢复提供方后再启用依赖方。弱依赖在目录标为不可用，无关插件继续工作。第三方故障显示为已关闭，查看详情的错误阶段和错误码，修复后点「启用」。<a href="#workers">故障演练与恢复</a></p>
 <h3 id="plugin-manage-10">测试与回归命令</h3>
 <p>在源码根使用本机可运行的 Python 解释器（示例为 <code>python</code>）：</p>
 <div class="lang">powershell</div><pre><code>python -I -B -X utf8 tests/offline.py tests/test_plugin_management.py
@@ -1616,7 +1616,8 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <h3 id="bot-2">核对事件版本</h3>
 <p>1.1.0 起，带签名的事件包含发送者数字 QQ 字段 <code>sender</code>，供黑名单与特别关心过滤。<code>text</code>、<code>image_b64</code> 和 <code>unavailable</code> 每条只带其中之一。旧接收器可能拒绝新增字段，请同时更新适配器和配套采集箱。</p>
 <h3 id="bot-3">许可</h3>
-<p>本组件为 Bridge Studio 项目原创并随仓库分发，遵循仓库根目录的 <a href="LICENSE">CC BY-NC 4.0 许可</a>：独立分发时请保留署名 <strong>LeafOwO</strong>、来源仓库链接 <code>https://github.com/LeafOwO/BridgeStudio</code>、许可链接与修改说明；禁止商业使用。</p></section><section id="plugins"><a class="back" href="#home">回到首页 ↑</a><h2>插件开发与回归验证</h2><div class="toc"><a href="#plugins-1">修改既有功能前</a><a href="#plugins-2">清单 <code>plugins/textsize/manifest.json</code></a><a href="#plugins-3">入口 <code>plugins/textsize/plugin.py</code></a><a href="#plugins-4">验证注册结果</a><a href="#plugins-5">可选的工作台面板</a><a href="#plugins-6">路由、能力与权限</a><a href="#plugins-7">运行隔离测试</a><a href="#plugins-8">测量性能变化</a><a href="#plugins-9">管理公开文件和数据</a><a href="#plugins-10">插件管理可选字段</a><a href="#plugins-11">声明跨插件联动</a><a href="#plugins-12">设置、任务、事件与诊断</a></div><p>新插件使用 API 2。在独立开发副本创建 <code>plugins/textsize/</code>，将下方清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。已有 API 1 行为用随包的 <a href="#hello">hello 示例</a>验证。</p>
+<p>本组件为 Bridge Studio 项目原创并随仓库分发，遵循仓库根目录的 <a href="LICENSE">CC BY-NC 4.0 许可</a>：独立分发时请保留署名 <strong>LeafOwO</strong>、来源仓库链接 <code>https://github.com/LeafOwO/BridgeStudio</code>、许可链接与修改说明；禁止商业使用。</p></section><section id="plugins"><a class="back" href="#home">回到首页 ↑</a><h2>插件开发与回归验证</h2><div class="toc"><a href="#plugins-1">修改既有功能前</a><a href="#plugins-2">清单 <code>plugins/textsize/manifest.json</code></a><a href="#plugins-3">入口 <code>plugins/textsize/plugin.py</code></a><a href="#plugins-4">验证注册结果</a><a href="#plugins-5">随包同进程模块的工作台面板</a><a href="#plugins-6">路由、能力与权限</a><a href="#plugins-7">运行隔离测试</a><a href="#plugins-8">测量性能变化</a><a href="#plugins-9">管理公开文件和数据</a><a href="#plugins-10">插件管理可选字段</a><a href="#plugins-11">声明跨插件联动</a><a href="#plugins-12">随包同进程模块的设置、任务、事件与诊断</a></div><p>第三方插件使用 API 2 和 <a href="#workers">进程 SDK 1</a>。直接复制<a href="examples/plugins/sdk_demo/plugin.py">最小调用示例</a>及其<a href="examples/plugins/sdk_demo/manifest.json">清单</a>即可读取已授权的工作流整理信息。</p>
+<p>以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 <code>plugins/textsize/</code>，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。已有 API 1 行为用随包的 <a href="#hello">hello 示例</a>验证。</p>
 <h3 id="plugins-1">修改既有功能前</h3>
 <ol>
 <li><strong>从使用者能观察的结果写测试</strong>。记录入口、输入、预期结果和实际偏差。先在旧实现上看到断言因目标问题失败，再最小修改并用同一入口重跑。检查返回值、文件、事件、队列条数或页面状态。内部函数调用次数只有在它本身代表外部副作用或明确的性能约束时才适合做断言。</li>
@@ -1638,7 +1639,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <ul>
 <li><code>id</code> 只能使用小写字母、数字、下划线和连字符，且必须等于目录名。</li>
 <li><code>api</code> 大于宿主支持版本或 <code>min_framework_version</code> 高于当前版本时插件拒绝加载。</li>
-<li>需要独立进程时声明 <code>&quot;execution&quot;: &quot;process&quot;</code>，并在 <code>worker</code> 中配置 <code>startup_timeout</code>、<code>timeout</code>、<code>max_concurrency</code>、<code>max_failures</code>；进程插件只支持 JSON 能力与路由，示例见 <code>plugins/hello/wordstats/manifest.json</code>。</li>
+<li>宿主将第三方入口放入独立进程。进程插件通过 JSON 能力与路由通信，旧清单省略 execution 时同样生效。需要跨插件调用时按 SDK 1 声明依赖和权限。</li>
 </ul>
 <h3 id="plugins-3">入口 <code>plugins/textsize/plugin.py</code></h3>
 <div class="lang">python</div><pre><code>from agentbridge.output import CliError
@@ -1662,7 +1663,7 @@ def setup(ctx):
     ctx.register_route(&quot;GET&quot;, &quot;/api/textsize/status&quot;, lambda query: {&quot;online&quot;: True})</code></pre>
 <h3 id="plugins-4">验证注册结果</h3>
 <p>启动开发副本，在已登录的浏览器中访问同源的 <code>/api/textsize/status</code>，检查返回的 <code>online</code> 是否为 <code>true</code>。在其他插件的处理函数中调用 <code>plugins.call_capability(&quot;textsize.count&quot;, {&quot;text&quot;: &quot; 雨夜 &quot;}, plugin=&quot;textsize&quot;)[&quot;result&quot;]</code>，结果应为 <code>{&quot;chars&quot;: 2}</code>。使用前先 <code>from agentbridge import plugins</code>。</p>
-<h3 id="plugins-5">可选的工作台面板</h3>
+<h3 id="plugins-5">随包同进程模块的工作台面板</h3>
 <p>如需面板，先创建 <code>plugins/textsize/static/index.html</code>，再把下面两行加到 <code>setup(ctx)</code> 末尾。只提供能力和路由的插件可跳过此步。</p>
 <div class="lang">python</div><pre><code>    ctx.register_static(&quot;/plugin/textsize&quot;, &quot;static&quot;)
     ctx.register_panel({&quot;id&quot;: &quot;textsize&quot;, &quot;title&quot;: &quot;文本长度&quot;, &quot;order&quot;: 50})</code></pre>
@@ -1694,7 +1695,7 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <ul>
 <li><code>description</code>：功能简介字符串；列表显示前 80 字符摘要，详情显示最多 300 字符；非字符串按空处理。</li>
 <li><code>homepage</code>：插件库或项目页链接；仅允许 <code>http://</code> 或 <code>https://</code>、不含用户名密码、无空白和控制字符、长度不超过 300，否则忽略。</li>
-<li><code>group</code>：分组字段；精确等于 <code>core</code> 时归入「核心底座模块」，缺省或其它值归入「扩展工作台」。</li>
+<li><code>group</code> 为历史字段。核心分组与执行身份由宿主发行清单决定。</li>
 <li><code>author</code>：可选作者名，最多 80 字符。</li>
 </ul>
 <h3 id="plugins-11">声明跨插件联动</h3>
@@ -1711,7 +1712,8 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <li>宿主读取前 64 项，忽略格式错误、重复或指向自己的声明。声明用于管理页提示，不影响启动顺序，也不授予调用权限。</li>
 </ul>
 <p>调用时仍须指定提供方。遇到 <code>capability_not_found</code> 时，提示用户启用对应插件，保留其他操作。验证联动时，先关闭提供方，再启用并重载，检查功能能否恢复、同名能力是否仍选中指定提供方，以及路由和按钮是否只出现一次。</p>
-<h3 id="plugins-12">设置、任务、事件与诊断</h3>
+<h3 id="plugins-12">随包同进程模块的设置、任务、事件与诊断</h3>
+<p>以下为受信任同进程模块的宿主接口。第三方进程可用的子集及其权限见<a href="#workers">进程 SDK</a>。</p>
 <ul>
 <li><strong>声明式设置（K-08）</strong>：<code>manifest.json</code> 可选 <code>settings</code> 数组；每项字段 <code>id/label/type/default/description/placeholder/options/min/max/step/integer/order/required/optional/warning/showWhen</code>，<code>type</code> 支持 <code>boolean/string/number/select/path/text/port</code>。设置保存在 <code>.state/plugin_settings/&lt;id&gt;.json</code>（不写 <code>config.json</code>）；插件内用 <code>ctx.settings.get(key)</code> / <code>get_all()</code> / <code>set(values)</code> / <code>on_change(fn)</code>。非法 schema 在加载时拒绝并进入诊断。</li>
 <li><strong>权限声明与门面（K-09）</strong>：可选 <code>permissions</code> 字段；支持 <code>fs</code>（<code>read</code>/<code>write</code> 列表）、<code>http</code>（<code>https://host[:port]</code> 精确来源白名单）、<code>git</code>、<code>python</code>、<code>shell</code>、<code>storage</code>、<code>system</code>、<code>metrics</code>、<code>gallery</code>。新插件与第三方插件应显式声明，并通过 <code>ctx.facade.fs_read_bytes/fs_write/http_request/http_get_json/python_run/git/metrics/open_terminal/open_folder</code> 调用受控能力；未声明时高风险门面被拒绝并记入日志。兼容范围以 <code>permissions.py</code> 的 <code>TRUSTED_BUILTINS</code> 为准。门面只校验经它发起的调用。</li>
@@ -1767,27 +1769,49 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <li>Python：<code>tests/test_instances.py</code>、<code>test_gitmirror.py</code>、<code>test_tasks_downloads.py</code>、<code>test_plugin_platform.py</code>、<code>test_workflow_gallery_extra.py</code>、<code>test_console_webui.py</code>、<code>test_update_notes.py</code>、<code>test_env_ops.py</code>、<code>test_node_ops.py</code>、<code>test_model_hub.py</code></li>
 <li>JavaScript：<code>tests/kano-ui.test.cjs</code></li>
 </ul>
-<p>完整回归：<code>python -I -B -X utf8 tests/run_release.py</code>；源码白名单校验：<code>python -I -B -X utf8 tools/source_release.py --check</code>。</p></section><section id="workers"><a class="back" href="#home">回到首页 ↑</a><h2>独立进程插件</h2><div class="toc"><a href="#workers-1">运行词频示例</a><a href="#workers-2">设置 worker 上限</a><a href="#workers-3">恢复与对账</a></div><p>容易阻塞、崩溃或需要隔离依赖的功能可用 API 2 的 <code>&quot;execution&quot;:&quot;process&quot;</code>。进程插件通过可序列化的 JSON 能力和路由交互。只传必要的小对象，文件句柄、数据库连接和宿主回调保留在各自进程。</p>
-<h3 id="workers-1">运行词频示例</h3>
+<p>完整回归：<code>python -I -B -X utf8 tests/run_release.py</code>；源码白名单校验：<code>python -I -B -X utf8 tools/source_release.py --check</code>。</p></section><section id="workers"><a class="back" href="#home">回到首页 ↑</a><h2>独立进程插件与公开 SDK 1</h2><div class="toc"><a href="#workers-1">第一次调用</a><a href="#workers-2">运行词频示例</a><a href="#workers-3">设置 worker 上限</a><a href="#workers-4">恢复与对账</a></div><p>第三方插件仍使用 API 2，由宿主在独立进程里导入、执行 setup 和处理请求。宿主仅允许发行清单中的官方模块使用同进程入口。目录名和清单 ID 要完全一致，填写 <code>group</code>、<code>trusted</code> 或 <code>execution: inprocess</code> 无法获得同进程权限。只加载已核实来源的 Python 代码。进程隔离用于回收故障，原生代码和直接系统调用仍拥有当前系统用户权限。</p>
+<h3 id="workers-1">第一次调用</h3>
+<ol>
+<li>在临时开发副本把 <code>examples/plugins/sdk_demo</code> 复制到空缺的 <code>plugins/sdk_demo</code>。也可把示例目录中的两个文件打成 ZIP，使用本机管理员的「安装本地插件包」。<a href="examples/plugins/sdk_demo/manifest.json">清单</a> · <a href="examples/plugins/sdk_demo/plugin.py">入口</a></li>
+<li>启动副本或在管理页启用插件。在已登录同源窗口访问 <code>GET /api/sdk_demo/count</code>。空白实例应返回 <code>{&quot;ok&quot;:true,&quot;data&quot;:{&quot;count&quot;:0},&quot;error&quot;:null}</code>。它统计已有整理信息的工作流，数据通过宿主的 <code>workflow.meta</code> 查询。</li>
+<li>将导入限制在公开接口 <code>from agentbridge.sdk import Context, PluginError</code> 和本插件依赖。入口为 <code>def setup(ctx: Context)</code>。注册时使用 <code>ctx.register_capability(&#x27;sdk_demo.count&#x27;, count, version=1)</code> 和 <code>ctx.register_route(&#x27;GET&#x27;, &#x27;/api/sdk_demo/count&#x27;, count)</code>。路由必须属于本插件。敏感写操作在注册前设置处理器 <code>local_browser_only = True</code>。</li>
+</ol>
+<h4>清单与授权</h4>
+<p>SDK 1 在 <code>api: 2</code> 基础上声明 <code>sdk: 1</code>。照示例填写作者、三段式插件版本和最低框架版本。执行方式默认 process。以下字段用空数组、空对象或 null 明示未使用的功能。</p>
+<table>
+<tr><th>字段</th><th>含义</th></tr>
+<tr><td>requires、optional</td><td>每条指定 provider、capability 和正整数 version，按提供者与能力版本精确匹配。强依赖缺项、循环或版本冲突阻止启用。弱依赖失效时目录显示 available 为 false。旧 uses 仅作联动提示</td></tr>
+<tr><td>provides</td><td>能力名到版本号的映射，须与实际注册完全一致。旧能力默认版本 1。第三方使用独立命名空间，避免与官方能力重名</td></tr>
+<tr><td>permissions.capabilities</td><td>字符串数组。每项还须出现在依赖中。宿主开放 <code>workflow:workflow.meta</code>、<code>intake:asset.libraries</code>、<code>gallery:gallery.list</code> 三个只读入口。宿主沿用调用方的角色、来源、实例和能力校验</td></tr>
+<tr><td>permissions.storage</td><td>true 时可用 <code>ctx.store.get/set/update/all</code>。宿主只在成功响应通过校验后原子合并本次变更。每插件每实例的 JSON 上限为 256 KiB</td></tr>
+<tr><td>permissions.fs、permissions.http</td><td>门面文件权限为 read、write 列表，写入仅限本插件私有目录，读取可含插件代码目录。HTTP 按精确来源列表检查每次请求和跳转。进程门面拒绝 shell、git、python 等高风险权限</td></tr>
+<tr><td>ui、data_version</td><td>ui 只声明本插件的 titlebar、status 位置。data_version 是私有数据格式的正整数版本。作者负责迁移，安装器拒绝回退到较旧的数据版本</td></tr>
+<tr><td>health、cleanup</td><td>引用 provides 中的能力名或填 null。调用者可显式调用，故障回收由宿主完成，卸载保留私有数据</td></tr>
+</table>
+<p>处理器调用 <code>ctx.call_capability(&#x27;workflow.meta&#x27;, {}, plugin=&#x27;workflow&#x27;)</code>，返回 <code>{plugin, name, result}</code>。使用稳定资源 ID 和版本、分页小对象或已提交的任务 ID。设置通过 <code>ctx.settings.get</code> 和 <code>get_all</code> 读取。临时文件写到 <code>ctx.temp_dir()</code>，每次请求结束清理。私有文件用 <code>ctx.facade.fs_write</code> 等门面管理，相对目录为实例下的 <code>.state/plugin_data/&lt;id&gt;</code>。门面文件和外部服务的成功写入独立提交。用户资源由资源服务管理。</p>
+<p>旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。老版本 API 1 的随包 hello 仍由官方入口加载。</p>
+<h3 id="workers-2">运行词频示例</h3>
 <ol>
 <li>在独立开发副本中，把 <code>plugins/hello/wordstats/</code> 复制到空缺的 <code>plugins/wordstats/</code>。确认清单的 <code>id</code> 与顶层目录同名。<a href="plugins/hello/wordstats/manifest.json">示例清单</a></li>
 <li>启动该副本，打开「设置 → 插件管理」，确认 <code>wordstats</code> 已加载。在已登录的同源上下文向 <code>POST /api/wordstats/count</code> 发送下方 JSON，或由插件调用 <code>wordstats.count</code> 并指定提供方 <code>wordstats</code>。</li>
 <li>检查结果中 <code>total</code> 为 3、<code>unique</code> 为 2，<code>top</code> 中 <code>rain</code> 出现两次。此示例按中英文逗号和换行拆分，合并大小写与连续空白。<code>limit</code> 默认为 20，允许 1 至 100 的整数。</li>
 </ol>
 <div class="lang">json</div><pre><code>{&quot;text&quot;:&quot;Rain，rain, night&quot;, &quot;limit&quot;:2}</code></pre>
-<h3 id="workers-2">设置 worker 上限</h3>
+<h3 id="workers-3">设置 worker 上限</h3>
 <table>
 <tr><th><code>worker</code> 字段</th><th>默认值和范围</th><th>示例值</th></tr>
 <tr><td><code>startup_timeout</code></td><td>启动 5 秒，可设 0.05 至 60 秒</td><td>5</td></tr>
 <tr><td><code>timeout</code></td><td>单次调用 30 秒，可设 0.05 至 3,600 秒</td><td>3</td></tr>
 <tr><td><code>max_concurrency</code></td><td>并发槽默认 1 个，范围 1 至 16</td><td>2</td></tr>
-<tr><td><code>max_failures</code></td><td>连续失败默认 3 次，范围 1 至 100</td><td>3</td></tr>
+<tr><td><code>max_failures</code></td><td>兼容旧清单的 1 至 100，进程故障首次即停用</td><td>3</td></tr>
 </table>
-<h3 id="workers-3">恢复与对账</h3>
+<h3 id="workers-4">恢复与对账</h3>
 <ul>
-<li><code>worker_busy</code> 先查活跃槽数和插件状态。<code>worker_timeout</code> 区分启动与调用阶段。<code>worker_disabled</code> 核对是否已卸载或达到连续失败阈值。<code>worker_changed</code> 需要重新发现变更后的注册信息。</li>
+<li>消息协议 v1 使用 UTF-8 单行 JSON，每帧上限 1 MiB，包含请求序号、私有快照及必要上下文。每次处理最多八次只读宿主调用，计入总时限。输入无效返回 bad_param，并发槽满返回 worker_busy。业务参数错误或取消用 <code>PluginError(&#x27;cancelled&#x27;, &#x27;用户取消&#x27;)</code> 等明确表示，空候选可正常返回空数组。越权和协议错误会停用插件。</li>
+<li>在临时实例复制<a href="examples/plugins/fault_demo/manifest.json">故障清单</a>和<a href="examples/plugins/fault_demo/plugin.py">故障入口</a>到 <code>plugins/fault_demo</code>。用同源本机管理员会话向 <code>POST /api/fault_demo/run</code> 发送 <code>{&quot;mode&quot;:&quot;exception&quot;}</code>。可分别换成 timeout、crash、invalid、oversize、denied。每轮故障后先核对目录及日志，显式启用后再测下一项。发送空对象恢复正常调用，cancel 验证业务取消。</li>
+<li>在 <code>GET /api/plugins</code> 查看 status、error 和 fault 的 stage/code。故障记录独立保存在全局 <code>.state/plugin_faults/&lt;id&gt;.json</code>。刷新、重启、升级和回滚均保留停用。修复后通过管理页或 <code>POST /api/plugins/enable</code> 提交 <code>{&quot;id&quot;:&quot;fault_demo&quot;}</code>。重试成功才清除标记。需要只运行核心时，在启动宿主进程前设置环境变量 <code>AGENT_BRIDGE_CORE_ONLY=1</code>。诊断摘要的 missing_core 列出缺失的核心 ID。</li>
 <li>修正原因后，本机管理员可在空闲时调用 <code>POST /api/meta/restart-worker</code>，正文为 <code>{&quot;plugin&quot;:&quot;wordstats&quot;}</code>。核对 <code>reset</code> 后重试只读样本。接口沿用会话和来源校验。</li>
-<li>进程重启可丢失内存状态。涉及外部写入时先按业务编号查询或去重。独立进程仍受当前系统身份控制，CPU、内存及子进程树需另行管理。<a href="#plugin-manage">插件诊断</a></li>
+<li>进程重启会丢失内存状态。外部写入先按业务编号核对回执。ZIP 安装时可向 <code>install_local</code> 提供 expected_sha256 核对包摘要。宿主在新登记、加载和还原时核对目录摘要，旧登记在下次版本切换时补齐。回归命令为 <code>python -I -B -X utf8 tests/offline.py tests/test_plugin_isolation.py</code>。<a href="#plugin-manage">插件诊断</a></li>
 </ul></section><section id="ai-upgrade"><a class="back" href="#home">回到首页 ↑</a><h2>维护者与 AI 助手的版本同步清单</h2><div class="toc"><a href="#ai-upgrade-1">对齐版本与文档</a><a href="#ai-upgrade-2">从变更文件核对发行范围</a><a href="#ai-upgrade-3">校验并更新阅读版</a><a href="#ai-upgrade-4">发布与复查</a></div><p>本文用于准备 Bridge Studio 新版本。日常升级请用<a href="#restore">用户升级指南</a>。先核实目标版本、发布范围、当前提交和回退点。使用独立源码树，构建材料和产物放在源码外。</p>
 <h3 id="ai-upgrade-1">对齐版本与文档</h3>
 <p>以 <code>py/agentbridge/__init__.py</code> 为基准，表中的 <code>A.B.C</code> 代表目标宿主版本。保留旧版变更记录、历史协议版本和兼容测试中的版本值。</p>
