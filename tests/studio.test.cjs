@@ -290,7 +290,7 @@ function accountSettingsHarness(origin='http://127.0.0.1:8196'){
   h.context.api=path=>calls.push(path);
   let respond;
   h.context.fetch=path=>{calls.push(path);return new Promise(r=>{respond=r;});};
-  for(const name of ['setup','settings','desk','panel'])h.run(src('web/static/'+name+'.js'));
+  for(const name of ['setup-paths','setup','settings','desk','panel'])h.run(src('web/static/'+name+'.js'));
   async function register(installed=true, permissions={local_admin:true}){
     const ids=installed?['viewer','civitai_hub']:['viewer'];
     const panels=ids.map(id=>({id,url:'/plugin/'+id+'/'}));
