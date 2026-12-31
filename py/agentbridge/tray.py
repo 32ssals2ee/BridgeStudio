@@ -1,24 +1,24 @@
 """Windows notification-area icon for a headless/background Studio server.
 
-The icon gives a pure-background instance (for example `Bridge Studio.exe --start`)
-a visible entry again: click it to open the panel in the default browser, or
-right-click for the menu (open panel / open program folder / stop the service).
+The desktop host registers window activation and exit callbacks before startup.
+Standalone web servers open the panel in the default browser.
 Standard library + Win32 via ctypes only; no new dependencies.
 """
 from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
+from contextlib import suppress
 from pathlib import Path
 
 IS_WINDOWS = sys.platform == "win32"
 
 WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
-WM_COMMAND = 0x0111
 WM_TIMER = 0x0113
 WM_NULL = 0x0000
 RETRY_TIMER_ID = 1
@@ -38,18 +38,82 @@ NIF_MESSAGE = 0x0001
 NIF_ICON = 0x0002
 
 MF_STRING = 0x0000
+MF_GRAYED = 0x0001
+MF_CHECKED = 0x0008
+MF_POPUP = 0x0010
 MF_SEPARATOR = 0x0800
 TPM_RIGHTBUTTON = 0x0002
 TPM_BOTTOMALIGN = 0x0020
+TPM_NONOTIFY = 0x0080
+TPM_RETURNCMD = 0x0100
 IDI_APPLICATION = 32512
+MB_YESNO = 0x0004
+MB_ICONERROR = 0x0010
+MB_ICONWARNING = 0x0030
+MB_ICONINFORMATION = 0x0040
+MB_DEFBUTTON2 = 0x0100
+MB_SETFOREGROUND = 0x10000
+IDYES = 6
 
 ID_OPEN_PANEL = 1
 ID_OPEN_FOLDER = 2
 ID_EXIT = 3
+ID_SUMMARY = 4
+ID_PAUSE = 5
+ID_RESUME = 6
+
+_BATCH_COMMANDS = {
+    ID_SUMMARY: "查看任务进度",
+    ID_PAUSE: "暂停后续派发",
+    ID_RESUME: "恢复派发",
+}
+_CLOSE_COMMANDS = {
+    10: ("ask", "恢复询问（默认）"),
+    11: ("tray", "挂起到托盘"),
+    12: ("background", "释放界面，进入纯后台"),
+    13: ("exit", "完全退出"),
+    14: ("smart", "智能判断（有任务时进入纯后台，空闲时退出）"),
+}
+_desktop_callbacks = (None, None)
 
 _MENU_OPEN = "打开 Bridge Studio 面板"
 _MENU_FOLDER = "打开程序所在目录"
 _MENU_EXIT = "退出后台服务"
+
+
+def configure_desktop(open_panel, request_exit) -> None:
+    """Bind the host's window callbacks before web.server creates its single icon."""
+    global _desktop_callbacks
+    _desktop_callbacks = (open_panel, request_exit)
+
+
+def _save_preference(path: Path, choice: str) -> None:
+    # The desktop also writes this file. Readers must see one complete ASCII value.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="close-action.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(choice.encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _batch_progress(command: int) -> str:
+    from agentbridge.services import batch
+
+    if command == ID_PAUSE:
+        counts = batch.tray_pause()
+    elif command == ID_RESUME:
+        counts = batch.tray_resume()
+    else:
+        counts = batch.tray_summary()
+    return (f"未结束批次 {counts['active']:d}，其中暂停 {counts['paused']:d}。\n"
+            f"剩余 {counts['remaining']:d} 项，回执待核对 {counts['receipt_unknown']:d} 项。")
 
 
 def supported() -> bool:
@@ -160,6 +224,8 @@ def _load_windows_api():
     user32.DestroyMenu.restype = wintypes.BOOL
     user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
     user32.RegisterWindowMessageW.restype = wintypes.UINT
+    user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+    user32.MessageBoxW.restype = ctypes.c_int
 
     shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
     shell32.Shell_NotifyIconW.restype = wintypes.BOOL
@@ -192,6 +258,12 @@ class TrayIcon:
         self.title = str(title)
         self.root_dir = Path(root_dir) if root_dir else None
         self.on_exit = on_exit
+        self._desktop_open, self._desktop_exit = _desktop_callbacks
+        self._preference = None
+        if self._desktop_open and self.root_dir:
+            self._preference = self.root_dir / ".state" / "desktop" / "close-action"
+        self._worker: threading.Thread | None = None
+        self._exiting = False
         self._opener = opener or self._default_open
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -235,48 +307,58 @@ class TrayIcon:
 
     @staticmethod
     def _default_open(target: str) -> None:
-        try:
-            if os.name == "nt":
-                os.startfile(target)  # type: ignore[attr-defined]
-            else:
-                webbrowser.open(target)
-        except Exception:
-            pass
+        if os.name == "nt":
+            os.startfile(target)  # type: ignore[attr-defined]
+        elif not webbrowser.open(target):
+            raise OSError("browser unavailable")
 
     def open_panel(self) -> None:
-        try:
+        if self._desktop_open is not None:
+            self._desktop_open()
+        else:
             self._opener(self.url)
-        except Exception:
-            pass
 
     def open_folder(self) -> None:
-        if self.root_dir is None:
-            return
-        try:
+        if self.root_dir is not None:
             self._opener(str(self.root_dir))
-        except Exception:
-            pass
+
+    def _message(self, text: str, flags: int) -> int:
+        if self._stopping or not self._hwnd:
+            return 0
+        result = self._api["user32"].MessageBoxW(self._hwnd, text, self.title, flags | MB_SETFOREGROUND)
+        if not result:
+            self.error = "MessageBoxW failed"
+        return result
 
     def request_exit(self) -> None:
-        if self.on_exit is None:
+        if self.on_exit is None or self._exiting:
             return
+        if self._desktop_exit is not None:
+            # Only an explicit "no window" lets the tray confirm shutdown itself.
+            if self._desktop_exit() is not False:
+                return
+            try:
+                progress = _batch_progress(ID_SUMMARY)
+            except Exception as exc:
+                self.error = f"读取任务进度失败（{type(exc).__name__}）"
+                progress = "无法核实任务进度，可能仍有未完成任务。"
+            prompt = (f"{progress}\n\n退出会停止后续派发，不会取消已提交的上游任务。"
+                      "\n确定退出后台服务吗？")
+            if self._message(prompt, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES:
+                return
+            # A window may have reopened while the confirmation was displayed.
+            if self._stopping or self._desktop_exit() is not False:
+                return
+        self.on_exit()
+        self._exiting = True
+
+    def _run_command(self, label, action) -> None:
         try:
-            self.on_exit()
-        except Exception:
-            pass
-
-    def _open_panel_async(self) -> None:
-        now = time.monotonic()
-        if now - self._last_open < 0.8:
-            return
-        self._last_open = now
-        threading.Thread(target=self.open_panel, name="bridge-tray-open", daemon=True).start()
-
-    def _open_folder_async(self) -> None:
-        threading.Thread(target=self.open_folder, name="bridge-tray-folder", daemon=True).start()
-
-    def _exit_async(self) -> None:
-        threading.Thread(target=self.request_exit, name="bridge-tray-exit", daemon=True).start()
+            action()
+        except Exception as exc:
+            # Host callbacks may contain private paths or upstream errors.
+            self.error = f"{label}失败（{type(exc).__name__}）。请重试。"
+            self._message(self.error, MB_ICONERROR)
 
     def _notify(self, icon_id: int) -> bool:
         api = self._api
@@ -313,6 +395,34 @@ class TrayIcon:
             pass
         self._icon_added = False
 
+    def _add_preferences(self, user32, menu) -> None:
+        submenu = user32.CreatePopupMenu()
+        if not submenu:
+            self.error = "无法创建关窗设置菜单"
+            return
+        label = "关闭主窗口时"
+        try:
+            with self._preference.open("rb") as stream:
+                selected = stream.read(32).decode("ascii").strip()
+        except FileNotFoundError:
+            selected = "ask"
+        except (OSError, UnicodeError) as exc:
+            self.error = f"读取关窗设置失败（{type(exc).__name__}）"
+            selected = None
+        if selected not in {value for value, _ in _CLOSE_COMMANDS.values()}:
+            label += "（设置不可用，请重新选择）"
+        if not user32.AppendMenuW(menu, MF_POPUP, submenu, label):
+            user32.DestroyMenu(submenu)
+            self.error = "无法添加关窗设置菜单"
+            return
+        # DestroyMenu on the parent releases the attached submenu too.
+        for command, (value, text) in _CLOSE_COMMANDS.items():
+            flags = MF_CHECKED if selected == value else MF_STRING
+            user32.AppendMenuW(submenu, flags, command, text)
+
+    def _busy(self) -> bool:
+        return self._exiting or (self._worker is not None and self._worker.is_alive())
+
     def _show_menu(self) -> None:
         api = self._api
         if not api or not self._hwnd:
@@ -326,33 +436,69 @@ class TrayIcon:
         if not menu:
             return
         try:
-            user32.AppendMenuW(menu, MF_STRING, ID_OPEN_PANEL, self.MENU_OPEN)
-            if self.root_dir is not None:
-                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_FOLDER, self.MENU_FOLDER)
-            if self.on_exit is not None:
-                user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-                user32.AppendMenuW(menu, MF_STRING, ID_EXIT, self.MENU_EXIT)
-            user32.SetMenuDefaultItem(menu, ID_OPEN_PANEL, 0)
+            if self._desktop_open and self._busy():
+                user32.AppendMenuW(menu, MF_GRAYED, 0, "正在处理托盘操作…")
+            else:
+                self._add_commands(user32, menu)
             point = api["wintypes"].POINT()
             user32.GetCursorPos(api["ctypes"].byref(point))
             user32.SetForegroundWindow(self._hwnd)
-            user32.TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-                                  point.x, point.y, 0, self._hwnd, None)
+            # Dispatch only an actual menu selection, never an unsolicited WM_COMMAND.
+            flags = TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_NONOTIFY | TPM_RETURNCMD
+            command = user32.TrackPopupMenu(menu, flags, point.x, point.y, 0, self._hwnd, None)
             user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
         finally:
             user32.DestroyMenu(menu)
+        if command:
+            self._handle_command(command)
+
+    def _add_commands(self, user32, menu) -> None:
+        user32.AppendMenuW(menu, MF_STRING, ID_OPEN_PANEL, self.MENU_OPEN)
+        if self.root_dir is not None:
+            user32.AppendMenuW(menu, MF_STRING, ID_OPEN_FOLDER, self.MENU_FOLDER)
+        if self._desktop_open:
+            user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+            for command, label in _BATCH_COMMANDS.items():
+                user32.AppendMenuW(menu, MF_STRING, command, label)
+            if self._preference:
+                user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+                self._add_preferences(user32, menu)
+        if self.on_exit is not None:
+            user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(menu, MF_STRING, ID_EXIT, self.MENU_EXIT)
+        user32.SetMenuDefaultItem(menu, ID_OPEN_PANEL, 0)
 
     def _handle_command(self, command: int) -> bool:
+        if self._stopping or (self._desktop_open and self._busy()):
+            return False
         if command == ID_OPEN_PANEL:
-            self._open_panel_async()
-            return True
-        if command == ID_OPEN_FOLDER:
-            self._open_folder_async()
-            return True
-        if command == ID_EXIT:
-            self._exit_async()
-            return True
-        return False
+            now = time.monotonic()
+            if now - self._last_open < 0.8:
+                return True
+            self._last_open = now
+            label, action = self.MENU_OPEN, self.open_panel
+        elif command == ID_OPEN_FOLDER:
+            label, action = self.MENU_FOLDER, self.open_folder
+        elif command == ID_EXIT:
+            label, action = self.MENU_EXIT, self.request_exit
+        elif self._desktop_open and command in _BATCH_COMMANDS:
+            label = _BATCH_COMMANDS[command]
+
+            def action():
+                self._message(f"{label}\n\n{_batch_progress(command)}", MB_ICONINFORMATION)
+        elif self._preference and command in _CLOSE_COMMANDS:
+            label = "保存关窗设置"
+
+            def action():
+                _save_preference(self._preference, _CLOSE_COMMANDS[command][0])
+        else:
+            return False
+        # Only the hidden window thread dispatches commands. Keep it responsive
+        # while storage, desktop activation, confirmation or shutdown is pending.
+        self._worker = threading.Thread(target=self._run_command, args=(label, action),
+                                        name="bridge-tray-command", daemon=True)
+        self._worker.start()
+        return True
 
     def _wndproc(self, hwnd, message, wparam, lparam):
         api = self._api
@@ -360,14 +506,11 @@ class TrayIcon:
             if message == WM_TRAY:
                 event = int(lparam) & 0xFFFF
                 if event in (WM_LBUTTONUP, WM_LBUTTONDBLCLK, NIN_SELECT, NIN_KEYSELECT):
-                    self._open_panel_async()
+                    self._handle_command(ID_OPEN_PANEL)
                 elif event in (WM_RBUTTONUP, WM_CONTEXTMENU):
                     self._show_menu()
                 return 0
-            if message == WM_COMMAND:
-                if self._handle_command(int(wparam) & 0xFFFF):
-                    return 0
-            elif message == WM_CLOSE:
+            if message == WM_CLOSE:
                 self._remove_icon()
                 if hwnd:
                     api["user32"].DestroyWindow(hwnd)
@@ -385,8 +528,8 @@ class TrayIcon:
                 if not self._notify(1):
                     api["user32"].SetTimer(hwnd, RETRY_TIMER_ID, 5000, None)
                 return 0
-        except Exception:
-            pass
+        except Exception as exc:
+            self.error = f"托盘消息处理失败（{type(exc).__name__}）"
         return api["user32"].DefWindowProcW(hwnd, message, wparam, lparam)
 
     def _run(self) -> None:

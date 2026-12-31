@@ -20,6 +20,8 @@ _security = ct.WinDLL('advapi32', use_last_error=True)
 _kernel.LocalFree.argtypes = [wt.HLOCAL]
 _kernel.LocalFree.restype = wt.HLOCAL
 _kernel.DisconnectNamedPipe.argtypes = [wt.HANDLE]
+_kernel.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+_kernel.OpenEventW.restype = wt.HANDLE
 _kernel.GetProcessTimes.argtypes = [wt.HANDLE] + [ct.POINTER(wt.FILETIME)] * 4
 _security.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
     wt.LPCWSTR, wt.DWORD, ct.POINTER(wt.LPVOID), ct.POINTER(wt.DWORD)]
@@ -73,7 +75,7 @@ def _read(pipe: int, done: int) -> bytes:
     return io.getbuffer()
 
 
-def _control(pipe: int, identity: bytes, background: bool, done: int) -> None:
+def _control(pipe: int, identity: str, background: threading.Event, done: int) -> None:
     # Keep the first instance open across clients so nobody can race a re-create.
     while win.WaitForSingleObject(done, 0) != 0:
         try:
@@ -86,10 +88,18 @@ def _control(pipe: int, identity: bytes, background: bool, done: int) -> None:
             if not re.fullmatch(rb'HELLO [0-9a-f]{32}', request):
                 continue
             nonce = request[6:]
-            io, _ = win.WriteFile(pipe, b'STUDIO ' + nonce + identity + b'\n', True)
+            mode = 'background' if background.is_set() else 'desktop'
+            reply = b'STUDIO ' + nonce + identity.format(mode).encode('ascii') + b'\n'
+            io, _ = win.WriteFile(pipe, reply, True)
             _complete(io, done)
             # Keep the pipe connected until the peer consumes the reply or disconnects.
-            if _read(pipe, done) == b'STOP ' + nonce and background:
+            command = _read(pipe, done)
+            if command == b'DETACH ' + nonce and background.wait(1.5):
+                # Only the private bootstrap stream can commit this transition.
+                io, _ = win.WriteFile(pipe, b'DETACHED ' + nonce, True)
+                _complete(io, done)
+                _read(pipe, done)
+            elif command == b'STOP ' + nonce and mode == 'background':
                 _thread.interrupt_main()
                 return
         except OSError:
@@ -171,18 +181,27 @@ def _silence(*fds: int) -> None:
             os.dup2(null.fileno(), fd, inheritable=False)
 
 
-def _watch(fd: int, background: bool) -> None:
+def _watch(fd: int, background: threading.Event) -> None:
     # EOF before a verified bind rolls back *either* launch. After commit the
     # independent service has no dependency on the short-lived WinExe.
     try:
-        if os.read(fd, 1) == b'!' and background:
+        if os.read(fd, 1) == b'!':
             # The launcher must receive EOF immediately after --start returns;
             # the independent server keeps no caller console or pipe handle.
             _silence(0, 1, 2)
+            background.set()
             return
     except OSError:
         pass
     _thread.interrupt_main()
+
+
+def _open_event(key):
+    # _winapi.OpenEventW also returns None for access denied and wrong object types.
+    event = _kernel.OpenEventW(0x0002, False, key)  # EVENT_MODIFY_STATE
+    if not event and (error := ct.get_last_error()) != 2:  # ERROR_FILE_NOT_FOUND
+        raise ct.WinError(error)
+    return event
 
 
 def _activate_window(name):
@@ -190,7 +209,7 @@ def _activate_window(name):
     prefix = 'Local\\' + name
     try:
         with ExitStack() as stack:
-            wake = win.OpenEventW(0x0002, False, prefix + '-activate')  # EVENT_MODIFY_STATE
+            wake = _open_event(prefix + '-activate')
             if not wake:
                 return False
             stack.callback(win.CloseHandle, wake)
@@ -210,6 +229,35 @@ def _activate_window(name):
         return False
 
 
+def _open_panel(name, root):
+    if _activate_window(name):
+        return
+    wake = _open_event('Local\\' + name + '-activate')
+    if wake:
+        win.CloseHandle(wake)
+        raise TimeoutError('Desktop activation failed')
+    exe = root / 'Bridge Studio.exe'
+    if exe.resolve(strict=True) != exe:
+        raise OSError('Unexpected desktop executable')
+    os.startfile(exe, cwd=root)
+
+
+def _request_exit(name):
+    # Only a confirmed absent window permits the tray to offer standalone shutdown.
+    prefix = 'Local\\' + name
+    with ExitStack() as stack:
+        wake = _open_event(prefix + '-activate')
+        if not wake:
+            return False
+        stack.callback(win.CloseHandle, wake)
+        request = _open_event(prefix + '-exit-request')
+        if not request:
+            raise OSError('Desktop confirmation unavailable')
+        stack.callback(win.CloseHandle, request)
+        win.SetEvent(request)
+        return True
+
+
 def run() -> int:
     if not sys.stdin or sys.stdin.isatty() or not sys.stdout:
         return 2
@@ -224,10 +272,9 @@ def run() -> int:
     os.environ.pop('AGENT_BRIDGE_OPEN', None)
     sys.path.insert(0, str(root / 'py'))
     _silence(2)
-    from agentbridge import __version__, config
+    from agentbridge import __version__, config, tray
     from agentbridge.cli import main
     from agentbridge.services import web
-    web.activate_desktop = lambda: _activate_window(name)
 
     try:
         port = int(config.load().get('web_port', 8196))
@@ -241,28 +288,37 @@ def run() -> int:
     except OSError:
         print('PIPE_ERROR', flush=True)
         return 4
-    identity = f' {__version__} {os.getpid()} {_created()} {port} {mode} {name}'
-    print('STUDIO ' + nonce + identity, flush=True)
+    identity = f' {__version__} {os.getpid()} {_created()} {port} {{}} {name}'
+    print('STUDIO ' + nonce + identity.format(mode), flush=True)
     if sys.stdin.buffer.readline(12).strip() != b'START':
         win.CloseHandle(pipe)
         return 2
     _silence(1)
-    background = mode == 'background'
-    # Pure background (Bridge Studio.exe --start) has no window to find again:
-    # ask the web server for a notification-area icon (single click reopens the panel).
-    if background:
-        os.environ['AGENT_BRIDGE_TRAY'] = '1'
-    else:
-        os.environ.pop('AGENT_BRIDGE_TRAY', None)
+    background = threading.Event()
+    if mode == 'background':
+        background.set()  # --start declares its mode immediately. EOF still rolls back an uncommitted bind.
+    os.environ['AGENT_BRIDGE_TRAY'] = '1'
     done = win.CreateEventW(0, True, False, None)
-    control = threading.Thread(target=_control, args=(pipe, identity.encode('ascii'), background, done), daemon=True)
+    control = threading.Thread(target=_control, args=(pipe, identity, background, done), daemon=True)
     drag = threading.Thread(target=_drag_service, args=(name, sid, root, done), daemon=True)
     drag.start()
     control.start()
     try:
+        def open_panel():
+            _open_panel(name, root)
+
+        def request_exit():
+            return _request_exit(name)
+
+        web.activate_desktop = lambda: _activate_window(name)
+        web.request_desktop_exit = request_exit
+        tray.configure_desktop(open_panel, request_exit)
         threading.Thread(target=_watch, args=(sys.stdin.fileno(), background), daemon=True).start()
         return main(['web', '--host', '127.0.0.1', '--port', str(port)])
     finally:
+        tray.configure_desktop(None, None)
+        web.activate_desktop = None
+        web.request_desktop_exit = None
         win.SetEvent(done)
         control.join()
         drag.join(timeout=1)

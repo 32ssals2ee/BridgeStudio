@@ -30,6 +30,8 @@ namespace BridgeDesktop
         static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint size, uint flags);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool WaitNamedPipe(string name, uint timeout);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeWaitHandle OpenEvent(uint access, bool inherit, string name);
         [DllImport("kernel32.dll")]
         static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out int pid);
         [DllImport("kernel32.dll")]
@@ -130,6 +132,7 @@ namespace BridgeDesktop
             throw new InvalidOperationException("无法核对工作台端口，请检查本机网络状态。");
         }
 
+        readonly object lifecycle = new object();
         Process server;
         StreamWriter lifetime;
         Task<int> startup;
@@ -144,10 +147,11 @@ namespace BridgeDesktop
         {
             string[] fields = (line ?? "").Split(' ');
             long born, end, kernel, user;
+            int bound;
             if (fields.Length != 8 || fields[0] != "STUDIO" || fields[1] != challenge ||
                 fields[2] != Version || fields[3] != server.Id.ToString() || fields[7] != Name ||
                 !GetProcessTimes(server.Handle, out born, out end, out kernel, out user) || fields[4] != born.ToString() ||
-                !int.TryParse(fields[5], out port) || port < 1 || port > 65535 ||
+                !int.TryParse(fields[5], out bound) || bound < 1 || bound > 65535 || (port != 0 && port != bound) ||
                 (fields[6] != "background" && fields[6] != "desktop") || server.HasExited ||
                 !String.Equals(server.MainModule.FileName, Python, StringComparison.OrdinalIgnoreCase))
                 throw new Conflict();
@@ -159,6 +163,7 @@ namespace BridgeDesktop
                     if (identity.User.Value != UserSid()) throw new Conflict();
             }
             finally { CloseHandle(token); }
+            port = bound;
             mode = fields[6];
         }
 
@@ -166,6 +171,33 @@ namespace BridgeDesktop
         {
             byte[] data = Encoding.ASCII.GetBytes(text);
             if (!pipe.WriteAsync(data, 0, data.Length).Wait(3500)) throw new Conflict();
+        }
+
+        void CommitBackground()
+        {
+            lifetime.Write('!');
+            lifetime.Flush();
+            lifetime.Close();
+            lifetime = null;
+        }
+
+        void Stop(NamedPipeClientStream pipe, string challenge, bool command)
+        {
+            if (command)
+            {
+                // A connected window must finish its save and confirmation first.
+                using (var wake = OpenEvent(2, false, @"Local\" + Name + "-activate"))
+                    if (!wake.IsInvalid || Marshal.GetLastWin32Error() != 2) throw new Conflict();
+            }
+            if (mode == "desktop")
+            {
+                if (command || lifetime == null) throw new Conflict();
+                lifetime.Close(); // Only the owning desktop has the private stream.
+                lifetime = null;
+            }
+            else Send(pipe, "STOP " + challenge);
+            if (!server.WaitForExit(10000)) throw new TimeoutException("后台仍在结束任务，未强制终止。");
+            if (!CleanExit) throw new InvalidOperationException("后台异常退出。");
         }
 
         bool Discover(string action)
@@ -181,19 +213,28 @@ namespace BridgeDesktop
                 pipe.Connect(3500);
                 int pid;
                 if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid)) throw new Conflict();
-                server = Process.GetProcessById(pid);
+                if (server == null) server = Process.GetProcessById(pid);
+                else if (server.HasExited || server.Id != pid) throw new Conflict();
                 string challenge = Guid.NewGuid().ToString("N");
                 Send(pipe, "HELLO " + challenge);
                 byte[] buffer = new byte[512];
                 var reply = pipe.ReadAsync(buffer, 0, buffer.Length);
                 if (!reply.Wait(3500) || reply.Result < 2 || buffer[reply.Result - 1] != 10) throw new Conflict();
                 Identify(Encoding.ASCII.GetString(buffer, 0, reply.Result - 1), challenge);
-                if (!OwnsPort || (action != "--status" && mode != "background")) throw new Conflict();
-                if (action == "--stop")
+                if (!OwnsPort) throw new Conflict();
+                if (action == "--stop" || action == "exit") Stop(pipe, challenge, action == "--stop");
+                else if (action == "detach" && mode == "desktop")
                 {
-                    Send(pipe, "STOP " + challenge);
-                    if (!server.WaitForExit(10000)) throw new TimeoutException("后台仍在结束任务，未强制终止。");
+                    // Only the private stream authorizes the transfer. On a lost
+                    // acknowledgement the next HELLO reports the committed mode.
+                    if (lifetime != null) CommitBackground();
+                    Send(pipe, "DETACH " + challenge);
+                    string expected = "DETACHED " + challenge;
+                    if (Encoding.ASCII.GetString(Receive(pipe, expected.Length)) != expected || !OwnsPort)
+                        throw new Conflict();
+                    mode = "background";
                 }
+                else if (action != "--status" && mode != "background") throw new Conflict();
             }
             return true;
         }
@@ -362,13 +403,7 @@ namespace BridgeDesktop
                 if (server.HasExited) throw new InvalidOperationException("后台提前退出。请检查本版配置、运行时及插件。");
                 if (owner == server.Id)
                 {
-                    if (requested == "background")
-                    {
-                        lifetime.Write('!');
-                        lifetime.Flush();
-                        lifetime.Close();
-                        lifetime = null;
-                    }
+                    if (requested == "background") CommitBackground();
                     return;
                 }
             }
@@ -383,17 +418,20 @@ namespace BridgeDesktop
                 try { index = WaitHandle.WaitAny(new WaitHandle[] { gate, closing.WaitHandle }, 50000); }
                 catch (AbandonedMutexException) { index = 0; }
                 if (index != 0) { closing.ThrowIfCancellationRequested(); throw new Conflict(); }
+                bool current = action == "detach" || action == "exit";
                 try
                 {
                     closing.ThrowIfCancellationRequested();
+                    if (current && (Origin == null || !OwnsPort)) throw new Conflict();
                     if (!Discover(action))
                     {
+                        if (current) throw new Conflict();
                         if (action == "--stop" || action == "--status") return 3;
                         Launch(action == "desktop" ? "desktop" : "background", closing);
                     }
                     return 0;
                 }
-                catch { Release(); throw; }
+                catch { if (!current) Release(); throw; }
                 finally { gate.ReleaseMutex(); }
             }
         }
@@ -439,6 +477,16 @@ namespace BridgeDesktop
             if (!OwnsPort) throw new Conflict();
         }
 
+        public void Detach()
+        {
+            lock (lifecycle) Execute("detach", CancellationToken.None);
+        }
+
+        public void Exit()
+        {
+            lock (lifecycle) Execute("exit", CancellationToken.None);
+        }
+
         void Release()
         {
             try
@@ -458,7 +506,7 @@ namespace BridgeDesktop
             // FormClosed cancels startup. Wait only for the worker, never for the UI continuation.
             if (startup != null && !startup.IsCompleted)
                 try { startup.Wait(); } catch (AggregateException) { }
-            Release();
+            lock (lifecycle) Release();
         }
     }
 }

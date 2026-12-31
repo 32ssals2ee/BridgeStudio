@@ -41,7 +41,7 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.33.1-*
 ## 确认打开的是哪一份 Studio
 
 - 默认网页地址为 `http://127.0.0.1:8196/`。改过端口时以 `config.json` 的 `web_port`、前台启动终端或桌面服务状态中的 `port=` 为准。桌面窗口本身不显示端口。
-- 在 Windows 包根的 PowerShell 运行 `& '.\Bridge Studio.exe' --status | Out-Host` 检查桌面服务。关闭窗口会收到托盘，右键图标可打开程序所在目录或「退出后台服务」。[桌面服务和托盘](../companions/desktop/README.md)
+- 在 Windows 包根的 PowerShell 运行 `& '.\Bridge Studio.exe' --status | Out-Host` 检查桌面服务。首次关窗会询问并记住选择。右键托盘图标可修改关窗行为、恢复询问或退出后台服务。[桌面服务和托盘](../companions/desktop/README.md)
 - 浏览器可直接打开包根 `00-使用与维护手册.html`。想先体验本地功能，请把一张保留参数的测试图拖进「图库」，打开详情，核对后关闭。确认需要保存时再选库入库。[从一张图开始](user.md)
 
 ## 第一次连接 ComfyUI

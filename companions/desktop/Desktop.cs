@@ -123,13 +123,18 @@ namespace BridgeDesktop
             Application.SetCompatibleTextRenderingDefault(false);
             CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(LocalService.Root, "desktop"));
             using (var service = new LocalService())
+            using (var exit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + LocalService.Name + "-exit-request"))
             using (var main = new StudioWindow(service, false))
             {
-                RegisteredWaitHandle activation = null;
+                RegisteredWaitHandle activation = null, exitRequest = null;
                 service.Stopped += main.ServerStopped;
                 main.Shown += async delegate {
                     activation = ThreadPool.RegisterWaitForSingleObject(wake, (state, timedOut) => {
                         Activate(main);
+                    }, null, Timeout.Infinite, false);
+                    exitRequest = ThreadPool.RegisterWaitForSingleObject(exit, (state, timedOut) => {
+                        try { main.BeginInvoke((Action)(() => main.RequestClose(true))); }
+                        catch (InvalidOperationException) { } // Window already disposed.
                     }, null, Timeout.Infinite, false);
                     await main.StartAsync();
                 };
@@ -137,6 +142,7 @@ namespace BridgeDesktop
                 finally
                 {
                     if (activation != null) activation.Unregister(null);
+                    if (exitRequest != null) exitRequest.Unregister(null);
                     service.Stopped -= main.ServerStopped;
                 }
                 return main.Failed ? 1 : 0;
@@ -153,7 +159,6 @@ namespace BridgeDesktop
         readonly bool secondary;
         CoreWebView2Environment environment;
         bool ready, closed, suspending, hidden, quitting;
-        NotifyIcon tray;
         FormWindowState previous = FormWindowState.Normal;
         public bool Failed { get; private set; }
 
@@ -187,37 +192,152 @@ namespace BridgeDesktop
             DpiChanged += delegate { if (!closed && !view.IsDisposed) { PerformLayout(); view.Invalidate(); } };
             if (!popup)
             {
-                var menu = new ContextMenuStrip();
-                menu.Items.Add("打开 Bridge Studio", null, async delegate { await RestoreFromTray(); });
-                menu.Items.Add("退出后台服务", null, delegate { quitting = true; Close(); });
-                tray = new NotifyIcon { Text = "Bridge Studio", Icon = Icon, ContextMenuStrip = menu };
-                tray.MouseClick += async delegate(object sender, MouseEventArgs args) {
-                    if (args.Button == MouseButtons.Left) await RestoreFromTray();
-                };
-                tray.Visible = true;
                 FormClosing += delegate(object sender, FormClosingEventArgs args) {
                     if (args.CloseReason != CloseReason.UserClosing || quitting || Failed) return;
                     args.Cancel = true;
-                    Hide();
-                    UpdateVisibility();
+                    RequestClose(false);
                 };
             }
             FormClosed += delegate {
-                closed = true; closing.Cancel();
+                closed = true;
+                closing.Cancel();
+                if (pendingPage != null) pendingPage.Cancel();
+                foreach (Form child in OwnedForms) child.Dispose();
                 CloseNative();
-                if (tray != null) {
-                    tray.Visible = false;
-                    tray.ContextMenuStrip.Dispose();
-                    tray.Dispose();
-                }
+                view.Dispose();
             };
         }
 
-        async Task RestoreFromTray()
+        bool closePending, hiddenWithOwner;
+        CloseRequest pendingPage;
+
+        string AskClose()
         {
-            try { await BringBackAsync(); }
-            catch (OperationCanceledException) { }
-            catch (InvalidOperationException) { }
+            using (var dialog = new Form { Text = "关闭主窗口", StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                ShowInTaskbar = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Font = SystemFonts.MessageBoxFont, AutoScaleMode = AutoScaleMode.Dpi })
+            {
+                var choices = new FlowLayoutPanel { AutoSize = true, Padding = new Padding(16),
+                    FlowDirection = FlowDirection.TopDown, WrapContents = false };
+                choices.Controls.Add(new Label { AutoSize = true, Margin = new Padding(3, 3, 3, 12),
+                    Text = "选择后将记住本次操作。可在托盘菜单里修改或恢复询问。" });
+                string[] labels = { "挂起到托盘，保留页面", "释放界面，进入纯后台", "完全退出，停止后台服务",
+                    "智能判断，有任务时进入纯后台，空闲时退出" };
+                string selected = null;
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    string value = ClosePreference.Choices[i];
+                    var option = new Button { Text = labels[i], AutoSize = true, MinimumSize = new Size(340, 36),
+                        TextAlign = ContentAlignment.MiddleLeft, DialogResult = DialogResult.OK };
+                    option.Click += delegate { selected = value; };
+                    choices.Controls.Add(option);
+                }
+                var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel,
+                    Anchor = AnchorStyles.Right, Margin = new Padding(3, 12, 3, 3) };
+                dialog.CancelButton = cancel;
+                choices.Controls.Add(cancel);
+                dialog.Controls.Add(choices);
+                return dialog.ShowDialog(this) == DialogResult.OK ? selected : null;
+            }
+        }
+
+        public void RequestClose(bool explicitExit)
+        {
+            if (closed || secondary || quitting || closePending) return;
+            closePending = true;
+            // Leave both WM_CLOSE and WebView callbacks before starting any modal UI.
+            BeginInvoke((Action)(() => CloseAsync(explicitExit)));
+        }
+
+        void VerifyPage(CloseRequest request)
+        {
+            if (closed || Failed || view.IsDisposed || documentId == null || request.Document != documentId ||
+                !ShelfPage(request.Source) || view.CoreWebView2.Source != request.Source || !service.OwnsPort)
+                throw new InvalidOperationException();
+        }
+
+        async Task<bool> ConfirmPage(CloseRequest request)
+        {
+            VerifyPage(request);
+            using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("before-close.js")))
+            {
+                string script = reader.ReadToEnd() + "('" + service.Origin.GetLeftPart(UriPartial.Authority) +
+                    "','" + request.Challenge + "')";
+                pendingPage = request;
+                try { return await request.WaitAsync(view.CoreWebView2.ExecuteScriptAsync(script), 20000); }
+                finally { pendingPage = null; }
+            }
+        }
+
+        void LockEditing(bool locked)
+        {
+            // Disable the native controls, including any focused iframe and separate tool windows.
+            view.Enabled = !locked;
+            if (nativePanel != null) nativePanel.Enabled = !locked;
+            foreach (StudioWindow popup in OwnedForms.OfType<StudioWindow>())
+            {
+                popup.Enabled = !locked;
+                popup.LockEditing(locked);
+            }
+            UseWaitCursor = locked;
+        }
+
+        async void CloseAsync(bool explicitExit)
+        {
+            string failure = "请等待工作台就绪，并核对当前服务和登录状态后重试。";
+            try
+            {
+                if (closed || Failed) return;
+                if ((hidden || WindowState == FormWindowState.Minimized) && !await BringBackAsync())
+                    throw new InvalidOperationException();
+                if (!ready || copying || documentId == null) throw new InvalidOperationException();
+                var request = new CloseRequest(documentId, view.CoreWebView2.Source);
+                VerifyPage(request);
+                string path = Path.Combine(LocalService.Root, ".state", "desktop", "close-action");
+                failure = "无法读取关窗设置。请检查程序目录的读取权限后重试。";
+                string preference = explicitExit ? "exit" : ClosePreference.Read(path);
+                string choice = preference == "ask" ? AskClose() : preference;
+                if (choice == null || closed) return;
+                failure = "未能确认草稿保存和任务接管。请核对工作台中的草稿与任务后重试。";
+                LockEditing(true);
+                bool active = await ConfirmPage(request);
+                VerifyPage(request);
+                string action = ClosePreference.Resolve(choice, active);
+                if (action == "exit" && (active || explicitExit))
+                {
+                    string warning = active ? "还有未结束的任务。" : "";
+                    if (MessageBox.Show(this, warning + "退出将停止后续派发和回执核对，已交给 ComfyUI 的任务不会取消。继续退出？",
+                        "退出后台服务", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                    VerifyPage(request);
+                }
+                failure = "无法保存关窗设置。请检查程序目录的写入权限后重试。";
+                if (preference == "ask") ClosePreference.Remember(path, choice);
+                if (action == "tray")
+                {
+                    UpdateVisibility(true);
+                    Hide();
+                    return;
+                }
+                failure = "后台服务未确认操作。请核对服务状态后重试。";
+                if (action == "exit") await Task.Run((Action)service.Exit);
+                else await Task.Run((Action)service.Detach);
+                if (closed) return;
+                quitting = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                if (!closed && !Failed)
+                    MessageBox.Show(this, failure + "\n" + ex.GetType().Name, "保留工作台窗口",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                closePending = false;
+                if (!closed && !view.IsDisposed) LockEditing(false);
+            }
         }
 
         [DllImport("user32.dll")]
@@ -312,15 +432,29 @@ namespace BridgeDesktop
             return false;
         }
 
-        void UpdateVisibility()
+        void UpdateVisibility(bool toTray = false)
         {
             if (closed || Failed || view.IsDisposed) return;
-            bool minimized = !Visible || WindowState == FormWindowState.Minimized ||
+            bool minimized = toTray || !Visible || WindowState == FormWindowState.Minimized ||
                 (Owner is StudioWindow && ((StudioWindow)Owner).hidden);
             hidden = minimized;
             if (hidden) pressId = armedId = null;
-            foreach (Form popup in OwnedForms)
-                if (popup is StudioWindow) ((StudioWindow)popup).UpdateVisibility();
+            // Hide controls before their parent. Once the parent is hidden, Visible
+            // is false even for controls that haven't been suspended yet.
+            foreach (StudioWindow popup in OwnedForms.OfType<StudioWindow>())
+            {
+                if (!hidden && popup.hiddenWithOwner)
+                {
+                    popup.hiddenWithOwner = false;
+                    popup.Show();
+                }
+                popup.UpdateVisibility(toTray);
+                if (toTray && popup.Visible)
+                {
+                    popup.hiddenWithOwner = true;
+                    popup.Hide();
+                }
+            }
             if (nativePanel != null && nativePanel.Visible && minimized) nativePanel.Hide();
             if (nativeActive && !minimized && nativePanel != null) { nativePanel.Show(); return; }
             if (!ready) return;
@@ -367,6 +501,7 @@ namespace BridgeDesktop
         public void ServerStopped()
         {
             if (closed || view.IsDisposed) return;
+            if (pendingPage != null) pendingPage.Cancel();
             if (service.CleanExit) { quitting = true; Close(); return; }
             Show();
             Error("工作台后台已退出。");
@@ -472,11 +607,20 @@ namespace BridgeDesktop
                     const bar = document.getElementById('studioWindow');
                     if (!bar) return;
                     document.documentElement.dataset.desktop = 'true';
+                    const close = bar.querySelector('[data-caption=close]');
+                    if (close) close.setAttribute('aria-label', close.title = '关闭主窗口');
                     bar.hidden = false;
                     emit('window-ready " + pointerGuard + @" ' + doc);
                 });
                 addEventListener('click', e => {
-                    if (!doc || !e.isTrusted) return;
+                    if (!doc) return;
+                    if (closest(e.target, '#studioExit')) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        if (e.isTrusted) emit('window-exit " + pointerGuard + @" ' + doc);
+                        return;
+                    }
+                    if (!e.isTrusted) return;
                     const button = closest(e.target, '#studioWindow button[data-caption]');
                     if (button) emit('window-' + button.dataset.caption + ' " + pointerGuard + @" ' + doc);
                 }, true);
@@ -536,6 +680,16 @@ namespace BridgeDesktop
                 if (closed || secondary || Failed || hidden || documentId == null || view.IsDisposed ||
                     !ShelfPage(e.Source) || e.Source != view.CoreWebView2.Source) return;
                 string message = e.TryGetWebMessageAsString();
+                if (closePending)
+                {
+                    if (pendingPage != null) pendingPage.Reply(documentId, e.Source, message);
+                    return;
+                }
+                if (!nativeActive && message == "window-exit " + pointerGuard + " " + documentId)
+                {
+                    RequestClose(true);
+                    return;
+                }
                 if (message == "shelf-up " + documentId) { pressId = null; return; }
                 if (canDrag && !nativeActive && message != null && message.StartsWith("window-", StringComparison.Ordinal))
                 {
@@ -544,7 +698,7 @@ namespace BridgeDesktop
                     else if (message == "window-min" + proof) WindowState = FormWindowState.Minimized;
                     else if (message == "window-max" + proof) WindowState =
                         WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-                    else if (message == "window-close" + proof) BeginInvoke((Action)Close);
+                    else if (message == "window-close" + proof) RequestClose(false);
                     return;
                 }
                 if (copying) return;
@@ -570,7 +724,7 @@ namespace BridgeDesktop
 
         async void StartCopy(string press, string ticket)
         {
-            if (copying || !Holding(press)) return;
+            if (closePending || copying || !Holding(press)) return;
             copying = true;
             string doc = documentId;
             try
@@ -628,6 +782,7 @@ namespace BridgeDesktop
             core.NewWindowRequested += NewWindow;
             core.WindowCloseRequested += delegate { if (secondary && !closed) BeginInvoke((Action)Close); };
             core.NavigationStarting += (s, e) => {
+                if (closePending && documentId != null) { e.Cancel = true; return; }
                 if (secondary && e.Uri == "about:blank") return;
                 if (!Internal(e.Uri)) { e.Cancel = true; if (e.IsUserInitiated) OfferExternal(e.Uri); return; }
                 CloseNative();
@@ -639,6 +794,7 @@ namespace BridgeDesktop
                 if (!closed) BeginInvoke((Action)ServerStopped);
             };
             core.SourceChanged += (s,e) => {
+                if (pendingPage != null && core.Source != pendingPage.Source) pendingPage.Cancel();
                 if (!ShelfPage(core.Source)) documentId = pressId = armedId = null;
             };
             core.NavigationCompleted += (s,e) => {
@@ -787,7 +943,7 @@ namespace BridgeDesktop
 
         async void OpenNative()
         {
-            if (closed || Failed || hidden || secondary || !ShelfPage(view.CoreWebView2.Source)) return;
+            if (closed || Failed || hidden || secondary || closePending || !ShelfPage(view.CoreWebView2.Source)) return;
             int id = ++nativeRequest;
             try
             {
@@ -877,7 +1033,7 @@ namespace BridgeDesktop
         async void NewWindow(object sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
             e.Handled = true;
-            if (closed || !e.IsUserInitiated) return;
+            if (closed || closePending || !e.IsUserInitiated) return;
             if (!secondary && e.Uri == new Uri(service.Origin, "plugin/webui/#desktop").AbsoluteUri &&
                 ShelfPage(view.CoreWebView2.Source) && !hidden && !Failed)
             {
