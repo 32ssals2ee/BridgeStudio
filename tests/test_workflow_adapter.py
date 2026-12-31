@@ -473,6 +473,56 @@ class WorkflowAdapter(unittest.TestCase):
             with self.assertRaisesRegex(CliError, '缺少源画布'):
                 self.call('open', refresh=True)
 
+    def test_workflow_style_archive_keeps_disabled_managers_separate_from_execution(self):
+        rows = [dict(ROW, strength=.5 + i * 1e-8, clipStrength=0 if i % 2 else -1e-12,
+                     active=i % 4 != 1, version=str(i)) for i in range(16)]
+        graph = example()
+        graph['2']['inputs']['loras'] = {'__value__': rows}
+        graph['3'] = dict(class_type='KSampler', inputs=dict(model=['2', 0]), _meta=dict(title='MOSS'))
+        analysis = importer.preview(text=json.dumps(graph))['analysis']
+        ui = dict(nodes=[dict(id=i, type=controls.MANAGER, mode=mode, inputs=[], outputs=[],
+                              widgets_values=['<lora:sample.v2:1>', rows]) for i, mode in [(4, 4), (5, 2)]], links=[])
+        ui['nodes'].insert(1, dict(id=7, type=controls.MANAGER, mode=2, inputs=[], outputs=[],
+                                   widgets_values=['<lora:obsolete:1>', []]))
+        ui['nodes'][2].update(widgets_values=[rows, {'textWidgetName': 'text'}, ''],
+                              properties={'__lm_widget_ids': ['loras', '__lm_autocomplete_meta_text', 'text']})
+        ui['nodes'].append(dict(id=6, type='Example', inputs=[], outputs=[], widgets_values=[]))
+        analysis['lora']['stacks'].extend(importer.preview(text=json.dumps(ui))['analysis']['lora']['stacks'])
+        stale = dict(analysis, manager_archive=None, lora={'stacks': []})
+        with patch.object(importer, 'get_analysis', side_effect=[stale, analysis, analysis]) as get, \
+                patch.object(api.plugins, 'capability_providers', return_value=[{'plugin': 'intake'}]), \
+                patch.object(api.plugins, 'call_capability', return_value={'result': {}}) as sink:
+            handler = next(h for method, url, h in api.routes(Mock()) if url.endswith('/style/save'))
+            result = handler({}, self.request)
+            get.assert_called_with(self.ident, refresh=True)
+            payload = sink.call_args.args[1]
+            handler({}, dict(self.request, sink_plugin='custom'))
+            self.assertNotIn('groups', sink.call_args.args[1])
+            self.assertEqual(sink.call_args.args[1]['loras'], payload['loras'])
+        self.assertEqual(result['loras'], 12)
+        self.assertEqual(len(payload['loras']), 12)
+        self.assertTrue(all(item['active'] for item in payload['loras']))
+        expected = [dict(name=r['name'], active=r['active'], model_weight=r['strength'],
+                         clip_weight=r['clipStrength'], version=r['version']) for r in rows]
+        self.assertEqual([(g['stage'], g['active']) for g in payload['groups']],
+                         [('moss', True)] + [('unknown', False)] * 3)
+        self.assertEqual([g['loras'] for g in payload['groups']], [expected, expected, [], expected])
+
+    def test_versions_survive_reopen_but_do_not_enter_run_parameters(self):
+        graph = example()
+        self.client.object_info_for.return_value = dict(INFO, KSampler={'input': {'required': {'model': ['MODEL']}}})
+        graph['3'] = dict(class_type='KSampler', inputs=dict(model=['2', 0]), _meta=dict(title='MOSS'))
+        graph['2']['inputs']['loras'][0].update(version='first')
+        field = next(f for f in self.load(graph)['fields'] if f['type'] == 'loras')
+        self.assertEqual(field['stage'], 'moss')
+        self.assertEqual(field['default'][0]['version'], 'first')
+        rows = [dict(ROW, version='second', origin='lora_manager')]
+        saved = self.call('save_style', name='Versioned', target=field['key'], rows=rows)
+        self.open()
+        self.assertEqual(self.call('stacks', styles=[saved['style']])['rows'][0][0]['version'], 'second')
+        self.assertEqual(json.loads(self.call('preview')['graph'])['2']['inputs']['loras']['__value__'],
+                         controls.normalize_rows(rows))
+
     def test_moss_manager_serialization(self):
         rows = [ROW, dict(ROW, clipStrength=0), dict(ROW, active=False)]
         node = dict(id=439, type=controls.MANAGER)

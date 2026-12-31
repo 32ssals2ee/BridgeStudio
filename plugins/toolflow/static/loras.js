@@ -172,6 +172,7 @@
       }
       function choose(name) {
         const row = replacing || {strength:1, clipStrength:1, active:true};
+        if (row.name !== name) { delete row.version; delete row.origin; }
         row.name = name;
         if (!replacing) rows.push(row);
         if (replacing) replace(null);
@@ -213,7 +214,12 @@
           checked.onchange = () => { row.active = checked.checked; };
           const name = input(row.name, 'LoRA 名称');
           const head = line(checked, identify(row), button('替换', () => replace(row)));
-          name.oninput = () => { row.name = name.value; head.children[1].replaceWith(identify(row)); };
+          name.oninput = () => {
+            delete row.version;
+            delete row.origin;
+            row.name = name.value;
+            head.children[1].replaceWith(identify(row));
+          };
           const values = line();
           for (const [key, label] of [['strength','模型'], ['clipStrength','CLIP']]) {
             const weight = input(row[key] ?? row.strength, label + '权重', 'number');
