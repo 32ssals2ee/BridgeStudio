@@ -1,5 +1,6 @@
 """本机管理员画风库。所有写操作校验库、修订号及目标版本。"""
 import json
+from pathlib import Path
 
 from . import api, recipe_model, recipe_query, recipe_store, resources
 from .catalog_query import _text
@@ -25,13 +26,50 @@ def _open(request):
     return index, state, settings
 
 
+def _lora_inventory():
+    """一次请求只读一次本机文件清单。游标仅保存与实例、目录、相对文件名绑定的摘要。"""
+    paths = api._HOST_PATHS.get()
+    if paths is None:
+        return None, None
+    from agentbridge import config
+    from agentbridge.services import lora
+
+    cfg = config.load()
+    instance = paths.instance_id
+    root = config.path('comfy_lora_dir', cfg=cfg)
+    if cfg['active_instance'] != instance:
+        raise CliError('asset_conflict', '工作流实例已切换，请刷新。')
+    index = None
+    try:
+        if root and root.is_dir():
+            rows = lora.scan_loras(with_meta=False, source='fs')
+            if not rows:
+                # rglob 可能跳过无列举权限的目录。只有仍可读的空清单才能证明文件缺失。
+                next(root.iterdir(), None)
+            if root.is_dir() and all(Path(row['path']) == root / row['rel'].replace('\\', '/') for row in rows):
+                index = lora.LoraIndex(row['rel'] for row in rows)
+    except (CliError, OSError):
+        # 目录离线或扫描中途文件消失，整份清单均无法确认。
+        index = None
+    latest = config.load()
+    if latest['active_instance'] != instance or config.path('comfy_lora_dir', cfg=latest) != root:
+        raise CliError('asset_conflict', '工作流实例或 LoRA 目录已切换，请刷新。')
+    return digest([instance, str(root), index.files if index else None]), index
+
+
 def get(query):
     params = resources._page_params(resources._params(query))
     index, state, settings = _open(params)
     scope = resources.index_scope(index.database)
+    filters = params.get('filters')
+    inventory = None
+    if isinstance(filters, dict) and 'lora_status' in filters:
+        if filters['lora_status'] not in ('complete', 'missing', 'unknown'):
+            raise CliError('bad_param', 'LoRA 文件状态需为 complete、missing 或 unknown。')
+        inventory = _lora_inventory()
     with recipe_store.ready(index, state, settings) as db:
         revision = recipe_store.revision(db)
-        return dict(recipe_query.read(db, scope, revision, params), scope=scope, revision=revision)
+        return dict(recipe_query.read(db, scope, revision, params, inventory), scope=scope, revision=revision)
 
 
 def _reference(ref, scope, field):

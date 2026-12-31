@@ -88,7 +88,7 @@ def _related(db, scope, key, snapshot, *, relation=None):
              parent=parent_id if isinstance(parent_id, str) else None))
     matches = []
     for row in rows:
-        result = recipe_model.compare(snapshot, json.loads(row['snapshot']))
+        result = recipe_model.compare(snapshot, json.loads(row['snapshot']), distinguish_stack=relation == 'stack')
         derived = row['derived_from'] == key or parent_id == row['recipe_id']
         if derived and (relation == 'derived' or not result['relation']):
             result['relation'] = 'derived'
@@ -101,7 +101,7 @@ def _related(db, scope, key, snapshot, *, relation=None):
 
 def _relations(db, scope, filters):
     relation = filters.pop('relation')
-    if relation not in ('weight', 'combination', 'similar', 'derived', 'candidate'):
+    if relation not in ('weight', 'stack', 'combination', 'similar', 'derived', 'candidate'):
         raise CliError('bad_param', '不支持的配方关系。')
     key = _text(filters.pop('relative_to', None))
     row = db.execute('''SELECT v.snapshot FROM recipe_cards r JOIN recipe_versions v USING(recipe_id,version)
@@ -111,11 +111,58 @@ def _relations(db, scope, filters):
     return [r['recipe_id'] for r in _related(db, scope, key, json.loads(row[0]), relation=relation)]
 
 
-def _conditions(db, scope, view, filters):
+def _file_status(index, name):
+    if index is None or name in recipe_model._UNKNOWN or '…' in name:
+        return 'unknown'
+    from agentbridge.services.lora import relative_lora
+
+    if not relative_lora(name):
+        return 'unknown'
+    matches = index.matches(name)
+    if not matches:
+        return 'missing'
+    return 'complete' if len(matches) == 1 else 'unknown'
+
+
+def _file_filter(db, index, status):
+    # 成员投影只保存有名称的项。候选需区分显式空栈与未记录或缺名的栈。
+    unknown, missing = set(), set()
+    for seq, raw in db.execute('''SELECT r.seq,v.snapshot FROM recipe_cards r
+            JOIN recipe_versions v USING(recipe_id,version) WHERE r.exact IS NULL'''):
+        snapshot = json.loads(raw)
+        try:
+            _, members, _ = recipe_model._stack(snapshot)
+        except CliError:
+            unknown.add(seq)
+            continue
+        if (('groups' not in snapshot and 'loras' not in snapshot)
+                or any(not row['name'] and row['active'] is not False for row in members)):
+            unknown.add(seq)
+
+    # 只按不同的启用名称查本次索引，某项确定缺失优先于其他项待确认。
+    checked = {}
+    for seq, name in db.execute('SELECT seq,name FROM recipe_loras WHERE active'):
+        if name not in checked:
+            checked[name] = _file_status(index, name)
+        if checked[name] == 'missing':
+            missing.add(seq)
+        elif checked[name] == 'unknown':
+            unknown.add(seq)
+    if status == 'complete':
+        return 'r.seq IS NOT NULL AND r.seq NOT IN (SELECT value FROM json_each(?))', list(missing | unknown)
+    keys = missing if status == 'missing' else unknown - missing
+    return 'r.seq IN (SELECT value FROM json_each(?))', list(keys)
+
+
+def _conditions(db, scope, view, filters, lora_index):
     if not isinstance(filters, dict):
         raise CliError('bad_param', 'filters 需要对象。')
     rest = filters.copy()
     clauses, args = [], []
+    if 'lora_status' in rest:
+        clause, keys = _file_filter(db, lora_index, rest.pop('lora_status'))
+        clauses.append(clause)
+        args.append(json.dumps(keys))
     # 用现有组合查询编译器处理顺序无关的集合筛选，成员严格限于当前配方。
     loras = {k: rest.pop(k) for k in list(rest) if k.startswith(('loras_', 'lora_'))}
     if loras:
@@ -189,8 +236,8 @@ def _conditions(db, scope, view, filters):
     return ' AND '.join(clauses + terms) or '1', args + values
 
 
-def _match(db, scope, view, filters):
-    where, args = _conditions(db, scope, view, filters)
+def _match(db, scope, view, filters, lora_index=None):
+    where, args = _conditions(db, scope, view, filters, lora_index)
     _edges(db)
     db.execute(f'''CREATE TEMP TABLE matches AS
         WITH images AS (SELECT recipe_id,count(DISTINCT asset_id) AS n FROM edges JOIN catalog_items USING(asset_id)
@@ -290,7 +337,7 @@ def _detail(db, scope, view, key, version):
     return dict(family, recipes=members)
 
 
-def read(db, scope, revision, params):
+def read(db, scope, revision, params, inventory=None):
     view = params.get('view', 'recipe')
     if view not in _KEYS:
         raise CliError('bad_param', '请选择 image、recipe 或 family 视图。')
@@ -311,7 +358,12 @@ def read(db, scope, revision, params):
     if sort not in ('newest', 'oldest') or type(limit) is not int or not 1 <= limit <= 200:
         raise CliError('bad_param', '排序需为 newest 或 oldest，每页 1 至 200 项。')
     filters = params.get('filters', {})
-    context = digest([scope, view, filters, sort])
+    query = [scope, view, filters, sort]
+    lora_index = None
+    if inventory is not None:
+        fingerprint, lora_index = inventory
+        query.append(fingerprint)
+    context = digest(query)
     direction, op = ('DESC', '<') if sort == 'newest' else ('ASC', '>')
     having, args = '', []
     if 'cursor' in params:
@@ -319,7 +371,7 @@ def read(db, scope, revision, params):
         if high != revision:
             raise CliError('asset_conflict', '画风库已更新，请从第一页重新查询。')
         having, args = f'HAVING (stamp,{field}) {op} (?,?)', [date, key]
-    _match(db, scope, view, filters)
+    _match(db, scope, view, filters, lora_index)
     counts = db.execute('''SELECT count(DISTINCT resource_id) AS image,count(DISTINCT recipe_id) AS recipe,
                            count(DISTINCT family_id) AS family FROM matches''').fetchone()
     date = 'image_date' if view == 'image' else 'recipe_date'

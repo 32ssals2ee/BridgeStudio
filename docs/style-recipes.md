@@ -41,7 +41,14 @@ filters 使用 JSON 对象。沿用资源索引的 q、collection、model、sour
 | min_images、max_images、min_uses | 配方的例图数与使用次数下限或上限，非负整数 |
 | used_since | 最近使用时间下限，UTC，格式 YYYY-MM-DD HH:MM:SS |
 | family_id、recipe_id、resource_id | 限定某族、配方或资源的命中关联 |
-| relative_to、relation | 以指定配方 ID 的当前版本为参照，选 weight、combination、similar、candidate 或 derived |
+| lora_status | 当前配方依赖的本机 LoRA 文件状态，选 complete、missing 或 unknown。status 单独筛选例图资源状态 |
+| relative_to、relation | 以指定配方 ID 的当前版本为参照，选 weight、stack、combination、similar、candidate 或 derived |
+
+传入 `{"lora_status":"missing"}` 可找出至少一个启用项确认缺失的配方，即使其他项尚待确认。complete 表示所有启用项均能唯一定位，包含显式空栈的纯词配方和全部停用的配方，配合 lora_count 为 0 可单查这两类。unknown 表示没有已知缺项，但目录不可用、栈未记录、引用无效或有同名歧义。没有关联配方的图片不参与这三种筛选。
+
+仅使用 lora_status 时，服务按请求读取一次当前实例的本机 LoRA 目录清单。可读的空目录表示没有文件。优先匹配相对路径，文件移动后可按唯一文件名定位。文件状态只核对可定位性，配方版本另行比较。切换实例、目录或增删文件后，请从第一页重新查询。
+
+用 `{"relative_to":"配方ID","relation":"stack"}` 查同栈不同搭配。双方当前版本须完整，非空 LoRA 栈的分组、阶段、顺序、重复项、名称、版本和开关逐项相同，底模、底模版本、画师或画风词有差异。可同时改变权重，差值见参照配方详情的 related[].diff.weights。只调权重用 weight，版本待确认用 candidate。结果排除自身及手动排除的建议。loras_exact 仍按启用名称和次数查询。
 
 明确的底模及版本、画风词、画师、分组、阶段、成员名及版本、重复次序、开关和两路权重决定精确身份。词已拆分且确实为空时写 style_words 空串。漏填、版本未知、未拆清的整段正向提示词仅作独立候选。纯词配方用空 groups。画风相同的不同作品保留各自的版本快照、别名、作者、备注和来源。人物、场景、种子和时间随作品保存。
 

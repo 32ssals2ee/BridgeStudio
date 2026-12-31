@@ -76,6 +76,11 @@ def _stack(data):
     return stages, members, known
 
 
+def _stack_key(stages, members):
+    # 阶段包含空组，组号保留同名阶段间的边界。按加载顺序保留重复项和停用项。
+    return stages, [(row['group'], row['name'], row['version'], row['active']) for row in members]
+
+
 def _read(data, strict):
     _require(isinstance(data, dict), '配方快照必须为对象。')
     model = data.get('model', '')
@@ -96,9 +101,7 @@ def _read(data, strict):
     exact = family = None
     if (content and known and isinstance(data.get('model'), str) and model.casefold() not in _UNKNOWN and version
             and 'style_words' in data and data.keys() <= _KNOWN):
-        # 组边界、加载顺序、重复与停用项都保留；自动族仅忽略两项权重。
-        stack = [(row['group'], row['name'], row['version'], row['active']) for row in members]
-        family = digest([header, stages, stack])
+        family = digest([header, *_stack_key(stages, members)])
         exact = digest([family, [(row['model_weight'], row['clip_weight']) for row in members]])
     return dict(header, exact=exact, family=family, stages=stages), members
 
@@ -161,7 +164,7 @@ def _terms(info):
             for word in re.split(r'[,，\n]', info[key]) if word.strip()}
 
 
-def compare(left, right):
+def compare(left, right, *, distinguish_stack=False):
     """比较方向为 left → right。评分仅供排序，不决定自动折叠。"""
     first, before = _profile(left)
     second, after = _profile(right)
@@ -193,6 +196,9 @@ def compare(left, right):
         relation = 'candidate'
     elif first['family'] == second['family']:
         relation = 'weight'
+    elif (distinguish_stack and before
+          and _stack_key(first['stages'], before) == _stack_key(second['stages'], after)):
+        relation = 'stack'
     elif (same_base and first['style_words'] == second['style_words'] and first['artist'] == second['artist']
           and not diff['reordered'] and 1 <= changed <= 2 and paired * 2 >= size
           and (not diff['added'] or not diff['removed'])):

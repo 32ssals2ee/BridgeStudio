@@ -9,11 +9,13 @@ import sys
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'web')]
 import test_resources
 from agentbridge import config, plugins
+from agentbridge.services import lora
 from intake_core import api, catalog, recipe_store, resources
 from intake_core.errors import CliError
 from test_intake_paths import picture
@@ -94,6 +96,116 @@ class Recipes(unittest.TestCase):
         variants = self.page('family', family_id=row['family_id'])['item']['recipes']
         self.assertTrue(variants[1]['diff']['weights'])
         self.assertEqual(self.page(filters={'q': 'author'})['counts'], dict(image=1, recipe=1, family=1))
+
+    def test_stack_filter_keeps_weight_diffs_and_name_queries(self):
+        self.page()
+        source = self.create('original', stack(0.7, 'B', 'A'))
+        variant = self.create('variant', stack(0.700001, 'B', 'A', artist='new'))
+        self.create('weight', stack(0.8, 'B', 'A'))
+        self.create('order', stack(0.7, 'A', 'B', artist='new'))
+        candidate = self.create('unknown', stack(0.7, 'B', 'A', artist='new', model_version='?'))
+        filters = dict(relation='stack', relative_to=source['recipe_id'])
+        self.assertEqual(list(map(ref, self.page(filters=filters)['items'])), [variant])
+        self.assertEqual(self.page(filters={'loras_exact': ['B', 'A', 'A']})['counts']['recipe'], 5)
+        self.assertEqual(self.page(filters={'loras_exact': ['B', 'A']})['counts']['recipe'], 0)
+        unknown, = self.page(filters=dict(filters, relation='candidate'))['items']
+        self.assertEqual(ref(unknown), candidate)
+        diff = next(row['diff'] for row in self.detail(source)['related'] if ref(row) == variant)
+        self.assertEqual(diff['changes'], ['artist'])
+        self.assertEqual(diff['weights'][2]['model_delta'], 0.000001)
+        self.post('exclude', recipe=variant, target=source)
+        self.assertEqual(self.page(filters=filters)['items'], [])
+        self.post('undo')
+        self.post('update', recipe=source, snapshot=stack(0.7, 'B', 'A', model_version='?'))
+        self.assertEqual(self.page(filters=filters)['items'], [])
+
+    def bind_inventory(self, folder, instance='default'):
+        settings = self.home / 'config.json'
+        settings.write_text(json.dumps({'instances': [{'id': instance, 'comfy_lora_dir': str(folder)}],
+                                        'active_instance': instance}), encoding='utf8')
+        config.load(settings)
+        token = api._HOST_PATHS.set(api.InstancePaths(self.state, self.output, instance))
+        self.addCleanup(api._HOST_PATHS.reset, token)
+
+    def test_lora_files_resolved_once_before_filtering_and_folding(self):
+        folder = self.home / 'loras'
+        for name in ('one/A.safetensors', 'two/B.pt', 'one/B.pt'):
+            path = folder / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.touch()
+        image = self.image(1)
+        self.image(2)
+        self.page()
+        found = self.create('found', stack(0.7, 'A', 'two/B.pt'))
+        absent = self.create('absent', stack(0.8, 'B', 'C'))
+        self.create('ambiguous', stack(0.8, 'B'))
+        self.create('invalid', stack(0.8, '../A'))
+        self.create('unnamed', stack(0.8, ''))
+        self.create('legacy', {'style_words': 'ink'})
+        self.create('words', stack(groups=[]))
+        disabled = stack(0.8, 'C')
+        for row in disabled['groups'][0]['loras']:
+            row['active'] = False
+        self.create('disabled', disabled)
+        for recipe in (found, absent):
+            self.post('link', recipe=recipe, image=image)
+        self.post('merge', recipe=absent, target=found)
+        with patch.multiple(config, _cache=None, _active_path=None), patch.object(
+                lora, 'scan_loras', wraps=lora.scan_loras) as scan:
+            self.bind_inventory(folder)
+            self.page(filters={'loras_all': ['A']})
+            with self.assertRaises(CliError):
+                self.page(filters={'lora_status': 'available'})
+            scan.assert_not_called()
+            page = self.page(filters={'lora_status': 'complete'})
+            scan.assert_called_once_with(with_meta=False, source='fs')
+            self.assertEqual({row['title'] for row in page['items']}, {'found', 'disabled', 'words'})
+            missing = dict(lora_status='missing', status='available', loras_all=['C'])
+            family, = self.page('family', filters=missing)['items']
+            self.assertEqual((family['recipe_count'], ref(family['recipe'])), (1, absent))
+            item, = self.page('image', filters=missing)['items']
+            self.assertEqual(list(map(ref, item['recipes'])), [absent])
+            unknown = self.page(filters={'lora_status': 'unknown'})
+            self.assertEqual({row['title'] for row in unknown['items']}, {'ambiguous', 'invalid', 'unnamed', 'legacy'})
+            self.assertEqual(unknown['counts']['image'], 0)
+            self.assertEqual(scan.call_count, 4)
+
+    def test_lora_files_refresh_and_bind_cursor_to_instance(self):
+        self.page()
+        self.create('a', stack())
+        self.create('b', stack(0.8))
+        self.create('words', stack(groups=[]))
+        filters = {'lora_status': 'complete'}
+        folder = self.home / 'loras'
+        with patch.multiple(config, _cache=None, _active_path=None):
+            self.bind_inventory(folder)
+            self.assertEqual(self.page(filters={'lora_status': 'unknown'})['counts']['recipe'], 2)
+            self.assertEqual(self.page(filters=filters)['items'][0]['title'], 'words')
+            folder.mkdir()
+            path = folder / 'A.safetensors'
+            path.touch()
+            cursor = self.page(filters=filters, limit=1)['next_cursor']
+            self.assertEqual(len(self.page(filters=filters, cursor=cursor)['items']), 2)
+            path.unlink()
+            with self.assertRaises(CliError):
+                self.page(filters=filters, cursor=cursor)
+            self.assertEqual(self.page(filters={'lora_status': 'missing'})['counts']['recipe'], 2)
+            with patch.object(lora, 'scan_loras', return_value=[]), patch.object(Path, 'iterdir', side_effect=PermissionError):
+                self.assertEqual(self.page(filters={'lora_status': 'unknown'})['counts']['recipe'], 2)
+            path.touch()
+            self.bind_inventory(folder, 'other')
+            with self.assertRaises(CliError):
+                self.page(filters=filters, cursor=cursor)
+            with patch.object(lora, 'scan_loras', side_effect=PermissionError):
+                self.assertEqual(self.page(filters={'lora_status': 'unknown'})['counts']['recipe'], 2)
+
+            def switch_during_scan(**kwargs):
+                self.bind_inventory(folder, 'new')
+                return []
+
+            with patch.object(lora, 'scan_loras', side_effect=switch_during_scan), self.assertRaises(CliError) as error:
+                self.page(filters=filters)
+            self.assertEqual(error.exception.code, 'asset_conflict')
 
     def test_archive_sync_and_existing_asset_favorite(self):
         image = self.image(9)
@@ -296,7 +408,9 @@ class Recipes(unittest.TestCase):
     def test_host_routes_and_optional_presets(self):
         import server
         settings = self.home / 'config.json'
-        settings.write_text(json.dumps({'output_dir': str(self.output)}), encoding='utf8')
+        folder = self.home / 'loras'
+        folder.mkdir()
+        settings.write_text(json.dumps({'output_dir': str(self.output), 'comfy_lora_dir': str(folder)}), encoding='utf8')
         with patch.multiple(config, _data_root=self.home, _active_path=settings, _cache=None):
             active = []
             for name in ('intake', 'style'):
@@ -319,9 +433,10 @@ class Recipes(unittest.TestCase):
                 headers = {'Origin': 'http://127.0.0.1:' + str(http.server_port), 'Content-Type': 'application/json',
                            'Authorization': 'Bearer ' + session}
 
-                def request(body=None):
+                def request(body=None, *, status=None):
+                    query = '?' + urlencode({'filters': json.dumps({'lora_status': status})}) if status else ''
                     with closing(HTTPConnection(*http.server_address, timeout=5)) as client:
-                        client.request('GET' if body is None else 'POST', PATH,
+                        client.request('GET' if body is None else 'POST', PATH + query,
                                        None if body is None else json.dumps(body), headers)
                         response = client.getresponse()
                         raw = response.read()
@@ -334,6 +449,9 @@ class Recipes(unittest.TestCase):
                 preset, = page['items']
                 self.assertEqual(preset['title'], 'local')
                 self.assertTrue(preset['candidate'])
+                self.assertEqual(request(status='missing')['items'], [preset])
+                (folder / 'L.safetensors').touch()
+                self.assertEqual(request(status='complete')['items'], [preset])
                 active.pop()
                 request(dict(action='sync', scope=page['scope'], revision=page['revision']))
                 self.assertEqual(request()['items'], page['items'])

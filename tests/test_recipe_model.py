@@ -58,6 +58,25 @@ class RecipeModelTests(unittest.TestCase):
         self.assertEqual(compare(recipe(dict(A, clip_weight=1)), recipe(dict(A, clip_weight=1.0)))['relation'], 'exact')
         encode(compare(recipe(dict(A, clip_weight=1e308)), recipe(dict(A, clip_weight=-1e308))))
 
+    def test_stack_requires_full_ordered_identity_and_a_different_pairing(self):
+        def relation(left, right):
+            return compare(left, right, distinguish_stack=True)['relation']
+
+        disabled = dict(A, active=False)
+        original = recipe(A, B, disabled)
+        for change in (dict(model='other'), dict(model_version='2'), dict(style_words='wash'), dict(artist='x')):
+            self.assertEqual(relation(original, recipe(A, B, disabled, **change)), 'stack')
+        self.assertEqual(relation(original, recipe(A, B, dict(disabled, model_weight=0.6))), 'weight')
+        for other in (recipe(B, A, disabled), recipe(A, B), recipe(A, B, A), recipe(A, B, dict(disabled, version='2')),
+                      recipe(groups=[dict(stage='k2', loras=[A, B, disabled])])):
+            self.assertNotEqual(relation(original, dict(other, artist='x')), 'stack')
+        split = recipe(groups=[dict(stage='s', loras=[A]), dict(stage='s', loras=[B, disabled])])
+        moved = recipe(groups=[dict(stage='s', loras=[A, B]), dict(stage='s', loras=[disabled])], artist='x')
+        self.assertNotEqual(relation(split, moved), 'stack')
+        self.assertNotEqual(relation(recipe(), recipe(artist='x')), 'stack')
+        for other in (recipe(A, B, dict(disabled, version=None)), recipe(A, B, disabled, model_version='unknown')):
+            self.assertEqual(relation(original, dict(other, artist='x')), 'candidate')
+
     def test_member_differences_and_recommendations(self):
         previous = recipe(A)
         current = recipe(B, dict(A, model_weight=0.4))
