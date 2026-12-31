@@ -240,6 +240,7 @@
       if(panels!==snapshot||!localAdmin)return;
       if(!Array.isArray(result.capabilities))throw Error('能力列表格式错误');
       capabilities=result.capabilities.filter(isTraining);
+      root.MediaShelf?.trainingAvailable?.(capabilities.some(cap=>cap.plugin==='training'&&cap.name==='training.status'));
     }catch(error){
       if(panels===snapshot&&localAdmin)toast('插件能力读取失败：'+error.message);
       return;
@@ -252,6 +253,7 @@
   const activeGroup=()=>groups().find(g=>g.list.some(x=>x.key===current))?.title||'创作';
   function updateOptions(panels,local){
     snapshot=panels;localAdmin=local;capabilities=[];
+    root.MediaShelf?.trainingAvailable?.(false);
     nav.querySelector('button[data-tab="activity"]').hidden=!local;
     options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim(),button:b}));
     options.push({key:'set',tab:'set',title:'设置'});

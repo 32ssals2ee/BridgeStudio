@@ -3,7 +3,17 @@ dialog.shelf-library {
   border:1px solid var(--line); border-radius:var(--r); color:var(--fg); background:var(--panel); box-shadow:var(--shadow);
 }
 dialog.shelf-library[open] { display:grid; grid-template-rows:auto auto minmax(80px,1fr) auto; gap:14px; }
-dialog.shelf-library::backdrop { background:#020910a8; backdrop-filter:blur(6px); }
+dialog.shelf-library::backdrop, dialog.shelf-scans::backdrop { background:#020910a8; backdrop-filter:blur(6px); }
+dialog.shelf-scans {
+  width:min(460px,94vw); padding:20px; color:var(--fg); background:var(--panel);
+  border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--shadow);
+}
+.shelf-scans h2 { margin:0 0 14px; }
+.shelf-scans select { width:100%; }
+.shelf-scans label, .shelf-scans div { display:flex; align-items:baseline; gap:8px; margin-top:12px; }
+.shelf-scans div { flex-wrap:wrap; }
+.shelf-scans input { width:auto; flex:none; }
+.shelf-scans p { color:var(--dim); overflow-wrap:anywhere; }
 .shelf-library .row, #shelfExtraActions, #shelfLibraryTools, #shelfExtraActions>div { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .shelf-library .row h2 { flex:1; margin:0; }
 .shelf-library .row input { width:auto; min-width:10em; flex:1; }
