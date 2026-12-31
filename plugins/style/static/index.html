@@ -14,7 +14,7 @@
 <body>
 <header>
   <button type="button" hidden id="backToStyles">‹ 画风库</button>
-  <h1>参数配方 <button type="button" class="fieldHelp" aria-label="参数配方说明" data-help="新建时从工作流默认值中勾选参数。点击配方卡片会把配方写入对应工作流，下次出图生效。「撤销上次」可还原最近一次切换。">?</button></h1>
+  <h1>参数配方 <button type="button" class="fieldHelp" aria-label="参数配方说明" data-help="点击卡片核对参数和目标组。临时试用选「仅填入当前草稿」，在创作台撤回。修改工作流默认值后，可在这里撤销上次切换。">?</button></h1>
   <span id="count" class="badge">加载中</span>
   <span class="spacer"></span>
   <input id="search" type="search" placeholder="搜参数配方 / 工作流" autocomplete="off">
@@ -31,15 +31,30 @@
   </div>
 </main>
 
-<footer>
-  <label class="sync"><input id="syncParent" type="checkbox" checked> 切换后同步主面板</label>
-
-</footer>
+<dialog id="applyDialog" aria-labelledby="applyHeading">
+  <h2 id="applyHeading"></h2>
+  <div id="applyDetails"></div>
+  <label id="targetLine">LoRA 管理器 <select id="applyTarget"></select></label>
+  <label class="sync"><input id="syncParent" type="checkbox" checked> 修改工作流默认值时同步主面板</label>
+  <p id="applyState" role="status"></p>
+  <div class="actions">
+    <button id="applyCancel">取消</button>
+    <button id="applyDefaults">修改工作流默认值</button>
+    <button id="applyDraft" class="primary">仅填入当前草稿</button>
+  </div>
+</dialog>
+<dialog id="undoDialog" aria-labelledby="undoHeading">
+  <h2 id="undoHeading">撤销工作流默认值切换</h2>
+  <label>工作流与配方 <select id="undoWorkflow"></select></label>
+  <p id="undoState" role="status"></p>
+  <div class="actions"><button id="undoCancel">取消</button><button id="undoConfirm">撤销切换</button></div>
+</dialog>
 
 <dialog id="recipeDialog" aria-labelledby="recipeHeading">
   <h2 id="recipeHeading">从工作流默认值新建配方</h2>
   <label>名称 <input id="recipeName" maxlength="100" autocomplete="off"></label>
   <label>工作流 <select id="recipeWorkflow"></select></label>
+  <label id="sourceLine" hidden>读取 LoRA 管理器 <select id="recipeSource"></select></label>
   <div id="recipeFields"></div>
   <p id="recipeState" role="status"></p>
   <button id="recipeCancel">取消</button>

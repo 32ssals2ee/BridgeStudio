@@ -26,16 +26,18 @@ LoRA 链通常是「公共底子 + 一条画风件」。每条画风都抄一遍
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-from agentbridge import config, registry
+from agentbridge import config, plugins, registry, workflow_store
 from agentbridge.output import CliError, E_BAD_PARAM, E_NOT_FOUND, emit_ok
 
 FILE_NAME = "style.json"
@@ -59,8 +61,8 @@ def _path(*, cfg=None) -> Path:
     return config.state_root(cfg=cfg) / "presets" / FILE_NAME
 
 
-def _undo_path() -> Path:
-    return config.state_dir("presets") / UNDO_NAME
+def _undo_path(*, cfg=None) -> Path:
+    return config.state_root(cfg=cfg) / "presets" / UNDO_NAME
 
 
 def _load(*, cfg=None, strict=False) -> dict:
@@ -108,19 +110,22 @@ def _write_json_atomic(f: Path, data: dict) -> None:
                 pass
 
 
-def _save(data: dict) -> Path:
-    f = _path()
+def _save(data: dict, *, cfg=None) -> Path:
+    f = _path(cfg=cfg)
     _write_json_atomic(f, data)
     return f
 
 
 def _load_json(f: Path) -> dict:
-    if not f.exists():
-        return {}
     try:
-        return json.loads(f.read_text(encoding="utf-8-sig")) or {}
-    except Exception:
+        data = json.loads(f.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
         return {}
+    except (ValueError, OSError) as exc:
+        raise CliError(E_BAD_PARAM, "无法读取配方撤销记录，请检查文件") from exc
+    if not isinstance(data, dict) or not all(isinstance(rec, dict) for rec in data.values()):
+        raise CliError(E_BAD_PARAM, "配方撤销记录格式无效")
+    return data
 
 
 # ---------------- 解析 ----------------
@@ -201,10 +206,9 @@ def resolve_style(name: str, _chain: tuple[str, ...] = (), _data: dict | None = 
 def _stack_key(entries: list[dict]) -> tuple:
     out = []
     for e in entries:
-        if not e.get("active", True):
-            continue
         out.append((
             str(e.get("name") or "").lower(),
+            e.get("active", True),
             float(e.get("strength", 1.0)),
             float(e.get("clipStrength", e.get("strength", 1.0))),
         ))
@@ -234,7 +238,6 @@ def _check_snapshot(value):
 
 
 def _snapshot_row(name, data):
-    from agentbridge import plugins
     from agentbridge.services.lora import relative_lora
 
     label = "<hidden>"
@@ -256,7 +259,7 @@ def _snapshot_row(name, data):
     return row
 
 
-def _list_styles(data: dict, workflow: str | None = None, *, snapshots=False) -> list[dict]:
+def _list_styles(data: dict, workflow: str | None = None, *, snapshots=False, stacks=None) -> list[dict]:
     rows = []
     for name in data:
         if snapshots:
@@ -265,6 +268,8 @@ def _list_styles(data: dict, workflow: str | None = None, *, snapshots=False) ->
         row = {"name": name, "workflow": data[name].get("workflow"), "created": data[name].get("created")}
         try:
             r = resolve_style(name, _data=data)
+            if stacks is not None and r["workflow"]:
+                stacks.setdefault(r["workflow"], []).append((name, _stack_key(r["lora"])))
             row.update(
                 workflow=r["workflow"],
                 extends=r["extends"],
@@ -288,10 +293,7 @@ def list_styles(workflow: str | None = None) -> list[dict]:
 def match_current(workflow: str) -> list[str]:
     """当前工作流栈正好等于哪些画风（只比栈，不比参数）。"""
     spec = registry.get(workflow)
-    from agentbridge.services import lora as lora_svc
-
-    entries, _src = lora_svc.current_stack(spec)
-    key = _stack_key(entries)
+    keys = _current_keys(spec)
     hits = []
     data = _load()
     for name in data:
@@ -299,7 +301,7 @@ def match_current(workflow: str) -> list[str]:
             r = resolve_style(name, _data=data)
         except CliError:
             continue
-        if r["workflow"] == workflow and _stack_key(r["lora"]) == key:
+        if r["workflow"] == workflow and _stack_key(r["lora"]) in keys:
             hits.append(name)
     return hits
 
@@ -324,8 +326,58 @@ def check_lora_names(entries: list[dict]) -> list[str]:
 
 # ---------------- 写入 ----------------
 
-def _field_keys(spec: dict) -> set[str]:
-    return set(registry.field_map(spec))
+def _managers(spec, params=None):
+    """仅用工作流中真实可写的管理器，过滤残留默认键和草稿专用虚拟槽。"""
+    variant = registry.variant_id(spec, params)
+    if variant and variant != registry.variant_id(spec):
+        spec = dict(spec, defaults={**spec.get("defaults", {}), spec["variant_field"]: variant})
+    fields = registry.describe(spec)["fields"]
+    forbidden = {"__proto__", "prototype", "constructor", "negative",
+                 spec.get("prompt_slot"), spec.get("negative_slot")}
+    targets, occupied = {}, set()
+    for field in fields:
+        if field.get("type") != "loras" or not registry.field_active(field, variant):
+            continue
+        key = field["key"]
+        slot = registry.field_target(field, variant)
+        if slot in occupied or sum(f["key"] == key for f in fields) != 1:
+            raise CliError(E_BAD_PARAM, "LoRA 管理器映射重复，请先核对工作流")
+        occupied.add(slot)
+        if (isinstance(key, str) and key not in forbidden and key.strip()
+                and not field.get("hidden") and not field.get("virtual")
+                and not field.get("lora_draft_error") and not field.get("lora_model_only")):
+            targets[key] = field
+    return targets
+
+
+def _current_keys(spec):
+    if not any(f.get("type") == "loras" for f in spec["fields"]):
+        if "lora_stack" in (spec.get("defaults") or {}):
+            return set()
+        from agentbridge.services.lora import current_stack
+        return {_stack_key(current_stack(spec)[0])}
+    return {_stack_key(f["default_items"]) for f in _managers(spec).values() if not f.get("lora_error")}
+
+
+def _target_key(managers, target):
+    if target is None and len(managers) == 1:
+        return next(iter(managers))
+    if not isinstance(target, str) or target not in managers:
+        if not managers:
+            raise CliError(E_BAD_PARAM, "工作流没有可写入双权重的 LoRA 管理器")
+        raise CliError(E_BAD_PARAM, "请选择一个可用的 LoRA 管理器", hint="--target " + " / ".join(managers))
+    return target
+
+
+def _check_instance(cfg, instance):
+    if instance is not None and cfg["active_instance"] != instance:
+        raise CliError(E_BAD_PARAM, "实例已切换，请刷新参数配方")
+
+
+def _fingerprint(value) -> str:
+    # 精简宿主没有空间预算服务。沿用原序列化格式，兼容已签发的预览和撤销标识。
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _snapshot_defaults(defaults: dict, keys: list[str]) -> dict:
@@ -335,103 +387,127 @@ def _snapshot_defaults(defaults: dict, keys: list[str]) -> dict:
     }
 
 
-@_locked
-def _write_undo(workflow: str, style_name: str, snap: dict) -> None:
-    data = _load_json(_undo_path())
-    data[workflow] = {"style": style_name, "ts": int(time.time()), **snap}
-    _write_json_atomic(_undo_path(), data)
+def _recipe_parts(recipe, spec, data):
+    params = dict(recipe["params"])
+    fields = registry.field_map(spec)
+    stack = registry.dump_lora_specs(recipe["lora"])
+    # 旧手写配方可能通过 --param 传入整个栈，也须走同一目标选择。
+    keys = [key for key in params if fields.get(key, {}).get("type") == "loras"
+            or (key == "lora_stack" and key not in fields)]
+    if keys:
+        if len(keys) != 1 or stack:
+            raise CliError(E_BAD_PARAM, "配方含多个 LoRA 栈，请分组核对后再应用")
+        stack = registry.dump_lora_specs(registry.parse_lora_specs(params.pop(keys[0])))
+    registry.validate_param_shape(spec, params)
+    registry.validate_workflow_value(stack)
+    # 参数配方可以只含提示词。仅显式保存的空栈可清空选中组。
+    declared = any(f.get("type") == "loras" for f in spec["fields"])
+    explicit = any(data[n].get("lora") is not None or data[n].get("lora_remove") for n in recipe["chain"])
+    return params, stack, bool(stack or (declared and (explicit or keys)))
 
 
 @_locked
-def apply_style(name: str, workflow: str | None = None, dry_run: bool = False) -> dict:
-    r = resolve_style(name)
-    wf = str(workflow or r["workflow"] or "").strip()
+@workflow_store.lock()
+def apply_style(name: str, workflow: str | None = None, dry_run: bool = False, *,
+                target=None, instance=None, revision=None) -> dict:
+    cfg = config.load()
+    _check_instance(cfg, instance)
+    if not plugins.can_write():
+        raise CliError("forbidden", "只读账号不能切换工作流配方")
+    data = _load(cfg=cfg, strict=True)
+    recipe = resolve_style(name, _data=data)
+    wf = str(workflow or recipe["workflow"] or "").strip()
     if not wf:
-        raise CliError(
-            E_BAD_PARAM,
-            f"画风 {name} 没有绑定工作流",
-            hint="保存时加 --wf，或应用时用 --wf 指定。",
-        )
+        raise CliError(E_BAD_PARAM, f"画风 {name} 没有绑定工作流", hint="保存或应用时用 --wf 指定。")
+    registry.load_all(refresh=True)
     spec = registry.get(wf)
-    known = _field_keys(spec)
-    unknown = [k for k in r["params"] if k not in known]
-    if unknown:
-        raise CliError(
-            E_BAD_PARAM,
-            f"画风 {name} 里的参数在工作流 {wf} 上不存在：{', '.join(unknown)}",
-            hint="可用参数：" + ", ".join(sorted(known)),
-        )
-
-    stack = registry.dump_lora_specs(r["lora"])
-    include_stack = "lora_stack" in known or spec.get("lora_backend") == "chain" or bool(stack)
-    touched = (["lora_stack"] if include_stack else []) + list(r["params"])
-    old_defaults = dict(spec.get("defaults") or {})
-    snap = _snapshot_defaults(old_defaults, touched)
-
+    params, stack, has_stack = _recipe_parts(recipe, spec, data)
+    managers = _managers(spec, params) if has_stack else {}
+    choices = [{"key": key, "label": field.get("label") or key} for key, field in managers.items()]
+    stamp = _fingerprint([cfg["active_instance"], recipe, spec, managers, has_stack])
+    if revision is not None and stamp != revision:
+        raise CliError(E_BAD_PARAM, "配方或工作流已变化，请重新预览")
+    if target is not None or (has_stack and (not dry_run or len(managers) == 1)):
+        target = _target_key(managers, target)
+    updates = dict(params)
+    if target is not None:
+        updates[target] = stack
+    defaults = spec.get("defaults") or {}
+    snap = _snapshot_defaults(defaults, list(updates))
+    result = dict(name=name, workflow=wf, lora_count=len(stack), lora=stack, params=params,
+                  chain=recipe["chain"], undo=snap, instance_id=cfg["active_instance"],
+                  target=target, targets=choices, has_stack=has_stack, revision=stamp)
+    if not updates and not has_stack:
+        raise CliError(E_BAD_PARAM, "配方没有可应用的参数")
     if dry_run:
-        return {
-            "name": name, "workflow": wf, "dry_run": True,
-            "lora_count": len(stack), "params": r["params"],
-            "before": snap["set"], "undo": snap,
-        }
+        return dict(result, dry_run=True, before=snap["set"])
+    if snap["set"] == updates:
+        return dict(result, changed=False)
 
-    def mutate(data: dict) -> None:
-        defaults = data.setdefault("defaults", {})
-        if include_stack:
-            defaults["lora_stack"] = stack
-        for k, v in r["params"].items():
-            defaults[k] = v
+    def mutate(current):
+        if current.get("fields") != spec["fields"] or (current.get("defaults") or {}) != defaults:
+            raise CliError(E_BAD_PARAM, "工作流已变化，请重新预览")
+        current.setdefault("defaults", {}).update(updates)
 
-    undo_path = _undo_path()
-    before_undo = undo_path.read_bytes() if undo_path.is_file() else None
-    # 先写可撤销快照，再改工作流；若改工作流失败，恢复旧 undo 文件避免脏记录。
-    _write_undo(wf, name, snap)
+    undo_path = _undo_path(cfg=cfg)
+    previous = _load_json(undo_path)
+    record = dict(style=name, ts=int(time.time()), operation=secrets.token_hex(16), fields=_fingerprint(spec["fields"]),
+                  after=updates, target=target, **snap)
+    _check_instance(config.load(), cfg["active_instance"])
+    _write_json_atomic(undo_path, {**previous, wf: record})
     try:
         registry.update_spec_file(wf, mutate)
     except BaseException:
-        if before_undo is None:
-            try:
-                undo_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if previous:
+            _write_json_atomic(undo_path, previous)
         else:
-            try:
-                previous = json.loads(before_undo.decode('utf-8-sig'))
-            except Exception:
-                previous = {}
-            _write_json_atomic(undo_path, previous if isinstance(previous, dict) else {})
+            undo_path.unlink(missing_ok=True)
         raise
-
-    return {
-        "name": name,
-        "workflow": wf,
-        "lora_count": len(stack),
-        "lora": [{"name": e["name"], "strength": e["strength"]} for e in stack],
-        "params": r["params"],
-        "chain": r["chain"],
-        "undo": snap,
-    }
+    return dict(result, changed=True, undo_id=_fingerprint(record))
 
 
 @_locked
-def undo_style(workflow: str) -> dict:
-    data = _load_json(_undo_path())
+@workflow_store.lock()
+def undo_style(workflow: str, *, instance=None, undo_id=None) -> dict:
+    if not plugins.can_write():
+        raise CliError("forbidden", "只读账号不能撤销工作流配方")
+    cfg = config.load()
+    _check_instance(cfg, instance)
+    path = _undo_path(cfg=cfg)
+    data = _load_json(path)
     if workflow not in data:
         raise CliError(E_NOT_FOUND, f"{workflow} 没有可撤销的切换记录")
     rec = data[workflow]
-    registry.get(workflow)  # 确认工作流仍存在
+    if undo_id is not None and undo_id != _fingerprint(rec):
+        raise CliError(E_BAD_PARAM, "撤销记录已更新，请刷新后核对")
+
+    previous = rec.get("set") or {}
+    remove = rec.get("remove") or []
+    registry.load_all(refresh=True)
+    spec = registry.get(workflow)
+    defaults = spec.get("defaults") or {}
+    restored = _snapshot_defaults(defaults, [*previous, *remove]) == dict(set=previous, remove=remove)
+    if not restored and any(defaults.get(k) != v for k, v in rec.get("after", {}).items()):
+        raise CliError(E_BAD_PARAM, "工作流默认值已变化，已保留当前设置")
+    if not restored and "fields" in rec and rec["fields"] != _fingerprint(spec["fields"]):
+        raise CliError(E_BAD_PARAM, "管理器映射已变化，请先核对工作流")
 
     def mutate(d: dict) -> None:
+        if d.get("fields") != spec["fields"] or (d.get("defaults") or {}) != spec.get("defaults", {}):
+            raise CliError(E_BAD_PARAM, "工作流已变化，请重新核对")
         defaults = d.setdefault("defaults", {})
-        for k, v in (rec.get("set") or {}).items():
-            defaults[k] = v
-        for k in rec.get("remove") or []:
+        defaults.update(previous)
+        for k in remove:
             defaults.pop(k, None)
 
-    registry.update_spec_file(workflow, mutate)
-    data.pop(workflow, None)
-    _write_json_atomic(_undo_path(), data)
-    return {"workflow": workflow, "restored": rec.get("style"), "keys": sorted((rec.get("set") or {}).keys())}
+    # 写回后若清理撤销文件中断，重试只清记录。
+    if not restored:
+        _check_instance(config.load(), cfg["active_instance"])
+        registry.update_spec_file(workflow, mutate)
+    data.pop(workflow)
+    _write_json_atomic(path, data)
+    return dict(workflow=workflow, restored=rec.get("style"), keys=sorted((rec.get("set") or {}).keys()),
+                restored_target=rec.get("target"), undo_id=_fingerprint(rec))
 
 
 @_locked
@@ -440,39 +516,38 @@ def save_style(
     workflow: str | None = None,
     extends: str | None = None,
     keys: list[str] | None = None,
+    *, target=None, instance=None,
 ) -> dict:
-    """把工作流当前状态存成画风：LoRA 栈必存，params 按 keys 抓当前值。"""
-    wf = str(workflow or config.load().get("default_workflow") or "").strip()
+    """保存所选管理器的完整栈及勾选参数。"""
+    if not plugins.can_write():
+        raise CliError("forbidden", "只读账号不能保存工作流配方")
+    cfg = config.load()
+    _check_instance(cfg, instance)
+    wf = str(workflow or cfg.get("default_workflow") or "").strip()
     if not wf:
         raise CliError(E_BAD_PARAM, "保存画风需要 --wf")
     spec = registry.get(wf)
-    from agentbridge.services import lora as lora_svc
-
     entries = []
-    if any(f.get("type") == "loras" for f in spec.get("fields", [])) or spec.get("lora_backend") == "chain":
-        entries, _src = lora_svc.current_stack(spec)
-    item: dict = {
-        "workflow": wf,
-        "lora": registry.dump_lora_specs(entries),
-        "created": int(time.time()),
-    }
+    if target is not None or any(f.get("type") == "loras" for f in spec["fields"]):
+        managers = _managers(spec)
+        key = _target_key(managers, target)
+        if managers[key].get("lora_error"):
+            raise CliError(E_BAD_PARAM, "所选 LoRA 管理器的默认栈格式不合法")
+        entries = managers[key]["default_items"]
+    item = {"workflow": wf, "lora": entries, "created": int(time.time())}
     if extends:
         item["extends"] = extends
     if keys:
-        current = {}
-        try:
-            desc = registry.describe(spec, full=True)
-            current = {f["key"]: f.get("default") for f in desc.get("fields", [])}
-        except Exception:
-            pass
+        desc = registry.describe(spec, full=True)
+        current = {f["key"]: f.get("default") for f in desc["fields"] if f.get("type") != "loras"}
         item["params"] = {
             k: current[k] for k in keys
             if k in current and current[k] not in (None, "")
         }
 
-    data = _load()
+    data = _load(cfg=cfg, strict=True)
     data[name] = item
-    _save(data)
+    _save(data, cfg=cfg)
     return {"name": name, "workflow": wf, "lora_count": len(entries), "params": sorted((item.get("params") or {}))}
 
 
@@ -528,16 +603,16 @@ def recipe_from_archive(payload: dict) -> dict:
     只写 style.json，不修改工作流 defaults；之后可在「工作流配方」面板一键切换/撤销。
     未指定 workflow 时绑定到当前默认工作流；没有默认工作流则明确报错。
     """
-    from agentbridge import plugins
     if not plugins.can_write():
         raise CliError("forbidden", "只读账号不能生成工作流配方")
     payload = payload if isinstance(payload, dict) else {}
+    cfg = config.load()
     workflow = payload.get("workflow")
     if workflow is not None and not isinstance(workflow, str):
         raise CliError(E_BAD_PARAM, "workflow 必须是字符串")
     workflow = str(workflow or "").strip()
     if not workflow:
-        workflow = str(config.load().get("default_workflow") or "").strip()
+        workflow = str(cfg.get("default_workflow") or "").strip()
     if not workflow:
         raise CliError(
             E_BAD_PARAM,
@@ -602,8 +677,6 @@ def recipe_from_archive(payload: dict) -> dict:
         active = raw.get("active", True)
         if not isinstance(active, bool):
             raise CliError(E_BAD_PARAM, "LoRA active 必须是布尔值")
-        if not active:
-            continue
         strength = number(raw.get("strength", raw.get("model_weight", 1.0)),
                           "LoRA 模型权重", minimum=-100, maximum=100)
         clip_raw = raw.get("clip_strength", raw.get("clipStrength", raw.get("clip_weight", strength)))
@@ -612,7 +685,7 @@ def recipe_from_archive(payload: dict) -> dict:
             "name": name_raw,
             "strength": strength,
             "clipStrength": clip,
-            "active": True,
+            "active": active,
         })
     try:
         parsed_stack = registry.parse_lora_specs(entries)
@@ -622,7 +695,7 @@ def recipe_from_archive(payload: dict) -> dict:
         raise CliError(E_BAD_PARAM, f"LoRA 栈无效：{exc}") from None
     stack = registry.dump_lora_specs(parsed_stack)
 
-    data = _load()
+    data = _load(cfg=cfg, strict=True)
     title_raw = payload.get("title", payload.get("name", "画风档案"))
     if title_raw is None:
         title_raw = "画风档案"
@@ -643,8 +716,9 @@ def recipe_from_archive(payload: dict) -> dict:
         if slot and slot in known:
             params[slot] = positive
     negative = text_value(payload.get("negative"), "negative")
-    if negative.strip() and "negative" in known:
-        params["negative"] = negative
+    negative_slot = spec.get("negative_slot") or "negative"
+    if negative.strip() and negative_slot in known:
+        params[negative_slot] = negative
 
     sampler = payload.get("sampler")
     if sampler is not None and not isinstance(sampler, dict):
@@ -670,16 +744,18 @@ def recipe_from_archive(payload: dict) -> dict:
         if key in known and key not in params:
             params[key] = value
 
-    item = {"workflow": workflow, "lora": stack, "created": int(time.time())}
+    item = {"workflow": workflow, "created": int(time.time())}
+    if stack:
+        item["lora"] = stack
     if params:
         item["params"] = params
     data[recipe_name] = item
-    _save(data)
+    _save(data, cfg=cfg)
     source = payload.get("file") or payload.get("source") or ""
     return {
         "name": recipe_name,
         "workflow": workflow,
-        "lora_count": len(stack),
+        "lora_count": sum(row["active"] for row in stack),
         "params": sorted(params),
         "source": str(source)[:512] if isinstance(source, str) else "",
     }
@@ -752,6 +828,7 @@ def register(sub, root):
     c = sp.add_parser("use", help="一键切换画风（写进工作流 defaults，下次出图生效）")
     c.add_argument("name")
     c.add_argument("--wf", help="覆盖画风里绑定的工作流")
+    c.add_argument("--target", help="写入的 LoRA 管理器参数键")
     c.add_argument("--dry-run", action="store_true", help="只看会改成什么，不落盘")
     c.add_argument("--check", action="store_true", help="先校验 LoRA 名，缺了就报错")
     c.add_argument("--human", action="store_true")
@@ -765,6 +842,7 @@ def register(sub, root):
     e = sp.add_parser("save", help="把工作流当前状态存成画风")
     e.add_argument("name")
     e.add_argument("--wf")
+    e.add_argument("--target", help="读取的 LoRA 管理器参数键")
     e.add_argument("--extends")
     e.add_argument("--keys", help="顺带抓哪些参数当前值，例：positive,negative,steps,cfg")
     e.add_argument("--human", action="store_true")
@@ -836,7 +914,7 @@ def _run_use(args) -> int:
                 f"画风 {args.name} 里有找不到的 LoRA：{', '.join(unknown)}",
                 hint="用 `style show <名字> --check` 看全量，改完再切。",
             )
-    res = apply_style(args.name, args.wf, dry_run=args.dry_run)
+    res = apply_style(args.name, args.wf, dry_run=args.dry_run, target=args.target)
     human = (
         f"[{'预演' if args.dry_run else '已切换'}] {args.name} → {res['workflow']}"
         f"（{res['lora_count']} 条 LoRA"
@@ -844,6 +922,8 @@ def _run_use(args) -> int:
         + "）"
         + ("" if args.dry_run else "\n下次出图生效；改错了用 `style undo --wf " + res["workflow"] + "`")
     )
+    if res["has_stack"]:
+        human += "\n管理器：" + (res["target"] or " / ".join(t["key"] for t in res["targets"]) or "无可用目标")
     emit_ok(res, human=human, as_json=not args.human)
     return 0
 
@@ -856,7 +936,7 @@ def _run_undo(args) -> int:
 
 def _run_save(args) -> int:
     keys = [k.strip() for k in (args.keys or "").split(",") if k.strip()]
-    res = save_style(args.name, args.wf, args.extends, keys or None)
+    res = save_style(args.name, args.wf, args.extends, keys or None, target=args.target)
     emit_ok(
         res,
         human=f"已保存画风 {args.name} → {res['workflow']}（{res['lora_count']} 条 LoRA）",
@@ -914,35 +994,25 @@ def _q(query: dict, key: str) -> str:
 
 def _api_list(query):
     wf = _q(query, "wf") or None
-    data = _load()
-    items = _list_styles(data, wf)
-    workflows = sorted({i["workflow"] for i in items if i.get("workflow")})
-    # 一次展开全部画风，再按工作流分组比对当前栈，避免每个工作流重复读盘/解析。
+    cfg = config.load()
+    data = _load(cfg=cfg)
     by_workflow: dict[str, list[tuple[str, tuple]]] = {}
-    for name in data:
-        try:
-            r = resolve_style(name, _data=data)
-        except CliError:
-            continue
-        if r.get("workflow"):
-            by_workflow.setdefault(str(r["workflow"]), []).append((name, _stack_key(r["lora"])))
+    items = _list_styles(data, wf, stacks=by_workflow)
+    workflows = sorted({i["workflow"] for i in items if i.get("workflow")})
     current = {}
-    if workflows:
-        from agentbridge.services import lora as lora_svc
-        for w in workflows:
-            try:
-                spec = registry.get(w)
-                entries, _src = lora_svc.current_stack(spec)
-                key = _stack_key(entries)
-                current[w] = [name for name, stack_key in by_workflow.get(w, []) if stack_key == key]
-            except Exception:
-                current[w] = []
-    return {"items": items, "workflows": workflows, "current": current}
+    for w in workflows:
+        try:
+            keys = _current_keys(registry.get(w))
+            current[w] = [name for name, stack_key in by_workflow.get(w, []) if stack_key in keys]
+        except CliError:
+            current[w] = []
+    undo = _load_json(_undo_path(cfg=cfg))
+    history = [{"workflow": key, "name": rec.get("style"), "undo_id": _fingerprint(rec)}
+               for key, rec in undo.items() if not wf or key == wf]
+    return dict(items=items, workflows=workflows, current=current, instance_id=cfg["active_instance"], undo=history)
 
 
 def style_snapshots(payload):
-    from agentbridge import plugins
-
     if not plugins.is_local_admin_context():
         raise CliError("forbidden", "仅本机管理员可读取画风快照")
     if payload:
@@ -956,7 +1026,6 @@ def style_snapshots(payload):
 
 
 def style_text(payload):
-    from agentbridge import plugins
     if not plugins.can_write():
         raise CliError('forbidden', '仅管理员可查看画风文本')
     name = payload.get('name')
@@ -975,17 +1044,22 @@ def style_text(payload):
 
 
 def _api_use(query, body):
-    name = str((body or {}).get("name") or _q(query, "name")).strip()
+    body = body or {}
+    dry_run = body.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        raise CliError(E_BAD_PARAM, "dry_run 必须是布尔值")
+    name = str(body.get("name") or _q(query, "name")).strip()
     if not name:
         raise CliError(E_BAD_PARAM, "name 必填")
-    return apply_style(name, (body or {}).get("workflow") or _q(query, "wf") or None)
+    return apply_style(name, body.get("workflow") or _q(query, "wf") or None, dry_run,
+                       target=body.get("target"), instance=body.get("instance_id"), revision=body.get("revision"))
 
 
 def _api_undo(query, body):
     wf = str((body or {}).get("workflow") or _q(query, "wf")).strip()
     if not wf:
         raise CliError(E_BAD_PARAM, "workflow 必填")
-    return undo_style(wf)
+    return undo_style(wf, instance=(body or {}).get("instance_id"), undo_id=(body or {}).get("undo_id"))
 
 
 def _api_save(query, body):
@@ -996,7 +1070,8 @@ def _api_save(query, body):
     keys = body.get("keys") or None
     if isinstance(keys, str):
         keys = [k.strip() for k in keys.split(",") if k.strip()]
-    return save_style(name, body.get("workflow"), body.get("extends"), keys)
+    return save_style(name, body.get("workflow"), body.get("extends"), keys,
+                      target=body.get("target"), instance=body.get("instance_id"))
 
 
 def _api_delete(query, body):
