@@ -12,16 +12,19 @@ from .recipe_model import digest
 _KEYS = {'image': 'resource_id', 'recipe': 'recipe_id', 'family': 'family_id'}
 
 
-_FAMILIES = '''
-            SELECT c.recipe_id,c.seq,coalesce(f.value,c.auto_family) AS family_id,
-                coalesce(CAST(star.value AS INTEGER),c.pinned OR EXISTS (
-                    SELECT 1 FROM recipe_sources s JOIN recipe_stars USING(asset_id)
-                    JOIN assets a ON a.id=s.asset_id WHERE s.recipe_id=c.recipe_id AND s.live AND a.kind='text'
-                )) AS favorite
-            FROM recipe_cards c
+def _family_rows(columns, starred, scan=''):
+    return f'''
+            SELECT {columns},coalesce(f.value,c.auto_family) AS family_id,
+                coalesce(CAST(star.value AS INTEGER),c.pinned OR {starred}) AS favorite
+            FROM recipe_cards c {scan}
             LEFT JOIN recipe_choices f ON f.kind='family' AND f.subject=c.recipe_id AND f.target=''
             LEFT JOIN recipe_choices star ON star.kind='recipe' AND star.subject=c.recipe_id AND star.target=''
-'''
+    '''
+
+
+_FAMILIES = _family_rows('c.recipe_id,c.seq', '''EXISTS (
+    SELECT 1 FROM recipe_sources s JOIN recipe_stars USING(asset_id)
+    JOIN assets a ON a.id=s.asset_id WHERE s.recipe_id=c.recipe_id AND s.live AND a.kind='text')''')
 
 
 def prepare(db):
@@ -37,34 +40,44 @@ def prepare(db):
     db.execute('CREATE INDEX by_family ON members(family_id)')
 
 
-def _edges(db, scope, *, batch=None):
+def _edges(db, scope, *, batch=None, tagged=False):
     # 借用已有例图时，集合、词和标签仍归登记记录，避免串入原图上的其他配方。
     pictures = 'catalog_items'
     restrict = ''
+    borrowed = manual = ''
     if batch is not None:
         db.execute('''CREATE TEMP TABLE visual_images AS
                       SELECT asset_id,resource_id,version,kind,preview_sha256 FROM catalog_items
                       WHERE asset_id IN (SELECT value FROM json_each(?))''', (json.dumps(batch),))
         pictures = 'visual_images'
         restrict = 'AND asset_id IN (SELECT asset_id FROM visual_images)'
+    if tagged:
+        restrict = 'AND asset_id IN (SELECT asset_id FROM tagged)'
+        borrowed = 'AND s.asset_id IN (SELECT asset_id FROM tagged)'
+        manual = 'AND coalesce(s.asset_id,c.asset_id) IN (SELECT asset_id FROM tagged)'
+    archive_images = 'tagged' if tagged else pictures
+    # 标签已缩小关联集，让 SQLite 按命中行查资源主键，避免反向遍历全库。
+    image_join = 'CROSS JOIN' if tagged else 'JOIN'
     db.execute(f'''CREATE TEMP TABLE edges AS
         WITH automatic AS (
             SELECT recipe_id,asset_id,version,NULL AS source_id FROM recipe_sources
                 WHERE live AND asset_id IS NOT NULL {restrict}
             UNION ALL SELECT s.recipe_id,c.asset_id,s.version,NULL FROM recipe_sources s
-                JOIN {pictures} c ON c.version=s.digest AND c.kind='image' WHERE s.live AND s.asset_id IS NULL
+                JOIN {archive_images} c ON c.version=s.digest AND c.kind='image' WHERE s.live AND s.asset_id IS NULL
             UNION ALL SELECT s.recipe_id,c.asset_id,s.version,s.asset_id FROM recipe_sources s
                 JOIN recipe_versions v USING(recipe_id,version)
                 JOIN {pictures} c ON c.resource_id=json_extract(v.source,'$.image.resource_id') AND c.version=s.digest
-                WHERE s.live AND s.asset_id IS NOT NULL AND s.digest IS NOT NULL
+                WHERE s.live AND s.asset_id IS NOT NULL AND s.digest IS NOT NULL {borrowed}
                 AND json_extract(v.source,'$.image.scope')=? AND (c.kind='image' OR c.preview_sha256 IS NOT NULL))
-        SELECT a.* FROM automatic a JOIN {pictures} c USING(asset_id)
+        SELECT a.* FROM automatic a {image_join} {pictures} c USING(asset_id)
             WHERE NOT EXISTS (SELECT 1 FROM recipe_choices x WHERE x.kind='link'
                 AND x.subject=a.recipe_id AND x.target=c.resource_id)
         UNION SELECT x.subject,c.asset_id,x.value,s.asset_id FROM recipe_choices x
             JOIN {pictures} c ON c.resource_id=x.target JOIN recipe_cards f ON f.recipe_id=x.subject
             LEFT JOIN recipe_sources s ON s.recipe_id=x.subject AND s.version=x.value AND s.live AND s.digest IS NOT NULL
-            WHERE x.kind='link' AND x.value<>'' ''', (scope,))
+            WHERE x.kind='link' AND x.value<>'' {manual}''', (scope,))
+    if tagged:
+        return
     db.execute('CREATE INDEX by_member ON edges(recipe_id)')
     db.execute('CREATE INDEX by_image ON edges(asset_id)')
 
@@ -371,7 +384,7 @@ def _candidate(scope, row):
 
 
 # artist 在卡片索引中已转成小写，回填时只取原文。常见的画风词配方无需读取版本正文。
-_DRAW_FIELDS = '''r.recipe_id,r.version,r.title,r.style_words,r.created_at,f.family_id,f.favorite,
+_DRAW_FIELDS = '''r.recipe_id,r.version,r.title,r.style_words,r.created_at,
     CASE WHEN r.style_words='' AND r.artist<>'' THEN (
         SELECT json_extract(v.snapshot,'$.artist') FROM recipe_versions v
         WHERE v.recipe_id=r.recipe_id AND v.version=r.version) END AS artist'''
@@ -381,7 +394,7 @@ def current_candidate(db, scope, key, version):
     from agentbridge import plugins
 
     row = db.execute(f'''WITH families AS ({_FAMILIES} WHERE c.recipe_id=?)
-        SELECT {_DRAW_FIELDS},coalesce(u.uses,0) AS uses,v.snapshot
+        SELECT {_DRAW_FIELDS},f.family_id,f.favorite,coalesce(u.uses,0) AS uses,v.snapshot
         FROM recipe_cards r JOIN families f USING(recipe_id) JOIN recipe_versions v USING(recipe_id,version)
         LEFT JOIN recipe_usage u USING(recipe_id) WHERE r.recipe_id=? AND r.version=?''', (key, key, version)).fetchone()
     if not row:
@@ -400,6 +413,35 @@ def _private(value):
     return isinstance(value, str) and _PRIVATE_PATH.search(value) is not None
 
 
+def _draw_query(db, scope, filters, lora_index, clauses):
+    # 只有正向标签条件才能从关联资源出发。仅排除标签时，无例图配方也可能命中。
+    tagged = (isinstance(filters, dict) and filters.keys() <= {'tags_all', 'tags_any', 'tags_none'}
+              and ('tags_all' in filters or 'tags_any' in filters))
+    if tagged:
+        terms, args = catalog_query._conditions(filters, 'resource')
+        db.execute('CREATE TEMP TABLE tagged(asset_id INTEGER PRIMARY KEY,version TEXT,kind TEXT)')
+        db.execute(f'''INSERT INTO tagged SELECT c.asset_id,c.version,c.kind FROM catalog_items c
+                       WHERE {' AND '.join(terms)}''', args)
+        db.execute("CREATE INDEX tagged_version ON tagged(version) WHERE kind='image'")
+        _edges(db, scope, tagged=True)
+        clauses.append('r.recipe_id IN (SELECT recipe_id FROM edges)')
+    elif filters != {}:
+        prepare(db)
+        _match(db, scope, 'recipe', filters, lora_index)
+        clauses.append('r.recipe_id IN (SELECT recipe_id FROM matches)')
+        return f'''SELECT {_DRAW_FIELDS},f.family_id,f.favorite,f.uses
+                   FROM recipe_cards r JOIN members f USING(recipe_id)'''
+
+    # 抽取无需主配方窗口。按已有收藏反查来源，避免逐卡查全部例图；全库读按表顺序取正文。
+    starred = '''c.recipe_id IN (SELECT s.recipe_id FROM recipe_stars t
+        CROSS JOIN recipe_sources s ON s.asset_id=t.asset_id CROSS JOIN assets a ON a.id=t.asset_id
+        WHERE s.live AND a.kind='text')'''
+    families = _family_rows('c.*', starred, '' if tagged else 'NOT INDEXED')
+    return f'''WITH families AS ({families})
+               SELECT {_DRAW_FIELDS},r.family_id,r.favorite,coalesce(u.uses,0) AS uses
+               FROM families r LEFT JOIN recipe_usage u USING(recipe_id)'''
+
+
 def candidates(db, scope, revision, params, inventory):
     consume = params.get('consume')
     limit = params.get('limit', 200 if consume is not None else 40)
@@ -415,14 +457,10 @@ def candidates(db, scope, revision, params, inventory):
             raise CliError('asset_conflict', '画风库已更新，请从第一页重新查询。')
         clauses.append('(r.created_at,r.recipe_id) < (?,?)')
         args.extend((date, key))
-    prepare(db)
-    if filters != {}:
-        _match(db, scope, 'recipe', filters, lora_index)
-        clauses.append('r.recipe_id IN (SELECT recipe_id FROM matches)')
+    query = _draw_query(db, scope, filters, lora_index, clauses)
     where = ' AND '.join(clauses) or '1'
-    rows = db.execute(f'''SELECT {_DRAW_FIELDS},f.uses FROM recipe_cards r JOIN members f USING(recipe_id)
-        WHERE {where} ORDER BY r.created_at DESC,r.recipe_id DESC LIMIT ?''',
-        [*args, -1 if consume is not None else limit + 1])
+    rows = db.execute(f'''{query} WHERE {where} ORDER BY r.created_at DESC,r.recipe_id DESC LIMIT ?''',
+                      [*args, -1 if consume is not None else limit + 1])
     if consume is not None:
         while batch := rows.fetchmany(limit):
             consume([_candidate(scope, row) for row in batch])
