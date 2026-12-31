@@ -678,6 +678,7 @@ window.MimiDraft=(()=>{
         if(!group) throw Error('请选择当前可编辑的 LoRA 管理器');
         const metadata=loraGroupMetadata(group);
         delete metadata.version;
+        delete metadata.source;
         patch.loraDrafts={[target]:{...metadata,stack:plan.lora}};
       }
       return patch;

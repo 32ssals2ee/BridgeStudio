@@ -175,7 +175,21 @@ async function workflowPicker(preset=null){
     if(!Array.isArray(info.stack)){
       editor.append(div(hint('此工作流没有可调的 LoRA 栈')));return;
     }
-    const stack=(preset||info.stack).map((x,i)=>({origin:preset?null:i,...(x.version?{version:x.version}:{}),
+    // A preset replaces the group. Only edits of the inspected stack refer to target row indices.
+    const incoming=Array.isArray(preset)?{rows:preset}:preset;
+    const group={};
+    if(incoming){
+      for(const key of ['active','stage','order','version']){
+        if(incoming[key]!==undefined)group[key]=incoming[key];
+      }
+      const source=Object.fromEntries(Object.entries(incoming.source||{}).filter(([,v])=>v!=null&&v!==''));
+      if(Object.keys(source).length)group.source=source;
+      const order=Number.isInteger(group.order)?'第 '+(group.order+1)+' 组':'';
+      const label=[incoming.name,order,group.version,source.scope,source.recipe_id||source.resource_id,source.version];
+      editor.append(row(check('启用本组 LoRA',group.active!==false,on=>group.active=on),hint(label.filter(Boolean).join(' · '))));
+    }
+    const stack=(incoming?incoming.rows:info.stack).map((x,i)=>({origin:incoming?null:i,...(x.version?{version:x.version}:{}),
+      ...(incoming&&x.trigger?{trigger:x.trigger}:{}),
       name:x.name||'',strength:Number(x.strength??1),
       clipStrength:Number(x.clipStrength??x.clip_strength??x.strength??1),active:x.active!==false}));
     const rows=el('div','stackRows');
@@ -184,7 +198,7 @@ async function workflowPicker(preset=null){
       const version=hint(x.version||'');
       const name=field(x.name,'LoRA 文件名',v=>{
         if(v===x.name)return;
-        x.name=v;x.origin=null;delete x.version;version.textContent='';
+        x.name=v;x.origin=null;delete x.version;delete x.trigger;version.textContent='';
       });
       return row(check('',x.active,on=>x.active=on),div(name,version),
         weight('strength'),weight('clipStrength'),btn('×',()=>{stack.splice(i,1);refresh();},'','移除 LoRA'));
@@ -194,7 +208,7 @@ async function workflowPicker(preset=null){
       btn('应用到当前草稿',async()=>{
         const items=stack.map(({origin,...item})=>item);
         const origins=stack.map(x=>x.origin??null);
-        await bridge.request('creative.lora',{ticket:info.ticket,items,origins});
+        await bridge.request('creative.lora',{ticket:info.ticket,items,origins,...(incoming?{group}:{})});
         modal.close();notify('已更新本次出图的 LoRA 栈');
       },'primary')));
   }

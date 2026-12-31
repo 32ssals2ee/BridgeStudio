@@ -557,7 +557,7 @@ function validLoraName(name){
 function validLoraSource(value){
   return typeof value==='string' && value.trim() && value.length<=512 && !value.includes('\0');
 }
-const loraMetadataKeys=['active','stage','order','version'];
+const loraMetadataKeys=['active','stage','order','version','source'];
 function loraExtensions(group){
   const extensions={...group};
   for(const key of loraMetadataKeys) delete extensions[key];
@@ -572,6 +572,15 @@ function loraGroupMetadata(group){
   }
   const meta={};
   for(const key of loraMetadataKeys) if(Object.hasOwn(group,key)) meta[key]=group[key];
+  if(Object.hasOwn(meta,'source')){
+    const source=meta.source;
+    if(!source || typeof source!=='object' || Array.isArray(source) ||
+       Object.entries(source).some(([key,value])=>key==='revision' ? !Number.isSafeInteger(value) || value<0 :
+         !['scope','recipe_id','resource_id','version','model','model_version'].includes(key) || !validLoraSource(value))){
+      throw Error('LoRA 组来源无效，请重新选择画风');
+    }
+    meta.source={...source};
+  }
   return meta;
 }
 function checkedLoraStack(items, fromHub=false){

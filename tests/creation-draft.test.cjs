@@ -287,15 +287,8 @@ test('dual groups keep independent switches, duplicate versions and precision th
   assert.deepEqual(params.moss,expected);
 });
 
-test('workshop edits keep the exact duplicate row, guard the draft and survive undo and reopen',async()=>{
-  const store=service(),h=await open(store,'dual');await h.draft.ready();
-  const {context:ctx,state}=h;
-  const moss=sourceGroup('MOSS',1,false),k2=sourceGroup('K2',0,true);
-  h.draft.apply({loraDrafts:{k2,moss}},h.draft.snapshot());
-  ctx.activateLoraField('moss',state.detail);
-  ctx.StudioEdits.seed(state.loraStack[0],['first'],true);
-  ctx.StudioEdits.seed(state.loraStack[1],['second'],true);
-  const before=h.draft.snapshot().content;
+function workshopBridge(h){
+  const ctx=h.context;
   let reply,admin=true;
   const child={location:{pathname:'/plugin/creative_studio/'},postMessage:m=>{reply=m;}};
   const frame={contentWindow:child};
@@ -310,6 +303,65 @@ test('workshop edits keep the exact duplicate row, guard the draft and survive u
     return reply;
   }
   const inspect=async()=> (await message('creative.inspect',{editStack:true})).data;
+  return {inspect,message,revoke:()=>{admin=false;}};
+}
+
+test('a reversed workshop group replaces only its target and remains bypassed after reopen',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const {context:ctx,state}=h;
+  const {inspect,message}=workshopBridge(h);
+  h.draft.apply({loraDrafts:{k2:sourceGroup('k2',0,true),moss:sourceGroup('old',0,true)}},h.draft.snapshot());
+  ctx.activateLoraField('moss',state.detail);
+  ctx.StudioEdits.seed(state.loraStack[12],['old'],true);
+  const before=h.draft.snapshot().content;
+  const {stack,...group}=sourceGroup('moss',1,false);
+  group.source={scope:'library',recipe_id:'history',version:'past',revision:3};
+  stack[12].trigger={enabled:true,words:['SOURCE12','skip'],disabled:['skip']};
+  stack[0].trigger={enabled:false,words:['SOURCE0'],disabled:[]};
+  const patch={ticket:(await inspect()).ticket,group,items:stack,origins:stack.map(()=>null)};
+  const apply=data=>message('creative.lora',{...patch,...data});
+  assert.ok((await apply()).ok);
+  const after=h.draft.snapshot().content;
+  assert.deepEqual(after.loraDrafts.moss,{...group,stack,dirty:true,target:before.loraDrafts.moss.target});
+  assert.deepEqual(after.loraDrafts.k2,before.loraDrafts.k2);
+  assert.equal(h.el('#loraGroupToggle')['aria-checked'],'false');
+  assert.equal((await apply()).ok,false);
+  await h.draft.save();
+  const next=await open(store);await next.draft.ready();
+  assert.deepEqual(next.draft.snapshot().content,after);
+  const params=next.context.collectParams(true);
+  assert.equal(params.moss.length,16);
+  assert.ok(params.moss.every(row=>!row.active&&Object.keys(row).length===4));
+  assert.equal(params.k2.filter(row=>row.active).length,11);
+  assert.equal(params.__studio_words,undefined);
+  next.el('#loraGroupToggle').onclick();
+  assert.deepEqual([...next.context.collectParams(true).__studio_words],['SOURCE12']);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot().content,before);
+  patch.ticket=(await inspect()).ticket;
+  const field=state.detail.fields.find(f=>f.key==='moss');
+  field.lora_model_only=true;
+  assert.match((await apply()).error,/CLIP/);
+  delete field.lora_model_only;
+  for(const bad of [{group:{active:0}},{group:{source:{version:42}}},{group:{target:'k2'}},
+    {origins:stack.map((_,i)=>i)},{items:[{...layer,trigger:{words:['x'],disabled:['y']}}],origins:[null]}]){
+    assert.equal((await apply(bad)).ok,false);
+    assert.deepEqual(h.draft.snapshot().content,before);
+  }
+  assert.ok((await apply({group:{},items:[layer],origins:[null]})).ok);
+  assert.deepEqual(h.draft.snapshot().content.loraDrafts.moss,{stack:[layer],dirty:true,target:before.loraDrafts.moss.target});
+});
+
+test('workshop edits keep the exact duplicate row, guard the draft and survive undo and reopen',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const {context:ctx,state}=h;
+  const moss=sourceGroup('MOSS',1,false),k2=sourceGroup('K2',0,true);
+  h.draft.apply({loraDrafts:{k2,moss}},h.draft.snapshot());
+  ctx.activateLoraField('moss',state.detail);
+  ctx.StudioEdits.seed(state.loraStack[0],['first'],true);
+  ctx.StudioEdits.seed(state.loraStack[1],['second'],true);
+  const before=h.draft.snapshot().content;
+  const {inspect,message,revoke}=workshopBridge(h);
   const {ticket,stack}=await inspect();
   assert.equal(stack[1].version,'MOSS-1');
   const items=stack.slice(1);
@@ -335,7 +387,7 @@ test('workshop edits keep the exact duplicate row, guard the draft and survive u
   ctx.activateLoraField('k2',state.detail);
   assert.equal((await message('creative.lora',patch)).ok,false);
   patch.ticket=(await inspect()).ticket;
-  admin=false;
+  revoke();
   assert.equal((await message('creative.lora',patch)).ok,false);
 });
 

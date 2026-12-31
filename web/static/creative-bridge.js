@@ -2,6 +2,14 @@
 (function(){
   'use strict';
   let ticket='', snapshot='', generation=-1, stackPreview;
+  function transferredTrigger(trigger){
+    const words=list=>Array.isArray(list)&&list.length<=128&&list.every(word=>
+      typeof word==='string'&&word.trim()&&word.length<=256&&!/[,，\r\n\0]/.test(word));
+    if(!trigger||typeof trigger!=='object'||Object.keys(trigger).some(k=>!['enabled','words','disabled'].includes(k))||
+       (trigger.enabled!==undefined&&typeof trigger.enabled!=='boolean')||!words(trigger.words)||!words(trigger.disabled)||
+       trigger.disabled.some(word=>!trigger.words.includes(word)))throw Error('LoRA 触发词无效，请重新读取');
+    return {enabled:trigger.enabled===true,words:[...trigger.words],disabled:[...trigger.disabled]};
+  }
   const activeFrame=()=>document.getElementById('panelFrame');
   // A replaced workflow document needs a snapshot. A parked one still owns its live draft.
   const drafts=new Map();
@@ -119,7 +127,8 @@
         window.MimiDraft.checkPreview(stackPreview);
         const fields=visibleLoraFields(state.detail),variant=currentVariant(state.detail);
         const f=fields.find(x=>x.key===state.loraActiveKey);
-        if(!f||f.hidden||state.loraDetail!==state.detail||!Array.isArray(state.loraStack)||state.loraTarget!==loraTarget(f,variant))
+        if(!f||f.hidden||state.loraDetail!==state.detail||!Array.isArray(state.loraStack)||
+           state.loraTarget!==loraTarget(f,variant)||state.loraDrafts?.[f.key]?.target!==state.loraTarget)
           throw Error('当前变体没有可编辑的 LoRA 栈');
         const [,node,inputName]=JSON.parse(state.loraTarget);
         if(loraFieldError(state.detail,{...f,node,input:inputName})||fields.some(other=>{
@@ -128,12 +137,22 @@
         }))throw Error('LoRA 映射重复或不可用，请核对当前变体');
         const entries=checkedLoraStack(m.items);
         if(!Array.isArray(m.origins)||m.origins.length!==entries.length)throw Error('请重新读取 LoRA 栈');
+        let replacement;
+        if(m.group!==undefined){
+          if(!m.group||typeof m.group!=='object'||Array.isArray(m.group)||
+             Object.keys(m.group).some(key=>!loraMetadataKeys.includes(key))||m.origins.some(index=>index!==null))
+            throw Error('请重新读取 LoRA 分组');
+          replacement=loraGroupMetadata(m.group);
+          if(f.lora_model_only&&entries.length&&(Object.keys(replacement).length||m.items.some(row=>row.version)))
+            throw Error('请选择能调节 CLIP 权重的 LoRA 组');
+        }
         // Indices refer to the inspected stack, before deletions. New and renamed rows have no origin.
         const used=new Set();
         entries.forEach((item,i)=>{
           const index=m.origins[i], version=m.items[i].version;
           if(index===null){
             if(version)item.version=version;
+            if(replacement&&Object.hasOwn(m.items[i],'trigger'))item.trigger=transferredTrigger(m.items[i].trigger);
             return;
           }
           const old=state.loraStack[index];
@@ -144,7 +163,13 @@
           if(old.trigger)item.trigger=structuredClone(old.trigger);
         });
         ticket='';stackPreview=null;
-        saveUndo();state.loraStack=entries;state.loraDirty=true;
+        saveUndo();
+        if(replacement){
+          const groups=state.loraDrafts;
+          groups[f.key]={...loraExtensions(groups[f.key]),...replacement};
+          renderLoraSelector(state.detail);
+        }
+        state.loraStack=entries;state.loraDirty=true;
         renderLoraEditor();keepDraft();return reply({ok:true});
       }
       ticket='';stackPreview=null;
