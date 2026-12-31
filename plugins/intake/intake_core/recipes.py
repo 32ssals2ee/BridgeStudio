@@ -57,19 +57,43 @@ def _lora_inventory():
     return digest([instance, str(root), index.files if index else None]), index
 
 
+def _inventory(filters):
+    if isinstance(filters, dict) and 'lora_status' in filters:
+        if filters['lora_status'] not in ('complete', 'missing', 'unknown'):
+            raise CliError('bad_param', 'LoRA 文件状态需为 complete、missing 或 unknown。')
+        return _lora_inventory()
+
+
 def get(query):
     params = resources._page_params(resources._params(query))
     index, state, settings = _open(params)
     scope = resources.index_scope(index.database)
-    filters = params.get('filters')
-    inventory = None
-    if isinstance(filters, dict) and 'lora_status' in filters:
-        if filters['lora_status'] not in ('complete', 'missing', 'unknown'):
-            raise CliError('bad_param', 'LoRA 文件状态需为 complete、missing 或 unknown。')
-        inventory = _lora_inventory()
+    inventory = _inventory(params.get('filters'))
     with recipe_store.ready(index, state, settings) as db:
         revision = recipe_store.revision(db)
         return dict(recipe_query.read(db, scope, revision, params, inventory), scope=scope, revision=revision)
+
+
+def candidates(payload):
+    """本机抽取可在同一读事务分批消费。只为选中项取当前版本的完整快照。"""
+    if set(payload) == {'recipe'} and isinstance(payload['recipe'], dict):
+        ref = payload['recipe']
+        index, state, settings = _open(ref)
+        scope = resources.index_scope(index.database)
+        key, version = _reference(ref, scope, 'recipe_id')
+        with recipe_store.ready(index, state, settings) as db:
+            return recipe_query.current_candidate(db, scope, key, version)
+    if payload.keys() - {'scope', 'filters', 'limit', 'cursor', 'consume'}:
+        raise CliError('bad_param', '不支持的配方抽取参数。')
+    if 'consume' in payload and (not callable(payload['consume']) or 'cursor' in payload):
+        raise CliError('bad_param', '分批读取需要本机回调，不能指定分页游标。')
+    index, state, settings = _open(payload)
+    scope = resources.index_scope(index.database)
+    inventory = _inventory(payload.get('filters'))
+    with recipe_store.ready(index, state, settings) as db:
+        revision = recipe_store.revision(db)
+        page = recipe_query.candidates(db, scope, revision, payload, inventory)
+        return dict(page, scope=scope, revision=revision)
 
 
 def _reference(ref, scope, field):

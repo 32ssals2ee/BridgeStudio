@@ -302,7 +302,7 @@ def _accept(request, prepared):
             _identifier(request.get('draft_id'))
             if type(request.get('revision')) is not int or request['revision'] < 0:
                 raise CliError(E_BAD_PARAM, '草稿版本无效')
-        for item in request['items']:
+        for position, item in enumerate(request['items']):
             if (not isinstance(item, dict) or not isinstance(item.get('workflow'), str)
                     or not item['workflow'].strip() or not isinstance(item.get('params'), dict)
                     or not isinstance(item.get('draw', {}), dict)):
@@ -311,6 +311,8 @@ def _accept(request, prepared):
                 raise CliError(E_BAD_PARAM, '批次请求不能直接指定执行图或预检结果')
             if 'origin' in item and (prepared is _UNPREPARED or not isinstance(item['origin'], dict)):
                 raise CliError(E_BAD_PARAM, '作品来源只能由接力服务登记')
+            if 'draw' in item and item.get('origin', {}).get('action') not in ('retry', 'reseed'):
+                work_index.validate_draw(item['draw'], len(request['items']), [position])
         lock = _lock(operation_id, timeout=30)
         try:
             lock.acquire()

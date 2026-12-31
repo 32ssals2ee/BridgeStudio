@@ -141,6 +141,9 @@ def read_work(job_id):
         work['extracted'] = [dict(link) for link in db.execute('''SELECT scope, identity AS resource_id, version
             FROM work_links WHERE job_id=? AND kind='extracted' ''', (job_id,))]
     draft = work.get('draft') or {}
+    if 'draw' in item or 'draw' in draft:
+        item['draw'] = work_index.draw_for(item, draft, row['position'])
+        draft.pop('draw', None)
     work.update(item=item, url=url, draft=draft, draft_id=request.get('draft_id'), revision=request.get('revision'),
                 draw=item.get('draw', {}), selected=item.get('selected', draft.get('selected')), warnings=[])
     work['recipe'] = item.get('recipe') or work_index.reference(work['selected'], 'recipe')
