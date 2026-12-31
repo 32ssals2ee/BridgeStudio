@@ -516,7 +516,7 @@ $LASTEXITCODE</code></pre>
 <p>在图库按 Alt 拖动或长按约 0.45 秒拖出文件。选择原图、无数据副本或 BridgeShare 后，等副本就绪再松手。多选拖出最多 64 项。<a href="#use">图库操作</a></p>
 <h3 id="desktop-5">维护程序与构建</h3>
 <p>包根的 <code>卸载 Bridge Studio.exe</code> 是独立 x64 .NET Framework 4.8 WinForms 工具，可离线运行，无需 Python、WebView 或提权。安装版从「已安装的应用」卸载，重新运行安装器可修复。便携版可预览后移走或恢复已核验程序文件。<a href="#restore">卸载、恢复与票据用法</a></p>
-<p>在独立 Windows x64 构建目录使用 .NET Framework 4.8 编译器。<code>tools/portable.py</code> 先准备公开源码和桌面组件，再由 <code>companions/desktop/build_removal.py</code> 绑定清单并编译卸载器。用可信渠道的 <code>SHA256SUMS</code> 核验发布附件。<a href="#build">构建、测试与发行</a></p></section><section id="care"><a class="back" href="#home">回到首页 ↑</a><h2>停机、备份与迁移</h2><div class="toc"><a href="#care-1">认准正在使用的实例</a><a href="#care-2">停止写入并退出后台</a><a href="#care-3">确认数据根与外置目录</a><a href="#care-4">做一份可验证的备份</a><a href="#care-5">用副本试还原或迁移</a><a href="#care-6">工作流缺节点或依赖安装后仍报错</a><a href="#care-7">快照只恢复了一部分怎么办？</a><a href="#care-8">日常检查和交接</a></div><p>升级前请准备一份能独立还原的用户资料副本。安装器处理程序文件，便携版的 <code>.bridge-undo-</code> 只保存移走的程序文件。外部图库、工作流和数据库需要单独备份。</p>
+<p>在独立 Windows x64 构建目录使用 .NET Framework 4.8 编译器。<code>tools/portable.py</code> 先准备公开源码和桌面组件，再由 <code>companions/desktop/build_removal.py</code> 绑定清单并编译卸载器。用可信渠道的 <code>SHA256SUMS</code> 核验发布附件。<a href="#build">构建、测试与发行</a></p></section><section id="care"><a class="back" href="#home">回到首页 ↑</a><h2>停机、备份与迁移</h2><div class="toc"><a href="#care-1">认准正在使用的实例</a><a href="#care-2">停止写入并退出后台</a><a href="#care-3">确认数据根与外置目录</a><a href="#care-4">做一份可验证的备份</a><a href="#care-5">用副本试还原或迁移</a><a href="#care-6">工作流缺节点或依赖安装后仍报错</a><a href="#care-7">快照只恢复了一部分怎么办？</a><a href="#care-8">日常检查和交接</a><a href="#care-9">生成时调整界面资源</a></div><p>升级前请准备一份能独立还原的用户资料副本。安装器处理程序文件，便携版的 <code>.bridge-undo-</code> 只保存移走的程序文件。外部图库、工作流和数据库需要单独备份。</p>
 <h3 id="care-1">认准正在使用的实例</h3>
 <p>从托盘打开程序所在目录，或回到平时启动 Studio 的目录。核对启动方式、顶栏 ComfyUI 实例、当前工作流和端口。Windows 包可在该目录打开 PowerShell 查询。</p>
 <div class="lang">powershell</div><pre><code>.\runtime\python.exe -I -B -X utf8 py/main.py --version
@@ -581,7 +581,15 @@ $a.Hash -eq $b.Hash</code></pre>
 </ul>
 <h3 id="care-8">日常检查和交接</h3>
 <p>重要导入、升级或更换默认工作流前留存资料副本。空间不足时分别检查原图、视频、输出、备份和回收站的体积。向维护者提供版本、入口、症状、最近变更、已验证步骤和脱敏错误码。<a href="#fix">反馈模板</a></p>
-<p>单插件升级先验证包和预演结果。插件回退只作用于对应插件，整包卸载会保留修改过的程序文件。<a href="#plugin-manage">插件维护</a> · <a href="#build">构建与测试</a></p></section><section id="fix"><a class="back" href="#home">回到首页 ↑</a><h2>按症状排障</h2><div class="toc"><a href="#fix-1">点过生成却没看到结果</a><a href="#fix-2">双击没反应、白屏或启动即退出</a><a href="#fix-3">地址打不开、登录不符合预期</a><a href="#fix-4">面板能打开，但插件提示缺少依赖</a><a href="#fix-5">端口被占用或想换端口</a><a href="#fix-6">工作流导入失败、看不到工作流或显示未注册</a><a href="#fix-7">图库拖图无反应、参数为空或找不到记录</a><a href="#fix-8">读图节点没列出缺失模型</a><a href="#fix-9">桌面无法拖出图片，或对方读不到配方</a><a href="#fix-10">ComfyUI 不在线、工作流缺字段或预检失败</a><a href="#fix-11">出图不符合预期或 LoRA 重复叠加</a><a href="#fix-12">插件或 AI 命令不可用</a><a href="#fix-13">卸载、恢复或校验被拒绝</a><a href="#fix-14">提交可复现的报告</a></div><p>从下面选最接近的症状，先记录版本、启动入口、实例和最后一次成功动作。每次只改一个条件，再用同一份测试图或工作流复查。</p>
+<p>单插件升级先验证包和预演结果。插件回退只作用于对应插件，整包卸载会保留修改过的程序文件。<a href="#plugin-manage">插件维护</a> · <a href="#build">构建与测试</a></p>
+<h3 id="care-9">生成时调整界面资源</h3>
+<p>在「设置 → 常规 → 界面与操作」选择资源模式。同一浏览器的工作台页面会同步这个选择。</p>
+<ul>
+<li><strong>标准</strong>在创作台显示上游提供的中间预览。点「关闭中间预览」可只看当前任务的采样进度。</li>
+<li><strong>生图优先</strong>保留编辑和进度，按需加载结果图，依次刷新任务列表。点「查看中间预览」可为当前任务开启预览。离开创作台会释放该页的预览订阅，回来后从后续帧继续。上游关闭预览时仍可查看进度。</li>
+<li><strong>进入纯后台</strong>会让桌面端保存草稿、核对批次接管，成功后释放窗口。任务服务和 AI 接口继续运行。从托盘重新打开即可接续创作。保存或接管失败时窗口会保留，请先处理页面提示。也可在关闭主窗口时选「释放界面，进入纯后台」。</li>
+<li><strong>桌面端 CPU 渲染</strong>由本机管理员单独设置，重启桌面端后生效。软件渲染可能增加 CPU 和系统内存用量。ComfyUI 仍按原来的推理设备、工作流和质量参数生成。</li>
+</ul></section><section id="fix"><a class="back" href="#home">回到首页 ↑</a><h2>按症状排障</h2><div class="toc"><a href="#fix-1">点过生成却没看到结果</a><a href="#fix-2">双击没反应、白屏或启动即退出</a><a href="#fix-3">地址打不开、登录不符合预期</a><a href="#fix-4">面板能打开，但插件提示缺少依赖</a><a href="#fix-5">端口被占用或想换端口</a><a href="#fix-6">工作流导入失败、看不到工作流或显示未注册</a><a href="#fix-7">图库拖图无反应、参数为空或找不到记录</a><a href="#fix-8">读图节点没列出缺失模型</a><a href="#fix-9">桌面无法拖出图片，或对方读不到配方</a><a href="#fix-10">ComfyUI 不在线、工作流缺字段或预检失败</a><a href="#fix-11">出图不符合预期或 LoRA 重复叠加</a><a href="#fix-12">插件或 AI 命令不可用</a><a href="#fix-13">卸载、恢复或校验被拒绝</a><a href="#fix-14">提交可复现的报告</a></div><p>从下面选最接近的症状，先记录版本、启动入口、实例和最后一次成功动作。每次只改一个条件，再用同一份测试图或工作流复查。</p>
 <h3 id="fix-1">点过生成却没看到结果</h3>
 <ol>
 <li>保留页面，记下时间、工作流和任务编号。图库重抽优先点「查询结果」，其他入口先查「任务中心」、ComfyUI 队列、历史和输出目录。</li>

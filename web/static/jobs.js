@@ -1,4 +1,71 @@
+// The shell supplies the route, including cached panels which never reload.
+const jobPerformance = (() => {
+  const key = 'bridge.interface.performance';
+  let route = 'gen', mode = 'standard', away = false, previewOverride;
+  try { if(localStorage.getItem(key) === 'priority') mode = 'priority'; } catch { /* Session only. */ }
+
+  function policy(visible){
+    const priority = mode === 'priority';
+    return Object.freeze({mode, visible, route,
+      preview:visible && route === 'gen' && (previewOverride ?? !priority),
+      backgroundConcurrency:visible ? (priority ? 1 : 4) : 0,
+      deferModelLoads:!visible || priority});
+  }
+  let current = policy(!document.hidden);
+  function deliver(doc, detail){
+    for(const video of doc.querySelectorAll('video')){
+      if(!video.paused && (!detail.visible || !video.getClientRects().length)) video.pause();
+    }
+    const target = doc.defaultView;
+    target.dispatchEvent(new target.CustomEvent('mimi:performance',{detail}));
+  }
+  function notifyPanel(frame){
+    if(frame.contentDocument?.defaultView){
+      const visible = current.visible && !frame.hidden && !$('#panelHost').hidden;
+      deliver(frame.contentDocument,policy(visible));
+    }
+  }
+  function update(){
+    const next = policy(!document.hidden && !away);
+    if(Object.keys(next).every(k=>current[k] === next[k])) return;
+    current = next;
+    liveWatch?.update();
+    if(document.defaultView){
+      deliver(document,current);
+      document.querySelectorAll('#panelHost iframe').forEach(notifyPanel);
+    }
+  }
+  function select(value){
+    mode = value === 'priority' ? 'priority' : 'standard';
+    previewOverride = undefined;
+    update();
+  }
+  function activate(name){
+    route = name;
+    update();
+  }
+  function preview(value){
+    previewOverride = value;
+    update();
+  }
+  const snapshot = () => current;
+  if(typeof window !== 'undefined'){
+    window.MimiPerformance = Object.freeze({snapshot});
+    window.addEventListener?.('storage',e=>{if(e.key === key || e.key === null) select(e.newValue);});
+    window.addEventListener?.('pagehide',()=>{away = true;update();});
+    window.addEventListener?.('pageshow',()=>{away = false;update();});
+    window.addEventListener?.('bridge:unauthorized',()=>{
+      if(!liveWatch)return;
+      stopTracking();
+      $('#result').textContent='登录已过期，请重新登录';
+    });
+  }
+  return {key,snapshot,select,activate,preview,update,notifyPanel};
+})();
+
 function renderOutputs(items){
+  const policy = jobPerformance.snapshot();
+  const conserve = policy.mode === 'priority' || policy.route !== 'gen' || !policy.visible;
   const html = (items||[]).map(o=>{
     if(!o) return '';
     if(o.kind==='text') return `<pre class="outtext">${esc((o.content||'').slice(0,4000))}</pre>`;
@@ -6,9 +73,9 @@ function renderOutputs(items){
     if(!['image','video','audio'].includes(kind)) return '';
     const url = (typeof safeMediaURL==='function') ? safeMediaURL(o.url) : o.url;
     if(!url) return '';
-    if(kind==='video') return `<video src="${esc(url)}" controls playsinline style="width:100%;border-radius:10px;margin-top:8px"></video>`;
+    if(kind==='video') return `<video src="${esc(url)}" controls playsinline preload="${conserve?'none':'metadata'}" style="width:100%;border-radius:10px;margin-top:8px"></video>`;
     if(kind==='audio') return `<audio src="${esc(url)}" controls preload="metadata" style="width:100%;margin-top:8px"></audio>`;
-    return `<img src="${esc(url)}" style="width:100%;border-radius:10px;margin-top:8px;cursor:pointer" data-url="${esc(url)}" data-name="${esc(o.filename||o.name||'')}" class="resimg">`;
+    return `<img src="${esc(url)}" ${conserve?'loading="lazy" decoding="async" ':''}style="width:100%;border-radius:10px;margin-top:8px;cursor:pointer" data-url="${esc(url)}" data-name="${esc(o.filename||o.name||'')}" class="resimg">`;
   }).join('');
   return html || '<div class="hint">完成但没有可显示的输出（支持 SaveImage / PreviewImage / SaveImageKJ / SaveVideo 等；若仍为空请检查工作流输出节点）</div>';
 }
@@ -28,7 +95,8 @@ async function refreshSessionJobs(){
   let changed=false;
   try{
     pending.sort((a,b)=>(a.checked||0)-(b.checked||0));
-    for(const job of pending.slice(0,4)){
+    if(jobPerformance.snapshot().mode === 'priority') await refreshing;
+    for(const job of pending.slice(0,jobPerformance.snapshot().backgroundConcurrency)){
       if(document.hidden||window.BridgeSDK?.isAuthLost?.())break;
       if(sessionJobs.get(job.id)!==job||job.id===state.job||finishedJob(job.status))continue;
       job.checked=Date.now();
@@ -335,9 +403,7 @@ const batchJobs = (() => {
         if(!id) continue;
         if(item.status === 'receipt_unknown'){
           if(state.job === id && previous.get(id)?.batch === batch.batch_id){
-            watchVersion++;
-            clearTimeout(state.timer);
-            resumeJob = null;
+            stopTracking();
             tracked = {};
             $('#renderState').textContent = labels.receipt_unknown;
             $('#result').textContent = '等待后台在原实例核对投递记录';
@@ -619,25 +685,72 @@ const batchJobs = (() => {
   return {submit,canSubmit,restore,beforeClose,refresh,recent,track,signal};
 })();
 if(typeof window !== 'undefined') window.MimiJobs = {restore:batchJobs.restore,beforeClose:batchJobs.beforeClose};
-let watchVersion=0, resumeJob=null;
+let watchVersion=0, liveWatch=null;
+let viewerId, viewerSequence=0;
+function progressPath(id, preview){
+  viewerId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+  return '/api/progress?id='+encodeURIComponent(id)+'&viewer='+viewerId+
+    '&seq='+(++viewerSequence)+'&preview='+(preview?'1':'0');
+}
+function stopTracking(){
+  watchVersion++;
+  clearTimeout(state.timer);
+  liveWatch?.release();
+  liveWatch=null;
+  jobPerformance.preview(undefined);
+}
 function followJob(id,target){
   if(target && target!==$('#instanceSel')?.value)return toast('请先切回实例 '+target);
-  const version=++watchVersion;
-  resumeJob=null;
-  state.job=id;clearTimeout(state.timer);jobButtons();
+  stopTracking();
+  const version=watchVersion;
+  state.job=id;jobButtons();
   const job=sessionJobs.get(id), box=$('#result');
   batchJobs.track(job?.status || 'unknown',target);
   function canTrack(){
     if(version!==watchVersion)return false;
     if(!target || target===$('#instanceSel')?.value)return true;
+    stopTracking();
     $('#renderState').textContent='已暂停跟踪';
     box.textContent='请切回实例 '+target+' 查看任务';
     batchJobs.track();
     return false;
   }
   $('#renderState').textContent='等待状态';box.textContent='正在获取任务…';$('#jobActions').replaceChildren();
-  let missed=0;
+  let missed=0, subscribed=false, paused=false, running=false, toggle;
   let liveBox=null, liveLabel=null, liveBar=null, liveImg=null, liveRev=null, liveAttached=false;
+  function clearImage(){
+    if(!liveImg)return;
+    liveImg.hidden=true;
+    if(liveRev!==null)liveImg.removeAttribute('src');
+    liveRev=null;
+  }
+  function release(){
+    clearImage();
+    if(!subscribed)return;
+    subscribed=false;
+    // The server lease also expires if the page closes before keepalive is delivered.
+    api(progressPath(id,false)+'&release=1',{keepalive:true}).catch(()=>{
+      if(version===watchVersion && !subscribed && toggle) toggle.title='预览订阅将在到期后自动释放';
+    });
+  }
+  function update(){
+    const {visible,preview}=jobPerformance.snapshot();
+    if(!preview)release();
+    if(toggle){
+      toggle.hidden=!running;
+      if(preview)toggle.title='';
+      toggle.textContent=preview?'关闭中间预览':'查看中间预览';
+      toggle.setAttribute('aria-pressed',String(preview));
+    }
+    if(!visible){
+      clearTimeout(state.timer);
+      paused=true;
+    }else if(paused){
+      paused=false;
+      tick();
+    }
+  }
+  liveWatch={release,update};
   function ensureLive(){
     if(liveBox) return liveBox;
     liveBox=document.createElement('div'); liveBox.className='tracking';
@@ -645,20 +758,28 @@ function followJob(id,target){
     liveBar=document.createElement('progress'); liveBar.hidden=true;
     liveImg=document.createElement('img'); liveImg.className='livepreview';
     liveImg.alt='生成预览'; liveImg.hidden=true;
-    liveImg.onerror=()=>{ liveImg.hidden=true; };
-    liveBox.append(liveLabel, liveBar, liveImg);
+    liveImg.decoding='async';
+    liveImg.onerror=clearImage;
+    toggle=taskButton('','',()=>jobPerformance.preview(!jobPerformance.snapshot().preview));
+    liveBox.append(liveLabel, liveBar, toggle, liveImg);
     return liveBox;
   }
+  let request=0;
   async function tick(){
     if(!canTrack())return;
-    if(document.hidden){resumeJob=tick;return;}
+    if(!jobPerformance.snapshot().visible){paused=true;return;}
+    const ticket=++request;
+    const current=()=>ticket===request && !paused && canTrack();
     try{
       const d=await api('/api/job?id='+encodeURIComponent(id));
-      if(!canTrack())return;
+      if(!current())return;
       if(job&&!finishedJob(job.status)){job.status=d.status;job.missed=0;jobButtons();}
       $('#renderState').textContent=`${id.slice(0,7)} · ${jobLabels[d.status]||d.status}`;
       const done=finishedJob(d.status);
       if(done){
+        release();
+        liveWatch=null;
+        jobPerformance.preview(undefined);
         batchJobs.track(d.status,target);
         if(d.status==='done'||d.status==='success'){
           const out=d.outputs?.length?d.outputs:(d.images||[]);
@@ -678,14 +799,27 @@ function followJob(id,target){
         refreshStatus();return;
       }
       let progress=null;
-      if(d.status==='running')progress=await api('/api/progress?id='+encodeURIComponent(id)).catch(()=>null);
-      if(!canTrack())return;
+      running=d.status==='running';
+      const preview=running && jobPerformance.snapshot().preview;
+      if(running){
+        subscribed=preview;
+        try{
+          progress=await api(progressPath(id,preview),{timeout:5000});
+        }catch(error){
+          if(error?.status===401 || error?.unauthorized)throw error;
+          // /api/job remains authoritative when the optional progress feed is down.
+          if(current())release();
+        }
+      }else release();
+      if(!current())return;
       if(progress?.prompt_id && progress.prompt_id!==id)progress=null;
       missed=d.status==='unknown'?missed+1:0;
       const failed = missed>=10 || progress?.state==='error';
+      if(failed)release();
       batchJobs.track(failed?'error':d.status,target,progress);
       const label=progress?.max ? `采样 ${progress.value} / ${progress.max}` : d.queue_pos!=null?`排队位置 ${d.queue_pos}`:jobLabels[d.status];
       const wrap=ensureLive();
+      update();
       if(!liveAttached){box.replaceChildren(wrap);liveAttached=true;}
       liveLabel.textContent=String(label);
       if(progress?.max){
@@ -693,28 +827,27 @@ function followJob(id,target){
         liveBar.setAttribute('max',String(Number(progress.max)));
         liveBar.setAttribute('value',String(Number(progress.value)||0));
       }else liveBar.hidden=true;
-      const pv=progress && progress.preview;
+      const pv=preview && subscribed && !failed && progress?.preview;
       if(pv && pv.rev!=null){
         if(liveRev!==pv.rev){
           liveRev=pv.rev;
           liveImg.src='/api/progress/preview?id='+encodeURIComponent(id)+'&rev='+encodeURIComponent(pv.rev);
           liveImg.hidden=false;
         }
-      }else{
-        liveRev=null;liveImg.hidden=true;
-      }
+      }else clearImage();
     }catch(e){
-      if(!canTrack())return;
+      if(!current())return;
+      release();
       batchJobs.track('error',target);
-      if(e && (e.status===401 || e.unauthorized)){box.textContent='登录已过期，请重新登录';return;}
+      if(e && (e.status===401 || e.unauthorized)){stopTracking();box.textContent='登录已过期，请重新登录';return;}
       liveAttached=false;
       box.textContent=e.message;missed++;
     }
-    if(missed>=10){box.textContent='暂时找不到该任务，已暂停跟踪。';addAction('重新查询',()=>followJob(id,target));return;}
+    if(missed>=10){stopTracking();box.textContent='暂时找不到该任务，已暂停跟踪。';addAction('重新查询',()=>followJob(id,target));return;}
     if(typeof window!=='undefined' && window.BridgeSDK && window.BridgeSDK.isAuthLost && window.BridgeSDK.isAuthLost()){
-      box.textContent='登录已过期，请重新登录';return;
+      stopTracking();box.textContent='登录已过期，请重新登录';return;
     }
-    state.timer=setTimeout(tick,document.hidden?10000:1600);
+    state.timer=setTimeout(tick,1600);
   }
   tick();
 }
@@ -854,7 +987,7 @@ function markRemoved(id){
   const job=sessionJobs.get(id);
   if(job){job.status='cancelled';jobButtons();}
   if(state.job===id){
-    watchVersion++;clearTimeout(state.timer);resumeJob=null;
+    stopTracking();
     batchJobs.track('cancelled',job?.target);
     $('#renderState').textContent='已移除';$('#result').textContent='该任务已从等待队列移除。';
   }else if(job) batchJobs.signal();
@@ -968,7 +1101,13 @@ async function refreshQueue(){
       renderTasks($(selector),[],live,'暂时无法读取');
     }
   };
-  await Promise.all([draw('queue','#liveJobs',true),draw('history','#pastJobs',false),refreshMemory(),batchJobs.refresh()]);
+  const reads=[()=>draw('queue','#liveJobs',true),()=>draw('history','#pastJobs',false),refreshMemory,batchJobs.refresh];
+  if(jobPerformance.snapshot().mode==='priority'){
+    for(const read of reads){
+      if(ver!==queueVersion || document.hidden || window.BridgeSDK?.isAuthLost?.())return;
+      await read();
+    }
+  }else await Promise.all(reads.map(read=>read()));
   if(ver===queueVersion) batchJobs.signal();
   if(ver===queueVersion && notice){
     notice.hidden=!failures.length;
@@ -979,9 +1118,9 @@ async function refreshQueue(){
     queueTimer=setTimeout(refreshQueue,7000);
 }
 document.addEventListener?.('visibilitychange',()=>{
-  if(document.hidden){clearTimeout(queueTimer);queueVersion++;return;}
-  if(queueActive)refreshQueue();
-  if(resumeJob){const tick=resumeJob;resumeJob=null;tick();}
+  if(document.hidden){clearTimeout(queueTimer);queueVersion++;}
+  else if(queueActive)refreshQueue();
+  jobPerformance.update();
 });
 $('#refreshQueue').onclick=refreshQueue;
 $('#clearQueue').onclick=()=>globalAction('clear','清空所有等待中的任务？不会打断正在生成的任务。');

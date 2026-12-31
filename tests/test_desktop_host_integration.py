@@ -389,6 +389,7 @@ class HostIntegration(unittest.TestCase):
         with patch.object(progress, '_IDLE_SECONDS', 0.2), \
                 patch.object(progress, 'connect', side_effect=lambda *a, **k: Client()):
             try:
+                progress.subscribe('pid-loop', 'loop', 1)
                 progress.start()
                 self.assertTrue(done.wait(3))
                 deadline = threading.Event()
@@ -418,6 +419,8 @@ class HostIntegration(unittest.TestCase):
             return (4).to_bytes(4, 'big') + len(raw).to_bytes(4, 'big') + raw + data
 
         progress._handle({'type': 'progress', 'data': {'value': 1, 'max': 10, 'prompt_id': 'pid-a', 'node': 'n1'}})
+        for pid in ('pid-a', 'pid-b', 'pid-c', 'pid-d', 'pid-e', 'pid-f', 'pid-g'):
+            progress.subscribe(pid, pid, 1)
         progress._handle_binary(frame1(1, jpeg))
         self.assertEqual(progress.preview('pid-a'), (jpeg, 'image/jpeg'))
         progress._handle_binary(frame4({'prompt_id': 'pid-b', 'node_id': 'n2', 'image_type': 'image/png'}, png))

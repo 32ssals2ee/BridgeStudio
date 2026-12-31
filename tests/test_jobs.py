@@ -783,6 +783,7 @@ class Jobs(unittest.TestCase):
         self.assertEqual(progress.preview(PID)[0], jpeg)
         with patch.object(progress, "PREVIEW_LIMIT", 2):
             for name in ("p1", "p2", "p3"):
+                progress.subscribe(name, name, 1)
                 progress._store_preview(name, "image/jpeg", jpeg, None)
             self.assertEqual(len(progress._previews), 2)
             self.assertNotIn("p1", progress._previews)

@@ -212,6 +212,20 @@ class HostTests(unittest.TestCase):
         self.assertEqual({w['id'] for w in bundled if w['source'] == 'builtin'},
                          {'moss', 'anima', 'krea2', 'mimi_moss_k2', 'mimi_moss_k2_native'})
 
+    def test_progress_blank_subscription_is_not_a_legacy_viewer(self):
+        from agentbridge.services import progress
+        token = self.server._new_session('viewer')
+        self.addCleanup(self.server._revoke_session, token)
+        url = '/api/progress?id=abc&t=' + token
+        with patch.object(progress, 'start', return_value=True) as start:
+            for suffix in ('&preview=', '&viewer=&preview=0', '&preview=&preview=0', '&seq=1'):
+                self.assertEqual(self._local_request(url + suffix)[0], 400)
+            start.assert_not_called()
+            status, _, body = self._local_request(url + '&preview=0')
+            self.assertEqual(status, 200)
+            self.assertIsNone(json.loads(body)['data']['preview'])
+            start.assert_called_once()
+
     def test_preview_routes_require_session_and_accept_query_token(self):
         token = self.server._new_session('viewer')
         self.addCleanup(self.server._revoke_session, token)

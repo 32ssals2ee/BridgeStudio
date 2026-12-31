@@ -135,6 +135,13 @@ class SourceTests(unittest.TestCase):
             with plugins.request_context('admin'):
                 server.api_monitor({})
                 current.assert_called_once()
+                current.return_value = {'state': 'running'}
+                with patch.object(server, '_media_rows', return_value=[]) as scan:
+                    response = server.api_monitor({'preview': ['0']})
+                    self.assertEqual(json.loads(response[2])['data']['current'], current.return_value)
+                    scan.assert_not_called()
+                    server.api_monitor({})
+                    scan.assert_called_once()
 
     def test_directories(self):
         folder = HOME / 'one'

@@ -1,3 +1,44 @@
+function performanceSettings(){
+  const cpu = $('#cpuPreference');
+  const label = taskElement('label','preference','资源模式');
+  const select = document.createElement('select');
+  select.id = 'performanceMode';
+  select.append(new Option('标准','standard'),new Option('生图优先','priority'));
+  label.append(select);
+  const note = taskElement('div','hint');
+  note.id = 'performanceNote';
+  select.setAttribute('aria-describedby',note.id);
+  function render(){
+    select.value = jobPerformance.snapshot().mode;
+    note.textContent = select.value === 'priority'
+      ? '保留采样进度，减少后台刷新。需要时在创作台点「查看中间预览」。'
+      : '创作台自动显示生成中的预览。可在进度条下关闭。';
+  }
+  select.onchange = () => {
+    jobPerformance.select(select.value);
+    try { localStorage.setItem(jobPerformance.key,select.value); }
+    catch { toast('当前页面已切换，资源模式未保存'); }
+  };
+  window.addEventListener('mimi:performance',render);
+  render();
+  cpu.before(label,note);
+  const background = taskButton('进入纯后台','',()=>{
+    hint.textContent = '请在桌面端关闭主窗口时选「释放界面，进入纯后台」。已记住其他操作时，先从托盘右键菜单的「关闭主窗口时」恢复询问。';
+  });
+  background.id = 'studioBackground';
+  const hint = taskElement('div','hint','桌面端将保存草稿并确认任务已接管，再释放窗口。可从托盘重新打开。');
+  hint.id = 'backgroundNote';
+  hint.setAttribute('role','status');
+  background.setAttribute('aria-describedby',hint.id);
+  const row = taskElement('div','preference','桌面窗口');
+  row.append(background);
+  cpu.before(row,hint);
+  $('#cpuNotice').textContent = '仅影响桌面界面，重启桌面端生效';
+  $('#panelHost').addEventListener('load',event=>{
+    if(event.target.matches('iframe.panel-frame')) jobPerformance.notifyPanel(event.target);
+  },true);
+}
+
 (() => {
   const root = document.documentElement;
   const control = (id, key, initial) => {
@@ -37,6 +78,7 @@
   };
   reduce.addEventListener('change',()=>syncMotion(motion.value));
   window.addEventListener('storage', e=>{if(e.key===motionKey)syncMotion(e.newValue);});
+  if(window.MimiPerformance) performanceSettings();
   if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname)) return;
   const cpuMode=$('#cpuMode');
   const rendering=body=>api('/api/status/renderer',{method:'POST',body:JSON.stringify(body)});
@@ -48,7 +90,7 @@
       try {
         const result=await rendering({cpu:cpuMode.checked});
         cpuMode.checked=result.cpu;
-        $('#cpuNotice').textContent='重启桌面端后生效';
+        $('#cpuNotice').textContent='已保存，重启桌面端后生效';
       } catch(error) {cpuMode.checked=!cpuMode.checked;toast(error.message);}
       finally{cpuMode.disabled=false;}
     };
@@ -405,6 +447,7 @@ const workspaceShell = (() => {
   }
   function activate(route, label, local) {
     const changed = route !== active;
+    if(changed && window.MimiPerformance) jobPerformance.activate(route);
     routeDrawer(route, changed);
     if (changed && compact.matches) showContext(false);
     active = route;

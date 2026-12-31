@@ -233,11 +233,29 @@ def api_job(web, q):
 def api_progress(web, q):
     from agentbridge.services import progress
 
+    fields = ("viewer", "seq", "preview", "release")
+    for key in ("id", *fields):
+        if key not in q:
+            continue
+        values = q[key]
+        if not isinstance(values, (list, tuple)) or len(values) != 1 or not isinstance(values[0], str):
+            return web.err("bad_param", "订阅参数须为单个字符串")
     pid = web.first(q, "id")
-    if not pid:
-        return web.err("bad_param", "缺少 id")
-    progress.start()
-    return web.ok({"prompt_id": pid, **progress.snapshot(pid), "watcher": progress.status()})
+    if not pid or not _PID_RE.fullmatch(pid):
+        return web.err("bad_param", "缺少或不合法的 id")
+    if not any(key in q for key in fields):
+        return web.ok(progress.poll(pid, "", 0, True, False))
+    if web.first(q, "preview") == "0" and not any(key in q for key in ("viewer", "seq", "release")):
+        return web.ok(progress.poll(pid, "", 0, False, False))
+    viewer = web.first(q, "viewer")
+    seq = web.first(q, "seq")
+    preview = web.first(q, "preview")
+    release = web.first(q, "release") if "release" in q else "0"
+    if (not re.fullmatch(r"[0-9a-fA-F]{32}", viewer) or not re.fullmatch(r"[1-9][0-9]{0,15}", seq)
+            or preview not in ("0", "1") or release not in ("0", "1")
+            or (release == "1" and preview != "0")):
+        return web.err("bad_param", "预览订阅参数无效")
+    return web.ok(progress.poll(pid, viewer.lower(), int(seq), preview == "1", release == "1"))
 
 
 def api_progress_preview(web, q):

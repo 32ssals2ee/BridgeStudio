@@ -145,20 +145,38 @@ function renderStat(d){
 
 // ---------- 监控（单飞 + 隐藏页退避 + 错误指数退避） ----------
 const pollMon = {busy:false, timer:0, fail:0};
+function monitorVisible(){
+  const policy = window.MimiPerformance?.snapshot();
+  return !document.hidden && (!policy || (policy.visible && policy.route === 'gen'));
+}
+function showMonitorImages(){
+  const policy = window.MimiPerformance?.snapshot();
+  return !policy || (policy.mode === 'standard' && policy.preview);
+}
+window.addEventListener('mimi:performance',({detail})=>{
+  if(!detail.preview || detail.mode === 'priority') $('#monitor .mon-imgs')?.replaceChildren();
+  if(!monitorVisible()){
+    clearTimeout(pollMon.timer);
+    pollMon.active = false;
+    $('#monitorCard').style.display = 'none';
+  }
+});
 function scheduleMonitor(delay){
   clearTimeout(pollMon.timer);
-  if(!document.hidden) pollMon.timer = setTimeout(refreshMonitor, delay);
+  if(monitorVisible()) pollMon.timer = setTimeout(refreshMonitor, delay);
 }
 function monitorDelay(){
   if(!pollMon.active) return 15000;
   if(pollMon.fail) return Math.min(60000, 2000 * Math.pow(2, pollMon.fail));
-  return 2000;
+  return window.MimiPerformance?.snapshot().mode === 'priority' ? 5000 : 2000;
 }
 async function refreshMonitor(){
-  if(pollMon.busy) return;             // 上一次没回来就不叠加请求
+  if(pollMon.busy || !monitorVisible()) return;
   pollMon.busy = true;
   try{
-    const d = await api('/api/monitor');
+    const d = await api(showMonitorImages() ? '/api/monitor' : '/api/monitor?preview=0');
+    if(!monitorVisible()) return;
+    const latest = showMonitorImages() ? d.latest || [] : [];
     const card = $('#monitorCard');
     pollMon.active=!!d.current;
     if(!d.current){ card.style.display = 'none'; pollMon.fail = 0; return; }
@@ -180,7 +198,7 @@ async function refreshMonitor(){
     $('#monitor').innerHTML = rows.map(([k,v]) =>
       `<div class="mon-row"><span class="mon-key">${esc(k)}</span><span class="mon-val">${esc(v)}</span></div>`).join('')
       + (prompt ? `<div class="hint" style="margin-top:8px;max-height:70px;overflow:auto">${esc(prompt.slice(0,300))}</div>` : '')
-      + `<div class="mon-imgs">${(d.latest||[]).map(i => {
+      + `<div class="mon-imgs">${latest.map(i => {
           const safe = (typeof safeMediaURL==='function') ? safeMediaURL(i.url) : i.url;
           return safe ? `<img src="${esc(safe)}" data-url="${esc(safe)}" data-name="${esc(i.name)}" class="monimg" loading="lazy" alt="">` : '';
         }).join('')}</div>`;
