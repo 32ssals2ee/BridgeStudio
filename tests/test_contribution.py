@@ -97,6 +97,41 @@ class ContributionTests(unittest.TestCase):
         self.assertFalse(resources.save_workflow_style({}, larger)['duplicate'])
         self.assertEqual(len(resources.list_items({'kind': 'style'})['items']), 2)
 
+    def test_group_boundaries_and_versions_round_trip(self):
+        row = dict(name='Wash', model_weight=0.7654321, clip_weight=0, active=True, version='v1')
+        groups = [dict(stage='k2', active=False, version='source-2', unet='base',
+                       loras=[row, dict(row, active=False, version='v2', origin='lora_manager')]),
+                  dict(stage='unknown', loras=[]), dict(stage='moss', active=True, loras=[row])]
+        scope = resources.index_scope(resources.open_index().database)
+        body = review(positive='', groups=groups, targets=['s'], model_version='base-1', scope=scope)
+        saved = resources.save_workflow_style({}, body)
+        self.assertEqual(contribute(body), dict(saved, duplicate=True))
+        ref = {key: saved[key] for key in ('scope', 'resource_id', 'version')}
+        style = resources.source(ref)['style']
+        self.assertEqual(style['groups'], groups)
+        self.assertEqual(style['model_version'], 'base-1')
+        disabled = dict(body, groups=groups[:1])
+        with self.assertRaises(CliError):
+            contribute(disabled)
+        archived = resources.save_workflow_style({}, disabled)
+        self.assertEqual(resources.source({'id': archived['id']})['style']['groups'], groups[:1])
+        with self.assertRaises(CliError):
+            resources.save_workflow_style({}, dict(body, groups=[dict(loras=[])]))
+
+    def test_original_retries_check_manager_and_versions(self):
+        row = dict(name='Wash', version='v1')
+        group = dict(stage='moss', active=False, loras=[row])
+        body = review(groups=[group], model_version='base-1', targets=['s'], image_b64=ENCODED, keep_original=True)
+        with patch.object(inspect_media, 'inspect_media', return_value=checked()):
+            saved = contribute(body)
+            for changes in [dict(model_version='base-2'), dict(groups=[dict(group, active=True)]),
+                            dict(groups=[dict(stage='moss', loras=[row])]),
+                            dict(groups=[dict(group, loras=[dict(row, version='v2')])])]:
+                with self.subTest(changes=changes), self.assertRaises(CliError) as error:
+                    contribute(dict(body, **changes))
+                self.assertEqual(error.exception.code, 'asset_conflict')
+            self.assertEqual(contribute(body), dict(saved, duplicate=True))
+
     def test_library_choices_and_contribute_never_read_history(self):
         ctx = Mock()
         resources.routes(ctx)
@@ -393,6 +428,9 @@ class ContributionTests(unittest.TestCase):
                        dict(tags=[' ']), dict(tags=['x' * 81]), dict(positive='', negative=''),
                        dict(positive='x' * 1_000_001), dict(sampler={'seed': 1.5}),
                        dict(sampler={'cfg': float('inf')}), dict(size=[2, False]), dict(image_b64='!'),
+                       dict(model_version=123), dict(model_version='v' * 1025),
+                       dict(groups=[dict(active=1, loras=[dict(name='x')])]),
+                       dict(groups=[{'loras': [dict(name='x', version=True)]}]),
                        dict(groups=[{'loras': [dict(name='x', active='no')]}]),
                        dict(groups=[{'loras': [dict(name='x', model_weight=float('nan'))]}]),
                        dict(groups=[{'loras': [dict(name='x', path='somewhere')]}])]:

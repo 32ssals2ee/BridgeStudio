@@ -20,6 +20,21 @@ def recipe(*members, **fields):
 
 
 class RecipeModelTests(unittest.TestCase):
+    def test_disabled_group_keeps_independent_row_switches_and_empty_groups(self):
+        disabled = dict(stage='k2', active=False, loras=[A, A])
+        source = recipe(groups=[disabled])
+        original = analyze(source, strict=True)
+        self.assertTrue(original['exact'])
+        for variant in (dict(disabled, active=True), dict(disabled, loras=[dict(A, active=False), A])):
+            other = recipe(groups=[variant])
+            self.assertNotEqual(analyze(other)['family'], original['family'])
+            self.assertNotEqual(compare(source, dict(other, artist='pen'), distinguish_stack=True)['relation'], 'stack')
+        empty = dict(stage='moss', active=False, loras=[])
+        self.assertNotEqual(analyze(recipe(groups=[empty, disabled]))['exact'],
+                            analyze(recipe(groups=[dict(empty, active=True), disabled]))['exact'])
+        with self.assertRaises(CliError):
+            analyze(recipe(groups=[dict(disabled, active='no')]), strict=True)
+
     def test_identity_preserves_order_and_repeat_ignores_image_context(self):
         source = recipe(A, B, A)
         original = encode(source)
