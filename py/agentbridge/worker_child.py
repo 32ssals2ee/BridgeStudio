@@ -54,10 +54,12 @@ def _begin(ctx, request):
 
 
 def load(init):
+    from agentbridge.draw_contract import data_only
     root = Path(init['root'])
     plugins._in_worker = True
     private = root / 'deps'
-    if private.is_dir():
+    mapped = data_only(init['manifest'])
+    if not mapped and private.is_dir():
         if not private.resolve().is_relative_to(root):
             raise ValueError('deps 不能指向插件目录外')
         sys.path.insert(0, str(private))
@@ -68,7 +70,13 @@ def load(init):
     ctx.settings = Settings()
     ctx._sdk = sdk.Context(ctx)
     _begin(ctx, init)
-    plugins._setup_local(ctx, Path(init['entry']))
+    if mapped:
+        # 数据清单只加载随宿主发行的读取器，包内入口和依赖不进入解释器。
+        from agentbridge.draw_index import DrawIndex
+        for row in ctx.manifest['draw']:
+            ctx._sdk.register_draw('source', row['id'], DrawIndex(root, row['data']))
+    else:
+        plugins._setup_local(ctx, Path(init['entry']))
     if not (ctx._capabilities or ctx._routes):
         raise ValueError('process 插件没有注册能力或路由')
     caps = [{k: v for k, v in cap.items() if k not in ('handler', 'public')} for cap in ctx._capabilities]

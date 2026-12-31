@@ -2,6 +2,52 @@
 
 第三方插件仍使用 API 2，由宿主在独立进程里导入、执行 setup 和处理请求。宿主仅允许发行清单中的官方模块使用同进程入口。目录名和清单 ID 要完全一致，填写 `group`、`trusted` 或 `execution: inprocess` 无法获得同进程权限。只加载已核实来源的 Python 代码。进程隔离用于回收故障，原生代码和直接系统调用仍拥有当前系统用户权限。
 
+## 抽取扩展接入指南
+
+静态词库只需清单和数据文件。新算法可以单独提供策略。已有搭配引擎可以用一个函数转换请求和结果。在源码包根目录运行以下命令。工具用临时实例装载指定扩展，结束后回收进程和调试数据。
+
+```powershell
+python -I -B -X utf8 tools/draw_author.py check examples/plugins/draw_pack
+python -I -B -X utf8 tools/draw_author.py preview examples/plugins/draw_pack --limit 2
+python -I -B -X utf8 tools/draw_author.py try examples/plugins/draw_pack --strategy examples/plugins/draw_pick --seed 15
+python -I -B -X utf8 tools/draw_author.py try examples/plugins/draw_outfits --seed 15
+python -I -B -X utf8 tools/draw_author.py pack examples/plugins/draw_pack draw_pack.zip
+```
+
+1. `check` 静态检查目录、清单、映射、文件边界和进程参数。首次 `preview` 构建索引并校验各行。示例前两项应为 s42 雾蓝和 s43 青灰。可加 `--q 雾` 搜索。一个插件有多个声明时用 `--id` 和 `--strategy-id` 指定。
+2. `try` 试抽来源的一页，默认取 32 条，允许 1 到 100 条。省略策略时在该页等概率选一条。引擎直接接受种子。保持包版本、顺序、参数和种子一致，重跑核对实际选择。试抽只在临时实例中加载命令行给出的包，有强依赖的插件请在已启用依赖的开发副本联调。
+3. `pack` 将只读数据包的清单和映射文件写入新的 ZIP，同时生成 API 2 安装器所需的空入口。宿主仅运行内置读取器。代码扩展直接把清单、入口和所需依赖放到 ZIP 根目录。用「安装本地插件包」验证后，按[插件仓库说明](plugin-management.md)登记同一个 ZIP、版本和摘要。升级数据时同时递增插件版本和来源版本。
+
+### 接入第二个包
+
+复制[示例清单](../examples/plugins/draw_pack/manifest.json)到新目录 `second_pack`，将顶层 `id` 改成目录名。保留 `provides` 中的 `draw.source.styles` 和 `draw` 内的 `id: styles`。把第一项的 `data` 替换为以下对象。
+
+```json
+{"file":"looks.json","mapping":{"entry_id":"sku","style":"tint"}}
+```
+
+在同目录创建 UTF-8 的 `looks.json`，写入 `[{"sku":"s42","tint":"浅绿"}]`。将上面命令的来源目录换成 `second_pack` 再预览、试抽、打包。两个包的来源和条目 ID 可以相同，提供者分别为 `draw_pack` 和 `second_pack`。只读挂载适用于新目录和安装后的包。数据文件、索引和用户私有设置各自独立。
+
+- 映射左侧为语义字段，右侧为原始列名。支持 JSON 对象数组、带表头的 CSV 和逐行 TXT。TXT 的列名固定为 `text`。保留键为 `entry_id`、`category`、`tags`、`weight`。省略条目标识时从 1 开始按行编号，需跨版本定位时请给稳定 ID。标签用字符串数组或逗号、竖线分隔，权重范围 0 到 1000000，默认 1。
+- 其余映射与 `fields` 一一对应，每个字段含 `key`、`type: text` 和可选 `label`。可同时映射 `outfit` 和 `demo.weather` 等最多 32 个字段。同一行共用条目标识，空白字段跳过。单条正文最多 8192 字符。JSON 文件最多 8 MiB，CSV 和 TXT 各 64 MiB，单源最多 25 万条候选。ZIP 另受安装器压缩后 8 MiB、解压后合计 64 MiB 限制。
+- 来源按查询构建临时 SQLite 索引，单页候选正文及元数据合计至多 512 KiB。文件变化会重建，旧游标失效。进程退出时回收索引。提交到历史的内容使用保存的文本和来源版本。
+
+### 注册代码扩展
+
+复制[策略清单](../examples/plugins/draw_pick/manifest.json)和[策略入口](../examples/plugins/draw_pick/plugin.py)，或[引擎清单](../examples/plugins/draw_outfits/manifest.json)和[引擎入口](../examples/plugins/draw_outfits/plugin.py)。清单 `draw` 每项指定 `kind`、`id`、`protocol: 1`、独立的 `version` 字符串、`input`、`output`、`fields` 和 `supports`。能力名为 `draw.<kind>.<id>`，在 `provides` 声明版本 1。ID 以小写字母开头，后接小写字母、数字或下划线，最多 64 字符。宿主按插件 ID 绑定提供者。可选 `options` 用插件 settings 的表单描述。只登记实际支持的动作。
+
+| 类型与输入输出 | 在 setup(ctx) 中注册 | 处理器契约 |
+| --- | --- | --- |
+| source · query → candidates | `ctx.register_draw('source', 'styles', search)` | 自定义来源从数据清单去掉 data 并提供入口。按 limit 和 cursor 返回 items、next_cursor，末页用空串。可声明 search 和 sample。 |
+| strategy · candidates → selection | `ctx.register_draw('strategy', 'weighted', choose)` | 从请求 candidates 中原样选回条目，可附从零起的 position。可声明 draw、reroll 和 deterministic。 |
+| engine · draft → selection | `ctx.register_draw('engine', 'outfits', draw)` | 将自己的引擎结果转为 items。只支持整套时仅声明 draw 等已实现的动作。 |
+
+来源接收 `q`、`scope`、`filters`、`exclude`、`cursor` 和 `limit`。内置读取器支持正文搜索、分类精确匹配和全部标签匹配。排除项已按提供者和来源缩减为条目 ID。声明 `sample` 后可接收 `draw_seed`，用于稳定选择遍历起点，分页时保留种子和筛选条件。每次只传一页，游标按原值回传。
+
+策略和引擎按[公共请求样例](contracts-v1.json)接收抽取种子、数量、范围、锁定、筛选和草稿修订等参数。策略每次最多接收 100 条已获准的候选。每项包含 `provider`、`source_id`、`source_version`、`entry_id`、`field` 和 `text`。来源和引擎只需提供后三项，宿主补齐前三项。可选 `resource` 仅含字符串 `scope`、`resource_id`、`version`，实际读取仍需授权。结果可带 `warnings`、`draw_seed` 和 `message`。无候选、用户取消、条件冲突分别返回空 items 和 `status` 值 `empty`、`cancelled`、`conflict`。非法回包在提交私有变更前触发故障停用。
+
+宿主本机管理员或本地 CLI 用 `plugins.draw_providers(kind=None)` 查看当前声明。示例调用为 `plugins.call_draw('source', 'styles', {'limit': 10}, provider='draw_pack', version='1.0')`。同名时必须指定提供者，版本不符返回 `draw_version_conflict`，关闭或卸载后返回 `capability_not_found`。第三方入口通过公开 SDK 注册，候选由调用方分页授权后随请求发送。
+
 ## 第一次调用
 
 1. 在临时开发副本把 `examples/plugins/sdk_demo` 复制到空缺的 `plugins/sdk_demo`。也可把示例目录中的两个文件打成 ZIP，使用本机管理员的「安装本地插件包」。[清单](../examples/plugins/sdk_demo/manifest.json) · [入口](../examples/plugins/sdk_demo/plugin.py)
