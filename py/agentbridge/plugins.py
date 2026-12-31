@@ -127,6 +127,11 @@ def browser_session_tag() -> str | None:
     return check() if check else None
 
 
+def browser_session_revoked() -> bool:
+    """仅绑定了浏览器会话的请求需要复核会话是否仍有效。"""
+    return _browser_var.get() is not None and not browser_session_tag()
+
+
 def current_remote() -> str | None:
     return _remote_var.get()
 

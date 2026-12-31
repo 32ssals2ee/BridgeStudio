@@ -16,7 +16,7 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 |---|---|
 | requires、optional | 每条指定 provider、capability 和正整数 version，按提供者与能力版本精确匹配。强依赖缺项、循环或版本冲突阻止启用。弱依赖失效时目录显示 available 为 false。旧 uses 仅作联动提示 |
 | provides | 能力名到版本号的映射，须与实际注册完全一致。旧能力默认版本 1。第三方使用独立命名空间，避免与官方能力重名 |
-| permissions.capabilities | 字符串数组。每项还须出现在依赖中。宿主开放 `workflow:workflow.meta`、`intake:asset.libraries`、`gallery:gallery.list` 三个只读入口。宿主沿用调用方的角色、来源、实例和能力校验 |
+| permissions.capabilities | 字符串数组。每项还须出现在依赖中。宿主开放 `workflow:workflow.meta`、`intake:asset.libraries`、`intake:asset.source`、`gallery:gallery.list` 四个只读入口。宿主沿用调用方的角色、来源、实例和能力校验 |
 | permissions.storage | true 时可用 `ctx.store.get/set/update/all`。宿主只在成功响应通过校验后原子合并本次变更。每插件每实例的 JSON 上限为 256 KiB |
 | permissions.fs、permissions.http | 门面文件权限为 read、write 列表，写入仅限本插件私有目录，读取可含插件代码目录。HTTP 按精确来源列表检查每次请求和跳转。进程门面拒绝 shell、git、python 等高风险权限 |
 | ui、data_version | ui 只声明本插件的 titlebar、status 位置。data_version 是私有数据格式的正整数版本。作者负责迁移，安装器拒绝回退到较旧的数据版本 |
@@ -25,6 +25,14 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 处理器调用 `ctx.call_capability('workflow.meta', {}, plugin='workflow')`，返回 `{plugin, name, result}`。使用稳定资源 ID 和版本、分页小对象或已提交的任务 ID。设置通过 `ctx.settings.get` 和 `get_all` 读取。临时文件写到 `ctx.temp_dir()`，每次请求结束清理。私有文件用 `ctx.facade.fs_write` 等门面管理，相对目录为实例下的 `.state/plugin_data/<id>`。门面文件和外部服务的成功写入独立提交。用户资源由资源服务管理。
 
 旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。老版本 API 1 的随包 hello 仍由官方入口加载。
+
+## 读取选定资源
+
+在开发副本把 `examples/plugins/resource_demo` 复制到空缺的 `plugins/resource_demo` 并启用。示例在 `requires` 声明提供者 `intake`、能力 `asset.source` 和能力版本 1，在 `permissions.capabilities` 申请 `intake:asset.source`。[示例清单](../examples/plugins/resource_demo/manifest.json) · [读取入口](../examples/plugins/resource_demo/plugin.py)
+
+本机管理员从当前库选中一条记录，把该记录的 `scope`、`resource_id` 和内容版本 `version` 三个字符串组成 `handle`。宿主调用 `plugins.call_capability('resource_demo.read', handle, plugin='resource_demo')`。插件调用 `ctx.call_capability('asset.source', handle, plugin='intake')['result']`。宿主按本次能力参数或路由 JSON 正文的顶层三字段核对选择，回调只接受原样传回的三字段。每次读取都要通过当前实例、会话、来源、依赖和权限检查。
+
+结果包含原句柄、`storage`、`collections`、`tags`、`preview_ready` 以及脱敏的 `prompt` 和 `style` 元数据。内容版本陈旧返回 `asset_conflict`，库不匹配或记录不存在返回 `not_found`，句柄缺项返回 `bad_param`。调用者可重新选择后再提交。进程擅自换项、按整数编号或候选条件查询、附加文件路径均按越权处理。停用示例后，原记录仍可由资源服务读取。
 
 ## 运行词频示例
 

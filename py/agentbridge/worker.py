@@ -24,6 +24,14 @@ MAX_FRAME = 1024 * 1024
 MAX_STORE = MAX_FRAME // 4
 PROTOCOL = 1
 MAX_CALLS = 8
+_RESOURCE_KEYS = frozenset(('scope', 'resource_id', 'version'))
+_RESOURCE_TOKEN = re.compile(r'[a-zA-Z0-9_.-]{1,128}')
+_RESOURCE_FIELDS = {
+    'record': ('positive', 'negative', 'model', 'slug', 'source', 'size', 'sampler', 'groups', 'clip', 'vae'),
+    'sampler': ('seed', 'seed_text', 'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise'),
+    'groups': ('stage', 'unet', 'loras'),
+    'loras': ('name', 'model_weight', 'clip_weight', 'active'),
+}
 FAILURES = {
     'worker_init': '插件进程初始化失败', 'worker_timeout': '插件进程超时',
     'worker_failed': '插件执行失败', 'worker_protocol': '插件响应格式错误',
@@ -256,6 +264,36 @@ class _Child:
                 time.sleep(0.01 * (attempt + 1))
 
 
+def _resource_selection(data):
+    """从当前请求复制一份选择，避免并发调用共享或改写授权。"""
+    if not isinstance(data, dict):
+        return None
+    handle = {key: data.get(key) for key in _RESOURCE_KEYS}
+    if all(isinstance(value, str) and _RESOURCE_TOKEN.fullmatch(value) for value in handle.values()):
+        return handle
+    return None
+
+
+def _resource_fields(value, field):
+    if isinstance(value, dict):
+        return {key: _resource_fields(value[key], key) for key in _RESOURCE_FIELDS.get(field, ()) if key in value}
+    if isinstance(value, list):
+        return [_resource_fields(entry, field) for entry in value]
+    return value
+
+
+def _resource_result(item, selection):
+    # intake 支持旧整数编号和候选查询。进程只获得指定版本的公开字段。
+    if not isinstance(item, dict) or any(item.get(k) != v for k, v in selection.items()):
+        raise CliError('asset_conflict', '资源引用已变化，请重新选择')
+    result = dict(selection)
+    for key in ('storage', 'collections', 'tags', 'preview_ready'):
+        result[key] = item[key]
+    for key in ('prompt', 'style'):
+        result[key] = _resource_fields(item[key], 'record')
+    return plugins.safe_public(result)
+
+
 class Worker:
     def __init__(self, ctx, entry):
         self.ctx = ctx
@@ -354,7 +392,7 @@ class Worker:
         except (OSError, RuntimeError, ValueError, RecursionError):
             raise CliError('worker_storage', FAILURES['worker_storage']) from None
 
-    def _callback(self, call):
+    def _callback(self, call, *, selection=None):
         if (not isinstance(call, dict) or set(call) != {'plugin', 'name', 'payload'}
                 or not isinstance(call['plugin'], str) or not isinstance(call['name'], str)
                 or not isinstance(call['payload'], dict)):
@@ -372,11 +410,32 @@ class Worker:
                    for r in deps):
             return {'error': 'capability_not_found'}
         try:
+            if (pid, name) == ('intake', 'asset.source'):
+                return {'result': self._read_resource(call['payload'], selection)}
             return {'result': plugins.call_capability(name, call['payload'], plugin=pid)}
         except CliError as exc:
             if exc.code in ('forbidden', 'permission_denied'):
                 raise CliError('permission_denied', FAILURES['permission_denied']) from None
             return {'error': exc.code}
+
+    def _read_resource(self, payload, selection):
+        if (not plugins.can_write() or not plugins.is_loopback(plugins.current_remote())
+                or plugins.browser_session_revoked() or payload.keys() - _RESOURCE_KEYS):
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        if _resource_selection(payload) is None:
+            raise CliError('bad_param', '请提供完整的资源句柄')
+        if payload != selection:
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        reply = plugins.call_capability('asset.source', payload, plugin='intake')
+        result = _resource_result(reply['result'], selection)
+        self._check_resource_context()
+        return {'plugin': 'intake', 'name': 'asset.source', 'result': result}
+
+    def _check_resource_context(self):
+        if plugins.browser_session_revoked():
+            raise CliError('permission_denied', FAILURES['permission_denied'])
+        if self.closed or config.state_root() != self.instance or self.ctx not in plugins.discover():
+            raise CliError('instance_changed', '实例已切换，请重新加载插件')
 
     def _start(self):
         with self.lock:
@@ -497,7 +556,13 @@ class Worker:
                 child = self._start()
             stage = 'call'
             request.update(self._state())
-            reply = child.exchange(request, self.timeout, callback=self._callback)
+            selection = None
+            if 'intake:asset.source' in (self.ctx.permissions or {}).get('capabilities', ()):
+                selection = _resource_selection(body if isinstance(target, list) else payload)
+            callback = partial(self._callback, selection=selection) if selection else self._callback
+            reply = child.exchange(request, self.timeout, callback=callback)
+            if selection and 'result' in reply:
+                self._check_resource_context()
             with self.lock:
                 if self.closed:
                     raise CliError('worker_disabled', '插件进程已停用')

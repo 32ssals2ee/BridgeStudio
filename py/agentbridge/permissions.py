@@ -38,6 +38,7 @@ CORE_PLUGINS = frozenset((
 # 只开放经审查的只读接口。调用仍要通过原始会话的能力检查。
 SDK_CAPABILITIES = frozenset({
     ("workflow", "workflow.meta"), ("gallery", "gallery.list"), ("intake", "asset.libraries"),
+    ("intake", "asset.source"),
 })
 
 BOOL_KEYS = ("git", "python", "shell", "storage", "system", "metrics", "gallery")

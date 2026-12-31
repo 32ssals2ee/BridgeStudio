@@ -278,6 +278,153 @@ def setup(ctx):
             plugins.call_capability('limited.write', {'big': True})
         self.assertFalse((config.state_root() / 'plugins/limited.json').exists())
 
+    def resource(self, text, **fields):
+        data = dict(positive=text, targets=['default-prompts', 'default-styles'], slug='ink', tags=['sample'], **fields)
+        saved = plugins.call_capability('asset.contribute', data, plugin='intake')['result']
+        return {key: saved[key] for key in ('scope', 'resource_id', 'version')}
+
+    def test_sdk_selected_resource(self):
+        handle = self.resource('sample', sampler={'seed_text': '18446744073709551615'},
+                               groups=[{'loras': [{'name': 'ink', 'model_weight': 0.7}]}])
+        source = plugins.call_capability('asset.source', handle, plugin='intake')['result']
+        self.assertEqual(source['prompt']['positive'], 'sample')
+        demo = self.example('resource_demo')
+        child = demo._worker.idle[0]
+        self.assertNotEqual(child.proc.pid, os.getpid())
+
+        def read(selection):
+            return plugins.call_capability('resource_demo.read', selection, plugin='resource_demo')['result']
+
+        self.assertEqual(read(handle), {k: v for k, v in source.items() if k != 'id'})
+        with self.error('asset_conflict'):
+            read(dict(handle, version='stale'))
+        with self.error('not_found'):
+            read(dict(handle, scope='other'))
+        with self.error('not_found'):
+            read(dict(handle, resource_id='missing'))
+        for invalid in ({}, dict(handle, version=''), dict(handle, scope=None), dict(handle, resource_id=1)):
+            with self.error('bad_param'):
+                read(invalid)
+        for role, remote in [('viewer', '127.0.0.1'), ('admin', '203.0.113.1')]:
+            with plugins.request_context(role, remote), self.error('forbidden'):
+                read(handle)
+        self.assertIs(demo._worker.idle[0], child)
+        self.assertEqual(read(handle)['style']['slug'], 'ink')
+        plugins.set_enabled('resource_demo', False)
+        self.assertIsNotNone(child.proc.poll())
+        self.assertEqual(plugins.call_capability('asset.source', handle, plugin='intake')['result'], source)
+
+    def test_resource_callback_rejects_unselected_reads(self):
+        selected = self.resource('selected')
+        other = self.resource('other')
+        code = """
+def setup(ctx):
+    def read(payload):
+        return ctx.call_capability('asset.source', payload['requested'], plugin='intake')['result']
+    ctx.register_capability('reader.read', read)
+"""
+        self.write('reader', code, requires=[ref('intake', 'asset.source')],
+                   permissions={'capabilities': ['intake:asset.source']})
+        for requested in (other, dict(selected, scope='changed'), dict(selected, version='changed'),
+                          dict(id=1), dict(kind='prompt'), dict(selected, id=1), dict(selected, path='input.png')):
+            with self.subTest(keys=list(requested)):
+                self.assertTrue(plugins.set_enabled('reader', True)['loaded'])
+                with self.error('permission_denied'):
+                    plugins.call_capability('reader.read', dict(selected, requested=requested))
+                self.assertEqual(self.catalog('reader')['status'], 'disabled')
+        self.assertEqual(plugins.call_capability('asset.source', other, plugin='intake')['result']['prompt']['positive'],
+                         'other')
+
+    def test_resource_callback_rechecks_authority(self):
+        handle = self.resource('selected')
+        code = """
+def setup(ctx):
+    def read(payload):
+        return ctx.call_capability('asset.source', payload, plugin='intake')['result']
+    ctx.register_capability('reader.read', read)
+"""
+        self.write('ungranted', code, requires=[ref('intake', 'asset.source')])
+        self.assertTrue(plugins.set_enabled('ungranted', True)['loaded'])
+        with self.error('permission_denied'):
+            plugins.call_capability('reader.read', handle)
+        self.write('reader', code, requires=[ref('intake', 'asset.source')],
+                   permissions={'capabilities': ['intake:asset.source']})
+        for role, remote in [('viewer', '127.0.0.1'), ('admin', '203.0.113.1')]:
+            self.assertTrue(plugins.set_enabled('reader', True)['loaded'])
+            with plugins.request_context(role, remote), self.error('permission_denied'):
+                plugins.call_capability('reader.read', handle)
+            self.assertEqual(self.catalog('reader')['status'], 'disabled')
+
+    def test_resource_callback_rechecks_instance_and_session(self):
+        from agentbridge import instances
+        handle = self.resource('sample')
+        self.example('resource_demo')
+        instances.add_instance({'id': 'other'})
+        invoke = plugins.call_capability
+
+        def switch_after_read(name, payload, plugin):
+            reply = invoke(name, payload, plugin=plugin)
+            instances.switch_instance('other')
+            return reply
+
+        with patch.object(plugins, 'call_capability', side_effect=switch_after_read), self.error('instance_changed'):
+            invoke('resource_demo.read', handle)
+        with self.error('instance_changed'):
+            invoke('resource_demo.read', handle)
+        instances.switch_instance('default')
+        self.assertEqual(invoke('resource_demo.read', handle)['result']['prompt']['positive'], 'sample')
+        with plugins.request_context('admin', '127.0.0.1', browser_check=lambda: None), self.error('permission_denied'):
+            invoke('resource_demo.read', handle)
+
+    def test_resource_route_revocation_during_read(self):
+        handle = self.resource('selected')
+        code = """
+def setup(ctx):
+    def read(query, body):
+        return ctx.call_capability('asset.source', body, plugin='intake')['result']
+    read.browser_session_only = True
+    ctx.register_route('POST', '/api/reader/read', read)
+"""
+        self.write('reader', code, requires=[ref('intake', 'asset.source')],
+                   permissions={'capabilities': ['intake:asset.source']})
+        self.assertTrue(plugins.set_enabled('reader', True)['loaded'])
+        route = next(fn for _, path, fn in plugins.all_routes() if path == '/api/reader/read')
+        invoke = plugins.call_capability
+        session = 'active'
+
+        def revoke_after_read(name, payload, plugin):
+            nonlocal session
+            reply = invoke(name, payload, plugin=plugin)
+            session = None
+            return reply
+
+        with plugins.request_context('admin', '127.0.0.1', browser_check=lambda: session):
+            self.assertEqual(plugins.call_route(route, {}, handle)['prompt']['positive'], 'selected')
+            with patch.object(plugins, 'call_capability', side_effect=revoke_after_read), self.error('permission_denied'):
+                plugins.call_route(route, {}, handle)
+
+    def test_resource_projection_before_worker(self):
+        handle = self.resource('sample', model=str(self.home / 'model'))
+        code = """
+def setup(ctx):
+    def read(payload):
+        item = ctx.call_capability('asset.source', payload, plugin='intake')['result']
+        return {'integer_id': 'id' in item, 'hidden': item['style']['model'] == '<hidden>',
+                'extra': bool(item['prompt']['sampler'])}
+    ctx.register_capability('reader.read', read)
+"""
+        self.write('reader', code, requires=[ref('intake', 'asset.source')],
+                   permissions={'capabilities': ['intake:asset.source']})
+        self.assertTrue(plugins.set_enabled('reader', True)['loaded'])
+        invoke = plugins.call_capability
+        reply = invoke('asset.source', handle, plugin='intake')
+        reply['result']['prompt']['sampler'].update(storage_key='internal', model='private')
+        with patch.object(plugins, 'call_capability', return_value=reply):
+            self.assertEqual(invoke('reader.read', handle)['result'], dict(integer_id=False, hidden=True, extra=False))
+            reply['result']['version'] = 'replaced'
+            with self.error('asset_conflict'):
+                invoke('reader.read', handle)
+
     def test_callback_rechecks_role_and_ignores_claimed_permissions(self):
         code = """
 def setup(ctx):
