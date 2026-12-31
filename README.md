@@ -33,7 +33,7 @@
 
 | 使用方式 | 启动步骤 |
 |---|---|
-| Windows 安装版 | 双击 `-win64-setup.exe`，点「立即安装」，从开始菜单打开。升级便携版前先[停机备份](docs/maintenance.md)，再选择原 `Bridge Studio.exe` 所在目录。 |
+| Windows 安装版 | 核对安装器标题。MIMI Studio 独立版使用独立空目录，从开始菜单的「MIMI Studio」打开。上方 v0.33.1 附件对应旧版 Bridge Studio。[并存与迁移](docs/upgrade.md) |
 | Windows 便携版 | 将 `-win64.zip` 完整解压到新的本机 NTFS 目录。双击 `Bridge Studio.exe` 使用桌面窗口，或运行 `启动面板.cmd` 使用浏览器。 |
 | 源码 | 准备 Python 3.10+，在仓库根或 `-source.zip` 内的 `agent-bridge` 目录按下方命令启动。 |
 

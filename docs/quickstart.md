@@ -1,6 +1,6 @@
 # 安装与首次启动
 
-已有旧版先[退出托盘后台并备份](maintenance.md)，再按[升级指南](upgrade.md)选择升级或迁移。第一次安装从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases) 取得所需附件和同一版本的 `SHA256SUMS`。
+已有旧版先[退出托盘后台并备份](maintenance.md)，再按[升级指南](upgrade.md)选择升级或迁移。从 [GitHub Releases](https://github.com/LeafOwO/BridgeStudio/releases) 取得所需附件和同一版本的 `SHA256SUMS`。下表是已发布的 Bridge Studio v0.33.1 附件。安装独立版时，请核对安装器标题为「MIMI Studio 安装程序」。
 
 | 附件 | 适用场景 | 解压或安装后的入口 |
 |---|---|---|
@@ -16,9 +16,9 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.33.1-*
 
 ## 安装 Windows 版
 
-1. **安装包**。双击安装器，点「立即安装」。默认安装到 `%LOCALAPPDATA%\Programs\Bridge Studio`，当前用户即可安装。**便携包**。完整解压到新的本机可写 NTFS 目录，保持 EXE、`runtime`、`desktop` 和 `MANIFEST.json` 同处一份副本。维护工具需要本机目录，避开网络共享、压缩包内部和目录联接。
+1. **安装包**。双击安装器，点「立即安装」。MIMI Studio 默认安装到 `%LOCALAPPDATA%\Programs\MIMI Studio`，开始菜单和「已安装的应用」中显示为「MIMI Studio」。与 Bridge Studio 并存时，请为两者各选一个独立目录。**便携包**。完整解压到新的本机可写 NTFS 目录，保持 EXE、`runtime`、`desktop` 和 `MANIFEST.json` 同处一份副本。维护工具需要本机目录，避开网络共享、压缩包内部和目录联接。
 2. 在程序根目录运行下方版本命令，应显示 `agent-bridge 0.33.1`。Windows 包自带 Python。安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需要 Microsoft Edge WebView2 Evergreen Runtime。
-3. 共享电脑或使用反向代理的用户先按下一节设置登录。个人电脑可从开始菜单或 `Bridge Studio.exe` 打开。想用系统浏览器时，选择 `启动面板.cmd`。同一实例只启动一次。
+3. 共享电脑或使用反向代理的用户先按下一节设置登录。个人电脑可从开始菜单打开。独立版沿用 `Bridge Studio.exe` 和 `卸载 Bridge Studio.exe` 文件名，双击前请核对所在目录。想用系统浏览器时，选择 `启动面板.cmd`。同一实例只启动一次。
 
 ```powershell
 .\runtime\python.exe -I -B -X utf8 py/main.py --version
@@ -39,6 +39,8 @@ Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.33.1-*
 首次启动缺少可用身份时，Studio 会将新管理员 token 写入该实例的 `config.json`。需要显式登录时在本机查看并保管令牌。终端输出只用于核对地址和端口。[隐私与认证](../SECURITY.md)
 
 ## 确认打开的是哪一份 Studio
+
+桌面端从所在目录读取 `config.json`，默认在本目录的 `.state` 中保存资料，浏览数据放在 `.state/desktop/WebView2`。同时启动两个版本时，先在其中一份的 `config.json` 设置不同的 `web_port`，例如 `{"web_port": 8197}`。已有配置只改该字段。为各自的 `data_dir` 选用独立位置，避免两个后台写入同一份库。
 
 - 默认网页地址为 `http://127.0.0.1:8196/`。改过端口时以 `config.json` 的 `web_port`、前台启动终端或桌面服务状态中的 `port=` 为准。桌面窗口本身不显示端口。
 - 在 Windows 包根的 PowerShell 运行 `& '.\Bridge Studio.exe' --status | Out-Host` 检查桌面服务。首次关窗会询问并记住选择。右键托盘图标可修改关窗行为、恢复询问或退出后台服务。[桌面服务和托盘](../companions/desktop/README.md)

@@ -92,10 +92,13 @@ namespace BridgeRemoval
             fs.NewDirectory(path);
         }
 
-        Dictionary<string, string> Previous(Change old, string root)
+        Dictionary<string, string> Previous(Change old, string root, bool convertPortable)
         {
             bool published = old.Hash == digest || SetupIdentity.Portable.Contains(old.Hash);
-            Check(old.File.Length <= 2097152 && (published || old.Hash == Registration.Receipt(root)), "无法核实旧版清单。请保留原目录，在新目录安装。");
+            bool installed = old.Hash == Registration.Receipt(root);
+            Check(old.File.Length <= 2097152 && (published || installed), "无法核实旧版清单。请保留原目录，在新目录安装。");
+            Check(old.Hash == digest || installed || convertPortable,
+                  "已识别旧版便携包。请另选空目录，或手动选择已备份的便携副本并确认转换。");
             old.File.Position = 0;
             byte[] data;
             using (var reader = new BinaryReader(old.File, Encoding.UTF8, true)) data = reader.ReadBytes((int)old.File.Length);
@@ -113,21 +116,21 @@ namespace BridgeRemoval
             return name == App ? 2 : name == "runtime/python.exe" || name.EndsWith(".cmd") ? 1 : 0;
         }
 
-        internal string Install(string directory, Action<string> report)
+        internal string Install(string directory, Action<string> report, bool convertPortable)
         {
             // Two fresh installs in different folders still compete for one Apps entry.
-            using (var single = new Mutex(false, @"Local\LeafOwO.BridgeStudio.Setup"))
+            using (var single = new Mutex(false, @"Local\LeafOwO.MIMIStudio.Setup"))
             {
                 bool entered;
                 try { entered = single.WaitOne(0); }
                 catch (AbandonedMutexException) { entered = true; }
                 Check(entered, "另一个安装程序正在运行。");
-                try { return InstallExclusive(directory, report); }
+                try { return InstallExclusive(directory, report, convertPortable); }
                 finally { single.ReleaseMutex(); }
             }
         }
 
-        string InstallExclusive(string directory, Action<string> report)
+        string InstallExclusive(string directory, Action<string> report, bool convertPortable)
         {
             string root = Path.GetFullPath(directory).TrimEnd('\\');
             var gate = new MaintenanceGate(root);
@@ -141,7 +144,7 @@ namespace BridgeRemoval
                 {
                     report("正在核对原目录和程序文件…");
                     EnsureDirectory(fs, root);
-                    var pending = Apply(fs, root, stage, gate, report, ref warning);
+                    var pending = Apply(fs, root, stage, gate, report, convertPortable, ref warning);
                     try { Registration.Install(root, Version.ToString(), digest); }
                     catch (Exception ex) { registrationError = ex; }
                     if (registrationError == null && !TryDiscard(fs, pending, Path.Combine(root, Pending)))
@@ -182,7 +185,8 @@ namespace BridgeRemoval
             return true;
         }
 
-        Change Apply(RemovalFiles fs, string root, string stage, MaintenanceGate gate, Action<string> report, ref string warning)
+        Change Apply(RemovalFiles fs, string root, string stage, MaintenanceGate gate,
+                     Action<string> report, bool convertPortable, ref string warning)
         {
             string control = Path.Combine(root, Manifest);
             string marker = Path.Combine(root, Pending);
@@ -197,8 +201,8 @@ namespace BridgeRemoval
             // A crash before the first marker rename can leave a partial temporary file. Preserve it.
             Check(old != null || pending != null || Directory.EnumerateFileSystemEntries(root).All(path =>
                   Regex.IsMatch(Path.GetFileName(path), @"\A\.bridge-setup-[a-f0-9]{32}\.tmp\z") && File.Exists(path)),
-                  "请选择空目录，或选择旧版 Bridge Studio.exe 和 MANIFEST.json 所在的目录。");
-            var previous = old == null ? new Dictionary<string, string>() : Previous(old, root);
+                  "请选择空目录，或选择含原版 MANIFEST.json 的完整便携副本。");
+            var previous = old == null ? new Dictionary<string, string>() : Previous(old, root, convertPortable);
             var removed = old == null && pending == null ? new string[0] : SetupPlugins.Removed(fs, ref warning);
             var outgoing = new List<Change>();
             var needed = new List<string>();

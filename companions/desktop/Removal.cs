@@ -5,12 +5,14 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("MIMI Studio · 卸载与恢复")]
+[assembly: System.Reflection.AssemblyProduct(BridgeRemoval.Registration.Product)]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 namespace BridgeRemoval
 {
     static class Removal
     {
-        const string Title = "Bridge Studio · 保留数据卸载与恢复";
+        const string Title = Registration.Product + " · 保留数据卸载与恢复";
 
         [STAThread]
         static int Main(string[] args)
@@ -68,7 +70,7 @@ namespace BridgeRemoval
                 }
                 if (!Confirm(plan, false, true)) return 0;
                 plan.Uninstall();
-                MessageBox.Show("已卸载 Bridge Studio。用户数据、修改项、卸载器和清单保留在原目录。\r\n" +
+                MessageBox.Show("已卸载 MIMI Studio。用户数据、修改项、卸载器和清单保留在原目录。\r\n" +
                     System.IO.Path.GetDirectoryName(executable), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return plan.Result;
             }

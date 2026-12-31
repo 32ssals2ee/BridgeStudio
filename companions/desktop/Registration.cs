@@ -6,13 +6,37 @@ using Microsoft.Win32;
 
 namespace BridgeRemoval
 {
-    // One current-user installation. Other portable folders have no registration.
+    // Package filenames are shared with Bridge Studio. Windows registration is per product.
     static class Registration
     {
-        internal static string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafOwO.BridgeStudio";
+        internal const string Product = "MIMI Studio";
+        const string Uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
+        internal static string Key = Uninstall + "LeafOwO.MIMIStudio";
+        internal static string LegacyKey = Uninstall + "LeafOwO.BridgeStudio";
         internal static string Shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                                                        "Bridge Studio.lnk");
-        const string Owner = "LeafOwO.BridgeStudio/1";
+                                                        Product + ".lnk");
+        const string Owner = "LeafOwO.MIMIStudio/1";
+
+        internal static string DefaultFolder(string localAppData)
+        {
+            return Location() ?? Path.Combine(localAppData, "Programs", Product);
+        }
+
+        // The legacy key can veto a conflicting target, never authorize changes.
+        internal static void CheckLegacy(string root)
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(LegacyKey))
+            {
+                if (k == null) return;
+                string legacy = k.GetValue("InstallLocation") as string;
+                if (String.IsNullOrWhiteSpace(legacy) || !Path.IsPathRooted(legacy)) return;
+                string location = Path.GetFullPath(legacy).TrimEnd('\\') + "\\";
+                string target = root.TrimEnd('\\') + "\\";
+                RemovalFiles.Require(!target.StartsWith(location, StringComparison.OrdinalIgnoreCase)
+                    && !location.StartsWith(target, StringComparison.OrdinalIgnoreCase),
+                    "此位置与已登记的 Bridge Studio 目录重叠。请为 MIMI Studio 选择独立目录。");
+            }
+        }
 
         internal static string Location()
         {
@@ -40,9 +64,10 @@ namespace BridgeRemoval
 
         internal static void Check(string root)
         {
+            CheckLegacy(root);
             string path = Location();
             RemovalFiles.Require(path == null || String.Equals(path, root, StringComparison.OrdinalIgnoreCase),
-                "当前账户已安装到其他目录。请先升级该目录，或先从 Windows 卸载再选择其他位置。");
+                "当前账户已将 MIMI Studio 安装到其他目录。请先升级该目录，或先从 Windows 卸载再选择其他位置。");
         }
 
         internal static void Install(string root, string version, string digest)
@@ -59,7 +84,7 @@ namespace BridgeRemoval
                 k.SetValue("NoRepair", 1);
                 k.SetValue("DisplayVersion", version);
                 k.SetValue("ManifestSHA256", digest);
-                k.SetValue("DisplayName", "Bridge Studio");
+                k.SetValue("DisplayName", Product);
             }
         }
 
@@ -95,7 +120,7 @@ namespace BridgeRemoval
             {
                 link.SetPath(Path.Combine(root, "Bridge Studio.exe"));
                 link.SetWorkingDirectory(root);
-                link.SetDescription("Bridge Studio");
+                link.SetDescription(Product);
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(file, true);
             }
             finally { Marshal.ReleaseComObject(link); }
@@ -145,6 +170,7 @@ namespace BridgeRemoval
 
             internal void CheckOwner()
             {
+                CheckLegacy(root);
                 RemovalFiles.Require(Receipt(root) == manifest, "安装登记与程序清单不符，请先运行安装包修复。");
             }
 

@@ -91,7 +91,7 @@ Get-Content -LiteralPath $sums
 
 发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 `BridgeStudio/MANIFEST.json` 的原始字节 SHA-256，按 ZIP 文件名加入 `companions/desktop/portable-manifests.json`。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。
 
-使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和单独的临时 HKCU 项中调用确认按钮使用的计划，检查同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
+使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
 
 ```powershell
 $previous = Read-Host '已核实的旧版便携 ZIP 路径'

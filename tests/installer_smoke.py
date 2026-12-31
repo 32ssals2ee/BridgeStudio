@@ -1,5 +1,6 @@
-"""Exercise compiled setup/removal plans in disposable roots with private shortcuts and HKCU keys."""
+"""Exercise compiled setup/removal plans in disposable roots with private shortcuts and an isolated registry hive."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -16,10 +17,30 @@ import zipfile
 CALL = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class Hive {
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode)]
+    public static extern int RegLoadAppKeyW(string name, out IntPtr handle, uint access, uint options, uint reserved);
+    [DllImport("advapi32.dll")]
+    public static extern int RegOverridePredefKey(IntPtr key, IntPtr handle);
+}
+"@
+$privateKey=[IntPtr]::Zero
+$code=[Hive]::RegLoadAppKeyW((Join-Path $env:TMP 'private.hiv'),[ref]$privateKey,0xf003f,0,0)
+if($code){ throw "hive load $code" }
+$code=[Hive]::RegOverridePredefKey([IntPtr](-2147483647),$privateKey)
+if($code){ throw "hive override $code" }
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($env:TEST_BINARY))
 $reg = $assembly.GetType('BridgeRemoval.Registration', $true)
-$reg.GetField('Key','NonPublic,Static').SetValue($null,$env:TEST_KEY)
-$reg.GetField('Shortcut','NonPublic,Static').SetValue($null,$env:TEST_LINK)
+$shortcut = $reg.GetField('Shortcut','NonPublic,Static')
+if ([IO.Path]::GetFileName($shortcut.GetValue($null)) -cne 'MIMI Studio.lnk') { throw 'Shortcut identity' }
+$shortcut.SetValue($null,$env:TEST_LINK)
+if ($env:TEST_OP -eq 'location') {
+    $reg.GetMethod('DefaultFolder',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@($env:TMP))
+    exit 0
+}
 $flags = [Reflection.BindingFlags]'NonPublic,Instance'
 if ($env:TEST_OP -in 'preview','portable') {
     $type = $assembly.GetType('BridgeRemoval.Removal', $true)
@@ -43,7 +64,7 @@ if ($env:TEST_OP -in 'preview','portable') {
             [IO.File]::WriteAllText((Join-Path $env:TEST_ROOT 'Bridge Studio.exe'), 'user')
         }
     }
-    $type.GetMethod('Install',$flags).Invoke($plan,@($env:TEST_ROOT,$report))
+    $type.GetMethod('Install',$flags).Invoke($plan,@($env:TEST_ROOT,$report,($env:TEST_OP -eq 'convert')))
 } else {
     $type = $assembly.GetType('BridgeRemoval.RemovalPlan', $true)
     $plan = $type.GetConstructors($flags)[0].Invoke(@($env:TEST_BINARY))
@@ -75,20 +96,22 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
         self.root = self.work / '工作台 01'
-        self.link = self.work / 'Bridge Studio.lnk'
-        self.key = 'Software\\BridgeStudioSmoke-' + uuid.uuid4().hex
-        self.addCleanup(self.cleanup_key)
-
-    def cleanup_key(self):
-        try:
-            self.reg.DeleteKey(self.reg.HKEY_CURRENT_USER, self.key)
-        except FileNotFoundError:
-            pass
+        self.link = self.work / 'MIMI Studio.lnk'
+        uninstall = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+        self.key = uninstall + r'\LeafOwO.MIMIStudio'
+        self.legacy_key = uninstall + r'\LeafOwO.BridgeStudio'
+        # Share only this disposable hive with the child plans, never the real Apps keys.
+        self.hive = ctypes.c_void_p()
+        adv = ctypes.WinDLL('advapi32')
+        self.assertEqual(adv.RegLoadAppKeyW(str(self.work / 'private.hiv'), ctypes.byref(self.hive),
+                                            winreg.KEY_ALL_ACCESS, 0, 0), 0)
+        self.addCleanup(adv.RegCloseKey, self.hive)
+        winreg.CreateKeyEx(self.hive.value, uninstall).Close()
 
     def start(self, action='install'):
         binary = self.root / REMOVE if action in ('remove', 'preview', 'portable') else SETUP
         env = dict(os.environ, TEST_BINARY=str(binary), TEST_ROOT=str(self.root), TEST_OP=action,
-                   TEST_KEY=self.key, TEST_LINK=str(self.link), TMP=str(self.work), TEMP=str(self.work))
+                   TEST_LINK=str(self.link), TMP=str(self.work), TEMP=str(self.work))
         shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         return subprocess.Popen([shell, '-NoProfile', '-NonInteractive', '-Command', CALL],
                                 cwd=self.work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -125,8 +148,10 @@ class SetupTests(unittest.TestCase):
             if hello_removed and name.startswith('plugins/hello/'):
                 continue
             self.assertEqual(sha((self.root / name).read_bytes()), digest, name)
-        with self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.key) as key:
-            for field, expected in (('InstallLocation', str(self.root)), ('DisplayName', 'Bridge Studio'),
+        with self.reg.OpenKey(self.hive.value, self.key) as key:
+            for field, expected in (('InstallLocation', str(self.root)), ('DisplayName', 'MIMI Studio'),
+                                    ('BridgeOwner', 'LeafOwO.MIMIStudio/1'),
+                                    ('DisplayIcon', '"' + str(self.root / 'Bridge Studio.exe') + '",0'),
                                     ('UninstallString', '"' + str(self.root / REMOVE) + '" --installed'),
                                     ('DisplayVersion', json.loads(CURRENT)['version']),
                                     ('ManifestSHA256', sha(CURRENT)),
@@ -244,6 +269,57 @@ class SetupTests(unittest.TestCase):
         self.installed(hello_removed=True)
         self.assertFalse(marker.exists())
 
+    def test_side_by_side(self):
+        legacy = self.work / 'Programs/Bridge Studio'
+        legacy.mkdir(parents=True)
+        external = self.work / 'data'
+        external.mkdir()
+        with self.reg.CreateKeyEx(self.hive.value, self.legacy_key) as key:
+            self.reg.SetValueEx(key, 'BridgeOwner', 0, self.reg.REG_SZ, 'LeafOwO.BridgeStudio/1')
+            self.reg.SetValueEx(key, 'InstallLocation', 0, self.reg.REG_SZ, str(legacy))
+            self.reg.SetValueEx(key, 'ManifestSHA256', 0, self.reg.REG_SZ, sha(CURRENT))
+        self.root = legacy
+        keep = self.seeded()
+        for path in (legacy / META, legacy / 'Bridge Studio.exe', self.work / 'Bridge Studio.lnk',
+                     external / 'Bridge Studio.exe'):
+            path.write_bytes(CURRENT if path.name == META else b'other product')
+            keep[path] = path.read_bytes(), path.stat().st_ino
+        self.assertIn('重叠', self.apply('convert', error=True))
+        self.root = legacy / 'nested'
+        self.assertIn('重叠', self.apply(error=True))
+        self.assertFalse(self.root.exists())
+        self.assertEqual(self.apply('location').strip(), str(self.work / 'Programs/MIMI Studio'))
+        self.root = self.work / 'custom'
+        self.apply('collision', error=True)
+        self.retained(keep)
+        (self.root / 'Bridge Studio.exe').unlink()
+        self.apply()
+        self.installed()
+        self.assertEqual(self.apply('location').strip(), str(self.root))
+        self.assertFalse((self.root / 'config.json').exists())
+        self.assertFalse((self.root / '.state/desktop/WebView2').exists())
+        with self.reg.OpenKey(self.hive.value, self.key, 0, self.reg.KEY_WRITE) as key:
+            self.reg.SetValueEx(key, 'BridgeOwner', 0, self.reg.REG_SZ, 'LeafOwO.BridgeStudio/1')
+            self.apply(error=True)
+            self.apply('remove', error=True)
+            self.reg.SetValueEx(key, 'BridgeOwner', 0, self.reg.REG_SZ, 'LeafOwO.MIMIStudio/1')
+        self.installed()
+        cfg = self.root / 'config.json'
+        cfg.write_text(json.dumps(dict(active_instance='custom', data_dir=str(external))), encoding='utf-8')
+        keep[cfg] = cfg.read_bytes(), cfg.stat().st_ino
+        (self.root / 'py/main.py').unlink()
+        self.apply()
+        self.installed()
+        self.assertIn('MIMI Studio', self.apply('preview'))
+        self.apply('remove')
+        self.retained(keep)
+        self.assertFalse(self.link.exists())
+        with self.reg.OpenKey(self.hive.value, self.legacy_key) as key:
+            self.assertEqual(self.reg.QueryValueEx(key, 'InstallLocation')[0], str(legacy))
+            self.assertEqual(self.reg.QueryValueEx(key, 'ManifestSHA256')[0], sha(CURRENT))
+        with self.assertRaises(FileNotFoundError):
+            self.reg.OpenKey(self.hive.value, self.key)
+
     def test_install_repair_uninstall_reinstall(self):
         self.apply()
         self.installed()
@@ -256,7 +332,7 @@ class SetupTests(unittest.TestCase):
         self.retained(keep)
         self.assertFalse(self.link.exists())
         with self.assertRaises(FileNotFoundError):
-            self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.key)
+            self.reg.OpenKey(self.hive.value, self.key)
         for name in json.loads(CURRENT)['files']:
             self.assertEqual((self.root / name).exists(), name == REMOVE)
         self.apply()
@@ -324,7 +400,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(config.read_bytes(), b'private')
         meta['version'] = '999.0.0'
         manifest.write_text(json.dumps(meta))
-        with self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.key, 0, self.reg.KEY_WRITE) as key:
+        with self.reg.OpenKey(self.hive.value, self.key, 0, self.reg.KEY_WRITE) as key:
             self.reg.SetValueEx(key, 'ManifestSHA256', 0, self.reg.REG_SZ, sha(manifest.read_bytes()))
         self.apply(error=True)
         self.assertEqual(config.read_bytes(), b'private')
@@ -399,12 +475,17 @@ class SetupTests(unittest.TestCase):
                     self.archive_hello(keep)
                 collision = self.root / 'companions/desktop/Setup.cs'
                 collision.parent.mkdir(parents=True, exist_ok=True)
+                self.assertIn('确认转换', self.apply(error=True))
+                original = collision.read_bytes() if collision.exists() else None
                 collision.write_bytes(b'local')
-                self.apply(error=True)
+                self.apply('convert', error=True)
                 self.assertEqual(collision.read_bytes(), b'local')
                 self.assertEqual((self.root / META).read_bytes(), previous)
-                collision.unlink()
-                self.apply()
+                if original is None:
+                    collision.unlink()
+                else:
+                    collision.write_bytes(original)
+                self.apply('convert')
                 self.installed(hello_removed=removed)
                 for name in old.keys() - json.loads(CURRENT)['files'].keys():
                     self.assertFalse((self.root / name).exists())

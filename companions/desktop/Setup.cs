@@ -8,14 +8,14 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: AssemblyTitle("Bridge Studio Setup")]
-[assembly: AssemblyProduct("Bridge Studio")]
+[assembly: AssemblyTitle("MIMI Studio Setup")]
+[assembly: AssemblyProduct(BridgeRemoval.Registration.Product)]
 [assembly: AssemblyCompany("LeafOwO")]
 namespace BridgeRemoval
 {
     sealed class Setup : Form
     {
-        const string Title = "Bridge Studio 安装程序";
+        const string Title = Registration.Product + " 安装程序";
         readonly TextBox folder = new TextBox { ReadOnly = true, BackColor = Color.White };
         readonly Button browse = new Button { Text = "选择目录…" };
         readonly Button install = new Button { ForeColor = Color.White, BackColor = Color.FromArgb(45, 82, 177),
@@ -24,7 +24,7 @@ namespace BridgeRemoval
         readonly Label status = new Label();
         readonly ProgressBar progress = new ProgressBar { Style = ProgressBarStyle.Marquee, Visible = false };
         readonly SetupPlan plan;
-        bool busy, complete;
+        bool busy, complete, selected;
 
         [STAThread]
         static int Main(string[] args)
@@ -65,7 +65,7 @@ namespace BridgeRemoval
             banner.SetBounds(0, 0, 598, 90);
             var logo = new PictureBox { Image = new Icon(Icon, 48, 48).ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom };
             logo.SetBounds(23, 20, 50, 50);
-            var title = new Label { Text = "Bridge Studio", ForeColor = Color.White,
+            var title = new Label { Text = Registration.Product, ForeColor = Color.White,
                                     Font = new Font("Segoe UI", 20, FontStyle.Bold), AutoSize = true, Left = 85, Top = 11 };
             var version = new Label { Text = "Windows x64    /    v" + package.Version,
                 ForeColor = Color.FromArgb(119, 225, 206), AutoSize = true, Left = 90, Top = 53 };
@@ -78,15 +78,16 @@ namespace BridgeRemoval
             install.SetBounds(413, 296, 157, 40);
             close.SetBounds(301, 296, 100, 40);
             Controls.AddRange(new Control[] { banner, caption, folder, browse, status, progress, close, install });
-            string registered = Registration.Location();
-            string here = Path.GetDirectoryName(exe);
-            SelectFolder(registered ?? (File.Exists(Path.Combine(here, "MANIFEST.json")) ? here :
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Bridge Studio")));
-            browse.Enabled = registered == null;
+            SelectFolder(Registration.DefaultFolder(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+            browse.Enabled = !Registration.Owns(folder.Text);
             browse.Click += delegate {
-                using (var dialog = new FolderBrowserDialog { Description = "选择空目录，或原版 Bridge Studio.exe 所在的目录",
+                using (var dialog = new FolderBrowserDialog { Description = "选择空目录，或已备份的便携副本",
                                                               SelectedPath = folder.Text })
-                    if (dialog.ShowDialog(this) == DialogResult.OK) SelectFolder(dialog.SelectedPath);
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                    {
+                        selected = true;
+                        SelectFolder(dialog.SelectedPath);
+                    }
             };
             install.Click += Install;
             FormClosing += delegate(object sender, FormClosingEventArgs e) { e.Cancel = busy; };
@@ -99,7 +100,7 @@ namespace BridgeRemoval
             bool existing = File.Exists(Path.Combine(root, "MANIFEST.json"));
             install.Text = existing ? "升级或修复" : "立即安装";
             status.Text = (existing ? "将核对原版清单。请先备份资料，并从托盘退出后台服务。" :
-                "仅为当前用户安装。已有便携版？选择旧版 Bridge Studio.exe 所在目录即可升级。") +
+                "仅为当前用户安装。与 Bridge Studio 并存时，请使用独立空目录。") +
                 "\r\n保留配置、工作流、素材和个人插件。可从 Windows「已安装的应用」卸载。";
         }
 
@@ -111,15 +112,20 @@ namespace BridgeRemoval
                 Process.Start(new ProcessStartInfo(root) { UseShellExecute = true });
                 return;
             }
+            bool convertPortable = selected && File.Exists(Path.Combine(root, "MANIFEST.json"));
+            if (convertPortable && MessageBox.Show(this,
+                "将在此目录替换便携版程序并沿用其配置和资料。要保留原版，请取消并选择空目录。\r\n\r\n" + root +
+                "\r\n\r\n已备份并确认转换为 MIMI Studio 安装版？", Title, MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             bool choose = browse.Enabled;
             busy = progress.Visible = true;
             close.Enabled = browse.Enabled = install.Enabled = false;
             try
             {
                 var updates = new Progress<string>(text => status.Text = text);
-                string warning = await Task.Run(() => plan.Install(root, ((IProgress<string>)updates).Report));
+                string warning = await Task.Run(() => plan.Install(root, ((IProgress<string>)updates).Report, convertPortable));
                 complete = true;
-                status.Text = "安装完成。可从开始菜单或安装目录中的 Bridge Studio.exe 启动。" +
+                status.Text = "安装完成。可从开始菜单的 MIMI Studio 或目录中的 Bridge Studio.exe 启动。" +
                               "\r\n桌面窗口需要 WebView2，也可以双击「启动面板.cmd」使用浏览器。";
                 close.Text = "完成";
                 install.Text = "打开安装目录";
