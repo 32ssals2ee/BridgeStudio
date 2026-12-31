@@ -1,3 +1,141 @@
+/* Keep route changes confined to the central cell. Hidden drawers release their tracks. */
+#app {
+  grid-template-columns:var(--rail) minmax(0,1fr) auto;
+  grid-template-rows:auto minmax(0,1fr) auto auto;
+  grid-template-areas:
+    'bar bar bar'
+    'rail workspace context'
+    'rail drawer drawer'
+    'rail actions actions';
+}
+#workspaceContext {
+  grid-area:context; width:clamp(210px,17.5vw,300px); background:var(--panel);
+  border-left:1px solid var(--rim); overflow:auto; overscroll-behavior:contain;
+  scrollbar-width:thin; overflow-wrap:anywhere;
+}
+.contextHead {
+  display:flex; align-items:center; gap:8px; position:sticky; top:0; z-index:1;
+  padding:var(--gap) var(--gap) 8px; background:var(--panel);
+}
+#contextTitle {margin:0 auto 0 0; font-size:15px; color:var(--dim); font-weight:600}
+#contextClose, #drawerClose {min-width:34px; padding:6px; color:var(--dim); border-color:transparent; background:transparent}
+#contextClose:hover, #drawerClose:hover {background:var(--panel2); color:var(--fg)}
+.contextBody {padding:0 var(--gap) var(--gap)}
+#contextName {display:block; font-size:17px; font-weight:650}
+#contextInfo {color:var(--dim); margin-top:6px; font-size:13px; white-space:pre-line; line-height:1.7}
+#contextActions {display:grid; grid-template-columns:minmax(0,1fr); gap:8px}
+#contextActions:not(:empty) {margin-top:16px; border-top:1px solid var(--rim); padding-top:16px}
+#contextActions button {justify-content:flex-start; text-align:left; font-size:13px; overflow-wrap:anywhere}
+.workspaceItems {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));
+  gap:var(--gap); margin-top:var(--gap);
+}
+.workspaceItems button {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px;
+  padding:15px; text-align:left; overflow-wrap:anywhere; background:var(--card);
+}
+.workspaceItems button strong {font-size:15px; font-weight:650}
+.workspaceItems button span {font-size:13px; font-weight:400; color:var(--dim)}
+.workspaceItems button:hover, .workspaceItems button:is([aria-pressed=true],[aria-current=true],[aria-current=page]) {
+  border-color:var(--accent); background:var(--accent-soft); color:var(--accent);
+}
+
+/* The same queue section also serves the full-page history route. */
+#taskDrawer {
+  grid-area:drawer; max-height:min(43dvh,520px); overflow:auto; overscroll-behavior:contain;
+  scrollbar-width:thin; background:var(--panel); border-top:1px solid var(--line);
+  box-shadow:0 -6px 20px #071e380a; padding:0 var(--edge) var(--gap);
+}
+#taskDrawer > #tab-queue {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap);
+  max-width:var(--canvas); margin-inline:auto;
+}
+#taskDrawer .workstrip {
+  position:sticky; top:0; z-index:2; background:var(--panel); padding:8px 0;
+  border-bottom:1px solid var(--rim);
+}
+#taskDrawer .workstrip h2 {font-size:17px}
+#taskDrawer #drawerClose .ico {display:block}
+main #drawerClose {display:none}
+
+/* The queue and context remain reachable when a panel hides the generation controls. */
+#workspaceBar {
+  grid-area:actions; display:grid; align-items:center; column-gap:10px;
+  grid-template-columns:minmax(0,1fr) auto auto;
+  grid-template-areas:'generate queue toggle' 'notice notice retry';
+  padding:9px var(--edge); background:var(--glass); border-top:1px solid var(--rim);
+}
+#workspaceBar #genbar {grid-area:generate; flex-wrap:nowrap; padding:0; border:0; background:none}
+#workspaceBar #genbar > button {white-space:nowrap}
+#workspaceBar #go {min-width:max-content}
+#workspaceBar > button {white-space:nowrap; font-size:13px; min-height:40px}
+#workspaceBar > button[aria-expanded=true] {color:var(--accent); border-color:var(--accent); background:var(--accent-soft)}
+#openQueue {grid-area:queue}
+#contextToggle {grid-area:toggle}
+#workspaceNotice {grid-area:notice; color:var(--warn); font-size:13px; overflow-wrap:anywhere; max-height:4.5em; overflow:auto}
+#workspaceNotice:empty {display:none}
+#workspaceRetry {grid-area:retry; justify-self:end}
+#workspaceNotice:not(:empty), #workspaceRetry {margin-top:6px}
+@media(max-width:1250px) {
+  #workspaceBar, #workspaceBar #genbar {gap:0 6px}
+  #workspaceBar > button, #workspaceBar #genbar > button {padding-inline:8px}
+  #workspaceBar #chainOpen span, #workspaceBar #contextToggle span {display:none}
+  #workspaceBar #openQueue {gap:3px; padding-inline:5px}
+  #workspaceBar #jobCount {max-width:5ch; overflow:hidden; text-overflow:ellipsis; padding-inline:3px}
+}
+@media(max-width:1190px) {
+  #workspaceContext {
+    grid-area:workspace; width:min(300px,calc(100% - 20px)); justify-self:end;
+    z-index:16; box-shadow:var(--elevation);
+  }
+}
+@media(max-width:1060px) {
+  #workspaceBar :is(#openQueue,#stop) span, #workspaceBar .runOptions label {display:none}
+  #workspaceBar #stop .ico {display:block}
+  #workspaceBar .runOptions {gap:5px}
+  #workspaceBar .runOptions select {width:112px}
+}
+@media(max-width:900px) {
+  #app {
+    grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(min(18dvh,130px),1fr) auto max-content auto;
+    grid-template-areas:'bar' 'plugins' 'workspace' 'drawer' 'actions' 'rail';
+  }
+  #workspaceBar {padding-block:6px}
+  #workspaceBar #genbar > button {padding-inline:6px}
+  #workspaceBar #go {font-size:14px}
+  /* The chain dialog also renders plain-text stage names in place of the icon. */
+  #workspaceBar #chainOpen {font-size:12px}
+  #workspaceBar #preflight span {display:none}
+  #workspaceNotice {max-height:3.1em}
+  #taskDrawer .workstrip {gap:5px}
+  #taskDrawer .workstrip button {font-size:13px; padding:6px 8px}
+}
+@media(max-width:630px) {
+  #app:has(> main:not([hidden]) > #tab-gen.active) #workspaceBar {
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:'generate queue' 'generate toggle' 'notice retry';
+    row-gap:4px;
+  }
+  #workspaceBar #genbar {flex-wrap:wrap; gap:4px}
+  #workspaceBar #genbar > button, #workspaceBar > button {padding-block:6px; min-height:38px}
+  #workspaceBar .runOptions {order:-1; flex:1 0 100%; gap:4px}
+  #workspaceBar .runOptions select {flex:1; width:auto}
+  #workspaceBar .runOptions :is(select,input) {height:38px; padding:4px 6px}
+  #workspaceBar .runOptions input {width:56px}
+  #taskDrawer .workstrip button {font-size:12px; padding:5px 7px}
+}
+@media(max-width:450px) {
+  #workspaceBar {padding-inline:6px}
+  #taskDrawer .workstrip h2 {order:-1; flex:1 1 calc(100% - 50px)}
+  #taskDrawer #drawerClose {order:-1}
+}
+@media(max-height:540px) {
+  #taskDrawer {max-height:37dvh}
+  .contextHead, #taskDrawer .workstrip {position:static}
+  #workspaceBar {padding-block:4px}
+  #workspaceBar #genbar > button, #workspaceBar > button {min-height:34px; padding-block:4px}
+}
+
 /* The organized directory replaces the plain links once the plugin list loads. */
 nav.organized > button, nav.organized > .navGroup, #app:has(nav.organized) #mobilePanels {display:none}
 .toolDirectory {width:100%; min-height:0; flex:1; display:flex; flex-direction:column; gap:14px}
@@ -12,6 +150,7 @@ nav .toolHeading, nav .toolEntry {border:0; width:100%; min-height:39px; font-si
 nav .toolHeading {color:var(--fg); font-weight:600; gap:11px; padding:9px 11px}
 nav .toolHeading .ico {width:18px; height:18px; color:var(--dim)}
 nav .toolHeading.selected, nav .toolHeading.selected .ico {color:var(--accent)}
+nav .toolHeading.selected {background:var(--accent-soft)}
 .toolHeading .disclose {margin-left:auto; display:grid; place-items:center; width:16px; height:16px; color:var(--dim); font:18px/14px var(--ui-font); transform-origin:center}
 .toolGroup.expanded .disclose {transform:rotate(90deg)}
 .toolRegion {display:grid; grid-template-rows:0fr; opacity:0; visibility:hidden}
@@ -34,7 +173,7 @@ nav .toolEntry.chosen::before {background:currentColor; width:3px; height:16px; 
 @media(max-width:900px) {
   nav.organized {position:relative; display:block; z-index:18}
   .toolDock {display:flex; align-items:center; justify-content:space-around}
-  .toolDock .dockButton {flex:1; min-width:0; font-size:12px}
+  .toolDock .dockButton {flex:1; min-width:0; font-size:12px; white-space:nowrap}
   nav.organized .toolDirectory {
     position:absolute; bottom:100%; inset-inline:0; background:var(--panel); padding:12px 16px;
     max-height:66dvh; border:1px solid var(--rim); border-radius:16px 16px 0 0; box-shadow:0 -8px 28px #09142621;

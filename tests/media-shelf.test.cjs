@@ -157,10 +157,10 @@ function calendarHarness() {
   return h;
 }
 
-test('creation statistics live under Run, load independently, and drill down by day across pages', async () => {
+test('creation statistics live under finished works, load independently, and drill down by day across pages', async () => {
   const {directory} = require('../web/static/workspaces.js');
   const group = directory([{key:'activity'}], '日历');
-  assert.equal(group[0].title, '运行');
+  assert.equal(group[0].title, '成品');
   assert.ok(html.split('id="tab-activity"')[1].split('</section>')[0].includes('shelfHeatmap'));
   assert.ok(!html.split('id="tab-gal"')[1].split('</section>')[0].includes('shelfCalendar'));
   const h = calendarHarness(), {$,log} = h;
