@@ -54,6 +54,16 @@ filters 使用 JSON 对象。沿用资源索引的 q、collection、model、sour
 
 同栈仅权重变化自动归为一族。相同底模和画风词、保序且只增或只减一至两项、共同成员至少占较大栈一半时提示组合候选。部分共同成员或词项可产生相似推荐。related 返回 relation、score 和 diff，含 added、removed、reordered、changes 和 weights。weights 以参照版本为起点给出 position、previous_position、model_delta 和 clip_delta。推荐只参与展示和筛选。
 
+## 从例图找相似画风
+
+在画风库打开图片，或在配方详情选择版本，点「查找相似图片」。配方默认用该版本的第一张已索引例图。要换图，展开「例图」并点选另一张。只有旧档案封面时，先登记或关联例图。无参数图也能检索。结果里的配方按钮打开该图实际关联的版本，多版本可分别查看。缺失版本会标明并停止跳转。
+
+「视觉建议组」列出与所选图配色、明暗和色块布局都接近的例图及其配方版本。无 LoRA 的配方同样参与。无配方图片可在「其他相似图片」里打开。分数衡量画面接近程度，同色的不同画风也可能入组。查看建议只影响展示。用「排除此相似图」双向隐藏误配，或在「整理画风库」中撤销。原有配方排除也会过滤关联建议，「相关配方与差异」仍按成员和画风词等资料比较。
+
+首批完成后可继续一批，或连续检索到末尾并随时暂停。视觉建议组和其他相似图片各保留已检查结果中最接近的 24 张。检索在本机按需处理，优先使用独立微型预览，历史图片可用分级预览。原目录离线时仍可用已有预览或特征，已停用来源和缺少可用图像的候选计入跳过数。特征使用空间管理中的 AI 缓存预算，清理后可重算。无需加载模型。
+
+接口使用同一个 GET，传 view=visual、scope、resource_id、version。可传 limit，单批至多 24 张且受索引批量预算限制。返回 image、revision、checked、skipped、items、next_cursor。继续时携带同一例图引用与 cursor，库有变更时重新检索。每批按 score 降序返回至少 60 分的候选，color 表示配色，layout 表示布局。综合分至少 82、配色至少 75、布局至少 70 且有可查看配方时 suggested 为真。recipes 提供确切版本、current_version、family_id、lora_count 与 missing。
+
 ## 新建、修改和关联
 
 ~~~js
@@ -74,7 +84,7 @@ if (selected) {
 }
 ~~~
 
-每次写入传 scope 和最近响应的整数 revision。recipe 与 target 均为 {scope, recipe_id, version}，image 为 {scope, resource_id, version}。写入后使用返回的 revision。asset_conflict 时刷新并核对版本。所有对象必须属于当前范围。
+每次写入传 scope 和最近响应的整数 revision。配方引用为 {scope, recipe_id, version}，图片引用为 {scope, resource_id, version}。写入后使用返回的 revision。asset_conflict 时刷新并核对版本。所有对象必须属于当前范围。
 
 | action | 其他字段与效果 |
 | --- | --- |
@@ -84,7 +94,8 @@ if (selected) {
 | favorite | value 为布尔值，只传 recipe、image 或 family_id 中的一种 |
 | main、split | recipe。将其设为所在族主配方或拆至独立族 |
 | merge、exclude | recipe、target。将前者所在族并入目标族，或双向排除这两个配方间的建议 |
-| undo | 撤销最近一次关联、收藏或人工归类操作，可连续撤销 |
+| exclude_visual | image、target 均传图片引用。双向排除这两张图的视觉匹配，保留配方关联和分组 |
+| undo | 撤销最近一次关联、收藏、排除或人工归类操作，可连续撤销 |
 | use | recipe。记录一次实际使用和 UTC 时间 |
 | sync、rebuild | 重新读取旧档案、已授权的工作流预设与收藏。rebuild 同时从持久资料重建自动索引 |
 

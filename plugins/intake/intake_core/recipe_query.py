@@ -37,23 +37,32 @@ def prepare(db):
     db.execute('CREATE INDEX by_family ON members(family_id)')
 
 
-def _edges(db, scope):
+def _edges(db, scope, *, batch=None):
     # 借用已有例图时，集合、词和标签仍归登记记录，避免串入原图上的其他配方。
-    db.execute('''CREATE TEMP TABLE edges AS
+    pictures = 'catalog_items'
+    restrict = ''
+    if batch is not None:
+        db.execute('''CREATE TEMP TABLE visual_images AS
+                      SELECT asset_id,resource_id,version,kind,preview_sha256 FROM catalog_items
+                      WHERE asset_id IN (SELECT value FROM json_each(?))''', (json.dumps(batch),))
+        pictures = 'visual_images'
+        restrict = 'AND asset_id IN (SELECT asset_id FROM visual_images)'
+    db.execute(f'''CREATE TEMP TABLE edges AS
         WITH automatic AS (
-            SELECT recipe_id,asset_id,version,NULL AS source_id FROM recipe_sources WHERE live AND asset_id IS NOT NULL
+            SELECT recipe_id,asset_id,version,NULL AS source_id FROM recipe_sources
+                WHERE live AND asset_id IS NOT NULL {restrict}
             UNION ALL SELECT s.recipe_id,c.asset_id,s.version,NULL FROM recipe_sources s
-                JOIN catalog_items c ON c.version=s.digest AND c.kind='image' WHERE s.live AND s.asset_id IS NULL
+                JOIN {pictures} c ON c.version=s.digest AND c.kind='image' WHERE s.live AND s.asset_id IS NULL
             UNION ALL SELECT s.recipe_id,c.asset_id,s.version,s.asset_id FROM recipe_sources s
                 JOIN recipe_versions v USING(recipe_id,version)
-                JOIN catalog_items c ON c.resource_id=json_extract(v.source,'$.image.resource_id') AND c.version=s.digest
+                JOIN {pictures} c ON c.resource_id=json_extract(v.source,'$.image.resource_id') AND c.version=s.digest
                 WHERE s.live AND s.asset_id IS NOT NULL AND s.digest IS NOT NULL
                 AND json_extract(v.source,'$.image.scope')=? AND (c.kind='image' OR c.preview_sha256 IS NOT NULL))
-        SELECT a.* FROM automatic a JOIN catalog_items c USING(asset_id)
+        SELECT a.* FROM automatic a JOIN {pictures} c USING(asset_id)
             WHERE NOT EXISTS (SELECT 1 FROM recipe_choices x WHERE x.kind='link'
                 AND x.subject=a.recipe_id AND x.target=c.resource_id)
         UNION SELECT x.subject,c.asset_id,x.value,s.asset_id FROM recipe_choices x
-            JOIN catalog_items c ON c.resource_id=x.target JOIN members f ON f.recipe_id=x.subject
+            JOIN {pictures} c ON c.resource_id=x.target JOIN recipe_cards f ON f.recipe_id=x.subject
             LEFT JOIN recipe_sources s ON s.recipe_id=x.subject AND s.version=x.value AND s.live AND s.digest IS NOT NULL
             WHERE x.kind='link' AND x.value<>'' ''', (scope,))
     db.execute('CREATE INDEX by_member ON edges(recipe_id)')

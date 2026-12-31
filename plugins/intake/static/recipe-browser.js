@@ -23,6 +23,7 @@ window.RecipeBrowser = (() => {
   let view = 'recipe', filters = {}, sort = 'newest', search = '', form;
   let scope, revision, pages = {}, rows = [], listing, reading, writing = false;
   let recipe, image, family, compare, selected, saved;
+  let performancePolicy = window.MimiPerformance?.snapshot();
 
   function remember() {
     if (pages[view] && grid.clientHeight && !grid.inert && detail.hidden) {
@@ -92,6 +93,7 @@ window.RecipeBrowser = (() => {
       if (event.key === 'Escape' && !event.defaultPrevented) closeDetail();
     };
     window.addEventListener('pagehide', saveLocation);
+    window.addEventListener('mimi:performance', event => { performancePolicy = event.detail; });
     enter();
   }
 
@@ -317,7 +319,7 @@ window.RecipeBrowser = (() => {
   function preview(asset, title, size, fallback) {
     const holder = el('span', 'recipe-cover');
     const legacy = asset ? '' : safePreviewUrl(fallback).replace(/&t=$/, '');
-    const url = asset ? '/api/intake/assets/preview?' + new URLSearchParams({...imageRef(asset), size}) :
+    const url = asset ? '/api/intake/assets/preview?' + new URLSearchParams({...imageRef(asset), ...(size && {size})}) :
       /^\/api\/intake\/thumb\?h=(?:[\da-f]{40}|[\da-f]{64})$/i.test(legacy) && legacy;
     if (!url) {
       holder.textContent = '暂无例图';
@@ -327,7 +329,12 @@ window.RecipeBrowser = (() => {
     img.loading = 'lazy';
     img.decoding = 'async';
     img.alt = title;
-    img.onerror = () => { holder.textContent = '预览不可用'; };
+    img.onerror = () => {
+      if (asset && !size) {
+        size = 320;
+        img.src = withToken(url + '&size=320');
+      } else holder.textContent = '预览不可用';
+    };
     img.src = withToken(url);
     holder.append(img);
     return holder;
@@ -470,7 +477,7 @@ window.RecipeBrowser = (() => {
     }
     const tools = el('details', 'recipe-tools');
     const bar = actions();
-    bar.append(writeButton('撤销上次整理', {action:'undo'}, '撤销本库最近一次收藏、关联或归组操作？'),
+    bar.append(writeButton('撤销上次整理', {action:'undo'}, '撤销本库最近一次收藏、关联、排除或归组操作？'),
       writeButton('同步旧档案', {action:'sync'}), writeButton('重建索引', {action:'rebuild'}, '重新读取旧档案并重建画风索引？'));
     tools.append(el('summary', '', '整理画风库'), bar);
     context.append(tools);
@@ -535,6 +542,112 @@ window.RecipeBrowser = (() => {
     return control;
   }
 
+  function visualCard(anchor, row) {
+    const box = el('div', 'recipe-row');
+    const open = promptAction('', () => select({image:imageRef(row)}), 'recipe-card');
+    const title = row.caption || '图片 ' + short(row.resource_id);
+    open.append(preview(row, title, row.preview_ready ? null : 320), el('strong', '', title),
+      meta('相似度 ' + row.score + ' · 配色 ' + row.color + ' · 布局 ' + row.layout),
+      meta((status[row.last_status] || '待核对') + ' · ' + short(row.version)));
+    const bar = actions();
+    box.append(open, bar);
+    if (row.excluded) bar.append(meta('已略过排除的配方'));
+    if (!row.recipes.length && !row.excluded) bar.append(meta('未关联配方'));
+    for (const link of row.recipes) {
+      if (link.missing) {
+        bar.append(meta('配方版本缺失 · ' + short(link.version)));
+        continue;
+      }
+      const label = [link.title, editable(link) ? '当前' : '历史', short(link.version),
+        link.lora_count ? link.lora_count + ' 个 LoRA' : '无启用的 LoRA'].join(' · ');
+      bar.append(button(label, () => select({image:imageRef(row), recipe:ref(link)})));
+    }
+    bar.append(writeButton('排除此相似图', {action:'exclude_visual', image:anchor, target:imageRef(row)},
+      '从彼此的视觉结果中排除这两张图？可在整理菜单撤销。'));
+    return box;
+  }
+
+  function visualNeighbors(pic) {
+    const anchor = imageRef(pic), startRevision = revision;
+    const box = el('section', 'recipe-section'), controls = actions(), results = el('div');
+    const progress = meta('');
+    progress.setAttribute('role', 'status');
+    box.append(controls, progress, results);
+    let cursor, checked = 0, skipped = 0, matches = [], found = 0;
+
+    function renderCards(list) {
+      const cards = el('div', 'recipe-examples');
+      cards.append(...list.map(row => visualCard(anchor, row)));
+      return cards;
+    }
+
+    function show(message = '') {
+      controls.replaceChildren();
+      if (cursor === undefined) controls.append(button('查找相似图片', () => run(false)));
+      else if (cursor) controls.append(button('继续检索', () => run(false)), button('连续检索到末尾', () => run(true)));
+      if (message) controls.append(el('span', 'recipe-warn', message));
+      if (cursor === undefined) return;
+      results.replaceChildren();
+      const group = matches.filter(row => row.suggested);
+      const versions = new Set(group.flatMap(row => row.recipes.filter(link => !link.missing)
+        .map(link => link.recipe_id + '/' + link.version)));
+      results.append(el('strong', '', '视觉建议组 · ' + group.length + ' 张 · ' + versions.size + ' 个配方版本'),
+        meta(group.length ? '与所选例图配色和明暗布局接近，点配方查看对应版本。' : '暂未找到有配方且配色、布局都接近的图片。'));
+      if (group.length) results.append(renderCards(group));
+      const others = matches.filter(row => !row.suggested);
+      if (others.length) results.append(el('strong', '', '其他相似图片'), renderCards(others));
+    }
+
+    function paused() {
+      return document.hidden || browser.hidden || detail.hidden || box.isConnected === false ||
+        byId('panel-styles').classList.contains?.('active') === false ||
+        performancePolicy?.visible === false || performancePolicy?.backgroundConcurrency === 0;
+    }
+
+    function invalidate(message) {
+      progress.textContent = '';
+      results.replaceChildren();
+      controls.replaceChildren(el('span', 'recipe-warn', message), button('刷新画风库', () => reload()));
+    }
+
+    async function run(continuous) {
+      if (paused()) return show('当前已暂停后台处理，请稍后继续。');
+      if (revision !== startRevision || scope !== anchor.scope) return invalidate('库已变化，请重新打开详情。');
+      const request = reading = new AbortController();
+      controls.replaceChildren(button('暂停检索', () => request.abort()), meta('正在比较例图…'));
+      try {
+        do {
+          const limit = performancePolicy?.backgroundConcurrency === 1 ? 4 : 24;
+          const data = await read({view:'visual', ...anchor, limit, ...(cursor && {cursor})}, request);
+          if (paused()) return show('已暂停检索');
+          if (revision !== startRevision || data.revision !== revision || scope !== anchor.scope ||
+              Object.entries(anchor).some(([key, value]) => data.image?.[key] !== value)) {
+            return invalidate('库或例图已变化，请刷新后重新选择');
+          }
+          cursor = data.next_cursor;
+          checked += data.checked;
+          skipped += data.skipped;
+          found += data.items.length;
+          const sorted = matches.concat(data.items).sort((a, b) => b.score - a.score);
+          matches = sorted.filter(row => row.suggested).slice(0, 24)
+            .concat(sorted.filter(row => !row.suggested).slice(0, 24));
+          progress.textContent = '已检查 ' + checked + ' 张 · 跳过 ' + skipped + ' 张 · 相似 ' + found + ' 张' +
+            (found > matches.length ? '，每组显示最接近的 24 张' : '') + (cursor ? '' : ' · 已完成');
+        } while (continuous && cursor);
+        show();
+      } catch (error) {
+        if (box.isConnected === false) return;
+        if (request.signal.aborted) return show('已暂停检索');
+        if (['asset_conflict', 'bad_param', 'forbidden', 'path_denied', 'not_found'].includes(error.code)) {
+          return invalidate(errText(error));
+        }
+        show(errText(error));
+      }
+    }
+    show();
+    return box;
+  }
+
   function renderImage() {
     const bar = actions();
     bar.append(favorite('image', image));
@@ -548,6 +661,7 @@ window.RecipeBrowser = (() => {
     detail.append(preview(image, image.caption || '画风例图', 640),
       meta([image.caption, status[image.last_status], image.storage === 'external' ? '外部引用' : '库内托管',
         image.created_at].filter(Boolean).join(' · ')), bar);
+    detail.append(visualNeighbors(image));
     RecipeDraft.works(detail, {resource:imageRef(image)});
     if (!image.recipes.length) {
       detail.append(meta('尚未关联配方。可先把配方设为对照，再将它关联到本图。'));
@@ -637,10 +751,11 @@ window.RecipeBrowser = (() => {
     detail.append(heading, versions);
     if (item.candidate) detail.append(el('p', 'recipe-warn', '配方信息待确认，请核对模型版本、画风词和阶段。'));
     if (!editable(item)) detail.append(meta('正在查看历史版本，整理操作请切到当前版本。'));
-    if (!image && (item.images.length || item.thumb_url)) {
+    if (!image) {
       const pic = item.images.find(row => row.recipe_version === item.version);
       const legacy = item.sources.find(row => row.recipe_version === item.version)?.thumb_url;
       if (pic || legacy) detail.append(preview(pic, item.title, 640, legacy));
+      detail.append(pic ? visualNeighbors(pic) : meta('此版本没有已索引例图，关联图片后可查找相似图。'));
     }
     const bar = actions();
     if (editable(item)) bar.append(favorite('recipe', item));

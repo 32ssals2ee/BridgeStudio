@@ -48,7 +48,8 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
   const requests = [], drafts = [], errors = [];
   let filters;
   const context = vm.createContext({
-    AbortController, AbortSignal, URLSearchParams, addEventListener() {},
+    AbortController, AbortSignal, URLSearchParams,
+    addEventListener(type, callback) { if (type === 'mimi:performance') this.performanceChange = callback; },
     document:{getElementById:byId, createElement:() => new Element(), querySelectorAll:() => []},
     sessionStorage,
     RecipeFilters:{mount(node, handlers) { filters = handlers; return {restore() {}, summary() {}}; }},
@@ -289,4 +290,86 @@ test('a rejected favorite restores controls and a retry refreshes the selected r
     recipe:{scope:'S', recipe_id:'R', version:'v2'}};
   assert.deepEqual(writes, [payload, payload]);
   assert.equal(ui.detail.button('取消收藏配方')['aria-pressed'], 'true');
+});
+
+test('visual search uses the chosen recipe version and opens the linked historical snapshot', async () => {
+  const anchor = {scope:'S', resource_id:'A', version:'a'};
+  const pic = {scope:'S', resource_id:'B', version:'b'};
+  const old = {...recipe, version:'v1', lora_count:0};
+  const chosen = {...recipe, images:[{...pic, recipe_version:'v1'}, {...anchor, recipe_version:'v2'}]};
+  const candidate = {...pic, recipes:[old], suggested:true, score:95, color:90, layout:100};
+  const ui = mount(query => {
+    if (query.view === 'visual') {
+      return {...result, image:anchor, checked:2, skipped:0, items:[candidate], next_cursor:null};
+    }
+    if (query.limit) return {...result, items:[chosen]};
+    if (query.view === 'image') return {...result, item:candidate};
+    return {...result, item:query.version === 'v1' ? old : chosen};
+  });
+  await ui.reload();
+  await ui.grid.children[0].click();
+  assert.ok(!ui.requests.some(q => q.view === 'visual'));
+  await ui.detail.button('查找相似图片').click();
+  assert.deepEqual(ui.requests.at(-1), {view:'visual', ...anchor, limit:'24'});
+  assert.ok(ui.detail.all().some(n => n.textContent === '视觉建议组 · 1 张 · 1 个配方版本'));
+  await ui.detail.button('水墨 · 历史 · v1 · 无启用的 LoRA').click();
+  assert.deepEqual(ui.requests.slice(-2), [{view:'image', ...pic}, {view:'recipe', scope:'S', recipe_id:'R', version:'v1'}]);
+  assert.deepEqual(ui.drafts.map(row => row.version), ['v2', 'v1']);
+});
+
+test('visual batches pause for foreground work, resume, and drop late results on selection change', async () => {
+  const a = {scope:'S', resource_id:'A', version:'a', recipes:[]};
+  const b = {...a, resource_id:'B', version:'b', caption:'late match'};
+  let finish, pending;
+  const ui = mount((query, {signal}) => {
+    if (query.view !== 'visual') return {...result, items:[a, b], item:query.resource_id === 'B' ? b : a};
+    if (!query.cursor) return {...result, image:a, checked:1, skipped:1, items:[], next_cursor:'next'};
+    pending = signal;
+    return new Promise(resolve => { finish = () => resolve({...result, image:a, checked:1, skipped:0,
+      items:[b], next_cursor:null}); });
+  });
+  ui.tabs[0].click();
+  await settle();
+  await ui.grid.children[0].click();
+  ui.host.performanceChange({detail:{backgroundConcurrency:0}});
+  await ui.detail.button('查找相似图片').click();
+  assert.equal(ui.requests.at(-1).view, 'image');
+  ui.host.performanceChange({detail:{backgroundConcurrency:1}});
+  await ui.detail.button('查找相似图片').click();
+  assert.equal(ui.requests.at(-1).limit, '4');
+  const run = ui.detail.button('连续检索到末尾').click();
+  assert.equal(ui.requests.at(-1).cursor, 'next');
+  await ui.grid.children[1].click();
+  assert.ok(pending.aborted);
+  finish();
+  await run;
+  assert.ok(!ui.detail.all().some(node => node.textContent.includes('视觉建议组')));
+  assert.ok(!ui.detail.all().some(node => node.textContent === '排除此相似图'));
+});
+
+test('a recipe without an indexed example at this version never searches another snapshot', async () => {
+  const item = {...recipe, images:[{scope:'S', resource_id:'A', version:'a', recipe_version:'v1'}]};
+  const ui = mount(() => ({...result, items:[item], item}));
+  await ui.reload();
+  await ui.grid.children[0].click();
+  assert.ok(ui.detail.all().some(node => node.textContent.includes('此版本没有已索引例图')));
+  assert.ok(!ui.detail.all().some(node => node.textContent === '查找相似图片'));
+});
+
+test('revoking a source between batches clears earlier matches and stale actions', async () => {
+  const image = {scope:'S', resource_id:'A', version:'a', recipes:[]};
+  const ui = mount(query => {
+    if (query.view !== 'visual') return {...result, items:[image], item:image};
+    if (query.cursor) throw Object.assign(Error('来源已停用'), {code:'bad_param'});
+    return {...result, image, checked:1, skipped:0, next_cursor:'next', items:[{...image, resource_id:'B'}]};
+  });
+  ui.tabs[0].click();
+  await settle();
+  await ui.grid.children[0].click();
+  await ui.detail.button('查找相似图片').click();
+  assert.ok(ui.detail.button('排除此相似图'));
+  await ui.detail.button('继续检索').click();
+  assert.ok(ui.detail.all().some(node => node.textContent === '来源已停用'));
+  assert.ok(!ui.detail.all().some(node => node.textContent === '排除此相似图'));
+  assert.ok(ui.detail.button('刷新画风库'));
 });
