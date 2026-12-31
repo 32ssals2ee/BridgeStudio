@@ -116,7 +116,7 @@ function reviewWorkflow(data){
     const label=[group.name,group.active===false?'整组停用':'',group.version,group.rows.length+' 条 LoRA'].filter(Boolean).join(' · ');
     const edit=()=>data.origin?sendGroups([group]):workflowDestination({title:group.name,items:group.rows,workflow:data.workflow});
     sections.push(el('details','',el('summary','',label),el('pre','',lines.join('\n')),
-      row(btn('发回工作流编辑',edit),btn('在创作台编辑',()=>workflowPicker(group.rows)))));
+      row(btn('发回工作流编辑',edit),btn('在创作台编辑',()=>workflowPicker(group)))));
   }
   const actions=row(btn('返回工作流',()=>workflowDestination({workflow:data.workflow,open:true,title})));
   if(data.origin&&groups.length>1)actions.prepend(btn('发回全部分组',()=>sendGroups(groups)));

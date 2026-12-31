@@ -159,7 +159,7 @@ def merge_words(spec, params):
 
 
 def _check_stack(group):
-    require(isinstance(group, dict) and set(group) - {'active', 'order', 'stage', 'version'} == {'stack', 'dirty'})
+    require(isinstance(group, dict) and set(group) - {'active', 'order', 'stage', 'version', 'source'} == {'stack', 'dirty'})
     require(type(group['dirty']) is bool)
     if 'active' in group:
         require(type(group['active']) is bool)
@@ -168,6 +168,15 @@ def _check_stack(group):
     for key in ('stage', 'version'):
         if key in group:
             require(_text(group[key], 512) and group[key].strip())
+    if 'source' in group:
+        source = group['source']
+        require(isinstance(source, dict))
+        for key, value in source.items():
+            if key == 'revision':
+                require(type(value) is int and 0 <= value < 2**53)
+            else:
+                require(key in {'scope', 'recipe_id', 'resource_id', 'version', 'model', 'model_version'})
+                require(_text(value, 512) and value.strip())
     stack = group['stack']
     require(isinstance(stack, list) and len(stack) <= 128)
     for item in stack:

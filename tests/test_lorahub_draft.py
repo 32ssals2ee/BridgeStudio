@@ -193,12 +193,14 @@ class Draft(unittest.TestCase):
                 return data
 
             stack = [dict(self.items[0], version='v1'), self.items[1], dict(self.items[0], version='v2')]
-            group = dict(stack=stack, dirty=True, active=False, order=0, stage='moss', version='a' * 512)
+            source = dict(scope='local', recipe_id='history', version='past', revision=3)
+            group = dict(stack=stack, dirty=True, active=False, order=0, stage='moss', version='a' * 512, source=source)
             saved = save(group, 0)
             self.assertEqual(edits.draft(base, dict(workflow='demo'))['data'], saved)
             invalid = [dict(stack=stack), dict(dirty=True), dict(group, active=1), dict(group, extra=True),
                        dict(group, stack=[dict(stack[0], stage='moss')])]
             invalid.extend(dict(group, order=value) for value in (-1, True, 1.5, 2**53))
+            invalid.extend(dict(group, source=value) for value in (None, [], {'revision': True}, {'version': 1}, {'extra': 'x'}))
             for value in (None, 42, '', '  \t', 'a\0b', 'a' * 513):
                 invalid.extend([dict(group, stage=value), dict(group, version=value),
                                 dict(group, stack=[dict(stack[0], version=value)])])

@@ -250,6 +250,48 @@ test('workshop weight form tracks source rows through deletion, rename and a new
   assert.equal(stack[2].name,'ink');
 });
 
+test('workshop group switch and duplicate triggers follow the source through deletion and rename',async()=>{
+  const h=await studioHarness({previzAvailable:false});
+  const group={stage:'moss',order:1,active:false,version:'grpmoss',
+    source:{scope:'library',recipe_id:'history',version:'past',revision:2}};
+  const rows=['one','two','three'].map(version=>({name:'ink',version,strength:.625,clipStrength:0,
+    active:version!=='two',trigger:{enabled:true,words:[version],disabled:[]}}));
+  let applied;
+  h.ctx.BridgeSDK.api=async()=>({workflows:[]});
+  h.ctx.BridgeSDK.BridgeChannel.prototype.request=async(action,data)=>{
+    if(action==='creative.current')return {workflow:'wf'};
+    if(action==='creative.inspect')return {workflow:'wf',slot:'main',stackName:'ink',stack:[],ticket:'once'};
+    assert.equal(action,'creative.lora');applied=structuredClone(data);
+  };
+  function nodes(node=h.get('body')){return [node,...(node.children||[]).flatMap(nodes)];}
+  const click=title=>nodes().find(n=>n.tag==='button'&&n.title===title).onclick();
+  async function review(){
+    h.ctx.reviewWorkflow({title:'History03',groups:[{name:'MOSS',manager:'ink',...group,rows}]});
+    await click('在创作台编辑');
+  }
+  await review();
+  await click('应用到当前草稿');
+  assert.deepEqual(applied.group,group);
+  assert.deepEqual(applied.items,rows);
+  await review();
+  const toggle=nodes().find(n=>n.tag==='label'&&h.text(n).includes('启用本组'));
+  const box=toggle.children[0];assert.equal(box.checked,false);
+  box.checked=true;await box.onchange();
+  await click('移除 LoRA');
+  const rename=nodes().filter(n=>n.placeholder==='LoRA 文件名')[1];
+  rename.value='new';rename.oninput();
+  await click('应用到当前草稿');
+  assert.deepEqual(applied.group,{...group,active:true});
+  assert.deepEqual(applied.items[0],rows[1]);
+  assert.deepEqual(applied.items[1],{name:'new',strength:.625,clipStrength:0,active:true});
+  assert.deepEqual(applied.origins,[null,null]);
+  assert.equal(rows[2].trigger.words[0],'three');
+  await h.ctx.workflowPicker([{name:'preset',strength:0,clip_strength:.4}]);
+  await click('应用到当前草稿');
+  assert.deepEqual(applied.group,{});
+  assert.deepEqual(applied.items,[{name:'preset',strength:0,clipStrength:.4,active:true}]);
+});
+
 test('historical recipes distinguish groups, whole draft and opening the target alone',async()=>{
   const sent=[];
   const workflow={available:()=>true,cursor:()=>null,take:()=>null,list:()=>({items:[{id:'wf',name:'Example'}]}),
