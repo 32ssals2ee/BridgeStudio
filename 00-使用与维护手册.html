@@ -1150,7 +1150,23 @@ Set-Content -LiteralPath $sample -Encoding utf8 -Value &#x27;{&quot;positive&quo
 <h3 id="intake-4">可解析的内容</h3>
 <p>支持 ComfyUI、A1111 和 NovelAI V4/V5。PNG 可读取 <code>Comment</code>、iTXt 和 <code>stealth_pnginfo</code> / <code>stealth_pngcomp</code>（alpha 或 RGB 最低位，gzip/zlib 解压）。结果可包含正负词、NAI 角色提示词、模型名、步数、CFG、采样器、调度器、种子、尺寸和 LoRA 权重。收到 <a href="#bridge-share">BridgeShare</a> 时请用 PNG 原文件核对解密标记。</p>
 <h3 id="intake-5">接口与独立服务</h3>
-<p>图库和读图节点通过公开接口调用，开发时指定提供方 <code>intake</code>。独立服务 <code>standalone.py</code> 默认只监听回环并要求同源 JSON 请求。显式传 <code>--allow-remote</code> 绑定非回环时，需在外部实施访问控制，该独立服务没有内置账号认证。</p></section><section id="style"><a class="back" href="#home">回到首页 ↑</a><h2>工作流配方 · 保存和撤销参数组合</h2><p>配方是绑定工作流的参数快照，可组合提示词、LoRA 栈和生成参数。</p>
+<p>图库和读图节点通过公开接口调用，开发时指定提供方 <code>intake</code>。独立服务 <code>standalone.py</code> 默认只监听回环并要求同源 JSON 请求。显式传 <code>--allow-remote</code> 绑定非回环时，需在外部实施访问控制，该独立服务没有内置账号认证。</p>
+<h4>登记、读取和跨库复用</h4>
+<p>本机管理员调用 <code>POST /api/intake/import</code> 时，已授权的图库和输出目录中的 <code>path</code> 默认按外部引用登记。指定 <code>storage: &quot;managed&quot;</code> 可在导入时托管原图。上传和临时图片走托管。插件继续用 <code>asset.contribute</code> 提交审核字段，保留原图的条件沿用图片审查和 <code>keep_original</code>。插件可用 <code>asset.source</code> 读取选定资源的元数据。</p>
+<p>下面的 <code>get</code> 和 <code>post</code> 代表已通过宿主身份及同源校验、取出响应 <code>data</code> 的客户端调用。无生成参数的图片也可用 <code>external</code> 登记。集合名称仅用于关联，移出一个集合后仍可从其他集合读取。</p>
+<div class="lang">python</div><pre><code>url = &#x27;/api/intake/assets&#x27;
+item = post(url, {&#x27;action&#x27;: &#x27;external&#x27;, &#x27;path&#x27;: &#x27;frame.png&#x27;, &#x27;collections&#x27;: [&#x27;favorites&#x27;]})
+ref = {k: item[k] for k in (&#x27;scope&#x27;, &#x27;resource_id&#x27;, &#x27;version&#x27;)}
+post(url, dict(ref, action=&#x27;attach&#x27;, collection=&#x27;training&#x27;))
+post(url, dict(ref, action=&#x27;detach&#x27;, collection=&#x27;favorites&#x27;))
+detail = get(url, ref)
+images = get(url, {&#x27;scope&#x27;: ref[&#x27;scope&#x27;], &#x27;collection&#x27;: &#x27;training&#x27;})[&#x27;items&#x27;]
+status = post(url, dict(ref, action=&#x27;status&#x27;))[&#x27;status&#x27;]</code></pre>
+<p>旧客户端继续使用整数 <code>id</code>。保存引用时一并保存 <code>resource_id</code> 和 <code>version</code>，跨请求附上原库的 <code>scope</code>。原图版本取完整文件摘要，文本版本取审核内容与预览的去重摘要。更改标签、集合、文件位置及托管方式保留原引用。按上述 <code>ref</code> 查询 <code>GET /api/intake/assets/original</code> 或 <code>/preview</code> 可获得经校验的图片字节。</p>
+<p>列表的 <code>last_status</code> 是上次检测结果。对原图执行 <code>status</code> 核验当前内容，可返回 <code>available</code>、根目录离线 <code>offline</code>、文件缺失 <code>missing</code>、内容变更 <code>modified</code> 或授权失效 <code>denied</code>。旧位置失效时给 <code>status</code> 附上候选 <code>path</code>，匹配原版本后返回 <code>moved</code>。用 <code>post(url, dict(ref, action=&#x27;relocate&#x27;, path=&#x27;renamed.png&#x27;))</code> 校验并更新位置。执行 <code>post(url, dict(ref, action=&#x27;manage&#x27;))</code> 复制已核验的原图并保留源文件。</p>
+<h4>同步索引与恢复</h4>
+<p>首次用 <code>get(url + &#x27;/changes&#x27;, {&#x27;limit&#x27;: 100})</code> 读取变更，后续携带返回的 <code>scope</code> 和 <code>after=next_cursor</code>。每页最多 200 个资源。同一资源的多次变更合并为最新状态。按引用取详情更新本地索引，遇到 <code>deleted_at</code> 标记即移出可见结果，处理成功后保存游标。空页保留原游标。切库时按库分别保存进度。</p>
+<p>首次打开 v1 索引会先在同目录生成 <code>*.v1-*.bak</code> 一致性备份，升级失败时事务回滚。恢复备份前停止写入，保留当前索引及配套日志文件的副本，把备份复制为新的索引文件并指向原对象目录。重新打开后重新同步索引。发布文件期间中断可重试原操作，写入端会清理上次暂存并核验、复用已发布的同内容文件。</p></section><section id="style"><a class="back" href="#home">回到首页 ↑</a><h2>工作流配方 · 保存和撤销参数组合</h2><p>配方是绑定工作流的参数快照，可组合提示词、LoRA 栈和生成参数。</p>
 <ol>
 <li>打开工作流配方，点「新建配方」。填写名称，选工作流，从该工作流默认值开始核对字段，再点「保存配方」。</li>
 <li>已有画风档案时，也可从<a href="#intake">画风档案库</a>点「生成配方」。先核对当前默认工作流。此步写入 <code>style.json</code>，工作流 <code>defaults</code> 由后续切换操作处理。</li>
