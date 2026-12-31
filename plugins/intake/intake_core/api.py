@@ -594,6 +594,7 @@ HANDLERS = {
     'assets/original': resources.original,
     'assets/facets': resources.open_index,
     'assets/lookup': resources.lookup,
+    'assets/changes': resources.changes,
     "libraries": libraries,
     "scan": scan,
     "import": import_images,

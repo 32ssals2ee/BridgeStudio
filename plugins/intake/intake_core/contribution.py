@@ -10,7 +10,7 @@ from .errors import CliError
 from .inspect_media import _string
 
 _KEYS = {'positive', 'negative', 'groups', 'model', 'sampler', 'size', 'slug', 'tags',
-         'targets', 'image_b64', 'keep_original'}
+         'targets', 'image_b64', 'keep_original', 'scope'}
 _SAMPLER = {'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise', 'seed', 'seed_text'}
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
 
@@ -166,6 +166,7 @@ def contribute(payload, *, workflow_scope=None):
                   prompt=data if 'prompt-json' in kinds else None,
                   style=dict(data, slug=slug) if 'style-md' in kinds else None)
     index = resources.open_index(state, settings)
+    resources._check_scope(index, payload)
     if workflow:
         resources._check_scope(index, {'scope': workflow_scope})
     if original is not None:
@@ -174,5 +175,6 @@ def contribute(payload, *, workflow_scope=None):
         saved = index.import_text(**fields)
     item = index.get(saved['id'], include_deleted=True)
     return dict(id=saved['id'], scope=resources.index_scope(index.database),
+                resource_id=saved['resource_id'], version=saved['version'], storage=saved['storage'],
                 duplicate=saved['duplicate'], preview_ready=item['preview_ready'],
                 has_original=item['has_original'], legacy_status='disabled')

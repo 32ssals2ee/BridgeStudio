@@ -309,7 +309,8 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
 
     from . import api, inspect_media
     try:
-        clean = inspect_media.validate_image_file(src)
+        raw = inspect_media.read_image_file(src)
+        clean = inspect_media.validate_image_bytes(raw)
     except Exception:  # noqa: BLE001 - 坏文件/超限统一按无元数据拒绝
         return {"results": [{"target": "*", "ok": False, "error": "no_metadata"}]}
     meta = inspect_media.parse_checked(clean)
@@ -336,8 +337,8 @@ def _import_image(src: Path, wanted: list[str], opts: dict) -> dict:
         return {'results': [{'target': t, 'ok': False, 'error': 'library_not_found'} for t in wanted]}
     if 'bridge_style' in meta and any(lib['type'] != STYLE_LIB_TYPE for lib in selected.values()):
         return {'results': [{'target': '*', 'ok': False, 'error': '请选择画风库保存纯 LoRA 记录'}]}
-    asset, original = archive(src, state, settings, meta, list(selected.values()),
-                              str(opts.get('slug') or src.stem), opts.get('tags') or [])
+    asset, original = archive(src, raw, state, settings, meta, list(selected.values()),
+                              str(opts.get('slug') or src.stem), opts.get('tags') or [], opts.get('external_root'))
     results = []
     for target in wanted:
         if target not in selected:
@@ -384,27 +385,25 @@ def import_image(src: Path, targets: list[str], opts: dict) -> dict:
         result = _import_image(src, wanted, opts)
     except Exception as error:
         _append_import_log(log_state, {
-            "source": str(src),
             "targets": wanted,
             "ok": False,
-            "error": _error_text(error),
+            "error": error.code if isinstance(error, CliError) else type(error).__name__,
             "results": [],
         })
         raise
 
     results = result.get("results") or []
+    asset = result.get("asset") or {}
+    fields = ('target', 'library_id', 'indexed', 'ok', 'legacy_status')
     record = {
-        "source": str(src),
         "targets": wanted,
         "ok": bool(results) and all(bool(item.get("ok")) for item in results),
-        "asset_id": (result.get("asset") or {}).get("id"),
-        "results": results,
+        "asset_id": asset.get("id"),
+        "resource_id": asset.get("resource_id"),
+        "results": [{key: item[key] for key in fields if key in item} for item in results],
     }
     if not record["ok"]:
-        record["error"] = next(
-            (str(item.get("error")) for item in results if item.get("error")),
-            "import_failed",
-        )
+        record["error"] = "import_failed"
     _append_import_log(log_state, record)
     return result
 

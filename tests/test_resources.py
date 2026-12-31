@@ -1,0 +1,383 @@
+"""资源 v1 引用的离线回归。临时实例、合成图片、真实 SQLite 和本机路由。"""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import hashlib
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path[:0] = [str(HERE), str(ROOT / 'plugins/intake'), str(ROOT / 'py')]
+from agentbridge import plugins
+from intake_core import api, assets, resources
+from intake_core.errors import CliError
+import standalone
+from test_intake_paths import picture
+
+
+def ref(item):
+    return {key: item[key] for key in ('resource_id', 'version')}
+
+
+class Resources(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=HERE)
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.state = self.home / 'state'
+        self.output = self.home / 'output'
+        self.output.mkdir()
+        self.frame = self.output / 'frame.png'
+        self.frame.write_bytes(picture(9))
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('INTAKE_', 'AGENT_BRIDGE_', 'COMFY'))}
+        env.update(AGENT_BRIDGE_HOME=temp.name, INTAKE_STATE=str(self.state))
+        for context in (patch.dict(os.environ, env, clear=True),
+                        patch.multiple(api, _STATE_DIR=self.state, _VAULT_ROOT=self.state, _OUTPUT_DIR=self.output,
+                                       _STANDALONE=True)):
+            context.start()
+            self.addCleanup(context.stop)
+        self.addCleanup(api.libs.bind_settings, {})
+        api.ensure_state()
+        api.update_settings({'legacy_write': False})
+        ctx = Mock()
+        resources.routes(ctx)
+        self.caps = {call.args[0]: call.args[1] for call in ctx.register_capability.call_args_list}
+        self.routes = {(c.args[0], c.args[1]): c.args[2] for c in ctx.register_route.call_args_list}
+        session = plugins.request_context('admin', '127.0.0.1')
+        session.__enter__()
+        self.addCleanup(session.__exit__, None, None, None)
+
+    def post(self, action, **fields):
+        return self.routes['POST', '/api/intake/assets']({}, dict(fields, action=action))
+
+    def get(self, suffix='', **params):
+        return self.routes['GET', '/api/intake/assets' + suffix]({k: [str(v)] for k, v in params.items()})
+
+    def test_path_import_offline_reconnect_relocate_and_manage(self):
+        saved = api.import_images({'path': self.frame.name, 'targets': ['prompt']})['asset']
+        key = ref(saved)
+        self.assertEqual(saved['storage'], 'external')
+        self.assertNotIn(self.frame.name, (self.state / 'imports.jsonl').read_text(encoding='utf-8'))
+        self.assertEqual(saved['version'], hashlib.sha256(picture(9)).hexdigest())
+        self.assertEqual(self.get('/original', **key)[2], picture(9))
+        self.assertEqual(self.get('/original', id=saved['id'])[2], picture(9))
+        self.assertEqual(self.get('/lookup', sha256=saved['version'])['items'][0]['resource_id'], key['resource_id'])
+        self.assertEqual(list((self.state / 'originals').rglob('*.png')), [])
+        self.assertTrue(saved['preview_ready'])
+        preview = self.get('/preview', **key)[2]
+        offline = self.home / 'disconnected'
+        self.output.rename(offline)
+        self.assertEqual(self.post('status', **key)['status'], 'offline')
+        self.assertEqual(self.get(**key)['last_status'], 'offline')
+        self.assertEqual(self.get('/preview', **key)[2], preview)
+        with self.assertRaises(CliError):
+            self.post('manage', **key)
+        offline.rename(self.output)
+        self.assertEqual(self.post('status', **key)['status'], 'available')
+        moved = self.output / 'renamed.png'
+        self.frame.rename(moved)
+        self.assertEqual(self.post('status', **key)['status'], 'missing')
+        self.assertEqual(self.post('status', **key, path=moved.name)['status'], 'moved')
+        with self.assertRaises(CliError):
+            self.get('/original', **key)
+        changed = bytearray(picture(9))
+        changed[len(changed) // 2] ^= 1
+        self.frame.write_bytes(changed)
+        self.assertEqual(self.post('status', **key)['status'], 'modified')
+        for action in ('manage', 'relocate'):
+            with self.assertRaises(CliError) as error:
+                self.post(action, **key, path=self.frame.name)
+            self.assertEqual(error.exception.code, 'asset_conflict')
+        with self.assertRaises(CliError):
+            self.get('/original', id=saved['id'])
+        self.assertTrue(self.post('relocate', **key, path=moved.name)['changed'])
+        self.assertFalse(self.post('relocate', **key, path=moved.name)['changed'])
+        managed = self.post('manage', **key)
+        self.assertEqual((managed['storage'], ref(managed)), ('managed', key))
+        self.assertEqual(moved.read_bytes(), picture(9))
+        moved.unlink()
+        self.assertFalse(self.post('manage', **key)['changed'])
+        self.assertEqual(self.get('/original', **key)[2], picture(9))
+        self.assertEqual(len(list((self.state / 'originals').rglob('*.png'))), 1)
+        with self.assertRaises(CliError):
+            self.post('relocate', **key, path=self.frame.name)
+
+    def test_contribution_and_cross_collection_handles(self):
+        payload = dict(positive='sample', targets=['default-prompts'], keep_original=True,
+                       image_b64=base64.b64encode(picture(9)).decode('ascii'))
+        saved = self.caps['asset.contribute'](payload)
+        key = ref(saved)
+        with self.assertRaises(CliError):
+            self.caps['asset.contribute'](dict(payload, scope='stale'))
+        self.assertEqual(saved['storage'], 'managed')
+        self.assertEqual(ref(self.caps['asset.contribute'](payload)), key)
+        self.assertEqual(self.post('external', path=self.frame.name)['storage'], 'managed')
+        for collection in ('training', 'favorites'):
+            self.assertTrue(self.post('attach', collection=collection, **key)['changed'])
+            self.assertFalse(self.post('attach', collection=collection, **key)['changed'])
+        self.assertTrue(self.post('detach', collection='favorites', **key)['changed'])
+        self.assertFalse(self.post('detach', collection='favorites', **key)['changed'])
+        self.assertFalse(self.caps['asset.list']({'collection': 'favorites'})['items'])
+        row, = self.caps['asset.list']({'collection': 'training'})['items']
+        self.assertEqual(ref(row), key)
+        self.assertEqual(self.caps['asset.source'](key)['collections'], ['default-prompts', 'training'])
+        self.assertEqual(self.get('/original', **key)[2], picture(9))
+        self.post('trash', **key)
+        with self.assertRaises(CliError):
+            self.post('attach', collection='more', **key)
+        with self.assertRaises(CliError):
+            self.get('/original', **key)
+        self.post('restore', id=saved['id'])
+        self.assertEqual(ref(self.get(id=saved['id'])), key)
+        self.assertEqual(self.get('/original', **key)[2], picture(9))
+
+    def test_authority_scope_version_and_path(self):
+        outside = self.home / 'private.png'
+        outside.write_bytes(picture(9))
+        upload = self.state / 'uploads/upload.png'
+        upload.write_bytes(picture(9))
+        for role, addr in [('admin', '203.0.113.5'), ('viewer', '127.0.0.1')]:
+            with plugins.request_context(role, addr), self.assertRaises(CliError) as error:
+                self.post('external', path=self.frame.name)
+            self.assertEqual(error.exception.code, 'forbidden')
+        self.assertFalse((self.state / 'index').exists())
+        for path in (outside, upload):
+            with self.assertRaises(CliError) as error:
+                self.post('external', path=str(path))
+            self.assertNotIn(str(path), str(error.exception))
+        with self.assertRaises(CliError):
+            self.caps['asset.contribute'](dict(path=str(outside), targets=['default-prompts']))
+        saved = self.post('external', path=self.frame.name)
+        key = ref(saved)
+        for result in (saved, self.get(**key), self.get(), self.caps['asset.source'](key), self.get('/changes')):
+            self.assertNotIn(self.frame.name, str(result))
+            self.assertNotIn('external_path', str(result))
+            self.assertNotIn('storage_key', str(result))
+        for params in [dict(key, version='stale'), dict(key, id=saved['id'] + 1), dict(key, scope='stale'),
+                       dict(resource_id=key['resource_id']), dict(version=key['version'])]:
+            with self.assertRaises(CliError):
+                self.caps['asset.source'](params)
+            with self.assertRaises(CliError):
+                self.get('/original', **params)
+            with self.assertRaises(CliError):
+                self.post('manage', **params)
+        with patch.object(api, '_OUTPUT_DIR', self.home / 'other'):
+            self.assertEqual(self.post('status', **key)['status'], 'denied')
+            with self.assertRaises(CliError):
+                self.get('/original', **key)
+        api.update_settings({'asset_root': 'other'})
+        other = self.post('external', path=self.frame.name)
+        self.assertEqual(other['id'], saved['id'])
+        self.assertNotEqual(ref(other), key)
+        with self.assertRaises(CliError):
+            self.post('trash', **key)
+
+    def test_http_reference_and_change_feed(self):
+        def request(suffix='', body=None, status=200, **headers):
+            with closing(HTTPConnection(*server.server_address, timeout=5)) as conn:
+                conn.request('POST' if body else 'GET', '/api/intake/assets' + suffix,
+                             json.dumps(body) if body else None,
+                             {'Content-Type': 'application/json', 'X-Intake-Token': server.auth_token, **headers})
+                response = conn.getresponse()
+                raw = response.read()
+                self.assertEqual(response.status, status)
+                if response.getheader('Content-Type').startswith('application/json'):
+                    return json.loads(raw)['data']
+                return raw
+
+        with standalone.StandaloneServer(('127.0.0.1', 0), standalone.StandaloneHandler) as server:
+            server.auth_token = 'synthetic'
+            worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05})
+            worker.start()
+            try:
+                body = {'action': 'external', 'path': self.frame.name}
+                request(body=body, status=403, Origin='https://example.invalid')
+                with patch.object(standalone, '_loopback_host', return_value=False):
+                    request(body=body, status=403)
+                    request('/changes', status=403)
+                key = ref(request(body=body))
+                self.assertEqual(ref(request('/changes')['items'][0]), key)
+                self.assertEqual(request('/original?' + urlencode(key)), picture(9))
+                request('/original?' + urlencode(key) + '&version=stale', status=400)
+            finally:
+                server.shutdown()
+                worker.join(5)
+
+    def test_change_cursor_tracks_only_committed_changes(self):
+        first = self.post('external', path=self.frame.name)
+        second = resources.open_index().import_text(prompt={'positive': 'two'})
+        page = self.get('/changes', limit=1)
+        self.assertEqual(ref(page['items'][0]), ref(first))
+        scope = page['scope']
+        page = self.get('/changes', scope=scope, after=page['next_cursor'])
+        self.assertEqual([ref(v) for v in page['items']], [ref(second)])
+        cursor = page['next_cursor']
+        self.post('external', path=self.frame.name)
+        with self.assertRaises(CliError):
+            self.post('attach', collection='', **ref(first))
+        self.assertEqual(self.get('/changes', scope=scope, after=cursor)['items'], [])
+        self.post('tags', tags=['new'], id=first['id'])
+        self.post('attach', collection='other', **ref(first))
+        self.post('trash', **ref(second))
+        changed, deleted = self.get('/changes', after=cursor, scope=scope)['items']
+        self.assertEqual(ref(changed), ref(first))
+        self.assertIsNotNone(deleted['deleted_at'])
+        self.post('restore', **ref(second))
+        restored, = self.get('/changes', after=deleted['change_seq'], scope=scope)['items']
+        self.assertEqual(ref(restored), ref(second))
+        self.assertIsNone(restored['deleted_at'])
+        with self.assertRaises(CliError):
+            self.get('/changes', after=cursor, scope='stale')
+
+    def test_concurrent_external_and_managed(self):
+        barrier = threading.Barrier(8, timeout=10)
+
+        def store(n):
+            index = resources.open_index()
+            barrier.wait()
+            return index.import_image(self.frame, external_root=self.output if n % 2 else None,
+                                      collections=[str(n)])
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            rows = list(pool.map(store, range(8)))
+        self.assertEqual(len({item['resource_id'] for item in rows}), 1)
+        self.assertEqual(sum(not item['duplicate'] for item in rows), 1)
+        item = self.get(**ref(rows[0]))
+        self.assertEqual(item['collections'], list('01234567'))
+        self.assertEqual(item['storage'], 'managed')
+        self.assertEqual(len(list((self.state / 'originals').rglob('*.png'))), 1)
+        self.assertEqual(self.frame.read_bytes(), picture(9))
+
+    def test_changed_during_import_and_managed_override(self):
+        request = {'path': self.frame.name, 'targets': ['prompt']}
+        preview = resources._preview_bytes
+
+        def replace(raw):
+            self.frame.write_bytes(picture(7))
+            return preview(raw)
+
+        with patch.object(resources, '_preview_bytes', side_effect=replace), self.assertRaises(CliError) as error:
+            api.import_images(request)
+        self.assertEqual(error.exception.code, 'asset_conflict')
+        self.assertEqual(self.get('/changes')['items'], [])
+        saved = api.import_images(dict(request, storage='managed'))['asset']
+        self.assertEqual(saved['storage'], 'managed')
+        self.frame.unlink()
+        self.assertEqual(self.get('/original', **ref(saved))[2], picture(7))
+        with self.assertRaises(CliError):
+            api.import_images(dict(request, storage='external', data_b64=base64.b64encode(picture(8)).decode()))
+
+    def test_recovery_of_missing_managed_object_updates_cursor(self):
+        index = resources.open_index()
+        row = index.import_image(self.frame)
+        original, = index.root.rglob('*.png')
+        original.unlink()
+        self.assertEqual(self.post('status', **ref(row))['status'], 'missing')
+        cursor = index.changes()['next_cursor']
+        self.assertEqual(ref(index.import_image(self.frame)), ref(row))
+        change, = index.changes(cursor)['items']
+        self.assertEqual(change['last_status'], 'available')
+        self.assertEqual(self.get('/original', **ref(row))[2], picture(9))
+
+    def test_process_exit_between_publish_and_commit(self):
+        saved = self.post('external', path=self.frame.name)
+        index = resources.open_index()
+        child = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(HERE / 'offline.py'),
+                                str(Path(__file__).resolve()), '--interrupt', str(index.database), str(index.root),
+                                str(saved['id'])], cwd=self.home, timeout=15)
+        self.assertEqual(child.returncode, 73)
+        self.assertEqual(self.get(**ref(saved))['storage'], 'external')
+        self.assertEqual(self.get('/changes')['items'][0]['change_seq'], 1)
+        before, = index.root.rglob('*.png')
+        stamp = before.stat().st_mtime_ns
+        self.assertEqual(self.post('manage', **ref(saved))['storage'], 'managed')
+        self.assertEqual(before.stat().st_mtime_ns, stamp)
+        self.assertFalse(list(index.root.glob('.import-*')))
+        self.assertEqual(list(index.root.rglob('*.png')), [before])
+        self.assertEqual(self.get('/original', **ref(saved))[2], picture(9))
+
+    def legacy(self):
+        db_path = self.state / 'legacy.sqlite3'
+        raw = picture(9)
+        version = hashlib.sha256(raw).hexdigest()
+        storage_key = f'{version[:2]}/{version}.png'
+        path = self.state / 'originals' / storage_key
+        path.parent.mkdir()
+        path.write_bytes(raw)
+        text = json.dumps([{'positive': 'sample'}, None, None], sort_keys=True)
+        with closing(sqlite3.connect(db_path)) as db:
+            for sql in assets._SCHEMA:
+                db.execute(sql)
+            db.execute(f'PRAGMA application_id={assets._APP_ID}')
+            db.execute('PRAGMA user_version=1')
+            db.execute('INSERT INTO assets(id) VALUES(37)')
+            db.execute("INSERT INTO dedupe VALUES(?,?,?,'image/png',480,320)", (version, len(raw), storage_key))
+            for role in ('original', 'preview'):
+                db.execute('INSERT INTO variants VALUES(37,?,?)', (role, version))
+            db.execute("INSERT INTO collections VALUES(1,'archive')")
+            db.execute('INSERT INTO collection_assets VALUES(1,37)')
+            db.execute("INSERT INTO assets(id,kind,deleted_at) VALUES(45,'text',CURRENT_TIMESTAMP)")
+            db.execute("INSERT INTO prompts VALUES(45,'sample','','{}')")
+            db.execute('CREATE TABLE text_dedupe(sha256 TEXT PRIMARY KEY,asset_id INTEGER UNIQUE REFERENCES assets(id))')
+            db.execute('INSERT INTO text_dedupe VALUES(?,45)', (hashlib.sha256(text.encode()).hexdigest(),))
+            db.commit()
+        return db_path
+
+    def test_migration_backup_reopen_and_deduplication(self):
+        database = self.legacy()
+        api.update_settings({'asset_index': str(database)})
+        first = self.get(id=37)
+        self.assertEqual(first['collections'], ['archive'])
+        self.assertEqual(first['storage'], 'managed')
+        self.assertEqual(self.get('/original', **ref(first))[2], picture(9))
+        self.assertEqual(ref(resources.open_index().import_image(self.frame)), ref(first))
+        old_text = self.get(id=45, trash='1')
+        self.post('restore', **ref(old_text))
+        self.assertEqual(ref(resources.open_index().import_text(prompt={'positive': 'sample'})), ref(old_text))
+        backup, = self.state.glob('legacy.sqlite3.v1-*.bak')
+        with closing(sqlite3.connect(backup)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+            self.assertEqual(db.execute('SELECT count(*) FROM assets').fetchone(), (2,))
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+
+    def test_migration_interruption_and_future_version(self):
+        database = self.legacy()
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TRIGGER stop BEFORE UPDATE ON assets BEGIN SELECT RAISE(ABORT,'stop'); END")
+            with self.assertRaises(sqlite3.IntegrityError):
+                assets.AssetIndex(database, self.state / 'originals')
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+            self.assertNotIn('version', [r[1] for r in db.execute('PRAGMA table_info(assets)')])
+            db.execute('DROP TRIGGER stop')
+            self.assertEqual(assets.AssetIndex(database, self.state / 'originals').get(37)['id'], 37)
+            db.execute('PRAGMA user_version=99')
+        before = database.read_bytes()
+        with self.assertRaises(CliError):
+            assets.AssetIndex(database, self.state / 'originals')
+        self.assertEqual(database.read_bytes(), before)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--interrupt']:
+        index = assets.AssetIndex(Path(sys.argv[2]), Path(sys.argv[3]))
+        publish = index._publish
+
+        def stop(*args):
+            publish(*args)
+            os._exit(73)
+
+        with patch.object(index, '_publish', side_effect=stop):
+            index.manage(int(sys.argv[4]))
+    else:
+        unittest.main()
