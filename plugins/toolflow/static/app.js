@@ -325,7 +325,7 @@
     });
   }
   function bindTabs() {
-    document.querySelectorAll(".tabs button").forEach((b) => {
+    document.querySelectorAll(".tabs button[data-tab]").forEach((b) => {
       b.onclick = () => {
         document.querySelectorAll(".tabs button").forEach((x) => x.classList.remove("active"));
         document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
@@ -410,6 +410,7 @@
       const target = pendingRequest?.workflow || window.ToolflowCreative.requested();
       if (target) window.ToolflowAdapter.open(target);
       else $('adapt-tab').click();
+      window.ToolflowAdapter.startScenes();
     } else $('maintenance').click();
     if (pendingImages) {
       receiveImages(pendingImages);

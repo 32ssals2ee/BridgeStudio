@@ -442,6 +442,9 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
                             scope='local', admin_only=True, public=lambda result: result)
     ctx.register_capability('asset.contribute', scoped(_contribute), kind='sink', title='复核后写入统一资源库',
                             scope='local', admin_only=True, public=lambda result: result)
+    from .register_png import register
+    ctx.register_capability('asset.register_png', scoped(register), kind='sink', title='登记本机 PNG 原件',
+                            scope='local', admin_only=True, public=lambda result: result)
 
 
 def lookup(query):

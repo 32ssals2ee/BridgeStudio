@@ -21,6 +21,144 @@
   const parked = new Map();
   const edited = new WeakSet();
   const workbenches = new Set(['toolflow', 'creative_studio', 'previz', 'extractor']);
+  // Only the registered source and workflow frame participate, including parked workbenches.
+  let workflowWindow, scene, sceneEnabled = false, capabilityRead, savingPanel;
+  const sources = new Set();
+  const postScene = (target,action,fields = {}) => target.postMessage({type:'mimi.previz',version:1,action,...fields},location.origin);
+  function panelFrame(id) {
+    const url = '/plugin/' + id + '/';
+    if (!state.localAdmin || !state.panels.some(panel=>panel.url === url)) return;
+    return state.frame?.dataset.panelUrl === url ? state.frame : parked.get(url);
+  }
+  function sourcePanel(source) {
+    if (!source || source.closed) return;
+    try {
+      if (source.location.origin !== location.origin || source.location.pathname !== '/plugin/previz/') return;
+      if (source === panelFrame('previz')?.contentWindow) return 'previz';
+      if (source.parent === panelFrame('creative_studio')?.contentWindow &&
+          /^\?creative=[a-f0-9]{32}$/.test(source.location.search)) return 'creative_studio';
+    } catch (error) {
+      if (error.name !== 'SecurityError') throw error; // The frame navigated after sending.
+    }
+  }
+  function syncScenes() {
+    const target = panelFrame('toolflow')?.contentWindow;
+    if (!target || target !== workflowWindow) workflowWindow = null;
+    const active = state.id === 'toolflow';
+    if (workflowWindow) postScene(workflowWindow,'availability',{enabled:sceneEnabled,active});
+    for (const source of sources) {
+      if (!sourcePanel(source)) sources.delete(source);
+      else postScene(source,'availability',{enabled:sceneEnabled});
+    }
+    if (!scene) return;
+    if (!active || !sceneEnabled || !sources.has(scene.source)) {
+      postScene(scene.source,'cancel',{id:scene.id,message:'页面已切换，请重新发送'});
+      if (workflowWindow) postScene(workflowWindow,'cancel',{id:scene.id});
+      scene = null;
+    } else if (workflowWindow && scene.offer) {
+      workflowWindow.postMessage(scene.offer,location.origin);
+      scene.offer = null;
+    }
+  }
+  function discoverScenes() {
+    const available = id => state.panels.some(panel=>panel.id === id && panel.url === '/plugin/'+id+'/');
+    if (!state.localAdmin || !available('toolflow') || !available('previz')) {
+      sceneEnabled = false;
+      syncScenes();
+      return;
+    }
+    if ((!workflowWindow && !sources.size) || capabilityRead) return;
+    const request = capabilityRead = window.BridgeSDK.api('/api/capabilities');
+    request.then(({capabilities}) => {
+      if (request !== capabilityRead) return;
+      sceneEnabled = capabilities.some(c=>c.plugin === 'previz' && c.name === 'previz.scene.validate');
+      syncScenes();
+    }).catch(error => {
+      if (request !== capabilityRead) return;
+      sceneEnabled = false;
+      syncScenes();
+      toast('构图能力读取失败 · '+error.message);
+    });
+  }
+  async function sceneJobs(data) {
+    if (data.action === 'locate') openTab('queue');
+    await window.MimiJobs.restore();
+    if (data.action !== 'locate' || state.id) return;
+    const match = [...document.querySelectorAll('.generation-batches details')].find(details =>
+      details.querySelector('code')?.textContent.endsWith(' · 操作 ' + data.operation_id));
+    if (match) {
+      match.open = true;
+      match.scrollIntoView({block:'nearest'});
+    } else toast('请在任务中心核对批次 ' + data.batch_id);
+  }
+  function routeScene({source,origin,data}) {
+    if (!state.localAdmin || origin !== location.origin || data?.type !== 'mimi.previz' || data.version !== 1 || !source) return;
+    const {action,id} = data;
+    if (source === panelFrame('toolflow')?.contentWindow) {
+      if (source.location.pathname !== '/plugin/toolflow/') return;
+      if (action === 'ready') {
+        workflowWindow = source;
+        discoverScenes();
+        syncScenes();
+        return;
+      }
+      if (source !== workflowWindow) return;
+      if (action === 'saved' && savingPanel && savingPanel.id === id) return savingPanel.finish(data);
+      if (action === 'accepted' || action === 'locate' && state.id === 'toolflow') {
+        sceneJobs(data).catch(error=>toast('任务读取失败 · '+error.message));
+        return;
+      }
+      if (!scene || scene.id !== id || state.id !== 'toolflow' || !sceneEnabled || !sourcePanel(scene.source)) return;
+      if (action === 'render' || action === 'done' || action === 'cancel') {
+        scene.source.postMessage(data,location.origin);
+        if (action !== 'render') scene = null;
+      }
+      return;
+    }
+    const panel = sourcePanel(source);
+    if (!panel) return;
+    if (action === 'ready') {
+      sources.add(source);
+      discoverScenes();
+      syncScenes();
+      return;
+    }
+    if (!sources.has(source) || !sceneEnabled) return;
+    if (action === 'offer' && state.id === panel && !scene && /^[a-f0-9-]{36}$/.test(id)) {
+      scene = {source,id,offer:data};
+      if (!openPanel('toolflow',{history:'push'})) syncScenes();
+    } else if (scene?.source === source && scene.id === id && (action === 'rendered' || action === 'cancel')) {
+      workflowWindow?.postMessage(data,location.origin);
+      if (action === 'cancel') scene = null;
+    }
+  }
+  window.addEventListener('message',routeScene);
+
+  // The desktop challenge stays in the main document. A child can only acknowledge its own save.
+  if (window.MimiJobs?.beforeClose) {
+    const beforeClose = window.MimiJobs.beforeClose;
+    window.MimiJobs.beforeClose = async () => {
+      const frame = panelFrame('toolflow');
+      if (!frame) return beforeClose();
+      if (!workflowWindow || frame.contentWindow !== workflowWindow || savingPanel) throw Error('工作流控制台尚未就绪');
+      const id = crypto.randomUUID();
+      frame.inert = true;
+      let timer;
+      try {
+        await new Promise((resolve,reject) => {
+          savingPanel = {id,finish:data => data.ok === true ? resolve() : reject(Error(data.message))};
+          timer = setTimeout(()=>reject(Error('工作流保存超时')),8000);
+          postScene(workflowWindow,'save',{id});
+        });
+        return await beforeClose();
+      } finally {
+        clearTimeout(timer);
+        savingPanel = null;
+        frame.inert = false;
+      }
+    };
+  }
+
   function deliver() {
     const frame = state.frame;
     if (!transfer || !state.localAdmin || transfer.id !== state.id ||
@@ -337,6 +475,7 @@
     if (state.genbar) state.genbar.style.display = 'none';
     document.body.classList.add('panel-open');
     markPanelButton(panel.id);
+    syncScenes();
     window.BridgeDirectory?.(state.panels, view, state.localAdmin);
     if (!replace) deliver();
     if (!replace && switching) {
@@ -366,6 +505,7 @@
     state.id = '';
     transfer = null;
     state.lastTab = tab;
+    syncScenes();
     if (host) host.hidden = true;
     if (state.main) state.main.hidden = false;
     document.body.classList.remove('panel-open');
@@ -519,6 +659,8 @@
     const adapt = byId('flowAdapt');
     if (adapt) adapt.hidden = !state.localAdmin || !state.panels.some(panel => panel.id === 'toolflow');
     state.ready = true;
+    capabilityRead = null;
+    discoverScenes();
     renderNav();
     renderStatusCard();
     if (typeof renderPanelSettings === 'function') {

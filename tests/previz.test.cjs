@@ -57,6 +57,191 @@ function fakeCanvas() {
   };
 }
 
+async function previzPage({ search = '', local = true, embedded = true } = {}) {
+  const messages = [], renders = [], encoders = [];
+  const location = { origin: 'http://localhost', search };
+  const listeners = {};
+  function element() {
+    const events = {};
+    return {
+      ...fakeCanvas(), style: {}, dataset: {}, value: '',
+      classList: { add() {}, remove() {}, toggle() {} },
+      appendChild() {}, append() {}, setAttribute() {}, querySelectorAll: () => [],
+      addEventListener(name, listener) { events[name] = listener; },
+      click() { events.click?.(); },
+      toBlob(callback) { encoders.push(callback); }
+    };
+  }
+  const nodes = {};
+  for (const [tag, id] of read('static/index.html').matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g)) {
+    nodes[id] = { ...element(), hidden: tag.includes(' hidden'), checked: tag.includes(' checked') };
+  }
+  nodes.exportResSelect.value = '1920x1080';
+  nodes.exportModeSelect.value = 'depth';
+  const document = {
+    readyState: 'loading', body: element(), createElement: element, getElementById: id => nodes[id],
+    addEventListener(name, fn) { listeners[name] = [fn]; }, querySelectorAll: () => []
+  };
+  const frame = name => ({ postMessage(data, origin) {
+    assert.equal(origin, location.origin);
+    messages.push({ name, ...structuredClone(data) });
+  } });
+  const window = {
+    parent: frame('parent'), top: frame('top'), setInterval() {},
+    addEventListener(name, fn) { (listeners[name] ??= []).push(fn); },
+    BridgeSDK: {
+      api: async url => url === '/api/me' ? { role: 'admin', local_admin: local } : catalog(),
+      onUnauthorized(fn) { listeners.unauthorized = [fn]; }
+    },
+    PrevizEngine: { ...Engine, create(data) {
+      const engine = Engine.create(data), render = engine.render;
+      engine.render = (ctx, width, height, opts) => {
+        renders.push({ width, height, yaw: engine.state.yaw, ...opts });
+        return render(ctx, width, height, opts);
+      };
+      return engine;
+    } }
+  };
+  if (!embedded) window.parent = window;
+  require('node:vm').runInNewContext(read('static/app.js'), {
+    document, window, location, URLSearchParams, structuredClone, crypto: require('node:crypto'), Blob,
+    requestAnimationFrame() {}, setTimeout() {}, clearTimeout() {}
+  });
+  await listeners.DOMContentLoaded[0]();
+  const send = (data, source = window.parent, origin = location.origin) => {
+    const event = { source, origin, data: { type: 'mimi.previz', version: 1, ...data } };
+    for (const fn of listeners.message || []) fn(event);
+  };
+  return { window, nodes, messages, renders, send, encoders, expire: listeners.unauthorized[0] };
+}
+
+test('embedded previz offers a frozen layout and renders only requested channels', async () => {
+  const { window, nodes, messages, renders, send, encoders } = await previzPage();
+  assert.deepEqual(messages, [{ name: 'parent', type: 'mimi.previz', version: 1, action: 'ready' }]);
+  const enable = { action: 'availability', enabled: true };
+  send(enable, window.top);
+  send(enable, window.parent, 'https://other.invalid');
+  send({ ...enable, version: 2 });
+  assert.ok(nodes.sendWorkflowBtn.hidden);
+  send(enable);
+  assert.equal(nodes.sendWorkflowBtn.hidden, false);
+  const state = window.Previz.engine.state, yaw = state.yaw;
+  nodes.sendWorkflowBtn.click();
+  nodes.sendImageBtn.click();
+  assert.equal(messages.length, 2);
+  const { id, scene, quick } = messages.at(-1);
+  assert.equal(quick, false);
+  assert.equal(scene.output, undefined);
+  assert.deepEqual([scene.layout.width, scene.layout.height], [1024, 1536]);
+  assert.ok(scene.camera && scene.layout.items[0].sourceId);
+  state.yaw += 20;
+  send({ action: 'render', id: 'old', mode: 'normal' });
+  assert.equal(renders.length, 0);
+  // Synthetic 1-bit black PNG at the default 1024 × 1536 canvas size.
+  const png = Buffer.from(
+    '89504e470d0a1a0a0000000d4948445200000400000006000100000000c0f90707000000d649444154789cedc101010000008220ffaf6e484001' +
+    '0'.repeat(382) + '9d1b062d000176f24ac60000000049454e44ae426082', 'hex');
+  for (const mode of ['standard', 'depth', 'lineart', 'normal', 'bbox']) {
+    send({ action: 'render', id, mode });
+    assert.equal(renders.at(-1).yaw, yaw);
+    assert.equal(renders.at(-1).renderMode, mode === 'bbox' ? 'standard' : mode);
+    assert.equal(renders.at(-1).bboxOverlay, mode === 'bbox');
+    encoders.shift()(new Blob([png], { type: 'image/png' }));
+    await new Promise(setImmediate);
+    const result = messages.at(-1);
+    assert.deepEqual([result.action, result.id, result.mode, result.blob.type], ['rendered', id, mode, 'image/png']);
+    assert.deepEqual(Buffer.from(await result.blob.arrayBuffer()), png);
+  }
+  send({ action: 'done', id, message: '完成', repeat: true });
+  assert.equal(nodes.toast.textContent, '完成');
+  assert.equal(nodes.repeatWorkflowBtn.hidden, false);
+  nodes.repeatWorkflowBtn.click();
+  assert.equal(messages.at(-1).quick, true);
+  assert.notEqual(messages.at(-1).id, id);
+});
+
+test('creative routing keeps scene messages with parent and limits workflow access to local admins', async () => {
+  for (const settings of [{ local: false }, { embedded: false }]) {
+    const { messages, nodes, send } = await previzPage(settings);
+    send({ action: 'availability', enabled: true });
+    assert.equal(messages.length, 0);
+    assert.ok(nodes.sendWorkflowBtn.hidden);
+  }
+  const ticket = 'a'.repeat(32);
+  const invalid = await previzPage({ search: '?creative=' + ticket.toUpperCase() });
+  assert.equal(invalid.messages[0].name, 'parent');
+  const { window, nodes, messages, send, expire } = await previzPage({ search: '?creative=' + ticket });
+  assert.deepEqual(messages[0], { type: 'scene.ready', name: 'parent', ticket });
+  assert.deepEqual(messages[1], { type: 'mimi.previz', version: 1, action: 'ready', name: 'top' });
+  const enable = { action: 'availability', enabled: true };
+  send(enable);
+  assert.ok(nodes.sendImageBtn.hidden);
+  send(enable, window.top);
+  assert.equal(nodes.sendImageBtn.hidden, false);
+  nodes.sendImageBtn.click();
+  const { id, scene, name } = messages.at(-1);
+  assert.deepEqual([name, scene.output, scene.layout.width, scene.layout.height], ['top', 'depth', 1920, 1080]);
+  send({ action: 'cancel', id, message: '取消' }, window.top);
+  assert.equal(nodes.toast.textContent, '取消');
+  nodes.sendLayoutBtn.click();
+  assert.equal(messages.at(-1).scene.output, 'layout');
+  assert.equal(messages.at(-1).scene.layout.width, 1024);
+  send({ action: 'availability', enabled: false }, window.top);
+  assert.ok(nodes.sendLayoutBtn.hidden);
+  expire();
+  send(enable, window.top);
+  assert.ok(nodes.sendImageBtn.hidden);
+});
+
+test('workflow rejects invalid sizes and PNGs, drops cancelled renders and permits retry', async () => {
+  const { window, nodes, messages, renders, send, encoders } = await previzPage();
+  send({ action: 'availability', enabled: true });
+  const state = window.Previz.engine.state;
+  for (const res of ['4097x1024', '16x15']) {
+    nodes.exportResSelect.value = res;
+    nodes.sendImageBtn.click();
+    assert.match(nodes.toast.textContent, /4096/);
+    assert.equal(messages.length, 1);
+  }
+  state.cropRatio = '16:9';
+  nodes.sendWorkflowBtn.click();
+  const { id, scene } = messages.at(-1);
+  assert.equal(scene.layout.width * 9, scene.layout.height * 16);
+  assert.equal(scene.layout.height % 16, 0);
+  send({ action: 'render', id, mode: 'unsupported' });
+  await new Promise(setImmediate);
+  assert.ok(messages.at(-1).error);
+  assert.equal(renders.length, 0);
+  const render = { action: 'render', id, mode: 'standard' };
+  for (const blob of [null, new Blob(['a'], { type: 'image/jpeg' }), new Blob([new Uint8Array(8388609)], { type: 'image/png' })]) {
+    send(render);
+    send(render);
+    assert.equal(encoders.length, 1);
+    encoders.shift()(blob);
+    await new Promise(setImmediate);
+    assert.match(messages.at(-1).error, /PNG/);
+  }
+  const count = messages.length;
+  send(render);
+  send({ action: 'cancel', id });
+  nodes.sendWorkflowBtn.click();
+  encoders.shift()(null);
+  await new Promise(setImmediate);
+  assert.equal(messages.length, count + 1);
+  assert.notEqual(messages.at(-1).id, id);
+  const pending = messages.at(-1);
+  assert.equal(nodes.releaseWorkflowBtn.hidden, false);
+  state.yaw = 42;
+  nodes.releaseWorkflowBtn.click();
+  assert.equal(messages.at(-1).action, 'cancel');
+  assert.equal(messages.at(-1).id, pending.id);
+  assert.equal(nodes.releaseWorkflowBtn.hidden, true);
+  assert.equal(nodes.sendWorkflowBtn.disabled, false);
+  send({ action: 'done', id: pending.id, repeat: true });
+  assert.equal(nodes.repeatWorkflowBtn.hidden, true);
+  assert.equal(state.yaw, 42);
+});
+
 test('static CSP, scripts, DOM ids and safety gates', () => {
   const html = read('static/index.html');
   const headless = read('static/headless.html');
@@ -266,6 +451,18 @@ test('loadScene vs loadProject/serialize roundtrip and light aliases', () => {
   assert.equal(eng2.state.sceneObjects[0].joints.headYaw, 33);
   assert.equal(eng2.state.show.thirds, true);
   assert.equal(eng2.state.layout2dBoxes[0].text, 'hello');
+  const layout = eng2.compile(1024, 1536, { includeSources: true }).moss_draft_skeleton;
+  assert.equal(layout.items.find(item => item.sourceId === 'l1')?.text, 'hello');
+  assert.ok(layout.items.some(item => item.sourceId && item.number === 1));
+  assert.ok(eng2.compile(1024, 1536).moss_draft_skeleton.items.every(item => !('sourceId' in item)));
+  const legacy = Engine.create(catalog());
+  const box = eng2.state.layout2dBoxes[0];
+  legacy.loadScene({ objects: [{ type: 'box', id: 'same' }], layout2dBoxes: [
+    { ...box, id: 'same' }, { ...box, id: undefined }, { ...box, id: 'l2d_1' }
+  ] });
+  const sources = () => legacy.compile(1024, 1536, { includeSources: true }).moss_draft_skeleton.items.map(item => item.sourceId);
+  assert.deepEqual(sources(), ['same', 'l2d_2', 'l2d_3', 'l2d_1']);
+  assert.equal(legacy.state.layout2dBoxes[1].id, undefined);
   assert.equal(eng2.state.refOpacity, 0.55);
   assert.equal(eng2.state.poseStudioOpen, true);
   assert.equal(eng2.state.selectedObjectId, eng.state.selectedObjectId);

@@ -1248,10 +1248,14 @@
     const names = { standard: '标准透视图', depth: 'AI 深度图 (Depth)', lineart: 'AI 线稿图 (Lineart)', normal: 'AI 法线图 (Normal)' };
     $('exportMetaInfo').textContent = `${opts.width} × ${opts.height} · ${names[opts.renderMode] || 'PNG'}${opts.transparent ? '（透明）' : ''}`;
   }
+  function exportCanvas(renderer, opts) {
+    const off = document.createElement('canvas'); off.width = opts.width; off.height = opts.height;
+    renderer.render(off.getContext('2d'), opts.width, opts.height, opts);
+    return off;
+  }
   function downloadHighResPng() {
     const opts = getExportOptions();
-    const off = document.createElement('canvas'); off.width = opts.width; off.height = opts.height;
-    engine.render(off.getContext('2d'), opts.width, opts.height, opts);
+    const off = exportCanvas(engine, opts);
     const a = document.createElement('a'); a.download = `perspective_${opts.renderMode}_${engine.state.projA}_fov${engine.state.fov}_${opts.width}x${opts.height}.png`;
     a.href = off.toDataURL('image/png'); a.click();
     toast(`已导出 ${opts.width}×${opts.height} ${opts.renderMode.toUpperCase()} 高清图`);
@@ -1734,9 +1738,11 @@
       applyView(view) { engine.applyView(view); return engine.state; }
     };
     modules.frustum3d = { id: 'frustum3d', mount() {} };
+    let disableWorkflow;
     if (window.BridgeSDK && typeof window.BridgeSDK.onUnauthorized === 'function') {
       window.BridgeSDK.onUnauthorized(() => {
         role = { admin: false, localAdmin: false, viewer: true };
+        disableWorkflow?.();
         applyRole();
         notice('会话已过期或登录失效：写操作已禁用，请重新登录。');
       });
@@ -1753,16 +1759,137 @@
     syncThemeUI();
     startRenderLoop();
     renderSceneObjectUIOnly();
-    installCreativeBridge();
+    const ticket = new URLSearchParams(location.search).get('creative');
+    if (role.localAdmin && window.parent !== window) {
+      const creative = /^[a-f0-9]{32}$/.test(ticket || '');
+      if (creative) installCreativeBridge(ticket);
+      disableWorkflow = installWorkflowSend(creative ? window.top : window.parent);
+    }
     if (pendingMaterial) {
       window.receivePanelData(pendingMaterial);
       pendingMaterial = null;
     }
   }
 
-  function installCreativeBridge(){
-    const ticket = new URLSearchParams(location.search).get('creative');
-    if (!role.localAdmin || !/^[a-f0-9]{32}$/.test(ticket || '') || window.parent === window) return;
+  const workflowModes = new Set(['standard', 'depth', 'lineart', 'normal', 'bbox']);
+
+  function freezeWorkflowScene(output) {
+    const options = getExportOptions();
+    const { cropRatio, mossRes } = engine.state;
+    let [width, height] = mossRes.split('x').map(Number);
+    if ((output && output !== 'layout') || (!output && cropRatio === 'none')) {
+      ({ width, height } = options);
+    } else if (!output && cropRatio !== 'moss') {
+      const [w, h] = cropRatio.split(':').map(Number);
+      // 整数比例按共同的 16 px 倍数缩放，保持画幅比例和接近 MOSS 的像素总数。
+      const ideal = Math.sqrt(width * height / (w * h));
+      const scale = Number.isInteger(w) ? Math.round(ideal / 16) * 16 : ideal;
+      width = Math.round(w * scale / 16) * 16;
+      height = Math.round(h * scale / 16) * 16;
+    }
+    if (![width, height].every(n => Number.isInteger(n) && n >= 16 && n <= 4096)) {
+      throw Error('工作流画幅每边需为 16 至 4096 像素');
+    }
+    const renderer = window.PrevizEngine.create(catalog);
+    renderer.loadProject(structuredClone(engine.serializeProject('构图')));
+    const layout = renderer.compile(width, height, { includeSources: true }).moss_draft_skeleton;
+    const scene = { layout, camera: renderer.buildAiCameraPrompt() };
+    if (output) scene.output = output;
+    return { scene, renderer, options: { ...options, width, height }, rendering: new Set() };
+  }
+
+  async function workflowPng({ renderer, options }, mode) {
+    if (!workflowModes.has(mode)) throw Error('未知的构图通道');
+    const canvas = exportCanvas(renderer, {
+      ...options, renderMode: mode === 'bbox' ? 'standard' : mode,
+      bboxOverlay: mode === 'bbox'
+    });
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob?.size || blob.type !== 'image/png') throw Error('构图 PNG 编码失败');
+    if (blob.size > 8 * 1024 * 1024) throw Error('构图 PNG 超过 8 MiB，请降低分辨率');
+    return blob;
+  }
+
+  function installWorkflowSend(host) {
+    const buttons = [$('sendWorkflowBtn'), $('sendImageBtn'), $('sendLayoutBtn'), $('repeatWorkflowBtn')];
+    const emit = (action, data) => host.postMessage({ type: 'mimi.previz', version: 1, action, ...data }, location.origin);
+    let enabled = false, active = null, repeat = false, lastOutput;
+    function refresh() {
+      $('releaseWorkflowBtn').hidden = !active;
+      for (const button of buttons) {
+        button.hidden = !enabled || (button === $('repeatWorkflowBtn') && !repeat);
+        button.disabled = !!active;
+      }
+    }
+    function disable() {
+      enabled = repeat = false;
+      active = null;
+      refresh();
+    }
+    function offer(output, quick = false) {
+      if (!enabled || active || !role.localAdmin || (quick && !repeat)) return;
+      try {
+        const id = crypto.randomUUID();
+        active = { id, ...freezeWorkflowScene(output) };
+        emit('offer', { id, scene: active.scene, quick });
+        $('exportModal').hidden = true;
+      } catch (error) {
+        active = null;
+        toast(error.message);
+      }
+      refresh();
+    }
+    $('sendWorkflowBtn').addEventListener('click', () => offer());
+    $('sendImageBtn').addEventListener('click', () => {
+      const mode = $('exportModeSelect').value;
+      offer(mode === 'standard' && $('expBboxOverlayChk').checked ? 'bbox' : mode);
+    });
+    $('sendLayoutBtn').addEventListener('click', () => offer('layout'));
+    $('repeatWorkflowBtn').addEventListener('click', () => offer(lastOutput, true));
+    $('releaseWorkflowBtn').addEventListener('click', () => {
+      if (!active) return;
+      const { id } = active;
+      active = null;
+      refresh();
+      toast('已结束等待，如已提交请在任务中心核对进度');
+      emit('cancel', { id });
+    });
+    window.addEventListener('message', async event => {
+      if (event.source !== host || event.origin !== location.origin || !role.localAdmin) return;
+      const data = event.data;
+      if (data?.type !== 'mimi.previz' || data.version !== 1) return;
+      const { action, id, mode, message } = data;
+      if (action === 'availability' && typeof data.enabled === 'boolean') {
+        if (!data.enabled) return disable();
+        enabled = true;
+        refresh();
+        return;
+      }
+      if (!active || id !== active.id) return;
+      if (action === 'render' && typeof mode === 'string') {
+        const job = active;
+        if (job.rendering.has(mode)) return;
+        job.rendering.add(mode);
+        let result;
+        try { result = { blob: await workflowPng(job, mode) }; }
+        catch (error) { result = { error: error.message }; }
+        job.rendering.delete(mode);
+        if (active === job) emit('rendered', { id, mode, ...result });
+      } else if (action === 'done' || action === 'cancel') {
+        if (action === 'done') {
+          repeat = data.repeat === true;
+          lastOutput = active.scene.output;
+        }
+        active = null;
+        refresh();
+        if (typeof message === 'string' && message) toast(message);
+      }
+    });
+    emit('ready');
+    return disable;
+  }
+
+  function installCreativeBridge(ticket) {
     const emit = (type, payload = {}) => window.parent.postMessage({type,ticket,...payload},location.origin);
     const initial = structuredClone(engine.serializeProject('构图'));
     let active = '', restoring = false, last = '';
