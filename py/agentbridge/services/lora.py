@@ -500,7 +500,7 @@ class LoraIndex:
             self.paths.setdefault(key, []).append(path)
             self.names.setdefault(key.rsplit('/', 1)[-1], []).append(path)
 
-    def matches(self, name):
+    def matches(self, name, *, allow_relocated=True):
         if not relative_lora(name):
             return []
         path = _norm_lora(name).lower()
@@ -513,6 +513,8 @@ class LoraIndex:
                 if paths:
                     exact = [p for p in paths if p.lower() == path[len(prefix):]]
                     return exact or paths
+            if not allow_relocated:
+                return []
         return self.names.get(key.rsplit('/', 1)[-1], [])
 
 

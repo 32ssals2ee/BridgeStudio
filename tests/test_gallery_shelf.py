@@ -86,6 +86,30 @@ class GalleryShelfTests(unittest.TestCase):
     def first(self):
         return self.get('list', kind='image')['items'][0]
 
+    def test_inline_tags_reindex_without_losing_overrides_or_name_search(self):
+        picture(self.src, '<lora:brush:-0.55:0>\nleaf')
+        item = self.first()
+        self.post('edit', **ref(item), negative='override')
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        with shelf.database() as db, sqlite_util.immediate_tx(db):
+            db.execute('UPDATE media SET parser=10,auto=?', (json.dumps({'positive':'old'}),))
+        row = self.get('list', q='brush')['items'][0]
+        self.assertEqual((row['positive'], row['negative']), ('leaf', 'override'))
+        self.assertEqual(self.get('detail', **ref(row))['auto']['loras'][0]['clip_weight'], 0)
+
+    def test_cover_match_uses_exact_relative_name_and_rejects_ambiguity(self):
+        from agentbridge.services import lora
+        rows = [dict(name='Ink', rel='A/Ink.safetensors', preview='a.png'),
+                dict(name='Ink', rel='B/Ink.safetensors', preview='b.png')]
+        with patch.object(lora, 'scan_loras', return_value=rows) as scan:
+            data = self.post('lora-info', names=['Ink', 'B/INK', 'missing'])['items']
+        scan.assert_called_once()
+        self.assertIn('warning', data[0])
+        self.assertEqual(data[1]['preview'], 'b.png')
+        self.assertIn('warning', data[2])
+        with patch.object(lora, 'scan_loras', return_value=rows[1:]):
+            self.assertIn('warning', self.post('lora-info', names=['A/Ink'])['items'][0])
+
     def test_lora_baseline_filter(self):
         meta = PngImagePlugin.PngInfo()
         graph = {'1': dict(class_type='LoraLoader', inputs=dict(lora_name='sub/Ink.safetensors',
@@ -124,6 +148,7 @@ class GalleryShelfTests(unittest.TestCase):
             for _ in range(2):
                 auto = self.get('detail', **ref(item))['auto']
                 recipe = auto['bridge_style']
+                self.assertEqual([r['name'] for r in auto['loras']], ['ink', 'boost', 'ink'] if moss else ['ink'])
                 self.assertEqual(recipe['moss'], ' '.join([row['tag']] * 2) if moss else '')
                 self.assertEqual(recipe['k2'], row['tag'] if k2 else '')
                 if moss:
@@ -132,7 +157,7 @@ class GalleryShelfTests(unittest.TestCase):
     def test_local_browser_guards(self):
         self.assertGreaterEqual(len(self.routes), 8)
         for method, name in self.routes:
-            if name not in {'list', 'detail', 'sources', 'thumb', 'source', 'edit', 'batch', 'trash', 'copies', 'semantic'}:
+            if name not in {'list', 'detail', 'sources', 'thumb', 'source', 'edit', 'batch', 'trash', 'copies', 'semantic', 'lora-info'}:
                 continue
             self.assertTrue(self.routes[method, name].local_browser_only)
             for role, ip in [('viewer', '127.0.0.1'), ('admin', '192.0.2.5'), (None, None)]:
@@ -187,6 +212,59 @@ class GalleryShelfTests(unittest.TestCase):
             graph['nodes'][0]['type'] = 'PreviewImage'
             path.write_text(json.dumps(graph))
             self.assertFalse(self.first()['workflow_match'])
+
+    def test_tone_pages_follow_selected_order(self):
+        self.src.unlink()
+        for i in range(100):
+            path = self.src.with_name(f'{i:03}.png')
+            Image.new('RGB', (32, 32), 'red').save(path)
+            os.utime(path, (1700000000 + i,) * 2)
+        items = []
+        snapshot = ''
+        for _ in range(8):
+            page = self.get('list', tone='red', sort='oldest', limit=48, offset=len(items), snapshot=snapshot)
+            snapshot = page['snapshot']
+            items.extend(row['name'] for row in page['items'])
+            if not page['more'] and not page['pending']:
+                break
+        self.assertEqual(items, [f'{i:03}.png' for i in range(100)])
+
+    def test_tone_retries_read_error_but_finishes_undecodable_files(self):
+        Image.new('RGB', (32, 32), 'red').save(self.src)
+        self.src.with_name('broken.png').write_bytes(b'broken')
+        self.get('list', kind='image')
+        original = Path.open
+
+        def locked(path, *args, **kwargs):
+            if path == self.src:
+                raise PermissionError('sharing violation')
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', locked):
+            first = self.get('list', tone='red')
+        self.assertEqual((first['count'], first['pending']), (0, 1))
+        again = self.get('list', tone='red', snapshot=first['snapshot'])
+        self.assertEqual((again['count'], again['pending']), (1, 0))
+
+    def test_tone_is_lazy_versioned_and_combines_with_manual_color(self):
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        photo = Image.new('RGBA', (32, 32), (0, 0, 255, 0))
+        photo.paste('red', (0, 0, 8, 32))
+        photo.save(self.src)
+        with patch.object(shelf, '_image_tone', wraps=shelf._image_tone) as decode:
+            first = self.first()
+            decode.assert_not_called()
+            key = shelf.note_key(first['scope'], first['relative'])
+            plugins.call_capability('annotations.update', dict(type='gallery', id=key, color='blue'), plugin='annotations')
+            self.assertEqual(self.get('list', tone='red', color='blue')['count'], 1)
+            self.assertEqual(self.get('list', tone='blue')['count'], 0)
+            self.assertEqual(self.get('list', tone='red', color='red')['count'], 0)
+            self.assertEqual(decode.call_count, 1)
+            Image.new('RGB', (48, 32), 'blue').save(self.src)
+            self.assertEqual(self.get('list', tone='blue')['count'], 1)
+            self.assertEqual(decode.call_count, 2)
+        with self.assertRaises(CliError):
+            self.get('list', tone='unknown')
 
     def test_mark_filter_intersection_and_sorted_pages(self):
         first = self.first()
@@ -821,17 +899,25 @@ class GalleryShelfTests(unittest.TestCase):
         def invoke(action, **data):
             return self.post('semantic', action=action, port=server.server_port, model='mock-clip', **data)
 
-        for i in range(5):
+        for i in range(6):
             Image.new('RGB', (12, 12), 'red').save(self.output / f'{i}.png')
-        one = invoke('index')
-        self.assertEqual((one['more'], one['ready'], one['total']), (True, 4, 6))
+        # Simulate the time limit separately from the four-file batch limit.
+        package = sys.modules[self.routes['POST', 'semantic'].__module__].__package__
+        with patch(package + '.semantic.time') as clock:
+            clock.monotonic.side_effect = [0, 5, 10]
+            one = invoke('index')
+        self.assertEqual((one['more'], one['ready'], one['total']), (True, 2, 7))
         with closing(sqlite3.connect(config.state_dir('gallery') / 'folders.sqlite3')) as db, db:
             db.execute('UPDATE gallery_snapshots SET expires_ns=?', (time.time_ns() + 10_000_000_000,))
-        two = invoke('index', after=one['after'], snapshot=one['snapshot'])
-        self.assertEqual(two['ready'], 6)
+        with patch(package + '.semantic.time') as clock:
+            clock.monotonic.return_value = 0
+            two = invoke('index', after=one['after'], snapshot=one['snapshot'])
         self.assertNotEqual(two['snapshot'], one['snapshot'])
+        self.assertEqual((two['more'], two['added'], two['ready']), (True, 4, 6))
+        last = invoke('index', after=two['after'], snapshot=two['snapshot'])
+        self.assertEqual((last['more'], last['added'], last['ready']), (False, 1, 7))
         self.assertEqual(invoke('index')['more'], False)
-        self.assertEqual(len(requests), 6)
+        self.assertEqual(len(requests), 7)
         self.assertTrue(all(path == '/v1/embeddings' and data['model'] == 'mock-clip' for path, data in requests))
         found = invoke('search', query='海洋')['items'][0]
         self.assertEqual((found['relative'], found['score']), ('night/a.png', 1.0))
@@ -848,9 +934,9 @@ class GalleryShelfTests(unittest.TestCase):
         with self.assertRaises(CliError):
             invoke('search', image='http://example.invalid/')
         picture(self.src, 'updated generation')
-        self.assertEqual(invoke('search', query='海洋')['ready'], 5)
+        self.assertEqual(invoke('search', query='海洋')['ready'], 6)
         calls = len(requests)
-        self.assertEqual(invoke('index')['ready'], 6)
+        self.assertEqual(invoke('index')['ready'], 7)
         self.assertEqual(len(requests), calls + 1)
         with self.assertRaises(CliError):
             invoke('clear')
