@@ -10,7 +10,7 @@ from .errors import CliError
 from .inspect_media import _string
 
 _KEYS = {'positive', 'negative', 'groups', 'model', 'model_version', 'sampler', 'size', 'slug', 'tags',
-         'targets', 'image_b64', 'keep_original', 'scope'}
+         'targets', 'style_words', 'image', 'image_b64', 'keep_original', 'scope'}
 _ROW = {'name', 'version', 'origin', 'model_weight', 'clip_weight', 'active'}
 _SAMPLER = {'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise', 'seed', 'seed_text'}
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
@@ -100,7 +100,13 @@ def _content(payload, workflow=False):
                 sampler=_sampler(payload.get('sampler', {})), size=size if size != [0, 0] else [])
     if 'model_version' in payload:
         data['model_version'] = _string(payload['model_version'], 1024)
+    if 'style_words' in payload:
+        data['style_words'] = _string(payload['style_words'])
     return data
+
+
+def _has_text(value):
+    return bool(re.search(r'[^\s,，]', _LORA.sub('', value)))
 
 
 def _check_edit(current, incoming):
@@ -144,7 +150,7 @@ def _media(encoded, keep):
     return original, thumb, checked.get('source') if checked.get('has_metadata') else 'text'
 
 
-def contribute(payload, *, workflow_scope=None):
+def contribute(payload, *, workflow_scope=None, manual=False):
     """只保存最终复核字段；图片检查结果不能覆盖用户编辑。"""
     _require(isinstance(payload, dict) and payload.keys() <= _KEYS, '只接受复核字段、图片数据和目标库 ID。')
     keep = payload.get('keep_original', False)
@@ -163,6 +169,13 @@ def contribute(payload, *, workflow_scope=None):
     targets = list(dict.fromkeys(_string(key, 256) for key in targets))
     original = preview = None
     data['source'] = 'text'
+    if 'image' in payload:
+        image = payload['image']
+        _require(not keep and 'image_b64' not in payload, '已有例图引用不能同时上传或留存原件。')
+        _require(isinstance(image, dict) and image.keys() == {'scope', 'resource_id', 'version'},
+                 '请选择带完整版本引用的例图。')
+        data['example_image'] = {key: _string(value, 256) for key, value in image.items()}
+        _require(data['example_image'] == image, '例图引用无效。')
     if 'image_b64' in payload:
         original, preview, data['source'] = _media(payload['image_b64'], keep)
 
@@ -175,20 +188,28 @@ def contribute(payload, *, workflow_scope=None):
     _require(all(key in enabled for key in targets), '目标库不存在或已停用，请刷新后重新选择。')
     kinds = {enabled[key] for key in targets}
     # 与 extractor/mix.py 的 _fields 保持一致。只检查可抽取内容，不改原文和幂等摘要。
-    positive = _LORA.sub('', data['positive']).strip(' ,，\n').strip()
+    positive = _has_text(data['positive'])
     if 'prompt-json' in kinds:
         _require(positive, '提示词库需要去除 LoRA 标签后仍有正文的正向提示词。纯 LoRA 请只选画风库。')
+    words = data.get('style_words', '')
+    _require(not words or 'style-md' in kinds, '填写画风词后请选择画风库。')
     if workflow:
         _require(kinds == {'style-md'} and slug and any(group['loras'] for group in data['groups']),
                  '请填写画风名称、添加 LoRA 并选择画风库。')
-    elif 'style-md' in kinds and not positive:
-        _require(any(row['active'] for group in data['groups'] if group.get('active', True) for row in group['loras']),
-                 '画风库需要正向正文或至少一个已启用的 LoRA。')
+    elif 'style-md' in kinds and not (positive or _has_text(words)):
+        if manual or 'style_words' in data:
+            _require(any(g['loras'] for g in data['groups']), '画风库需要画风词、正向正文或 LoRA。')
+        else:
+            _require(any(row['active'] for g in data['groups'] if g.get('active', True) for row in g['loras']),
+                     '画风库需要画风词、正向正文或至少一个已启用的 LoRA。')
+    style = dict(data, slug=slug) if 'style-md' in kinds else None
+    data.pop('style_words', None)
     fields = dict(collections=targets, tags=tags, preview=preview,
-                  prompt=data if 'prompt-json' in kinds else None,
-                  style=dict(data, slug=slug) if 'style-md' in kinds else None)
+                  prompt=data if 'prompt-json' in kinds else None, style=style)
     index = resources.open_index(state, settings)
     resources._check_scope(index, payload)
+    if 'example_image' in data:
+        resources._check_scope(index, data['example_image'])
     if workflow:
         resources._check_scope(index, {'scope': workflow_scope})
     if original is not None:
