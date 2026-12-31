@@ -372,6 +372,37 @@ test('extractor volume hint handles an exhausted query without dropping hidden v
   assert.equal(p.calls.length,before);
 });
 
+test('extractor export stops before downloading when a continuation is unauthorized',async()=>{
+  const p=extractorPage();
+  p.context.Blob=Blob;
+  p.context.clearTimeout=()=>{};
+  let downloads=0, notice;
+  p.context.URL={createObjectURL(){downloads++;}};
+  p.context.toast=text=>{notice=text;};
+  p.S.textCache={a:'body'};
+  await p.load([{id:'a',library_id:'A'}]);
+  p.context.fetch=async()=>({ok:false,status:401,json:async()=>({message:'登录失效'})});
+  await p.exportLibrary();
+  assert.equal(downloads,0);
+  assert.match(notice,/登录失效/);
+  assert.equal(p.S.canWrite,false);
+  assert.equal(p.S.busy,false);
+});
+
+test('mix preview shows both duplicate weights, skipped groups and the actual merged target',()=>{
+  const {context}=extractorPage();
+  const job={params:{stack:[{name:'Blue',strength:.21,clipStrength:0},{name:'Blue',strength:.22,clipStrength:.23}]},
+    lora_plan:{targets:{stack:{key:'stack',label:'主栈',stage:'moss',node:'2',input:'loras'}},groups:[
+      {stage:'k2',active:true,count:2,total:3,target:'stack',match:'conflict'},
+      {stage:'moss',active:false,count:0,total:1,target:'stack',match:'match'}]}};
+  const [first,second]=context.mixTargets(job);
+  assert.match(first.textContent,/阶段冲突.*组 1.*K2.*合并到 主栈.*MOSS.*节点 2\.loras/);
+  assert.ok(first.textContent.includes('Blue × 0.21 / CLIP 0 · Blue × 0.22 / CLIP 0.23'));
+  assert.match(second.textContent,/整组停用.*跳过/);
+  assert.doesNotMatch(second.textContent,/Blue/);
+  assert.equal(context.mixTargets({}).length,0);
+});
+
 test('extractor duplicate save keeps existing favorite flag and refetches filtered view when needed',async()=>{
   const p=extractorPage();
   p.context.toast=()=>{};

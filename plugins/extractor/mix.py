@@ -145,7 +145,32 @@ def _base_field(spec):
     return candidates[0] if candidates else None
 
 
-def _fields(spec, prompt, style, seed, include_style_text=True, lora_slot=None, *, merge_negative=False):
+def _target_info(field, variant, backend):
+    node, port = registry.field_target(field, variant)
+    variants = field.get('targets')
+    target = variants.get(variant) if variant and isinstance(variants, dict) else None
+    stage = field.get('stage')
+    if isinstance(target, dict):
+        stage = target.get('stage', stage)
+    kind = 'manager'
+    if field.get('virtual'):
+        kind = 'virtual'
+    elif backend == 'chain' or port != 'loras':
+        kind = 'chain'
+    return dict(key=field['key'], label=field.get('label') or field['key'], stage=stage or 'unknown',
+                node=node, input=port, kind=kind)
+
+
+def _stage_match(source, target):
+    stages = {'krea': 'k2', 'k2': 'k2', 'moss': 'moss'}
+    left, right = (stages.get(str(value).strip().lower()) for value in (source, target))
+    if left and right:
+        return 'match' if left == right else 'conflict'
+    return 'unknown'
+
+
+def _fields(spec, prompt, style, seed, include_style_text=True, lora_slot=None, *, merge_negative=False,
+            lora_plan=None):
     variant = registry.variant_id(spec, None)
     fields = {f['key']: f for f in spec.get('fields', []) if registry.field_active(f, variant)}
     slot = spec.get('prompt_slot')
@@ -188,13 +213,27 @@ def _fields(spec, prompt, style, seed, include_style_text=True, lora_slot=None, 
         stacks = [lora_slot]
     if any(groups) and not stacks:
         raise CliError('bad_param', '画风含有 LoRA，但工作流未映射 LoRA 栈。')
+    destinations = [None] * len(groups)
     if len(stacks) == 1:
+        destinations = stacks * len(groups)
         params[stacks[0]] = [entry for group in groups for entry in group]
     elif any(groups):
         if (len(stacks) != len(groups) or spec.get('lora_backend') == 'chain' or
                 any(registry.field_target(fields[key], variant)[1] != 'loras' for key in stacks)):
             raise CliError('bad_param', '画风分组和管理器无法一一对应，请指定要合并到的 LoRA 栈。')
-        params.update(zip(stacks, groups))
+        destinations = stacks
+        params.update(zip(destinations, groups))
+    if lora_plan is not None and (groups or len(stacks) == 1):
+        # 只记录本次实际写入的栈。多目标且整批停用时保留工作流默认值。
+        targets = {key: _target_info(fields[key], variant, spec.get('lora_backend'))
+                   for key in stacks if key in params}
+        lora_plan.update(targets=targets, groups=[])
+        for group, rows, key in zip(style.get('groups', []), groups, destinations):
+            stage = group.get('stage') or 'unknown'
+            match = _stage_match(stage, targets[key]['stage']) if key else 'unknown'
+            lora_plan['groups'].append(dict(stage=stage, active=group.get('active') is not False,
+                                            count=len(rows), total=len(group.get('loras', [])),
+                                            target=key, match=match))
     models = _models(style)
     field = _base_field(spec) if models else None
     if field:
@@ -405,9 +444,10 @@ def _compose_draws(options, draws, prepared_jobs=None):
         data = cache.get(sid, {'style': {}})
         if styles and not data.get('style'):
             raise CliError('bad_param', '该条目没有画风。')
+        plan = {}
         params = _fields(spec, {'positive': item['text'], 'negative': item.get('negative')}, data['style'],
                          item['_sample'], not styles or options.get('include_style_text', True), options.get('lora_slot'),
-                         merge_negative=item['source'] in ('library', 'editor'))
+                         merge_negative=item['source'] in ('library', 'editor'), lora_plan=plan if styles else None)
         if not styles:
             # 保留工作流原有栈，避免空画风覆盖默认 LoRA。
             for field in spec['fields']:
@@ -424,6 +464,8 @@ def _compose_draws(options, draws, prepared_jobs=None):
         jobs.append(dict(scope=scope, prompt_asset=None, style_asset=sid, sources=dict(prompt=origin, style=style),
                          locked=item['_locked'], duplicate=key in seen, sample_seed=item['_sample'],
                          positive=params[spec['prompt_slot']], params=params, graph_hash=_digest(prepared['graph'])))
+        if plan:
+            jobs[-1]['lora_plan'] = plan
         used = _batch_size(jobs[-1], used)
         seen.add(key)
     return dict(workflow=workflow, seed=options['seed'], jobs=jobs)
@@ -449,14 +491,17 @@ def _compose(options, prepared_jobs=None):
                 cache[key] = _scoped_source(scope, id=key)
         if not cache[sid].get('style'):
             raise CliError('bad_param', '该条目没有画风。')
+        plan = {}
         params = _fields(spec, cache[pid]['prompt'], cache[sid]['style'], rng.randrange(2**32),
-                         options.get('include_style_text', True), options.get('lora_slot'))
+                         options.get('include_style_text', True), options.get('lora_slot'), lora_plan=plan)
         prepared = _prepare(workflow, params)
         if prepared_jobs is not None:
             prepared_jobs.append(prepared)
         sources = dict(prompt=_origin(cache[pid], options, 'prompt'), style=_origin(cache[sid], options, 'style'))
         jobs.append(dict(scope=scope, prompt_asset=pid, style_asset=sid, sources=sources, params=params,
                          positive=params[spec['prompt_slot']], graph_hash=_digest(prepared['graph'])))
+        if plan:
+            jobs[-1]['lora_plan'] = plan
         used = _batch_size(jobs[-1], used)
     return {'workflow': workflow, 'seed': options['seed'], 'jobs': jobs, 'combinations': total}
 
@@ -689,7 +734,7 @@ def register(ctx):
                     seen.add(_body_key(item))
             if options.pop('locks', None):
                 options['_frozen'] = True
-            snapshot = dict(options=options, draws=draws, digest=_digest(result),
+            snapshot = dict(options=options, draws=draws, digest=_digest(result), plan_version=1,
                             texts=[job['positive'] for job in result['jobs']])
             if get_draw(ticket) is not saved or run_api.submission_target() != target:
                 raise CliError('stale_preview', '预览已变化，请重试。')
@@ -705,7 +750,14 @@ def register(ctx):
             return dict(texts=data['texts'])
         options, draws = data['options'], data['draws']
         result = _compose_draws(options, draws)
-        if _digest(result) != data['digest']:
+        checked = result
+        if 'plan_version' not in data:
+            # 旧草稿的摘要不含分组预览。仍核对原参数与图，再签发带实际目标的新票据。
+            jobs = [job.copy() for job in result['jobs']]
+            for job in jobs:
+                job.pop('lora_plan', None)
+            checked = dict(result, jobs=jobs)
+        if _digest(checked) != data['digest']:
             raise CliError('stale_preview', '资源或工作流已变化，无法恢复原批次。仍可在创作中心读取正文。')
         return issue(options, draws, result, target)
 

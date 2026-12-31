@@ -154,6 +154,11 @@
     <section class="mix-card mix-results" id="mixResults" hidden>
       <div class="rowline"><h2>最终预览</h2><button id="mixSubmit" type="button" class="btn btn-primary" disabled>确认提交</button></div>
       <p id="mixSummary" class="hint"></p>
+      <div id="mixReview" class="mix-tools" hidden>
+        <strong id="mixConflict" class="mix-error" role="alert"></strong>
+        <button type="button" class="btn" id="mixAdjust">返回调整</button>
+        <label><input type="checkbox" id="mixAccept"> 已核对阶段冲突，按预览目标提交</label>
+      </div>
       <div id="mixEdit" class="mix-tools" hidden></div>
       <div id="mixJobs"></div>
     </section>

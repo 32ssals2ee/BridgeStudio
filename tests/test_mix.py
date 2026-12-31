@@ -588,6 +588,108 @@ class MixTests(unittest.TestCase):
         for call in self.client.submit.call_args_list:
             self.assertEqual(float(call.args[0]['4']['inputs']['loras']['__value__'][0]['clipStrength']), 0.0)
 
+    def reversed_groups(self):
+        self.spec['fields'][-2].update(stage='moss', label='MOSS')
+        self.spec['fields'].append(dict(key='aux', type='loras', node='4', input='loras', stage='k2'))
+        self.graph['4'] = deepcopy(self.graph['2'])
+        self.graph['2']['inputs']['model'] = ['4', 0]
+        for i in (2, 3):
+            self.records[i]['style']['groups'] = [
+                dict(stage='k2', loras=[dict(name='Blue', model_weight=.21, clip_weight=0),
+                                        dict(name='Red', active=False),
+                                        dict(name='Blue', model_weight=.22, clip_weight=.23)]),
+                dict(stage='moss', loras=[dict(name='Red', model_weight=.8, clip_weight=.81)])]
+
+    def test_preview_describes_actual_order_and_requires_write_access(self):
+        self.reversed_groups()
+        batch = self.preview()
+        with self.plugins.request_context('viewer', '127.0.0.1'):
+            for operation in (self.preview, lambda: self.send(batch)):
+                with self.assertRaises(self.error) as rejected:
+                    operation()
+                self.assertEqual(rejected.exception.code, 'forbidden')
+        self.new_client.assert_not_called()
+        plan = batch['jobs'][0]['lora_plan']
+        self.assertEqual([(g['stage'], g['target'], g['match'], g['count'], g['total']) for g in plan['groups']],
+                         [('k2', 'weights', 'conflict', 2, 3), ('moss', 'aux', 'conflict', 1, 1)])
+        self.assertEqual([(t['node'], t['stage']) for t in plan['targets'].values()], [('2', 'moss'), ('4', 'k2')])
+        self.assertEqual(self.send(batch)['queued'], 2)
+        for call in self.client.submit.call_args_list:
+            graph = call.args[0]
+            blue = graph['2']['inputs']['loras']['__value__']
+            self.assertEqual([(x['name'], float(x['strength']), float(x['clipStrength'])) for x in blue],
+                             [('Blue', .21, 0), ('Blue', .22, .23)])
+            self.assertEqual(graph['4']['inputs']['loras']['__value__'][0]['name'], 'Red')
+
+    def test_plan_uses_active_variant_target_not_field_label_or_slot(self):
+        self.spec.update(api_variants={'solo': 'solo.json'}, variant_field='mode')
+        self.spec['fields'][-2].update(label='MOSS', node='9', targets={'solo': dict(node='2', input='loras')})
+        self.spec['fields'].append(dict(key='k2', type='loras', variants=['dual'], node='4', input='loras'))
+        for i in (2, 3):
+            self.records[i]['style']['groups'][0]['stage'] = 'k2'
+        plan = self.preview()['jobs'][0]['lora_plan']
+        self.assertEqual(list(plan['targets']), ['weights'])
+        self.assertEqual(plan['targets']['weights']['node'], '2')
+        self.assertEqual(plan['groups'][0]['match'], 'unknown')
+
+    def test_plan_keeps_empty_positions_and_unknown_stages(self):
+        self.reversed_groups()
+        self.spec['fields'][-1].pop('stage')
+        for i in (2, 3):
+            self.records[i]['style']['groups'][0]['active'] = False
+        job = self.preview()['jobs'][0]
+        first, second = job['lora_plan']['groups']
+        self.assertEqual((first['active'], first['count'], first['target']), (False, 0, 'weights'))
+        self.assertEqual((second['target'], second['match']), ('aux', 'unknown'))
+        self.assertEqual(job['params']['weights'], [])
+        self.assertEqual(job['params']['aux'][0]['name'], 'Red')
+        for i in (2, 3):
+            self.records[i]['style']['groups'][1]['active'] = False
+        job = self.preview()['jobs'][0]
+        self.assertEqual(job['lora_plan']['targets'], {})
+        self.assertNotIn('aux', job['params'])
+        self.assertNotIn('weights', job['params'])
+
+    def test_explicit_and_single_stack_merge_in_source_order(self):
+        self.reversed_groups()
+        self.spec['fields'][-1]['stage'] = 'krea'
+        job = self.draw_preview(source='native', count=1, lora_slot='aux')['jobs'][0]
+        groups = job['lora_plan']['groups']
+        self.assertEqual([(g['target'], g['match']) for g in groups], [('aux', 'match'), ('aux', 'conflict')])
+        self.assertEqual([row['name'] for row in job['params']['aux']], ['Blue', 'Blue', 'Red'])
+        self.assertNotIn('weights', job['params'])
+        self.spec['fields'].pop()
+        job = self.preview()['jobs'][0]
+        self.assertEqual([g['target'] for g in job['lora_plan']['groups']], ['weights', 'weights'])
+        self.assertEqual([row['name'] for row in job['params']['weights']], ['Blue', 'Blue', 'Red'])
+        default = self.draw_preview(source='native', count=1, no_style=True)['jobs'][0]
+        self.assertNotIn('lora_plan', default)
+
+    def test_stage_drift_invalidates_ticket_and_new_draft_but_old_digest_remains_readable(self):
+        self.reversed_groups()
+        batch = self.draw_preview(source='native', count=1)
+        store = self.mix.mix_drafts.store
+        with patch.object(self.mix.mix_drafts, 'store', wraps=store) as save:
+            saved = self.draft('save', preview_id=batch['preview_id'], indices=[])
+        path, target, action = save.call_args.args
+        snapshot = save.call_args.kwargs['snapshot']
+        snapshot.pop('plan_version')
+        old = deepcopy({k: batch[k] for k in ('workflow', 'seed', 'jobs')})
+        old['jobs'][0].pop('lora_plan')
+        snapshot['digest'] = self.mix._digest(old)
+        legacy = store(path, target, action, snapshot=snapshot)
+        self.spec['fields'][-1]['stage'] = 'moss'
+        with self.assertRaisesRegex(self.error, '变化'):
+            self.draw_send(batch)
+        with self.assertRaisesRegex(self.error, '变化'):
+            self.draft('restore', **saved)
+        restored = self.draft('restore', **legacy)
+        self.assertEqual(restored['jobs'][0]['lora_plan']['groups'][1]['match'], 'match')
+        self.records[batch['jobs'][0]['style_asset']]['style']['positive'] = 'changed'
+        with self.assertRaisesRegex(self.error, '变化'):
+            self.draft('restore', **legacy)
+        self.new_client.assert_not_called()
+
     def test_offline_preview_and_text_style(self):
         self.assertEqual(self.preview()['jobs'], self.preview()['jobs'])
         for item in (self.records[2], self.records[3]):
@@ -665,6 +767,7 @@ class MixTests(unittest.TestCase):
         self.spec['fields'][-2]['input'] = 'lora_name'
         self.graph['2'] = {'class_type': 'LoraLoader', 'inputs': {'model': ['3', 0], 'clip': ['3', 1]}}
         batch = self.preview(include_style_text=False)
+        self.assertEqual(batch['jobs'][0]['lora_plan']['targets']['weights']['kind'], 'chain')
         self.new_client.assert_not_called()
         result = self.send(batch)
         self.assertEqual(result['queued'], 2)
