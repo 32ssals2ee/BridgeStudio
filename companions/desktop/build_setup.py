@@ -26,7 +26,7 @@ def build(archive, work, version, out):
         + ','.join(json.dumps(h) for h in pins.values()) + '};\n} }\n', encoding='ascii')
     csc = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     refs = ['System', 'System.Core', 'System.Drawing', 'System.IO.Compression', 'System.Windows.Forms',
-            'System.Web.Extensions', 'Microsoft.CSharp']
+            'System.Web.Extensions']
     setup = work / 'BridgeStudio-Setup.exe'
     subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/debug-', '/codepage:65001',
                     '/out:' + str(setup), '/win32manifest:' + str(HERE / 'app.manifest'),

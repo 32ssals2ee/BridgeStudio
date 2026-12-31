@@ -20,7 +20,7 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("Bridge Studio")]
 [assembly: AssemblyProduct("Bridge Studio Desktop")]
 [assembly: AssemblyDescription("Bridge Studio · 创作工作台")]
-[assembly: AssemblyVersion("0.33.0.0")]
+[assembly: AssemblyVersion("0.33.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace BridgeDesktop

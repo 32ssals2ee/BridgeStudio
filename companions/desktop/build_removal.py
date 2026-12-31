@@ -18,7 +18,7 @@ def build(root, work, version, runtime, hashes):
     with resource.open('xb') as out:
         out.write(json.dumps(portable, sort_keys=True, indent=2).encode('ascii'))
     csc = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-    refs = ['System', 'System.Core', 'System.Security', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions', 'Microsoft.CSharp']
+    refs = ['System', 'System.Core', 'System.Security', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions']
     subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/debug-', '/codepage:65001',
                     '/out:' + str(root / EXE), '/win32manifest:' + str(HERE / 'app.manifest'),
                     '/win32icon:' + str(work / 'desktop-build/Studio.ico'),

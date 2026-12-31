@@ -74,13 +74,12 @@ namespace BridgeRemoval
                         {
                             path = ProcessImage(p.Id);
                         }
-                        catch (IOException)
+                        catch (InvalidDataException)
                         {
-                            bool exited = false;
-                            try { exited = p.HasExited; } catch { exited = false; }
-                            if (exited) continue;
-                            // 受保护的系统/其他用户 python 进程无法读取镜像路径，它不可能是本副本的进程；跳过。
-                            continue;
+                            // A short-lived helper may exit between enumeration and the image query.
+                            // A live process with an unknown image must still block maintenance.
+                            if (p.HasExited) continue;
+                            throw;
                         }
                         Check(!path.StartsWith(Root + "\\", StringComparison.OrdinalIgnoreCase), message);
                     }

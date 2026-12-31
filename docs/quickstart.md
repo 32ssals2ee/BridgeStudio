@@ -4,20 +4,20 @@
 
 | 附件 | 适用场景 | 解压或安装后的入口 |
 |---|---|---|
-| `BridgeStudio-v0.33.0-win64-setup.exe` | Windows x64 日常使用，按当前用户安装 | 开始菜单中的 Bridge Studio |
-| `BridgeStudio-v0.33.0-win64.zip` | 便携使用或单独试用 | `BridgeStudio` 目录下的 `Bridge Studio.exe` 或 `启动面板.cmd` |
-| `BridgeStudio-v0.33.0-source.zip` | 用自己的 Python 环境运行、开发或测试 | `agent-bridge` 目录下的 `py/main.py` |
+| `BridgeStudio-v0.33.1-win64-setup.exe` | Windows x64 日常使用，按当前用户安装 | 开始菜单中的 Bridge Studio |
+| `BridgeStudio-v0.33.1-win64.zip` | 便携使用或单独试用 | `BridgeStudio` 目录下的 `Bridge Studio.exe` 或 `启动面板.cmd` |
+| `BridgeStudio-v0.33.1-source.zip` | 用自己的 Python 环境运行、开发或测试 | `agent-bridge` 目录下的 `py/main.py` |
 
 在下载目录打开 PowerShell，按文件名逐项核对 SHA-256。摘要不符时重新核对下载来源和版本。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.33.0-*
+Get-FileHash -Algorithm SHA256 .\BridgeStudio-v0.33.1-*
 ```
 
 ## 安装 Windows 版
 
 1. **安装包**。双击安装器，点「立即安装」。默认安装到 `%LOCALAPPDATA%\Programs\Bridge Studio`，当前用户即可安装。**便携包**。完整解压到新的本机可写 NTFS 目录，保持 EXE、`runtime`、`desktop` 和 `MANIFEST.json` 同处一份副本。维护工具需要本机目录，避开网络共享、压缩包内部和目录联接。
-2. 在程序根目录运行下方版本命令，应显示 `agent-bridge 0.33.0`。Windows 包自带 Python。安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需要 Microsoft Edge WebView2 Evergreen Runtime。
+2. 在程序根目录运行下方版本命令，应显示 `agent-bridge 0.33.1`。Windows 包自带 Python。安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需要 Microsoft Edge WebView2 Evergreen Runtime。
 3. 共享电脑或使用反向代理的用户先按下一节设置登录。个人电脑可从开始菜单或 `Bridge Studio.exe` 打开。想用系统浏览器时，选择 `启动面板.cmd`。同一实例只启动一次。
 
 ```powershell

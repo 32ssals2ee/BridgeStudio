@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 
 namespace BridgeRemoval
@@ -61,6 +63,44 @@ namespace BridgeRemoval
             }
         }
 
+        // IShellLinkW uses Unicode even when the system code page cannot represent the install path.
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr data, uint flags);
+            void GetIDList(out IntPtr list);
+            void SetIDList(IntPtr list);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetHotkey(out ushort key);
+            void SetHotkey(ushort key);
+            void GetShowCmd(out int command);
+            void SetShowCmd(int command);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+        }
+
+        static void SaveShortcut(string root, string file)
+        {
+            var type = Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046"), true);
+            var link = (IShellLinkW)Activator.CreateInstance(type);
+            try
+            {
+                link.SetPath(Path.Combine(root, "Bridge Studio.exe"));
+                link.SetWorkingDirectory(root);
+                link.SetDescription("Bridge Studio");
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(file, true);
+            }
+            finally { Marshal.ReleaseComObject(link); }
+        }
+
         internal static void CreateShortcut(string root)
         {
             RemovalFiles.Require(Owns(root) && Path.IsPathRooted(Shortcut), "未找到开始菜单目录。");
@@ -80,12 +120,7 @@ namespace BridgeRemoval
                     return;
                 }
                 string temp = Path.Combine(Path.GetDirectoryName(Shortcut), Guid.NewGuid().ToString("N") + ".lnk");
-                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-                dynamic link = shell.CreateShortcut(temp);
-                link.TargetPath = Path.Combine(root, "Bridge Studio.exe");
-                link.WorkingDirectory = root;
-                link.Description = "Bridge Studio";
-                link.Save();
+                SaveShortcut(root, temp);
                 string digest = RemovalFiles.Hash(File.ReadAllBytes(temp));
                 File.Move(temp, Shortcut); // Never overwrite a pre-existing shortcut.
                 k.SetValue("ShortcutSHA256", digest);

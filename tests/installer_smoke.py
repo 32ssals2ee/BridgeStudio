@@ -87,6 +87,8 @@ class SetupTests(unittest.TestCase):
         with self.start(action) as proc:
             out = proc.communicate(timeout=120)[0].decode('utf8', 'replace')
             self.assertEqual(proc.returncode != 0, error, out[:900])
+            if action == 'install' and not error and not self.link.is_file():
+                self.fail('Missing Start menu shortcut: ' + out[:900])
             return out
 
     def seeded(self):
