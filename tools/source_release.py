@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello image intake lora lora_hub meta models preset prompt '
            'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
-           'console webui node_manager model_hub env_manager training').split()
+           'console webui node_manager model_hub env_manager training anima_tags').split()
 GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
     'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js',

@@ -268,7 +268,8 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td>图库</td><td><code>gallery</code> 2.1.0</td><td>在同一处临时看图、查库内图片和管理媒体目录。可按底模筛选、补录、拖出分享、跨目录移动、回收或重抽。首页复用带文件树变更签名的快照。<a href="#use">详细步骤</a></td></tr>
 <tr><td>画风档案库</td><td><code>intake</code> 1.9.0</td><td>画风库内可打开参数配方。先扫描，再选库确认；区分保存内容和集合引用，支持多库与跨库去重，可从档案生成工作流配方；元数据解析支持 ComfyUI/A1111 与 NovelAI V4–V5（含 stealth）。</td></tr>
 <tr><td>测试中心</td><td><code>extractor</code> 3.0.0</td><td>随机搭配、字段锁定与重抽、画风组合、批次草稿和历史。可带着草稿或最终预览做 LoRA、底模、参数对照和 AI 迭代。</td></tr>
-<tr><td>素材中心</td><td><code>tag_library</code> 1.0.0</td><td>按类别挑选画师、服装、角色、姿势、场景和镜头，送到测试中心或创作中心。支持<a href="#tag-library">按需下载或离线合并 Anima 社区标签</a>。</td></tr>
+<tr><td>素材中心</td><td><code>tag_library</code> 1.0.0</td><td>按类别挑选画师、服装、角色、姿势、场景和镜头，送到测试中心或创作中心。可<a href="#tag-library">离线合并 Anima 社区标签</a>。</td></tr>
+<tr><td>Anima 在线标签来源</td><td><code>anima_tags</code> 1.0.0</td><td>可选。启用后可在素材中心下载标签快照。关闭或卸载后仍可搜索已合并的标签。</td></tr>
 <tr><td>构图预演（试验版）</td><td><code>previz</code> 1.0.0</td><td>Frustum 3D 视锥预演、MOSS 编译、姿势/视角/场景扩展库、无头渲染；外部姿势参考库仅本地登记，素材不随包。</td></tr>
 <tr><td>收藏与标记</td><td><code>annotations</code> 1.1.0</td><td>在本地图库直接筛选收藏、标记和有标签的图片。分类与筛选支持颜色、备注、标签任一或全部、模型、元数据和排序，可进入跨库标记与翻译设置。</td></tr>
 <tr><td>LoRA 中心</td><td><code>lora_hub</code> 1.0.0</td><td>建立本地索引、匹配来源，向创作台草稿或工作流总控发送<a href="#lora">组合栈</a>。</td></tr>
@@ -1299,18 +1300,20 @@ status = post(url, dict(ref, action=&#x27;status&#x27;))[&#x27;status&#x27;]</co
 <li><strong>核对来源</strong>。站点检索按需发起，选择已匹配的本地模型再关联来源。下载文件后另行安装。</li>
 <li><strong>管理器</strong>。点「同步清单」读取上游。写回收藏与版本重关联在本地详情另行确认。上游变更后再次同步。</li>
 </ul>
-<p>创作台草稿、模型文件、管理器清单和工作流的默认 LoRA 分别保存。升级前备份模型、索引、插件 KV 和画风库。</p></section><section id="tag-library"><a class="back" href="#home">回到首页 ↑</a><h2>素材中心 · 建库、选材和回填</h2><div class="toc"><a href="#tag-library-1">选择数据源</a><a href="#tag-library-2">Anima 在线标签库</a><a href="#tag-library-3">搜索结果与校对状态</a><a href="#tag-library-4">导入本机标签与译文</a><a href="#tag-library-5">Anima 外部词库（本地导入，不随包）</a><a href="#tag-library-6">使用所选素材</a><a href="#tag-library-7">AI 选材</a><a href="#tag-library-8">路由、能力与 CLI</a><a href="#tag-library-9">写入限制和冲突处理</a></div><p>左栏可切换画师、角色、服装、姿势、场景、镜头与构图和自定义词库，或进入分类图鉴、Anima 衣橱、姿势参考图。窄屏可左右滑动分类。首次打开主词库为空，可先浏览「姿势 → 3D 姿势」等预演素材，或打开「导入与管理」建库。导入后可离线检索，画风库、提示词库沿用各自的管理入口。</p>
+<p>创作台草稿、模型文件、管理器清单和工作流的默认 LoRA 分别保存。升级前备份模型、索引、插件 KV 和画风库。</p></section><section id="tag-library"><a class="back" href="#home">回到首页 ↑</a><h2>素材中心 · 建库、选材和回填</h2><div class="toc"><a href="#tag-library-1">选择数据源</a><a href="#tag-library-2">Anima 社区标签库</a><a href="#tag-library-3">搜索结果与校对状态</a><a href="#tag-library-4">导入本机标签与译文</a><a href="#tag-library-5">Anima 外部词库（本地导入，不随包）</a><a href="#tag-library-6">使用所选素材</a><a href="#tag-library-7">AI 选材</a><a href="#tag-library-8">路由、能力与 CLI</a><a href="#tag-library-9">写入限制和冲突处理</a></div><p>左栏可切换画师、角色、服装、姿势、场景、镜头与构图和自定义词库，或进入分类图鉴、Anima 衣橱、姿势参考图。窄屏可左右滑动分类。首次打开主词库为空，可先浏览「姿势 → 3D 姿势」等预演素材，或打开「导入与管理」建库。导入后可离线检索，画风库、提示词库沿用各自的管理入口。</p>
 <p>单击卡片跨分类多选，双击复制。星标收藏保存在当前浏览器，最近使用保留当前标签页的 40 项，按实例和读写权限分开。记录保存选中时的文本和引用，图片仍从本机图库按需读取。</p>
 <h3 id="tag-library-1">选择数据源</h3>
 <table>
 <tr><th>需要的内容</th><th>「导入与管理」中的入口</th><th>操作</th></tr>
-<tr><td>画师、作品和角色等社区标签</td><td>Anima 在线</td><td>下载并合并，按名称补缺。</td></tr>
+<tr><td>画师、作品和角色等社区标签</td><td>Anima 在线 / Anima 离线</td><td>下载或选择本机快照，按名称补缺。</td></tr>
 <tr><td>自有标签、译文、裁决或第三方词库</td><td>自定义词库</td><td>选择文本或填写本机路径，设置分类、同名处理与字段映射，预演后导入。</td></tr>
 <tr><td>独立衣橱预设</td><td>衣橱 JSON</td><td>预演并确认替换衣橱数据包。</td></tr>
 <tr><td>姿势参考图与 3D 扩展</td><td>已有库</td><td>在构图预演中登记或移除 AI Pose Gallery 中文版目录、管理扩展包，返回素材中心后刷新。</td></tr>
 <tr><td>标签库索引</td><td>已有库</td><td>查看库规模和状态，按需重建索引。</td></tr>
 </table>
-<h3 id="tag-library-2">Anima 在线标签库</h3>
+<h3 id="tag-library-2">Anima 社区标签库</h3>
+<p>本机管理员可直接在「素材中心 → 导入与管理 → Anima 离线」合并指定版本的本机文件，路径见第 4 步。需要后台下载时，在「设置 → 插件管理」启用可选插件「Anima 在线标签来源」（<code>anima_tags</code>）。已卸载时先在「已卸载」点「装回」，再启用。也可按<a href="#plugin-manage">插件管理与恢复</a>安装与本版匹配的官方包。</p>
+<p>关闭、卸载或更新来源后，素材中心（<code>tag_library</code>）仍可检索已合并的标签，保留个人分类、校对记录、收藏和配方。下载或合并中切换来源会取消尚未提交的在线导入。重新启用后可重试。</p>
 <ol>
 <li>打开「素材中心 → 导入与管理 → Anima 在线」，选择「下载并合并」。下载的是 <a href="https://huggingface.co/datasets/freedumb2000/anima-tagger-artifacts">freedumb2000/anima-tagger-artifacts</a> 公开数据集的 <code>tags.sqlite</code>，约 30 MiB，可能包含成人标签。数据集页面标注 CC0-1.0，原始数据来源见其说明。下载由本地后台发起，无需账号，不会发送搜索词和本地图片。</li>
 <li>下载后校验字节数和 SHA-256，按名称保留已有标签，在一个事务中补充缺少的标签并重建索引。数据库只导入名称、类别和热度。失败或取消时事务回滚。临时文件自动清理。重复导入同一版本不会复制已有词条。</li>
@@ -1366,6 +1369,7 @@ status = post(url, dict(ref, action=&#x27;status&#x27;))[&#x27;status&#x27;]</co
 <h3 id="tag-library-8">路由、能力与 CLI</h3>
 <ul>
 <li>Web 路由前缀 <code>/api/tag_library/v1/</code>：GET <code>status</code>、<code>search</code>、<code>structure</code>、<code>subcategories</code>、<code>tags</code>、<code>review-states</code>、<code>decision</code>、<code>anima</code>、<code>extractor/libraries</code>、<code>jobs</code>（仅管理员）；POST <code>ranking/refresh</code>、<code>send-to-extractor</code>、<code>import</code>、<code>import-path</code>（本机管理员）、<code>reindex</code>（本机管理员）、<code>jobs/cancel</code>（均管理员且可写）。所有 JSON 响应使用统一 <code>{ok, data, error}</code> 信封，错误含 <code>code</code>/<code>message</code>/<code>hint</code>，按 <code>bad_param/unsupported_db/bad_file/confirmation_required=400</code>、<code>forbidden/read_only/path_denied=403</code>、<code>not_found=404</code>、<code>busy=409</code>、<code>limit_exceeded=413</code>、<code>extractor_unavailable=503</code>、<code>extractor_failed=502</code>、<code>write_failed/internal_error=500</code> 映射。</li>
+<li><code>GET /api/tag_library/v1/anima-tags</code> 返回当前会话能否发起下载（<code>hf_online</code>）。<code>status</code> 同时返回本地是否已合并指定版本（<code>hf_ready</code>）。本机管理员可向同一路径 POST <code>{}</code> 或 <code>{&quot;proxy_port&quot;:7890}</code> 启动下载，来源不可用时返回 503 <code>source_unavailable</code>。POST <code>{&quot;path&quot;:&quot;文件绝对路径&quot;}</code> 直接启动离线校验，沿用相同的任务查询和取消入口。</li>
 <li>能力总线：注册 <code>tag_library.search</code>、<code>tag_library.stats</code>、<code>tag_library.structure</code>（均为只读 <code>source</code>）；<strong>不注册 <code>import_text</code></strong>，不加入 Agent 网关 POLICY/CHILDREN，<code>bin/agent.cmd</code> 不能调用本插件能力（返回 <code>capability_not_exposed</code>）。</li>
 <li>CLI：<code>.\bin\comfyctl.cmd tag_library status</code>、<code>search &lt;query&gt; [--category] [--card] [--limit] [--offset] [--match-mode]</code>、<code>import &lt;path&gt; [--format auto] [--mode merge|replace] [--confirm-replace] [--apply]</code>；默认 dry-run，自动识别 Anima JSON（同步执行），标签替换需 <code>--confirm-replace</code>；输出 JSON 或 <code>--human</code>。</li>
 </ul>

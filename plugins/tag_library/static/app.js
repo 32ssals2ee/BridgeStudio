@@ -144,6 +144,37 @@ function renderBadges(rows) {
   }
 }
 
+function renderAnimaSource() {
+  const local = S.status.local_admin && statusCanWrite();
+  const online = local && S.status.hf_online === true;
+  const tab = $('[data-pane="hfPanel"]');
+  tab.hidden = !local;
+  tab.textContent = online ? 'Anima 在线' : 'Anima 离线';
+  $('#hfFetch').hidden = $('#hfProxy').hidden = $('#hfDownload').hidden = !online;
+  $('#hfMissing').hidden = !local || online;
+  setText('#hfOptions', online ? '代理与离线导入' : '离线导入');
+  if (!online) $('#hfNetwork').open = true;
+  const shortcut = $('#hfShortcut');
+  if (shortcut) shortcut.hidden = !online;
+}
+
+let sourceTurn = 0;
+async function refreshAnimaSource() {
+  const status = S.status;
+  if (!status?.local_admin || !statusCanWrite()) return;
+  const turn = ++sourceTurn;
+  try {
+    const data = await api('anima-tags');
+    if (status !== S.status || turn !== sourceTurn) return;
+    status.hf_online = data.hf_online;
+  } catch (error) {
+    if (status !== S.status || turn !== sourceTurn) return;
+    status.hf_online = false;
+    setText('#hfMsg', error.message || '无法读取在线来源状态');
+  }
+  renderAnimaSource();
+}
+
 function renderTop() {
   if (!S.status) return;
   setTopStatus('标签 ' + S.status.total_tags + ' · 译文 ' + S.status.total_translations +
@@ -157,7 +188,7 @@ function renderTop() {
   const local = S.status.local_admin && statusCanWrite();
   $('#btnAI').hidden = !local || !window.BridgeAgentBindings;
   $('#btnReindex').hidden = !local;
-  $('[data-pane="hfPanel"]').hidden = !local;
+  renderAnimaSource();
   setText('#hfState', S.status.hf_ready ? '已合并 · 3819f834' : '只补充缺少的标签');
   if (local && S.status.hf_job && S.status.hf_job !== S.jobId) startJobPolling(S.status.hf_job, $('#hfMsg'));
 }
@@ -622,7 +653,12 @@ function renderCards() {
     if (S.primaryKind === 'catalog') {
       const message = S.status.total_tags ? '此分类暂无标签。可在导入时指定素材分类。' : '本地标签库为空。可导入自己的词库，或直接浏览构图预设。';
       showEmpty(message, statusCanWrite() && '导入本机词库',()=>openImportDialog());
-      if (S.status.local_admin && statusCanWrite()) $('#emptyState').append(choice('Anima 在线标签',false,()=>openImportDialog('hfPanel')));
+      if (S.status.local_admin && statusCanWrite()) {
+        const shortcut = choice('Anima 在线标签',false,()=>openImportDialog('hfPanel'));
+        shortcut.id = 'hfShortcut';
+        shortcut.hidden = !S.status.hf_online;
+        $('#emptyState').append(shortcut);
+      }
       if (hasPanel('previz')) $('#emptyState').append(choice('浏览 3D 姿势',false,()=>openShelf('pose','','assets')));
       return;
     }
@@ -1120,6 +1156,7 @@ function openImportDialog(id='textPanel') {
   if (!statusCanWrite()) return toast('只读账号不能导入');
   $('#importConfirmReplace').checked = false;
   if (S.shelf==='custom' && !$('#importText').value) $('#importMaterial').value = 'custom';
+  refreshAnimaSource();
   $('#importDialog').showModal();
   importPane(id);
 }
@@ -1127,6 +1164,7 @@ function openImportDialog(id='textPanel') {
 async function importHf(offline) {
   var msg = $('#hfMsg');
   var body = {};
+  if (!offline && !S.status.hf_online) return;
   if (offline) body.path = $('#hfPath').value.trim();
   else if ($('#hfPort').value) body.proxy_port = Number($('#hfPort').value);
   if (S.jobId) { msg.textContent = '已有导入任务'; return; }
@@ -1137,6 +1175,7 @@ async function importHf(offline) {
     startJobPolling(data.job_id, msg);
   } catch (e) {
     msg.textContent = e.message || '启动失败';
+    if (e.code === 'source_unavailable') refreshAnimaSource();
     $('#hfFetch').disabled = $('#hfOffline').disabled = false;
   }
 }
@@ -1319,6 +1358,7 @@ function startJobPolling(jobId, msgNode) {
       if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
         stopJobTimer();
         if (box) box.hidden = true;
+        if (hf && job.status !== 'done') refreshAnimaSource();
         if (job.status === 'done' && hf) {
           msgNode.textContent = '已合并，新增 ' + job.result.new_tags.toLocaleString() + ' 条';
           toast(msgNode.textContent);
@@ -1574,6 +1614,14 @@ function bindEvents() {
       if (ev.target === dialog) dialog.close();
     });
   });
+  window.addEventListener('focus', refreshAnimaSource);
+  if (window.IntersectionObserver) {
+    // 工作台切回已缓存的素材面板时只复核来源，保留当前筛选和选择。
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) refreshAnimaSource();
+    });
+    observer.observe(document.documentElement);
+  }
   window.addEventListener('beforeunload', function () {
     stopReviewTimer();
     stopJobTimer();

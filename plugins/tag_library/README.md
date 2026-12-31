@@ -8,13 +8,17 @@
 
 | 需要的内容 | 「导入与管理」中的入口 | 操作 |
 |---|---|---|
-| 画师、作品和角色等社区标签 | Anima 在线 | 下载并合并，按名称补缺。 |
+| 画师、作品和角色等社区标签 | Anima 在线 / Anima 离线 | 下载或选择本机快照，按名称补缺。 |
 | 自有标签、译文、裁决或第三方词库 | 自定义词库 | 选择文本或填写本机路径，设置分类、同名处理与字段映射，预演后导入。 |
 | 独立衣橱预设 | 衣橱 JSON | 预演并确认替换衣橱数据包。 |
 | 姿势参考图与 3D 扩展 | 已有库 | 在构图预演中登记或移除 AI Pose Gallery 中文版目录、管理扩展包，返回素材中心后刷新。 |
 | 标签库索引 | 已有库 | 查看库规模和状态，按需重建索引。 |
 
-## Anima 在线标签库
+## Anima 社区标签库
+
+本机管理员可直接在「素材中心 → 导入与管理 → Anima 离线」合并指定版本的本机文件，路径见第 4 步。需要后台下载时，在「设置 → 插件管理」启用可选插件「Anima 在线标签来源」（`anima_tags`）。已卸载时先在「已卸载」点「装回」，再启用。也可按[插件管理与恢复](../../docs/plugin-management.md)安装与本版匹配的官方包。
+
+关闭、卸载或更新来源后，素材中心（`tag_library`）仍可检索已合并的标签，保留个人分类、校对记录、收藏和配方。下载或合并中切换来源会取消尚未提交的在线导入。重新启用后可重试。
 
 1. 打开「素材中心 → 导入与管理 → Anima 在线」，选择「下载并合并」。下载的是 [freedumb2000/anima-tagger-artifacts](https://huggingface.co/datasets/freedumb2000/anima-tagger-artifacts) 公开数据集的 `tags.sqlite`，约 30 MiB，可能包含成人标签。数据集页面标注 CC0-1.0，原始数据来源见其说明。下载由本地后台发起，无需账号，不会发送搜索词和本地图片。
 2. 下载后校验字节数和 SHA-256，按名称保留已有标签，在一个事务中补充缺少的标签并重建索引。数据库只导入名称、类别和热度。失败或取消时事务回滚。临时文件自动清理。重复导入同一版本不会复制已有词条。
@@ -77,6 +81,7 @@
 ## 路由、能力与 CLI
 
 - Web 路由前缀 `/api/tag_library/v1/`：GET `status`、`search`、`structure`、`subcategories`、`tags`、`review-states`、`decision`、`anima`、`extractor/libraries`、`jobs`（仅管理员）；POST `ranking/refresh`、`send-to-extractor`、`import`、`import-path`（本机管理员）、`reindex`（本机管理员）、`jobs/cancel`（均管理员且可写）。所有 JSON 响应使用统一 `{ok, data, error}` 信封，错误含 `code`/`message`/`hint`，按 `bad_param/unsupported_db/bad_file/confirmation_required=400`、`forbidden/read_only/path_denied=403`、`not_found=404`、`busy=409`、`limit_exceeded=413`、`extractor_unavailable=503`、`extractor_failed=502`、`write_failed/internal_error=500` 映射。
+- `GET /api/tag_library/v1/anima-tags` 返回当前会话能否发起下载（`hf_online`）。`status` 同时返回本地是否已合并指定版本（`hf_ready`）。本机管理员可向同一路径 POST `{}` 或 `{"proxy_port":7890}` 启动下载，来源不可用时返回 503 `source_unavailable`。POST `{"path":"文件绝对路径"}` 直接启动离线校验，沿用相同的任务查询和取消入口。
 - 能力总线：注册 `tag_library.search`、`tag_library.stats`、`tag_library.structure`（均为只读 `source`）；**不注册 `import_text`**，不加入 Agent 网关 POLICY/CHILDREN，`bin/agent.cmd` 不能调用本插件能力（返回 `capability_not_exposed`）。
 - CLI：`.\bin\comfyctl.cmd tag_library status`、`search <query> [--category] [--card] [--limit] [--offset] [--match-mode]`、`import <path> [--format auto] [--mode merge|replace] [--confirm-replace] [--apply]`；默认 dry-run，自动识别 Anima JSON（同步执行），标签替换需 `--confirm-replace`；输出 JSON 或 `--human`。
 

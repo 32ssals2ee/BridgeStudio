@@ -1,0 +1,23 @@
+{
+  "id": "anima_tags",
+  "name": "Anima 在线标签来源",
+  "version": "1.0.0",
+  "api": 2,
+  "min_framework_version": "0.33.1",
+  "entry": "plugin.py",
+  "group": "extension",
+  "description": "为素材中心按需下载 freedumb2000 的 Anima 标签快照（CC0-1.0，含成人标签）。合并后的标签保存在本地素材库。",
+  "author": "Bridge Studio",
+  "permissions": {
+    "http": [
+      "https://huggingface.co",
+      "https://cas-bridge.xethub.hf.co",
+      "https://us.aws.cdn.hf.co",
+      "https://eu.aws.cdn.hf.co",
+      "https://cdn-lfs.huggingface.co",
+      "https://cdn-lfs.hf.co",
+      "https://cdn-lfs-us-1.hf.co",
+      "https://cdn-lfs-eu-1.hf.co"
+    ]
+  }
+}
