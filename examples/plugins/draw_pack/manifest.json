@@ -1,0 +1,52 @@
+{
+  "id": "draw_pack",
+  "name": "示例配色库",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "requires": [],
+  "optional": [],
+  "provides": {
+    "draw.source.styles": 1
+  },
+  "permissions": {},
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null,
+  "draw": [
+    {
+      "kind": "source",
+      "id": "styles",
+      "title": "示例配色库",
+      "version": "1.0",
+      "protocol": 1,
+      "input": "query",
+      "output": "candidates",
+      "fields": [
+        {
+          "key": "style",
+          "type": "text",
+          "label": "配色"
+        }
+      ],
+      "supports": [
+        "search",
+        "sample"
+      ],
+      "data": {
+        "file": "styles.csv",
+        "mapping": {
+          "entry_id": "code",
+          "style": "palette",
+          "category": "group",
+          "tags": "labels",
+          "weight": "chance"
+        }
+      }
+    }
+  ]
+}

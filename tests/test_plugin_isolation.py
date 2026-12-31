@@ -611,6 +611,56 @@ def setup(ctx):
         self.assertTrue(plugins.reload_plugin(pid)['fallback'])
         self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
 
+    def test_repository_draw_disclosure_and_manifest_check_before_activation(self):
+        root = config.global_state_dir('plugin_repository')
+        index = root / 'index.json'
+        entries = []
+        for pid in ('draw_pack', 'draw_pick', 'draw_outfits'):
+            source = self.app / 'examples/plugins' / pid
+            if pid == 'draw_pick':
+                source = shutil.copytree(source, self.home / pid)
+                meta = json.loads((source / 'manifest.json').read_bytes())
+                meta['permissions'] = {'storage': True, 'fs': ['read'], 'http': ['https://example.invalid']}
+                (source / 'manifest.json').write_text(json.dumps(meta), encoding='utf8')
+            archive = root / (pid + '.zip')
+            tool = [sys.executable, '-I', '-B', '-X', 'utf8', str(self.app / 'tools/draw_author.py')]
+            packed = json.loads(subprocess.check_output([*tool, 'pack', source, archive], cwd=self.home))
+            row = packed['repository']
+            self.assertEqual(json.loads(subprocess.check_output([*tool, 'index', archive], cwd=self.home)), row)
+            self.assertEqual(row['sha256'], hashlib.sha256(archive.read_bytes()).hexdigest())
+            entries.append(row)
+
+        def publish(rows):
+            index.write_text(json.dumps(dict(version=1, packages=rows)), encoding='utf8')
+
+        publish(entries)
+        selected = entries[1]
+        request = dict(id=selected['id'], version=selected['version'], sha256=selected['sha256'], confirm=True)
+        for role, address in [('viewer', '127.0.0.1'), ('admin', 'example.invalid')]:
+            with plugins.request_context(role, address):
+                self.assertNotIn('repository', self.manage())
+                with self.error('forbidden'):
+                    self.manage('install-repository', **request)
+        with patch.object(plugin_packages, '_extract_zip', side_effect=AssertionError('opened on listing')):
+            rows = self.manage()['repository']
+        self.assertEqual([row['draw'][0]['kind'] for row in rows], ['source', 'strategy', 'engine'])
+        self.assertEqual(rows[1]['permissions']['permissions'], selected['permissions'])
+        self.assertFalse(rows[1]['permissions']['trusted'])
+        self.assertEqual(rows[0]['permissions']['permissions'], {})
+        self.assertEqual((rows[0]['api'], rows[0]['sdk'], rows[0]['min_framework_version']), (2, 1, '0.33.1'))
+        self.assertNotIn('data', rows[0]['draw'][0])
+        self.assertNotIn('file', rows[0])
+        for change in [dict(permissions={}), dict(min_framework_version='0.1.0'),
+                       dict(draw=[dict(selected['draw'][0], kind='engine')])]:
+            publish([dict(selected, **change)])
+            with self.assertRaisesRegex(CliError, '不一致'):
+                self.manage('install-repository', **request)
+            self.assertFalse((self.app / 'plugins/draw_pick').exists())
+        publish(entries)
+        self.assertTrue(self.manage('install-repository', **request)['loaded'])
+        self.assertEqual(plugins.draw_providers('strategy')[0]['provider'], 'draw_pick')
+        self.assertEqual(self.managed_row('draw_pick')['permissions'], rows[1]['permissions'])
+
     def test_repository_install_identity_update_and_access(self):
         root = config.global_state_dir('plugin_repository')
         pid = 'sample'

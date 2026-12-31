@@ -27,6 +27,16 @@ class Context:
         self._request = None
         self._temp = None
 
+    def register_draw(self, kind: str, id: str, handler) -> None:
+        """登记 manifest.draw 声明的来源、策略或引擎，固定本机管理员调用。"""
+        from .draw_contract import name
+        capability = name(kind, id)
+        row = next((r for r in self.manifest.get('draw', ()) if r['kind'] == kind and r['id'] == id), None)
+        if row is None:
+            raise ValueError('请先在清单 draw 中声明抽取能力')
+        self.register_capability(capability, handler, title=row.get('title', id),
+                                 kind='source' if kind == 'source' else 'action', scope='local', admin_only=True)
+
     def call_capability(self, name: str, payload: dict | None = None, *, plugin: str) -> dict:
         if self._request is None:
             self.facade.deny("capabilities", "仅能在请求内调用宿主能力")

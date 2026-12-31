@@ -1,0 +1,42 @@
+{
+  "id": "draw_outfits",
+  "name": "衣着搭配适配器",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "requires": [],
+  "optional": [],
+  "provides": {
+    "draw.engine.outfits": 1
+  },
+  "permissions": {},
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null,
+  "draw": [
+    {
+      "kind": "engine",
+      "id": "outfits",
+      "title": "衣着搭配适配器",
+      "version": "1.0",
+      "protocol": 1,
+      "input": "draft",
+      "output": "selection",
+      "fields": [
+        {
+          "key": "outfit",
+          "type": "text",
+          "label": "服装"
+        }
+      ],
+      "supports": [
+        "draw",
+        "deterministic"
+      ]
+    }
+  ]
+}
