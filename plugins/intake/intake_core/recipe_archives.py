@@ -62,17 +62,31 @@ def _archive(info, library, name, digest, url, image):
                   source=_label(info['source']), aliases=aliases, author=_label(info['author']),
                   note=_label(info['note']), pinned=info['pinned'], src_sha1=info['src_sha1'],
                   asset_sha256=digest, **image)
-    # all_loras 按名称去重，原顺序与 CLIP 差异仅在分组和未启用节中完整保留。
-    groups = list(info['groups'])
-    if info['inactive']:
-        groups.append(dict(stage='unknown', loras=info['inactive']))
-    stack = [dict(stage=g['stage'], loras=[dict(row, name=_label(row['name'])) for row in g['loras']])
-             for g in groups]
+    # 旧未启用节已经丢失组位置，绝不按同名行或关联图推断。完整档案独立于兼容视图。
+    groups = info.get('archive_groups')
+    if groups is None:
+        groups = list(info['groups'])
+        if info['inactive']:
+            groups.append(dict(stage='unknown', loras=info['inactive']))
+    if info['archive_status'] != 'legacy':
+        source.update(archive_status=info['archive_status'], archive_version=info['archive_version'])
+    stack = []
+    for group in groups:
+        rows = [dict(row) for row in group['loras']]
+        entry = dict(group, loras=rows)
+        for fields in (entry, *rows):
+            for key, value in fields.items():
+                if isinstance(value, str):
+                    fields[key] = _label(value)
+        stack.append(entry)
     sampler = dict(info['sampler'])
     if info['seed_text']:
         sampler['seed_text'] = info['seed_text']
     snapshot = dict(model=_label(info['model']), groups=stack, sampler=sampler, trigger=info['trigger'],
                     positive=info['positive'], negative=info['negative'])
+    for field in ('model_version', 'style_words', 'artist'):
+        if field in info:
+            snapshot[field] = _label(info[field])
     key = json.dumps([library['id'], name], ensure_ascii=False, separators=(',', ':'))
     return dict(key=key, title=title, snapshot=snapshot, source=source, favorite=info['pinned'],
                 asset_sha256=digest, thumb_url=url)

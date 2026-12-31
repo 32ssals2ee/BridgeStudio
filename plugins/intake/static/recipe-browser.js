@@ -130,7 +130,23 @@ window.RecipeBrowser = (() => {
   }
 
   function refreshInventory() {
-    if (filters.lora_status) return reload({keepDetail:!!recipe && !context.inert && !detail.hidden});
+    if (writing) return;
+    const keepDetail = !!selected && !context.inert && !detail.hidden;
+    if (filters.lora_status) return reload({keepDetail});
+    // 工作流等页面也能写入素材库。回到驻留页时复查当前页，保留筛选、游标和编辑中的变种。
+    remember();
+    return loadPage(pages[view] || pageState(), {fresh:true, keepDetail});
+  }
+
+  function openImage(item) {
+    if (writing || !form) return toast('画风库暂不可用，请稍后重试', 'warn');
+    saved = null;
+    if (styleMode !== 'browse') enter();
+    else remember();
+    clearSelection();
+    view = 'image';
+    selected = {image:imageRef(item)};
+    return loadPage(pageState(), {fresh:true, open:true});
   }
 
   function reload({keepDetail = false} = {}) {
@@ -240,8 +256,9 @@ window.RecipeBrowser = (() => {
       renderPages(page, data.next_cursor);
       renderContext();
       if (focus) grid.focus();
-      // 返回驻留面板只刷新清单，保留同一修订下正在编辑的变种。
-      if (selected && (open ?? !detail.hidden) && (!keepDetail || changed)) {
+      // 变种尚未另存时保留输入，应用前仍会按版本复查来源。
+      const editing = keepDetail && detail.querySelector('fieldset.recipe-section');
+      if (selected && (open ?? !detail.hidden) && (!keepDetail || (changed && !editing))) {
         await select(follow ? locate() : selected, false);
       } else if (selected && !recipe && selected.recipe) {
         const prior = selected;
@@ -258,10 +275,10 @@ window.RecipeBrowser = (() => {
       highlight();
     } catch (error) {
       if (request.signal.aborted) return;
-      if (filters.lora_status && page.cursors.at(-1) && ['bad_param','asset_conflict'].includes(error.code)) {
+      if (page.cursors.at(-1) && ['bad_param','asset_conflict'].includes(error.code)) {
         pages = {};
         toast('文件清单或查询已变化，已返回第一页。', 'warn');
-        return loadPage(pageState(), {fresh:true, focus});
+        return loadPage(pageState(), {fresh:true, focus, keepDetail});
       }
       stylesLoaded = false;
       rows = [];
@@ -430,6 +447,14 @@ window.RecipeBrowser = (() => {
   function renderContext() {
     context.inert = false;
     context.replaceChildren();
+    const host = window.parent, panels = host?.agentBridgePanels;
+    if (panels?.localAdmin?.() && panels.list?.().some(p => p.id === 'extractor') && host.TestCenter?.open) {
+      context.append(button('按筛选抽取', () => {
+        if (writing || grid.inert || search !== styleSearch.value.trim()) return toast('请等画风库更新完成');
+        const selected = search ? {...filters, q:search} : filters;
+        if (!host.TestCenter.open({draw:{filters:selected}})) toast('请确认测试中心仍可用');
+      }));
+    }
     const reference = filters.relative_to;
     if (reference) context.append(button('定位参照配方', () => select({relative_to:reference})));
     const onReference = reference && recipe?.recipe_id === reference && editable(recipe) && !image && !family;
@@ -513,6 +538,10 @@ window.RecipeBrowser = (() => {
   function renderImage() {
     const bar = actions();
     bar.append(favorite('image', image));
+    if (image.last_status === 'available') {
+      const current = image;
+      bar.append(button('用此例图另存补录', () => supplementImage(current)));
+    }
     if (compare && !image.recipes.some(row => row.recipe_id === compare.recipe_id)) {
       bar.append(writeButton('关联对照配方', {action:'link', image:imageRef(image), recipe:ref(compare)}));
     }
@@ -669,5 +698,5 @@ window.RecipeBrowser = (() => {
     if (recipe) renderRecipe();
   }
 
-  return {init, leave, reload, refreshInventory};
+  return {init, leave, reload, refreshInventory, openImage};
 })();

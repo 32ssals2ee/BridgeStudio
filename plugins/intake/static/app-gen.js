@@ -408,7 +408,7 @@ async function pollGen(seq, promptId) {
   genState.pollCount += 1;
 
   try {
-    var progressInfo = await api('/api/progress?id=' + encodeURIComponent(promptId));
+    var progressInfo = await api('/api/progress?id=' + encodeURIComponent(promptId) + '&preview=0');
     if (seq !== genState.pollSeq) return;
     var percent = progressInfo && isFinite(Number(progressInfo.percent)) ? Number(progressInfo.percent) : 0;
     var stateText = progressInfo && progressInfo.state ? String(progressInfo.state) : 'unknown';

@@ -114,9 +114,20 @@ test('gallery scopes exact matches, preserves old tools and applies the original
   h.confirm = true;
   await h.click('恢复草稿');
   assert.equal(h.applied[0][0],h.patch);
+  assert.equal(h.applied[0][0].draw,null);
   assert.equal(h.applied[0][1],h.preview);
   assert.deepEqual(h.pages,['gen']);
   assert.ok(h.calls.every(c=>!c.confirm));
+});
+
+test('work restore forwards the frozen draw without calling its provider', async () => {
+  const h = harness();
+  const {draw} = require('../docs/contracts-v1.json');
+  h.detail = id => ({...record,job_id:id,draw:draw.result});
+  await h.open();
+  await h.click('恢复草稿');
+  assert.deepEqual(plain(h.applied[0][0].draw),draw.result);
+  assert.deepEqual(h.calls.map(call=>call.action),['list','detail','restore']);
 });
 
 test('queue paging, stale detail and non-admin rejection', async () => {

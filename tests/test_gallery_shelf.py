@@ -593,6 +593,34 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 'stale')
         self.assertEqual(self.get('list')['count'], 2)
 
+    def test_output_revision_is_independent_of_filter_and_other_sources(self):
+        first = self.get('list', kind='image')
+        scope = first['items'][0]['scope']
+        revision = first['output_revision']
+        self.assertRegex(revision, '^[0-9a-f]{64}$')
+        other = self.post('source', action='add', path=str(self.other))['scope']
+        self.assertEqual(self.get('list', scope=scope, q='orchard')['output_revision'], revision)
+        self.assertFalse(self.get('list', scope=other)['output_revision'])
+        picture(self.other / 'another.png', 'different')
+        both = self.get('list')
+        self.assertEqual(both['output_revision'], revision)
+        picture(self.output / 'night' / 'new.png', 'arrival')
+        self.assertEqual(self.get('list', snapshot=both['snapshot'])['output_revision'], revision)
+        self.assertNotEqual(self.get('list')['output_revision'], revision)
+
+    def test_index_budget_and_foreground_throttle(self):
+        from agentbridge.services import storage
+        for i in range(5):
+            picture(self.output / f'budget-{i}.png', 'river')
+        with patch.object(storage, 'budgets', return_value={'index_batch': 2}):
+            first = self.get('list', kind='image', index_batch=0)
+            self.assertEqual((first['count'], first['pending']), (6, 6))
+            self.assertEqual(self.get('list', kind='image', index_batch=1, offset=3)['pending'], 5)
+            self.assertEqual(self.get('list', kind='image', index_batch=64)['pending'], 3)
+            for invalid in ('-1', '65', 'true'):
+                with self.assertRaises(CliError):
+                    self.get('list', index_batch=invalid)
+
     def test_tree_signature_invalidation_and_old_schema_migration(self):
         folders = sys.modules[self.routes['GET', 'list'].__module__].folders
         first = self.get('list', kind='image')
@@ -616,6 +644,7 @@ class GalleryShelfTests(unittest.TestCase):
                 folders._schema(db)
                 cols = {row[1] for row in db.execute('PRAGMA table_info(gallery_snapshots)')}
                 self.assertIn('tree_signature', cols)
+                self.assertIn('output_signature', cols)
 
     def test_replace_preserving_size_and_times_refreshes_only_unpinned_view(self):
         first = self.get('list', kind='image')

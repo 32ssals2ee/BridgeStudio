@@ -217,6 +217,89 @@ class Rebuild(unittest.TestCase):
         with self.assertRaises(CliError):
             self.call('intake/scan', dict(body, data_b64=base64.b64encode(picture()).decode()))
 
+    def test_manual_style_and_prompt_share_one_plain_image_after_reopen(self):
+        from agentbridge.output import CliError
+        from io import BytesIO
+        from PIL import Image
+        from urllib.parse import parse_qs, urlsplit
+
+        buf = BytesIO()
+        Image.new('RGB', (240, 180), 'peachpuff').save(buf, format='PNG')
+        scope = self.call('intake/assets/scope')['scope']
+        self.assertEqual(self.call('intake/recipes', scope=scope)['counts']['recipe'], 0)
+        groups = [dict(stage='k2', active=False, loras=[
+            dict(name='Ink', active=True, model_weight=.7500001, clip_weight=0),
+            dict(name='Ink', active=False, model_weight=-.4, clip_weight=.1)])]
+        payload = dict(scope=scope, targets=['default-prompts', 'default-styles'], slug='桃花',
+                       positive='garden, <lora:Ink:0.75>', negative='fog', style_words='paper wash',
+                       groups=groups, image_b64=base64.b64encode(buf.getvalue()).decode(), keep_original=False)
+        with self.plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError):
+            self.call('intake/prompts/save', payload)
+        first = self.call('intake/prompts/save', payload)
+        self.assertTrue(first['preview_ready'])
+        self.assertFalse(first['has_original'])
+        image = {k: first[k] for k in ('scope', 'resource_id', 'version')}
+        self.assertEqual(self.call('intake/prompts/save', payload), dict(first, duplicate=True))
+        before = self.call('intake/assets', **image)
+        self.assertEqual(before['style']['source'], 'text')
+        self.assertEqual(before['style']['groups'], groups)
+        self.assertEqual(before['style']['style_words'], payload['style_words'])
+        self.assertEqual(before['collections'], sorted(payload['targets']))
+        self.assertEqual([v['role'] for v in before['variants']], ['preview'])
+        with self.assertRaises(CliError):
+            self.call('intake/assets/original', **image)
+
+        # 为同一例图另存一种搭配，保留原卡和原配方。
+        linked = dict(scope=scope, targets=payload['targets'], image=image, slug='另一版',
+                      positive='peach branch', negative='dark ink', style_words='blue chalk')
+        second = self.call('intake/prompts/save', linked)
+        self.assertNotEqual(first['resource_id'], second['resource_id'])
+        self.assertEqual(self.call('intake/assets', **image), before)
+        self.plugins.discover(refresh=True)
+        self.routes = {(m, p): h for m, p, h in self.plugins.all_routes()}
+        self.assertEqual(self.call('intake/prompts/save', linked), dict(second, duplicate=True))
+        for body in (payload, linked):
+            card, = self.call('intake/prompts/cards', dict(lib='default-prompts', q=body['positive']))['items']
+            self.assertEqual((card['p'], card['n']), (body['positive'], body['negative']))
+            url = urlsplit(card['image_url'])
+            response = self.plugins.call_route(self.routes['GET', url.path], parse_qs(url.query), {})
+            self.assertEqual(response[2][8:12], b'WEBP')
+            filters = json.dumps(dict(collection='default-styles', q=body['style_words']))
+            page = self.call('intake/recipes', scope=scope, filters=filters)
+            row, = page['items']
+            self.assertEqual((row['candidate'], row['lora_count'], row['image_count']), (True, 0, 1))
+            self.assertEqual(row['cover']['resource_id'], image['resource_id'])
+            detail = self.call('intake/recipes', scope=scope, view='recipe', recipe_id=row['recipe_id'],
+                               version=row['version'])['item']
+            for key in ('positive', 'negative', 'style_words'):
+                self.assertEqual(detail['snapshot'][key], body[key])
+            self.assertNotIn('model_version', detail['snapshot'])
+            if body is linked:
+                self.assertEqual(detail['source']['image'], image)
+        self.call('intake/recipes', dict(action='rebuild', scope=scope, revision=page['revision']))
+        pictured = self.call('intake/recipes', view='image', **image)['item']
+        self.assertCountEqual([r['title'] for r in pictured['recipes']], ['桃花', '另一版'])
+
+    def test_manual_style_accepts_only_style_words_or_disabled_groups(self):
+        from agentbridge.output import CliError
+        scope = self.call('intake/assets/scope')['scope']
+        style = dict(scope=scope, targets=['default-styles'])
+        groups = [dict(active=False, loras=[dict(name='Ink', active=True)])]
+        for extra in ({}, dict(groups=[dict(loras=[])]), dict(negative='fog'), dict(style_words=', <lora:x:1>'),
+                      dict(targets=['default-prompts'], style_words='ink', positive='mountains'),
+                      dict(targets=['default-prompts', 'default-styles'], style_words='ink', positive='<lora:x:1>')):
+            with self.subTest(extra=extra), self.assertRaises(CliError):
+                self.call('intake/prompts/save', dict(style, **extra))
+        for extra in (dict(style_words='watercolor'), dict(groups=groups)):
+            item = self.call('intake/prompts/save', dict(style, **extra))
+            data = self.call('intake/assets', scope=scope, id=item['id'])
+            self.assertIsNone(data['prompt'])
+            self.assertEqual(data['style']['positive'], '')
+        named, = self.call('intake/assets', view='resource', scope=scope,
+                           filters=json.dumps(dict(q='watercolor')))['items']
+        self.assertEqual(named['caption'], 'watercolor')
+        self.assertEqual(self.call('intake/prompts/cards', {})['total'], 0)
+
     def test_prompt_library_combines_stars_and_keeps_example_separate(self):
         from agentbridge.output import CliError
         self.call('intake/settings', {'legacy_write': False})

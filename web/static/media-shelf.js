@@ -81,6 +81,90 @@
   }
   const message = err => err?.message || String(err || '操作未完成');
   const active = () => tab.classList.contains('active') && !tab.closest('main')?.hidden;
+  let generating = false, away = false, outputRevision;
+  const instance = el('instanceSel');
+  let trainingEnabled = false, trainingInstance, trainingTimer, trainingRequest, trainingUnknown = false;
+  let performancePolicy = win.MimiPerformance?.snapshot();
+  function indexLimit(foreground = false) {
+    if (doc.hidden || away || performancePolicy?.visible === false || performancePolicy?.backgroundConcurrency === 0 || win.state?.sending) return 0;
+    if (generating || trainingRequest || (trainingInstance && trainingInstance === instance.value)) return foreground ? 1 : 0;
+    return trainingUnknown || performancePolicy?.backgroundConcurrency === 1 ? 4 : 200;
+  }
+  const wakeIndex = () => win.dispatchEvent(new CustomEvent('shelf:ready', {}));
+  function outputChanged() {
+    win.dispatchEvent(new CustomEvent('shelf:outputchange', {}));
+  }
+  win.addEventListener('mimi:performance', ({detail}) => { performancePolicy = detail; wakeIndex(); });
+  win.addEventListener('pageshow', () => {
+    if (!away) return;
+    away = false;
+    checkTraining();
+    wakeIndex();
+  });
+  win.addEventListener('mimi:taskstatus', ({detail}) => {
+    if (typeof detail?.active !== 'boolean' || generating === detail.active) return;
+    generating = detail.active;
+    if (!generating && !detail.error) outputChanged();
+    wakeIndex();
+  });
+  // Use the workspace's authorized discovery. A panel event supersedes an older status read.
+  const mayReadTraining = () => trainingEnabled && win.agentBridgePanels?.localAdmin() && instance.value && !doc.hidden && !away;
+  function stopTrainingRead() {
+    clearTimeout(trainingTimer);
+    trainingRequest?.abort();
+    trainingRequest = null;
+  }
+  function setTraining(detail) {
+    if (!detail?.instance || detail.instance !== instance.value || typeof detail.active !== 'boolean') return false;
+    stopTrainingRead();
+    trainingUnknown = false;
+    trainingInstance = detail.active ? detail.instance : null;
+    if (trainingInstance && mayReadTraining()) trainingTimer = setTimeout(checkTraining, 30000);
+    wakeIndex();
+    return true;
+  }
+  async function checkTraining() {
+    if (!mayReadTraining() || trainingRequest) return;
+    clearTimeout(trainingTimer);
+    const request = trainingRequest = new AbortController();
+    const expected = instance.value;
+    const deadline = setTimeout(() => request.abort(), 8000);
+    try {
+      const detail = await api('/api/training/status',{method:'POST',body:'{}',signal:request.signal});
+      if (trainingRequest !== request || expected !== instance.value) return;
+      if (!setTraining(detail)) throw Error('训练状态与当前实例不匹配');
+    } catch (error) {
+      if (trainingRequest !== request) return;
+      trainingUnknown = true;
+      if (trainingInstance === expected && mayReadTraining() && ![401,403,404].includes(error.status)) {
+        trainingTimer = setTimeout(checkTraining, 30000);
+      } else trainingInstance = null;
+      console.warn('无法核对训练状态，已限制索引负载。', error.message);
+    } finally {
+      clearTimeout(deadline);
+      if (trainingRequest === request) { trainingRequest = null; wakeIndex(); }
+    }
+  }
+  const watchInstance = new win.MutationObserver(checkTraining);
+  function trainingAvailable(enabled) {
+    if (!enabled && !trainingEnabled) return;
+    if (trainingEnabled) watchInstance.disconnect();
+    stopTrainingRead();
+    trainingEnabled = enabled;
+    trainingInstance = null;
+    trainingUnknown = false;
+    if (enabled) {
+      watchInstance.observe(instance, {childList:true});
+      checkTraining();
+    }
+    wakeIndex();
+  }
+  doc.addEventListener('change', event => {
+    if (event.target === instance) trainingAvailable(false);
+  });
+  win.addEventListener('mimi:trainingstatus', ({detail}) => {
+    if (trainingEnabled && win.agentBridgePanels?.localAdmin()) setTraining(detail);
+  });
   const label = item => item.name || item.relative?.split('/').pop() || '未命名作品';
   const canMark = item => !trash && !item.external && item.scope && item.relative &&
     annotations && typeof win.BridgeAnnotations?.mount === 'function';
@@ -774,6 +858,8 @@
       const args = trash ? filter : target ? {scope:target[0], file:target[1], offset:0, limit:2} :
         {...filter, offset:reset ? start : pageStart,
           limit:anchor?.index >= limit ? limit * 3 : pageSize, ...(!reset && snapshot ? {snapshot} : {})};
+      const budget = indexLimit(true);
+      if (!trash && budget < 64) args.index_batch = budget;
       // Recheck the page boundary when another batch may have filled gaps in the color index.
       const overlap = !reset && !prepend && args.tone && args.offset > 0;
       const query = overlap ? {...args, offset:offset - 1, limit:limit + 1} : args;
@@ -785,7 +871,7 @@
       // Bound the wait even when a rare color is missing from a large catalog.
       let previous = Infinity;
       for (let batches = 1; batches < 4 && reset && !trash && args.tone && data.snapshot; batches++) {
-        if (data.count >= limit || !(data.pending > 0 && data.pending < previous) || signal.aborted || !active()) break;
+        if (indexLimit() < 64 || data.count >= limit || !(data.pending > 0 && data.pending < previous) || signal.aborted || !active()) break;
         previous = data.pending;
         status('正在分析画面主色 · 剩余 ' + previous + ' 张');
         data = await read('list', {...args, snapshot:data.snapshot}, signal);
@@ -794,6 +880,10 @@
       if (signature !== JSON.stringify([trash,filters()])) { endPage(); return true; }
       if (args.snapshot && data?.snapshot !== args.snapshot) throw Error('图库快照已变化');
       if (!Array.isArray(data?.items)) throw Error('作品列表不可用');
+      if (reset && !trash && data.output_revision) {
+        if (outputRevision && outputRevision !== data.output_revision) outputChanged();
+        outputRevision = data.output_revision;
+      }
       initialized = true;
       if (target && (data.items.length !== 1 || data.items[0].scope !== target[0] ||
           data.items[0].relative !== target[1] || !['image','video'].includes(data.items[0].kind))) {
@@ -867,6 +957,7 @@
     } finally {
       if (request === listRequest) {
         listRequest = null; grid.removeAttribute('aria-busy'); el('more').disabled = false;
+        wakeIndex();
         if (!legacy) syncSelection();
       }
     }
@@ -919,6 +1010,8 @@
           if (selected.size < maxBatch) selected.set(id, item);
         }
       });
+      if (['recycle','restore'].includes(action) && items.some((item, i) => result?.results?.[i]?.ok &&
+          sources.some(src => src.default && src.scope === item.scope))) outputChanged();
       const text = failed ? `${items.length - failed} 项完成，${failed} 项失败 · 请查看卡片提示` : `已完成 ${items.length} 项`;
       status(text + (needsRefresh ? ' · 刷新图库后可继续加载' : ''), !!failed);
       if (current && items.includes(current)) detailStatus(errors.get(key(current)) || text, !!failed);
@@ -947,6 +1040,14 @@
   const original = (item, name) => item.auto?.original?.[name] ?? item.auto?.[name] ?? item[name] ?? '';
   const manualDrafts = new Map();
   const manualKey = item => JSON.stringify([item.scope, item.relative, item.version]);
+  function manualFor(item) {
+    if (!item || current !== item || !session || !box.open || busy || !versioned(item) || item.trash_id != null) return null;
+    const fields = {};
+    for (const name of ['positive', 'negative']) {
+      if (el('shelf-override-' + name).checked) fields[name] = el('shelf-manual-' + name).value;
+    }
+    return fields;
+  }
   function rememberManual() {
     if (!current || !versioned(current)) return;
     const values = {};
@@ -1713,7 +1814,10 @@
       const res = await post(base + 'files', payload);
       const failed = (res.results || []).filter(function (r) { return !r.ok; });
       status(labelText + '完成：成功 ' + res.success + '，失败 ' + res.failed + (failed.length ? '（' + (failed[0].error || failed[0].code) + '）' : ''), res.failed > 0);
-      if (res.success > 0) await load(true);
+      if (res.success > 0) {
+        if (items.some((item, i) => res.results[i]?.ok && item.default)) outputChanged();
+        await load(true);
+      }
     } catch (e) { status(message(e), true); }
   }
   const moveDialog = el('shelfMove'), moveSource = el('shelfMoveSource'), movePath = el('shelfMovePath');
@@ -1780,6 +1884,9 @@
     } catch (err) { status(message(err),true); }
     finally { busy = false; syncSelection(); }
     if (!res) return;
+    const output = sources.find(src => src.default)?.scope;
+    if (res.success && output && (payload.target_scope === output || payload.scope === output ||
+        payload.items?.some((item, i) => item.scope === output && res.results[i]?.ok))) outputChanged();
     if (active() && (res.success || refreshDue)) {
       await load(true);
       if (payload.items && res.failed && selecting) {
@@ -1888,8 +1995,11 @@
     if (e.repeat && action !== 'zoomIn' && action !== 'zoomOut') return;
     runShortcut(action);
   };
-  doc.addEventListener('visibilitychange', () => { if (doc.hidden) close(); });
-  win.addEventListener('pagehide', close);
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.hidden) { stopTrainingRead(); close(); }
+    else checkTraining();
+  });
+  win.addEventListener('pagehide', () => { away = true; stopTrainingRead(); wakeIndex(); close(); });
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
   function refreshMarkFilters() {
@@ -2042,7 +2152,7 @@
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
+  win.MediaShelf = {load, open, close, manualFor, indexLimit, trainingAvailable, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
   win.MediaShelf.openPeriod = openPeriod;
 })(window, document);

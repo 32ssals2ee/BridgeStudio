@@ -155,6 +155,37 @@ test('select a workflow, save an incomplete edit, reopen and retain seeds, image
   assert.deepEqual(content.selected,{material:'r1'});
 });
 
+test('draws survive save, reopen, removal and undo, including legacy records and nonzero batch positions',async()=>{
+  const store=service(), h=await open(store);
+  await h.draft.ready();
+  const legacy=structuredClone(require('../docs/contracts-v1.json').draw.result);
+  const preview=h.draft.snapshot();
+  const sample={...legacy,count:3,strategy_provider:'example',items:[{...legacy.items[0],position:2,provider:'pack'}]};
+  for(const draw of [{...sample,ticket:'stale'}, {...sample,draw_seed:2**53},
+    {...sample,items:[{...sample.items[0],resource:{scope:'s'}}]},
+    {...sample,items:[...sample.items,{...sample.items[0],position:1}]}]){
+    assert.throws(()=>h.draft.apply({draw,params:{text:'invalid'}},preview),/抽取结果/);
+    assert.equal(h.el('#positive').value,'default');
+  }
+  h.draft.apply({draw:sample,params:{text:'chosen'}},preview);
+  assert.throws(()=>h.draft.checkPreview(preview),/变化/);
+  sample.items[0].text='edited elsewhere';
+  await h.draft.save();
+  const second=await open(store);
+  await second.draft.ready();
+  const frozen=second.draft.snapshot().content.draw;
+  assert.equal(frozen.count,1);
+  assert.equal(frozen.original_position,2);
+  assert.deepEqual(frozen.items,[{...legacy.items[0],position:0,provider:'pack'}]);
+  second.draft.apply({draw:null},second.draft.snapshot());
+  await second.draft.save();
+  assert.equal(second.draft.snapshot().content.draw,undefined);
+  second.el('#undoDraft').onclick();
+  assert.deepEqual(second.draft.snapshot().content.draw,frozen);
+  second.draft.apply({draw:legacy},second.draft.snapshot());
+  assert.deepEqual(second.draft.snapshot().content.draw,legacy);
+});
+
 test('autosave coalesces edits, retains unknown fields and is independent of the opt-in workflow archive',async()=>{
   const store=service(record({workflow:'demo',params:{seed:101,future:{x:5}},extension:{custom:true}},3));
   const h=await open(store);

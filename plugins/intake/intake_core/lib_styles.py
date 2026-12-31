@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import threading
 from datetime import datetime
@@ -17,6 +18,8 @@ from .lib_dedupe import _IMAGE_LINE_RE, _IMAGE_SHA1_RE, _SRC_SHA1_RE, _cache_fet
 
 from .style_render import (
     STAGE_LABEL,
+    _archive_data,
+    _read_archive,
     _one_line,
     _normalize_groups,
     _stage_label,
@@ -59,28 +62,21 @@ def _md_sampler_line(text: str) -> str:
 
 def _find_style_duplicate(lib_dir: Path, model, positive, negative, groups,
                           sampler_text: str, trigger_text: str = "",
-                          note_text: str = "") -> dict | None:
+                          note_text: str = "", *, archive_fields=None) -> dict | None:
     """Scan every md in the library for the same body; ignore filename/date/title."""
     lib_dir = Path(lib_dir)
     try:
         files = sorted(lib_dir.glob("*.md"), key=lambda p: p.name.lower())
     except OSError:
         return None
-    all_loras = [lora for group in (groups or []) for lora in (group.get("loras") or [])]
-    wanted = _style_core_key(model, positive, negative, groups, all_loras, sampler_text,
-                             trigger_text, note_text)
+    wanted = _archive_key(model, positive, negative, groups, sampler_text, trigger_text, note_text,
+                          archive_fields or {})
     for path in files:
         if path.name in SKIP_MD or not path.is_file():
             continue
         try:
-            text = _read_text(path)
-            groups_md, all_md = _md_groups(text)
-            got = _style_core_key(
-                _md_model(text), _md_block(text, "正向提示词"),
-                _md_block(text, "负向提示词"), groups_md, all_md,
-                _md_sampler_line(text), _md_trigger(text), _md_note(text),
-            )
-        except Exception:  # noqa: BLE001 - one broken md must not block import
+            got = _style_key_of_md(path)
+        except (OSError, ValueError, CliError):
             continue
         if got == wanted:
             return {"path": str(path), "sha1": wanted, "source": "md"}
@@ -189,24 +185,38 @@ def _style_signature(lib_dir: Path) -> tuple:
         pass
     return tuple(rows)
 
+def _archive_key(model, positive, negative, groups, sampler, trigger, note, fields):
+    # 旧指纹会排序分组、合并同名停用行。正文沿用原规则，完整栈按原序独立比较。
+    body = _style_core_key(model, positive, negative, [], [], sampler, trigger, note)
+    archive = _archive_data(groups, fields)
+    if archive == {'groups': []}:
+        return body
+    raw = json.dumps([body, archive], sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha1(raw.encode()).hexdigest()
+
+
 def _style_key_of_md(path: Path) -> str:
     text = _read_text(path)
-    groups, all_loras = _md_groups(text)
-    return _style_core_key(
-        _md_model(text), _md_block(text, "正向提示词"), _md_block(text, "负向提示词"),
-        groups, all_loras, _md_sampler_line(text), _md_trigger(text), _md_note(text),
-    )
+    structure = _structure_text(text)
+    archive = _read_archive(_structure_text(text, header_only=True), structure)
+    groups = archive.get('archive_groups')
+    if groups is None:
+        groups, inactive, _ = _md_groups_detailed(text, archive=archive)
+        # 缺少停用行位置或原阶段时，不能证明与新档相同，更不能写回旧档补图。
+        if inactive or archive['archive_status'] == 'conflict' or any(g['stage'] == 'unknown' for g in groups):
+            return ''
+    return _archive_key(_md_model(text), _md_block(text, '正向提示词'), _md_block(text, '负向提示词'),
+                        groups, _md_sampler_line(structure), _md_trigger(text), _md_note(text), archive)
 
 def _style_key_of_payload(payload: dict) -> str:
     groups = _normalize_groups((payload or {}).get("groups"))
-    all_loras = [lora for group in groups for lora in group.get("loras") or []]
     sampler = (payload or {}).get("sampler")
     sampler_text = _sampler_text(sampler if isinstance(sampler, dict) else {})
     payload = payload if isinstance(payload, dict) else {}
-    return _style_core_key(
+    return _archive_key(
         payload.get("model"), payload.get("positive"),
-        payload.get("negative"), groups, all_loras, sampler_text,
-        payload.get("trigger"), payload.get("note"),
+        payload.get("negative"), groups, sampler_text,
+        payload.get("trigger"), payload.get("note"), payload,
     )
 
 def _index_style_library(lib_dir: Path) -> dict:
@@ -402,7 +412,9 @@ def _fmt_map(value) -> str:
         number = float(value)
     except (TypeError, ValueError):
         return "0"
-    text = f"{number:.10f}".rstrip("0").rstrip(".")
+    text = _fmt_w(number)
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.')
     return "0" if text in ("", "-0", "-") else text
 
 def clip_map_candidate(text: str) -> tuple[str, str]:
@@ -422,7 +434,11 @@ def clip_map_candidate(text: str) -> tuple[str, str]:
     raw = str(text or "")
     if _CLIP_MAP_RE.search(_structure_text(raw)):
         return "", "has_map"
-    rows = _style_rows(raw)
+    archive = _read_archive(_structure_text(raw, header_only=True), _structure_text(raw))
+    groups, inactive, _ = _md_groups_detailed(raw, archive=archive)
+    if archive['archive_status'] == 'conflict':
+        return '', 'ambiguous'
+    rows = [row for group in groups for row in group['loras']] + inactive
     if not rows:
         return "", "no_diff"
     lines = raw.splitlines()
@@ -435,20 +451,6 @@ def clip_map_candidate(text: str) -> tuple[str, str]:
         break
     if not entries:
         return "", "no_diff"
-    buckets: dict[tuple, list[int]] = {}
-    for pos, lora in enumerate(rows):
-        key = (_lora_key(lora["name"]), round(float(lora["model_weight"]), 3))
-        buckets.setdefault(key, []).append(pos)
-    counts: dict[tuple, int] = {}
-    for name, model_w, _clip in entries:
-        key = (_lora_key(name), round(float(model_w), 3))
-        counts[key] = counts.get(key, 0) + 1
-    if set(counts) - set(buckets):
-        return "", "ambiguous"
-    for key, positions in buckets.items():
-        found = counts.get(key, 0)
-        if found not in (0, len(positions)):
-            return "", "ambiguous"
     return ",".join(_fmt_map(lora["clip_weight"]) for lora in rows), "ok"
 
 def backfill_clip_maps(lib_dirs: list[Path] | None, *, dry_run: bool = True) -> dict:
@@ -519,16 +521,8 @@ def _import_style_impl(lib: dict, payload: dict, vault: Path | None = None, *,
     thumb_src = str(payload.get("thumb_src") or "").strip()
     image_digest, image_size = _image_digest(thumb_src) if thumb_src else ("", 0)
     if cross_libs and not allow_cross:
-        payload_key = _style_key_of_payload({
-            "model": model,
-            "positive": positive,
-            "negative": negative,
-            "groups": groups,
-            "sampler": sampler,
-            "trigger": trigger,
-            "note": note,
-        })
-        match_keys = {"key": payload_key, "digest": image_digest}
+        payload_key = _style_key_of_payload(payload)
+        match_keys = {"key": payload_key, "digest": '' if groups else image_digest}
         target_dup = find_cross_duplicate("style", match_keys, [lib])
         cross_dup = None
         if target_dup is None:
@@ -559,7 +553,7 @@ def _import_style_impl(lib: dict, payload: dict, vault: Path | None = None, *,
         sampler_text = _sampler_text(sampler)
         # 先查正文：同一条画风换 slug/日期再导入也不该生成第二份档案
         body_dup = _find_style_duplicate(lib_dir, model, positive, negative, groups,
-                                         sampler_text, trigger, note)
+                                         sampler_text, trigger, note, archive_fields=payload)
         if body_dup is not None:
             old_path = Path(body_dup["path"])
             old_text, old_bom = _read_md_raw(old_path)
@@ -602,8 +596,11 @@ def _import_style_impl(lib: dict, payload: dict, vault: Path | None = None, *,
                             if image_valid else
                             "画风正文已存在，但旧样图缺失/被覆盖；本次未带有效样图，未修复。"),
             }
-        image_dup = _find_image_duplicate(lib_dir, "style", image_digest, image_size)
-        if image_dup is None:
+        # 同一张样图可用于多个版本，不能吞掉只改一侧的新栈。
+        image_dup = None
+        if not groups:
+            image_dup = _find_image_duplicate(lib_dir, "style", image_digest, image_size)
+        if not groups and image_dup is None:
             image_dup = _find_style_source_duplicate(lib_dir, image_digest)
         if image_dup is not None:
             return {
@@ -626,7 +623,7 @@ def _import_style_impl(lib: dict, payload: dict, vault: Path | None = None, *,
                                 groups, sampler, image_rel, title=title,
                                 trigger=trigger, note=note,
                                 src_sha1=image_digest if image_rel else "",
-                                image_sha1=stored_image_hash)
+                                image_sha1=stored_image_hash, archive_fields=payload)
         # 内容摘要跨库稳定，切换索引后不会误用相同 ID 的另一张图。
         asset = str(payload.get('asset_sha256') or '')
         if re.fullmatch('[0-9a-f]{64}', asset):
@@ -829,7 +826,7 @@ _CLIP_DIFF_RE = re.compile(r"`([^`]+)`\s*模型\s*([+-]?\d+(?:\.\d+)?)\s*/\s*CLI
 _CLIP_MAP_RE = re.compile(r"<!--\s*intake-clip-map:\s*([0-9.,+\- ]*)\s*-->", re.I)
 
 def _apply_clip_diff(text: str, groups: list[dict],
-                     extra_loras: list[dict] | None = None) -> None:
+                     extra_loras: list[dict] | None = None, *, trust_map=True) -> bool:
     """md 存单值权重，CLIP 差异在备注里；读回时补上，复制串才不丢件。
 
     `extra_loras` 用于未启用节：inactive 行也要恢复 CLIP 权重，否则正文指纹
@@ -840,34 +837,37 @@ def _apply_clip_diff(text: str, groups: list[dict],
     """
     targets = [lora for group in groups for lora in group["loras"]]
     targets.extend(extra_loras or [])
-    lines = str(text or "").splitlines()
-    fences = _fence_flags(lines)
-    map_match = _CLIP_MAP_RE.search(_structure_text(text))
-    if map_match and targets:
+    structure = _structure_text(text)
+    maps = _CLIP_MAP_RE.findall(structure)
+    if trust_map and len(maps) == 1 and targets:
         try:
-            values = [float(part) for part in re.split(r"[, ]+", map_match.group(1).strip()) if part]
+            values = [float(part) for part in re.split(r"[, ]+", maps[0].strip()) if part]
         except ValueError:
             values = []
-        if len(values) == len(targets):
+        if len(values) == len(targets) and all(math.isfinite(v) for v in values):
             for lora, value in zip(targets, values):
                 lora["clip_weight"] = value
-            return
+            return True
 
-    for index, line in enumerate(lines):
-        if fences[index]:
+    # 旧档案只记录有差异的行。同名同权重只出现部分差异时，没有依据指派给第一行。
+    buckets = {}
+    for row in targets:
+        buckets.setdefault((row['name'], row['model_weight']), []).append(row)
+    diffs = {}
+    for line in structure.splitlines():
+        if _DIFF_ANCHOR not in line:
             continue
-        if "CLIP 权重差异" not in line:
-            continue
-        used = set()
         for name, model_w, clip_w in _CLIP_DIFF_RE.findall(line):
-            # 旧 md 没有 clip map：保守地一行一 diff，避免覆盖全部同名行
-            for pos, lora in enumerate(targets):
-                if pos in used:
-                    continue
-                if lora["name"] == name and abs(lora["model_weight"] - float(model_w)) < 5e-3:
-                    lora["clip_weight"] = float(clip_w)
-                    used.add(pos)
-                    break
+            diffs.setdefault((name, float(model_w)), []).append(float(clip_w))
+    resolved = 'intake-clip-map:' not in structure
+    for key, weights in diffs.items():
+        rows = buckets.get(key, [])
+        if len(rows) != len(weights) or not all(math.isfinite(v) for v in weights):
+            resolved = False
+            continue
+        for row, weight in zip(rows, weights):
+            row['clip_weight'] = weight
+    return resolved
 
 def _md_groups(text: str) -> tuple[list[dict], list[dict]]:
     """读 md 的 LoRA 分组，同时返回完整 LoRA 列表（含未启用）。
@@ -882,7 +882,7 @@ def _md_groups(text: str) -> tuple[list[dict], list[dict]]:
     groups, _inactive, all_loras = _md_groups_detailed(text)
     return groups, all_loras
 
-def _md_groups_detailed(text: str) -> tuple[list[dict], list[dict], list[dict]]:
+def _md_groups_detailed(text: str, *, archive=None) -> tuple[list[dict], list[dict], list[dict]]:
     """`(groups, inactive, all_loras)`：inactive 已经过 `_apply_clip_diff`。
 
     `clipmap` 回填要按 md 行序写映射，必须拿到「补过 CLIP 的 inactive 行」；
@@ -898,9 +898,13 @@ def _md_groups_detailed(text: str) -> tuple[list[dict], list[dict], list[dict]]:
     if not groups:
         loras = _md_loras(_drop_inactive_section(text))
         if loras:
-            groups.append({"stage": _guess_stage(_md_model(text)), "loras": loras})
+            groups.append({"stage": "unknown", "loras": loras})
     inactive = _md_inactive_loras(text)
-    _apply_clip_diff(text, groups, inactive)
+    trusted = archive is None or archive['archive_status'] != 'conflict'
+    resolved = _apply_clip_diff(text, groups, inactive, trust_map=trusted)
+    if archive is not None and not resolved:
+        archive.clear()
+        archive['archive_status'] = 'conflict'
     all_loras = []
     for group in groups:
         all_loras.extend(group["loras"])
@@ -918,10 +922,10 @@ def _style_rows(text: str) -> list[dict]:
     return [lora for group in groups for lora in group["loras"]] + inactive
 
 def _md_model(text: str) -> str:
-    match = re.search(r"\*\*(?:底模|模型)\*\*\s*[：:]\s*\*\*(.+?)\*\*", text)
+    match = re.search(r"\*\*(?:底模|模型)\*\*[ \t]*[：:][ \t]*\*\*(.+?)\*\*", text)
     if match:
         return match.group(1).strip()
-    match = re.search(r"(?m)^-\s*\*\*(?:底模|模型)\*\*\s*[：:]\s*(.+)$", text)
+    match = re.search(r"(?m)^-[ \t]*\*\*(?:底模|模型)\*\*[ \t]*[：:][ \t]*(.*)$", text)
     return match.group(1).strip() if match else ""
 
 _PIN_VALUE_RE = re.compile(r"\*\*置顶\*\*\s*[：:]\s*(是|true|yes|1|否|false|no|0)", re.I)
@@ -1026,14 +1030,18 @@ def read_md(md_path: Path) -> dict:
     text = _read_text(md_path)
     # `_md_groups` 已把 CLIP diff（含 hidden clip map）应用到 groups/all_loras；
     # 这里不能再调用一次，否则只有 active groups 作为 targets 会与全量 map 错位。
-    groups, inactive, all_loras = _md_groups_detailed(text)
     header = _structure_text(text, header_only=True)
+    structure = _structure_text(text)
+    archive = _read_archive(header, structure)
+    groups, inactive, all_loras = _md_groups_detailed(text, archive=archive)
     linked = re.search(r'^<!-- intake-asset-sha256: ([0-9a-f]{64}) -->$', header, re.M)
     fields = dict(re.findall(r'(?m)^-[ \t]*\*\*(来源|作者|别名)\*\*[ \t]*[：:][ \t]*(.*)$', header))
-    sampler_line = _md_sampler_line(_structure_text(text))
+    sampler_line = _md_sampler_line(structure)
     seed = re.search(r'(?:^| / )seed\s+(-?[0-9]+)(?: / |$)', sampler_line, re.I)
     src_sha1, image_sha1 = _style_hash_pair(header)
     return {
+        **archive,
+        'archive_version': hashlib.sha256(text.encode()).hexdigest(),
         'asset_sha256': linked[1] if linked else '',
         'src_sha1': src_sha1,
         'image_sha1': image_sha1,
@@ -1176,12 +1184,18 @@ def _style_item(md_path: Path, lib: dict, lib_dir: Path, vault: Path, *,
         ],
         "positive": info["positive"],
         "negative": info["negative"],
-        "sampler": info.get("sampler") or {},
+        "sampler": dict(info.get("sampler") or {}),
         "pinned": bool(info["pinned"]),
         "image": image,
         "sha1": sha1,
         "thumb_url": "",
     }
+    for key in ('archive_status', 'archive_version', 'model_version', 'style_words', 'artist'):
+        if key in info:
+            item[key] = info[key]
+    if 'archive_groups' in info:
+        item['archive_groups'] = [dict(group, loras=[row.copy() for row in group['loras']])
+                                  for group in info['archive_groups']]
     try:
         item["mtime"] = float(md_path.stat().st_mtime)
     except OSError:

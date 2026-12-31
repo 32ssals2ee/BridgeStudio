@@ -95,6 +95,7 @@ function saveUndo(data=draft()){
   scheduleDraft();
 }
 function resetDesk(){
+  delete draftLinks.draw;
   state.autoTriggers=false;state.componentChanges={};
   renderParams(state.detail);renderLoraMini(state.detail);
 }
@@ -106,6 +107,7 @@ $('#undoDraft').onclick=()=>{
 $('#clearDraft').onclick=()=>{
   if(!state.detail)return;
   saveUndo();$('#positive').value='';$('#negative').value='';setEmptyNegative();
+  delete draftLinks.draw;
   document.querySelectorAll('#promptParts textarea').forEach(el=>{ if(!el.closest('[hidden]'))el.value=''; });
 };
 $('#resetFields').onclick=()=>{
@@ -158,7 +160,7 @@ async function studio(op,data){
 window.MimiDraft=(()=>{
   'use strict';
   const isMap=value=>value!==null && typeof value==='object' && !Array.isArray(value);
-  const links=['materials','references','selected'];
+  const links=['materials','references','selected','draw'];
   let previews=new WeakMap();
   let current, loading, writing, timer, status, initialized=false;
   let requested='main', generation=0, blocked, failedInput;
@@ -180,6 +182,22 @@ window.MimiDraft=(()=>{
       list.some(ref=>['offline','missing','modified','denied'].includes(ref?.last_status)));
     if(missing) message+=' · 部分素材暂不可用，已保留引用';
     status.textContent=message;
+    if(draftLinks.draw?.items?.length){
+      const history=document.createElement('details'), heading=document.createElement('summary');
+      heading.textContent='本次抽取 · 种子 '+draftLinks.draw.draw_seed;
+      history.append(heading);
+      history.ontoggle=()=>{
+        if(!history.open || history.childElementCount>1) return;
+        const draw=draftLinks.draw;
+        if(!draw?.items?.length) return;
+        const text=document.createElement('textarea');
+        text.readOnly=true;text.rows=8;
+        text.setAttribute('aria-label','已保存的抽取正文和来源');
+        text.value=JSON.stringify(draw,null,2);
+        history.append(text);
+      };
+      status.append(history);
+    }
     for(const [label,action] of actions){
       const button=document.createElement('button');
       button.type='button';button.textContent=label;
@@ -203,14 +221,17 @@ window.MimiDraft=(()=>{
       throw Error('草稿回包无效，请重新读取');
     }
     if(data.format_version!==1) throw Object.assign(Error('请升级后读取此草稿，已保留原件'),{code:'draft_format_unsupported'});
+    checkPrecision(data.content);
+    return data;
+  }
+  function checkPrecision(content){
     // 浏览器对超出安全范围的 JSON 整数已丢失精度，不能把舍入值写回旧原件。
-    JSON.stringify(data.content,(key,value)=>{
+    JSON.stringify(content,(key,value)=>{
       if(unsafeNumber(value)){
         throw Object.assign(Error('草稿包含超出精度的数字，请使用十进制字符串'),{code:'draft_format_unsupported'});
       }
       return value;
     });
-    return data;
   }
   async function read(id){
     return checkDocument(await api('/api/draft?draft_id='+encodeURIComponent(id)),id);
@@ -410,6 +431,16 @@ window.MimiDraft=(()=>{
     requireAdmin();
     if(!initialized){
       initialized=true;
+      if(window.TestCenter?.open){
+        const button=document.createElement('button');
+        button.type='button';button.id='openDraw';button.textContent='跨库抽取';
+        button.onclick=event=>{
+          // 打开只读预览不触发创作区的点击自动保存。
+          event.stopPropagation();
+          if(!window.agentBridgePanels.localAdmin() || !window.TestCenter.open({draw:{}})) toast('请确认本机管理员权限与测试中心可用');
+        };
+        $('#promptBox').append(button);
+      }
       for(const event of ['input','change','click']){
         for(const selector of ['#tab-gen','#genbar']) $(selector).addEventListener(event,scheduleDraft);
       }
@@ -536,6 +567,38 @@ window.MimiDraft=(()=>{
     }
     return updates;
   }
+  // 作品详情可能来自旧版单条结果，或来自一批中的某一行。只继承这一行。
+  function singleDraw(value){
+    const invalid=()=>Error('请提供一条完整的实际抽取结果');
+    const hasText=(row,keys)=>isMap(row) && keys.every(k=>typeof row[k]==='string' && row[k].trim());
+    if(!hasText(value,['strategy','strategy_version']) || 'ticket' in value || 'sources' in value ||
+       ('engine' in value && value.engine!==true) || !Number.isSafeInteger(value.draw_seed) || value.draw_seed<0 ||
+       !Array.isArray(value.items) || !value.items.length) throw invalid();
+    const versioned='strategy_provider' in value || 'count' in value;
+    const position=value.items[0]?.position;
+    if(versioned && (!hasText(value,['strategy_provider']) || !Number.isSafeInteger(value.count) ||
+       !Number.isSafeInteger(position) || position<0 || position>=value.count)) throw invalid();
+    const fields=new Set();
+    for(const item of value.items){
+      if(!hasText(item,['source_id','source_version','entry_id','field','text'])) throw invalid();
+      if(versioned && (!hasText(item,['provider']) || item.position!==position || fields.has(item.field))) throw invalid();
+      if(!versioned && (item.position??0)!==0) throw invalid();
+      fields.add(item.field);
+      for(const kind of ['resource','recipe']){
+        if(!(kind in item)) continue;
+        const ref=item[kind];
+        if(!hasText(ref,['scope',kind+'_id','version']) || Object.keys(ref).length!==3) throw invalid();
+      }
+    }
+    checkPrecision(value);
+    const draw=structuredClone(value);
+    if(versioned && draw.count>1){
+      draw.original_position=position;
+      draw.count=1;
+      for(const item of draw.items) item.position=0;
+    }
+    return draw;
+  }
   function checkPreview(preview){
     checkActive();
     const original=previews.get(preview);
@@ -546,7 +609,7 @@ window.MimiDraft=(()=>{
     checkPreview(preview);
     if(!isMap(patch) || !Object.keys(patch).length ||
        Object.keys(patch).some(k=>k!=='params' && k!=='loraDrafts' && !links.includes(k))){
-      throw Error('只能回填参数、LoRA 组、素材、参考和选中项');
+      throw Error('只能回填参数、LoRA 组、素材、参考、选中项和抽取结果');
     }
     const before=draft();
     // 只替换指定组，其他行仍由 StudioEdits 按对象身份跟踪触发词。
@@ -559,6 +622,11 @@ window.MimiDraft=(()=>{
     for(const key of links){
       if(!Object.hasOwn(patch,key)) continue;
       const value=patch[key];
+      if(key==='draw'){
+        if(value===null) delete local.links.draw;
+        else local.links.draw=singleDraw(value);
+        continue;
+      }
       if(key==='selected'){
         const id=item=>typeof item==='string' || Number.isSafeInteger(item) || item===null;
         if(!id(value) && !(isMap(value) && Object.values(value).every(id))) throw Error('请提供选中项标识');
@@ -673,7 +741,7 @@ window.MimiDraft=(()=>{
     return {same,groups,check,finish};
   };
   const groups=typeof loraParams==='function'?{loraGroups:1,loraParams}:{};
-  return Object.freeze({ready,save:()=>save(),snapshot,apply,...groups});
+  return Object.freeze({ready,save:()=>save(),snapshot,apply,checkPreview,...groups});
 })();
 
 async function globalAction(op,question){
@@ -720,6 +788,36 @@ function activeEditPanel(doc){
   if(frame.dataset.panelUrl!==path || doc.URL!==location.origin+path)return null;
   return {id,generation:panels.generation()};
 }
+// 预览只读。旧面板即使仍在缓存中，也不能消费新工作流的草稿修订。
+window.beginDrawDraft=doc=>{
+  const panels=window.agentBridgePanels, panel=activeEditPanel(doc), draft=window.MimiDraft;
+  if(panel?.id!=='extractor' || !panels.localAdmin()) throw Error('请从本机管理员工作台打开测试中心');
+  const detail=state.detail, workflow=state.wf, turn=selection, instance=$('#instanceSel')?.value;
+  if(!workflow || detail?.id!==workflow || state.loading) throw Error('请先在创作台选择工作流');
+  const preview=draft.snapshot(), variant=currentVariant(detail);
+  const fields=detail.fields.filter(f=>!f.hidden && fieldVisibleInVariant(f,variant));
+  const groups=visibleLoraFields(detail).filter(f=>!f.hidden && !f.lora_model_only);
+  function check(){
+    const live=activeEditPanel(doc);
+    if(live?.id!=='extractor' || live.generation!==panel.generation || !panels.localAdmin() ||
+       state.detail!==detail || selection!==turn || currentVariant(detail)!==variant ||
+       $('#instanceSel')?.value!==instance || draft!==window.MimiDraft) throw Error('面板、工作流或实例已变化，请重新预览');
+    draft.checkPreview(preview);
+  }
+  check();
+  async function apply(patch){
+    check();
+    draft.apply(patch,preview);
+    const saving=draft.save();
+    panels.openTab('gen');
+    try{await saving;toast('已填入创作草稿 · 可撤回');}
+    catch(error){toast('已填入本页，请核对草稿保存状态 · '+error.message);}
+  }
+  return {workflow, draft_id:preview.draft_id, revision:preview.revision, content:preview.content,
+    prompt:detail.prompt_slot, negative:detail.negative_slot || 'negative',
+    fields:fields.map(({key,label,type})=>({key,label,type})),groups:groups.map(({key,label})=>({key,label})),
+    loraGroups:draft.loraGroups,loraParams:draft.loraParams,check,apply};
+};
 window.beginBridgeEdit=doc=>{
   const panel=activeEditPanel(doc);
   if(!panel)return null;
