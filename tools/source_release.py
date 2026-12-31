@@ -127,6 +127,7 @@ GROUPS['companions/ComfyUI-BridgeStudio-Style-Recorder'] = '__init__.py recorder
 GROUPS['py/agentbridge'] += ' style_record.py'
 GROUPS['tests'] += ' test_style_recorder.py style-recorder.test.cjs'
 GROUPS['companions/desktop'] += ' MaintenanceGate.cs Registration.cs Setup.cs SetupPlan.cs build_setup.py portable-manifests.json'
+GROUPS['docs'] += ' contracts-v1.md contracts-v1.json'
 
 
 def collect() -> dict[str, bytes]:
