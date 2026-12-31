@@ -235,8 +235,8 @@ def validate_image_bytes(raw):
     return raw
 
 
-def validate_image_file(path):
-    """按与 inspect_media 相同上限读取并校验磁盘图片。"""
+def read_image_file(path):
+    """限制实际读取量，保留原始字节供归库和版本校验。"""
     from pathlib import Path
 
     p = Path(path)
@@ -246,11 +246,16 @@ def validate_image_file(path):
         raise CliError('bad_param', '图片不存在或无法读取。') from None
     _check(0 < size <= _MAX_BYTES, '图片为空或超过 8 MiB。')
     try:
-        data = p.read_bytes()
+        with p.open('rb') as source:
+            data = source.read(_MAX_BYTES + 1)
     except OSError:
         raise CliError('bad_param', '图片不存在或无法读取。') from None
     _check(len(data) <= _MAX_BYTES, '图片为空或超过 8 MiB。')
-    return validate_image_bytes(data)
+    return data
+
+
+def validate_image_file(path):
+    return validate_image_bytes(read_image_file(path))
 
 
 def parse_checked(raw):

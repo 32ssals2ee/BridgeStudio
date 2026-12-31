@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
-import tempfile
 from pathlib import Path
 
 from . import thumbs
@@ -22,6 +22,20 @@ def paths(state, settings):
             'preview_dir': location('preview_dir', root / 'previews')}
 
 
+def _roots(state, vault):
+    from . import api
+    return [p.resolve() for p in api.allowed_roots(state, vault) if p != state / 'uploads']
+
+
+def external_root(path, state, vault):
+    if path.is_relative_to((state / 'uploads').resolve()):
+        return None
+    matches = [root for root in _roots(state, vault) if path.is_relative_to(root)]
+    if not matches:
+        raise CliError('path_denied', '外部文件位置已不在当前实例的获准目录。')
+    return max(matches, key=lambda root: len(root.parts))
+
+
 def open_index(state=None, settings=None):
     from . import api
     from .assets import AssetIndex
@@ -30,7 +44,8 @@ def open_index(state=None, settings=None):
     if settings is None:
         settings, _ = api.load_settings(state)
     dirs = paths(state, settings)
-    return AssetIndex(dirs['asset_index'], dirs['original_image_dir'], preview_root=dirs['preview_dir'])
+    return AssetIndex(dirs['asset_index'], dirs['original_image_dir'], preview_root=dirs['preview_dir'],
+                      external_roots=lambda: _roots(state, api.vault_or_none(None, settings)))
 
 
 def check_move(state, previous, updated):
@@ -48,7 +63,22 @@ def _validate_tags(tags):
         raise CliError('bad_param', '最多 64 个标签，单个不超过 80 字。')
 
 
-def archive(src, state, settings, meta, libraries, slug, tags):
+def _preview_bytes(raw):
+    try:
+        image = thumbs.pillow_image()
+    except ImportError:
+        return None
+    preview = io.BytesIO()
+    try:
+        with image.open(io.BytesIO(raw)) as source:
+            source.thumbnail((160, 160), image.Resampling.LANCZOS)
+            thumbs._fit_mode(source).save(preview, 'WEBP', quality=75, method=4)
+    except (OSError, ValueError, KeyError, image.DecompressionBombError) as error:
+        raise CliError('thumb_failed', '无法生成 WebP 预览，未保存本次资源。') from error
+    return preview.getvalue()
+
+
+def archive(src, raw, state, settings, meta, libraries, slug, tags, external_root):
     _validate_tags(tags)
     types = {lib['type'] for lib in libraries}
     model = meta.get('model') or {}
@@ -59,29 +89,20 @@ def archive(src, state, settings, meta, libraries, slug, tags):
     if data['sampler'].get('seed') is not None:
         data['sampler'] = dict(data['sampler'], seed_text=str(data['sampler']['seed']))
     index = open_index(state, settings)
-    with tempfile.TemporaryDirectory(dir=state) as folder:
-        preview = None
-        try:
-            image = thumbs.pillow_image()
-        except ImportError:
-            image = None
-        if image is not None:
-            preview = Path(folder) / 'preview.webp'
-            try:
-                with image.open(src) as source:
-                    source.thumbnail((160, 160), image.Resampling.LANCZOS)
-                    thumbs._fit_mode(source).save(preview, 'WEBP', quality=75, method=4)
-            except (OSError, ValueError, KeyError, image.DecompressionBombError) as error:
-                raise CliError('thumb_failed', '无法生成 WebP 预览，未保存本次资源。') from error
-        row = index.import_image(src, preview=preview, tags=tags,
-                                 collections=[lib['id'] for lib in libraries],
-                                 prompt=data if 'prompt-json' in types else None,
-                                 style=dict(data, slug=slug) if 'style-md' in types else None)
+    row = index.import_image(src if external_root else raw, preview=_preview_bytes(raw), tags=tags,
+                             external_root=external_root,
+                             expected_version=hashlib.sha256(raw).hexdigest() if external_root else None,
+                             collections=[lib['id'] for lib in libraries],
+                             prompt=data if 'prompt-json' in types else None,
+                             style=dict(data, slug=slug) if 'style-md' in types else None)
     item = index.get(row['id'], include_deleted=True)
     original = next(v for v in item['variants'] if v['role'] == 'original')
     row['scope'] = index_scope(index.database)
     row['preview_ready'] = any(v['role'] == 'preview' and v['sha256'] != row['sha256'] for v in item['variants'])
-    return row, {'ok': True, 'skipped': row['duplicate'], 'path': str(index.object_path(original['storage_key']))}
+    result = {'ok': True, 'skipped': row['duplicate']}
+    if row['storage'] == 'managed':
+        result['path'] = str(index.object_path(original['storage_key']))
+    return row, result
 
 
 def _number(value):
@@ -153,6 +174,7 @@ def locate(query, ctx):
 def list_items(payload):
     from .api import truthy
     index = open_index()
+    _check_scope(index, payload)
     trash = truthy(payload.get('trash'))
     rows = index.search(str(payload.get('q') or ''), collection=payload.get('collection') or None,
                         tag=payload.get('tag') or None, deleted_only=trash, styles_only=payload.get('kind') == 'style',
@@ -166,9 +188,10 @@ def source(payload):
     index = open_index()
     _check_scope(index, payload)
     scope = index_scope(index.database)
-    if payload.get('id') is not None:
-        item = read_item(index, payload['id'])
-        return dict(scope=scope, **{k: item[k] for k in ('id', 'prompt', 'style', 'collections', 'tags', 'preview_ready')})
+    if payload.get('id') is not None or 'resource_id' in payload or 'version' in payload:
+        item = read_item(index, _key(index, payload))
+        fields = ('id', 'resource_id', 'version', 'storage', 'prompt', 'style', 'collections', 'tags', 'preview_ready')
+        return dict(scope=scope, **{k: item[k] for k in fields})
     kind = str(payload.get('kind') or '')
     if kind not in ('prompt', 'style'):
         raise CliError('bad_param', '请选择提示词或画风。')
@@ -187,46 +210,47 @@ def _check_scope(index, request, *, query=False):
         raise CliError('not_found', '资源索引已切换，请切回原索引或刷新。')
 
 
+def _params(query):
+    from .api import _query_value
+    if any(isinstance(v, (tuple, list)) and len(v) != 1 for v in query.values()):
+        raise CliError('bad_param', '每个参数只能提供一次。')
+    return {k: _query_value(query, k) for k in query}
+
+
+def _key(index, request, *, require_reference=False):
+    if require_reference or 'resource_id' in request or 'version' in request:
+        key = index.resolve(request.get('resource_id'), request.get('version'))
+        if 'id' in request and _number(request['id']) != key:
+            raise CliError('asset_conflict', '资源编号与引用不一致。')
+        return key
+    return _number(request.get('id'))
+
+
 def get(query):
-    from .api import _query_value, truthy
-    p = {k: _query_value(query, k) for k in query}
-    if not p.get('id'):
+    from .api import truthy
+    p = _params(query)
+    if not p.get('id') and 'resource_id' not in p and 'version' not in p:
         return list_items(p)
     index = open_index()
     scope = index_scope(index.database)
     _check_scope(index, query, query=True)
-    return dict(public(read_item(index, p['id'], truthy(p.get('trash')))), scope=scope)
+    return dict(public(read_item(index, _key(index, p), truthy(p.get('trash')))), scope=scope)
 
 
 def _image(query, role, *, index=None, expected=None):
-    from .api import _query_value
-    values = query.get('id')
-    raw = _query_value(query, 'id')
-    if (set(query) - {'id', 't', 'scope'} or not re.fullmatch(r'[1-9][0-9]{0,18}', raw)
-            or isinstance(values, (tuple, list)) and len(values) != 1):
-        raise CliError('bad_param', '只接受单个正整数资源 ID。')
-    key = _number(raw)
+    params = _params(query)
+    if (set(query) - {'id', 't', 'scope', 'resource_id', 'version'}
+            or 'id' in params and not re.fullmatch(r'[1-9][0-9]{0,18}', params['id'])):
+        raise CliError('bad_param', '请指定资源编号或版本引用。')
     index = index or open_index()
     _check_scope(index, query, query=True)
-    obj = index.image_variant(key, role)
+    obj = index.image_variant(_key(index, params), role)
     if not obj or (expected and obj['original_sha256'] != expected):
         raise CliError('not_found', '资源不存在或已移入回收站。')
     if role == 'preview' and (obj['sha256'] == obj['original_sha256'] or max(obj['width'], obj['height']) > 160):
         raise CliError('not_found', '无独立微型预览，请安装 Pillow 后重新导入。')
-    mime = obj['mime']
-    ext = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp'}.get(mime)
-    sha = obj['sha256']
-    if not ext or obj['storage_key'].removeprefix('preview:') != f'{sha[:2]}/{sha}.{ext}':
-        raise CliError('asset_conflict', '对象格式或存储键与索引不符。')
-    try:
-        path = index.object_path(obj['storage_key'])
-        data = path.read_bytes()
-    except OSError:
-        raise CliError('not_found', '资源文件不可用，请检查当前索引和对象目录。') from None
-    if len(data) != obj['size'] or hashlib.sha256(data).hexdigest() != sha:
-        raise CliError('asset_conflict', '对象内容与索引不符。')
-    return 200, {'Content-Type': mime, 'Cache-Control': 'private, no-store',
-                 'X-Content-Type-Options': 'nosniff'}, data
+    return 200, {'Content-Type': obj['mime'], 'Cache-Control': 'private, no-store',
+                 'X-Content-Type-Options': 'nosniff'}, index.read_image(obj)
 
 
 def style_preview(digest):
@@ -245,18 +269,74 @@ def original(query):
     return _image(query, 'original')
 
 
+def _location(raw, state, settings):
+    from . import api
+    if not isinstance(raw, str) or not raw.strip() or '\0' in raw:
+        raise CliError('bad_param', '请提供外部图片路径。')
+    vault = api.vault_or_none(None, settings)
+    try:
+        path = api.resolve_allowed_path(raw, state, vault)
+    except CliError as error:
+        raise CliError(error.code, '外部图片不可用或不在获准目录。') from None
+    root = external_root(path, state, vault)
+    if root is None:
+        raise CliError('path_denied', '外部引用需要持久图片路径。')
+    return path, root
+
+
 def change(body):
-    index = open_index()
+    from . import api, inspect_media
+    if not isinstance(body, dict) or not isinstance(body.get('action'), str):
+        raise CliError('bad_param', '请选择资源操作。')
+    state = api.state_dir()
+    settings, _ = api.load_settings(state)
+    index = open_index(state, settings)
     _check_scope(index, body)
-    if body.get('action') == 'tags':
+    action = body['action']
+    if action == 'external':
+        if set(body) - {'action', 'scope', 'path', 'collections', 'tags'}:
+            raise CliError('bad_param', '登记外部图片仅接受路径、集合和标签。')
+        path, root = _location(body.get('path'), state, settings)
+        tags, collections = body.get('tags', []), body.get('collections', [])
+        _validate_tags(tags)
+        if (not isinstance(collections, list) or len(collections) > 64 or
+                any(not isinstance(c, str) or len(c) > 256 for c in collections)):
+            raise CliError('bad_param', '集合列表无效。')
+        raw = inspect_media.read_image_file(path)
+        inspect_media.validate_image_bytes(raw)
+        result = index.import_image(path, external_root=root, tags=tags, collections=collections,
+                                    preview=_preview_bytes(raw),
+                                    expected_version=hashlib.sha256(raw).hexdigest())
+        return dict(result, scope=index_scope(index.database))
+    key = _key(index, body, require_reference=action not in ('tags', 'trash', 'restore'))
+    if action in ('attach', 'detach'):
+        return index.collection(key, body.get('collection'), attach=action == 'attach')
+    if action == 'status':
+        candidate = _location(body['path'], state, settings) if 'path' in body else None
+        return index.check(key, candidate=candidate)
+    if action == 'relocate':
+        return index.relocate(key, *_location(body.get('path'), state, settings))
+    if action == 'manage':
+        return index.manage(key)
+    if action == 'tags':
         _validate_tags(body.get('tags'))
-        return index.replace_tags(_number(body.get('id')), body['tags'])
-    which = {'trash': index.soft_delete, 'restore': index.restore}.get(body.get('action'))
+        return index.replace_tags(key, body['tags'])
+    which = {'trash': index.soft_delete, 'restore': index.restore}.get(action)
     if not which:
-        raise CliError('bad_param', '仅支持修改标签、移入回收站和恢复。')
-    key = _number(body.get('id'))
+        raise CliError('bad_param', '未知资源操作。')
     read_item(index, key, True)
     return {'id': key, 'changed': which(key)}
+
+
+def changes(query):
+    params = _params(query)
+    index = open_index()
+    _check_scope(index, params)
+    after = _number(params.get('after', 0))
+    if after and 'scope' not in params:
+        raise CliError('bad_param', '继续读取变更需要原索引范围。')
+    page = index.changes(after, _number(params.get('limit', 100)))
+    return dict(page, scope=index_scope(index.database))
 
 
 def _inspect(payload):
@@ -302,6 +382,7 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     ctx.register_route('GET', '/api/intake/assets/original', local_route(original))
     ctx.register_route('GET', '/api/intake/assets/facets', local_route(lambda: open_index().facets()))
     ctx.register_route('GET', '/api/intake/assets/lookup', local_route(lookup))
+    ctx.register_route('GET', '/api/intake/assets/changes', local_route(changes))
     ctx.register_route('POST', '/api/intake/assets', local_route(lambda q, b: change(b)))
     ctx.register_route('POST', '/api/intake/assets/style', local_route(save_workflow_style))
     from . import api
@@ -318,4 +399,6 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
 
 def lookup(query):
     from .api import _query_value
-    return {'items': open_index().lookup(_query_value(query, 'sha256'))}
+    index = open_index()
+    _check_scope(index, query, query=True)
+    return {'items': index.lookup(_query_value(query, 'sha256'))}

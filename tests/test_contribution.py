@@ -162,10 +162,11 @@ class ContributionTests(unittest.TestCase):
         with patch.object(inspect_media, 'inspect_media', side_effect=AssertionError):
             result = contribute(review())
         key = result['id']
+        record = resources.get({'id': [str(key)]})
         self.assertEqual(result, dict(id=key, scope=resources.index_scope(resources.open_index().database),
+                                      resource_id=record['resource_id'], version=record['version'], storage='managed',
                                       duplicate=False, has_original=False,
                                       preview_ready=False, legacy_status='disabled'))
-        record = resources.get({'id': [str(key)]})
         self.assertEqual(record['kind'], 'text')
         self.assertIsNone(record['canonical_role'])
         self.assertIsNone(record['style'])
