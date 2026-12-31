@@ -157,7 +157,7 @@ window.MimiDraft=(()=>{
   'use strict';
   const isMap=value=>value!==null && typeof value==='object' && !Array.isArray(value);
   const links=['materials','references','selected'];
-  const previews=new WeakMap();
+  let previews=new WeakMap();
   let current, loading, writing, timer, status, initialized=false;
   let requested='main', generation=0, blocked, failedInput;
   function requireAdmin(){
@@ -193,6 +193,9 @@ window.MimiDraft=(()=>{
     }else actions.push(['重试保存',()=>save()]);
     show('创作草稿未保存 · '+error.message,actions);
   }
+  function unsafeNumber(value){
+    return typeof value==='number' && (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value));
+  }
   function checkDocument(data,id){
     if(data?.draft_id!==id || !Number.isSafeInteger(data.revision) || data.revision<0 || !isMap(data.content)){
       throw Error('草稿回包无效，请重新读取');
@@ -200,7 +203,7 @@ window.MimiDraft=(()=>{
     if(data.format_version!==1) throw Object.assign(Error('请升级后读取此草稿，已保留原件'),{code:'draft_format_unsupported'});
     // 浏览器对超出安全范围的 JSON 整数已丢失精度，不能把舍入值写回旧原件。
     JSON.stringify(data.content,(key,value)=>{
-      if(typeof value==='number' && (!Number.isFinite(value)||Number.isInteger(value)&&!Number.isSafeInteger(value))){
+      if(unsafeNumber(value)){
         throw Object.assign(Error('草稿包含超出精度的数字，请使用十进制字符串'),{code:'draft_format_unsupported'});
       }
       return value;
@@ -267,6 +270,7 @@ window.MimiDraft=(()=>{
       if(!el || (partial && (el.disabled || el.hidden || el.closest?.('[data-fkey][hidden]') || el.dataset.fixed==='1'))){
         throw Error('当前工作流无法回填此字段，或字段已固定');
       }
+      if(unsafeNumber(value)) throw Error('草稿参数超出精度，请使用十进制字符串');
       if(!['string','boolean','number'].includes(typeof value) ||
          (el.type==='number' && value!=='' && !Number.isFinite(Number(value))) ||
          (el.options && !el.dataset.lookup && ![...el.options].some(o=>o.value===String(value)))){
@@ -482,19 +486,59 @@ window.MimiDraft=(()=>{
     previews.set(copy,{stamp:stamp(),revision:current.revision,detail:state.detail});
     return copy;
   }
+  function recallLoras(groups,params){
+    const detail=state.detail;
+    if(!isMap(groups)) throw Error('LoRA 分组格式无效');
+    const entries=Object.entries(groups);
+    if(!entries.length) return {};
+    if(!state.wf || detail?.id!==state.wf || state.loraDetail!==detail){
+      throw Error('请先选择带有可用 LoRA 组的工作流');
+    }
+    const variant=currentVariant(detail), mode=detail.variant_field;
+    if(mode && Object.hasOwn(params,mode) && String(params[mode])!==variant){
+      throw Error('请先切换工作流模式，再重新预览 LoRA 组');
+    }
+    const targets=new Set(), editable=new Set();
+    for(const field of visibleLoraFields(detail)){
+      const target=loraTarget(field,variant);
+      // 变体可能把不同字段重定向到同一个节点输入，落点判重不能包含字段键。
+      const [key,node,input]=JSON.parse(target), slot=JSON.stringify([node,input]);
+      if(targets.has(slot)) throw Error('当前 LoRA 组的映射重复，请核对工作流');
+      targets.add(slot);
+      if(!field.hidden && !loraFieldError(detail,{...field,node,input}) &&
+         !detail.fields.some(other=>other!==field && other.key===key) && state.loraDrafts?.[key]?.target===target){
+        editable.add(key);
+      }
+    }
+    const updates={};
+    for(const [key,group] of entries){
+      if(!editable.has(key)) throw Error('当前 LoRA 组不可用或映射已变化，请重新预览');
+      if(!isMap(group) || !Object.hasOwn(group,'stack') || Object.keys(group).length!==1) throw Error('LoRA 组格式无效');
+      const stack=checkedLoraStack(group.stack);
+      if(group.stack.some(row=>Object.hasOwn(row,'trigger') || unsafeNumber(row.strength) || unsafeNumber(row.clipStrength))){
+        throw Error('LoRA 回填只接受名称、可保存的双权重和启用状态');
+      }
+      updates[key]={stack,dirty:true};
+    }
+    return updates;
+  }
   function apply(patch,preview){
     checkActive();
     const original=previews.get(preview);
     if(!original || original.detail!==state.detail || original.revision!==current.revision ||
        original.stamp!==stamp() || writing || state.sending) throw changed();
-    if(!isMap(patch) || !Object.keys(patch).length || Object.keys(patch).some(k=>k!=='params' && !links.includes(k))){
-      throw Error('只能回填参数、素材、参考和选中项');
+    if(!isMap(patch) || !Object.keys(patch).length ||
+       Object.keys(patch).some(k=>k!=='params' && k!=='loraDrafts' && !links.includes(k))){
+      throw Error('只能回填参数、LoRA 组、素材、参考和选中项');
     }
-    const local=draft();
+    const before=draft();
+    // 只替换指定组，其他行仍由 StudioEdits 按对象身份跟踪触发词。
+    const local={...before,links:{...before.links},loraDrafts:{}};
     if(Object.hasOwn(patch,'params')){
       if(!state.detail) throw Error('请先选择工作流');
       restoreParams(local,patch.params,true);
     }
+    if(Object.hasOwn(patch,'loraDrafts')) local.loraDrafts=recallLoras(patch.loraDrafts,patch.params??{});
     for(const key of links){
       if(!Object.hasOwn(patch,key)) continue;
       const value=patch[key];
@@ -511,9 +555,10 @@ window.MimiDraft=(()=>{
         return ref;
       });
     }
-    previews.delete(preview);
+    // 撤销后内容可能完全相同，之前并发取得的预览也必须失效。
+    previews=new WeakMap();
     if(state.detail){
-      saveUndo();applyDraft(local);
+      saveUndo(before);applyDraft(local);
     }else{
       draftLinks=local.links;scheduleDraft();
     }

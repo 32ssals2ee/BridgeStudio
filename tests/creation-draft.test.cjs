@@ -65,9 +65,16 @@ async function open(store,workflow='demo') {
       if(path.startsWith('/api/workflows?id=')){
         const id = decodeURIComponent(path.split('=')[1]);
         if(id==='missing') throw Error('工作流不存在');
-        return {id,prompt_slot:'text',fields:[{key:'text',type:'textarea'},{key:'negative',type:'textarea'},
+        const detail={id,prompt_slot:'text',fields:[{key:'text',type:'textarea'},{key:'negative',type:'textarea'},
           {key:'seed',type:'seed'},{key:'noise',type:'seed'},{key:'image',type:'image'},
           {key:'enabled',type:'bool'},{key:'layers',type:'loras',node:'1',input:'loras'}]};
+        if(id==='dual'){
+          detail.variant_field='run_mode';
+          detail.fields.push({key:'run_mode',type:'select',default:'dual'},{key:'style_words',type:'textarea'},
+            {key:'moss',type:'loras',node:'2',input:'loras',variants:['dual','moss']},
+            {key:'k2',type:'loras',node:'3',input:'loras',variants:['dual','k2']});
+        }
+        return detail;
       }
       if(path==='/api/studio/draft'){
         const {workflow,action} = JSON.parse(options.body);
@@ -82,8 +89,13 @@ async function open(store,workflow='demo') {
   // Only replace the HTML builder. Use actual switch, apply, collect and LoRA paths.
   context.renderParams = detail=>{
     fields.clear();
-    for(const f of detail.fields.slice(2,-1)){
+    for(const f of detail.fields.slice(2)){
+      if(f.type==='loras') continue;
       const input=el(Symbol()); input.dataset.k=f.key;
+      if(f.type==='select'){
+        input.value=f.default;
+        input.options=['dual','moss','k2'].map(value=>({value}));
+      }
       if(f.type==='seed') {
         input.dataset.seed='';input.value='1';
         const lock=el(f.key+'-lock');input.parentElement={querySelector:()=>lock};
@@ -181,6 +193,134 @@ test('preview is detached, edits and locks invalidate old replies, invalid patch
   assert.equal(h.el('#positive').value,'default');
   assert.equal(h.draft.snapshot().content.materials,undefined);
   assert.throws(()=>h.draft.apply({params:{text:'late'}},preview),/变化/);
+});
+
+const layer={name:'A.safetensors',strength:0.700001,clipStrength:0.5,active:true};
+const muted={name:'B.safetensors',strength:0,clipStrength:-0.2,active:false};
+const recipe={scope:'S',recipe_id:'R',version:'V'};
+
+test('a style recall edits only requested groups, keeping order, duplicates and pinned inputs through one undo',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  h.fields.get('seed').value='18446744073709551615';h.fields.get('seed').dataset.fixed='1';
+  h.el('#positive').value='character';
+  const original={...layer,trigger:{enabled:true,words:['first'],disabled:[]}};
+  h.state.loraStack.push(original);
+  h.context.activateLoraField('k2',h.state.detail);
+  const preview=h.draft.snapshot(),sibling=h.draft.snapshot();
+  const moss=[layer,muted,{...layer,strength:0.7000000000001}];
+  const patch=structuredClone({params:{style_words:'ink'},selected:recipe,
+    loraDrafts:{moss:{stack:moss},k2:{stack:[muted]}}});
+  const updated=h.draft.apply(patch,preview);
+  patch.loraDrafts.moss.stack[0].strength=5;
+  updated.content.loraDrafts.k2.stack.length=0;
+  const params=structuredClone(h.context.collectParams(true));
+  assert.deepEqual(params.moss,moss);assert.deepEqual(params.k2,[muted]);
+  assert.equal(params.text,'character');assert.equal(params.seed,'18446744073709551615');
+  assert.equal(params.style_words,'ink');assert.equal(params.layers,undefined);
+  assert.deepEqual(params.__studio_words,['first']);
+  assert.equal(h.state.loraDrafts.layers.stack[0],original);
+  assert.equal(h.state.loraActiveKey,'k2');assert.equal(h.state.loraDirty,true);
+  assert.equal(h.state.loraDrafts.moss.dirty,true);assert.deepEqual(updated.content.selected,recipe);
+  assert.equal(h.timers.size,1);assert.equal(store.writes.length,0);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot(),preview);assert.equal(h.el('#undoDraft').disabled,true);
+  assert.throws(()=>h.draft.apply(patch,sibling),/变化/);
+});
+
+test('work parameters, a cleared group and a versioned reference survive desktop close and reopen',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  h.context.activateLoraField('moss',h.state.detail);
+  h.state.loraStack.push({...layer});h.state.loraDirty=true;
+  const patch={params:{text:'scene',run_mode:'dual',seed:'18446744073709551615',enabled:true},
+    loraDrafts:{moss:{stack:[]},k2:{stack:[layer,muted]}},references:[ref],selected:{job_id:'work'}};
+  const updated=h.draft.apply(patch,h.draft.snapshot());
+  assert.deepEqual(structuredClone(h.context.collectParams(true).moss),[]);
+  const replies=[];
+  h.context.top=h.context;
+  h.context.location={origin:'http://localhost',pathname:'/'};
+  h.context.chrome={webview:{postMessage:value=>replies.push(value)}};
+  h.context.MimiJobs={beforeClose:async()=>({accepted:true,active:false})};
+  const close=vm.runInContext(readFileSync(join(__dirname,'../companions/desktop/before-close.js'),'utf8'),h.context);
+  await close('http://localhost','challenge');
+  assert.deepEqual(replies,['close-result challenge idle']);assert.equal(store.writes.length,1);
+  const reopened=await open(store);await reopened.draft.ready();
+  assert.equal(reopened.state.wf,'dual');assert.equal(reopened.state.loraActiveKey,'moss');
+  const params=structuredClone(reopened.context.collectParams(true));
+  assert.deepEqual(params.moss,[]);assert.deepEqual(params.k2,[layer,muted]);
+  assert.equal(params.seed,patch.params.seed);assert.equal(params.enabled,true);
+  assert.deepEqual(reopened.draft.snapshot().content,updated.content);
+});
+
+test('saving a recall then undoing restores the previous stacks and selection on disk',async()=>{
+  const store=service(record({workflow:'dual',params:{text:'prior'},selected:'old',extension:{version:2}},3));
+  const h=await open(store);await h.draft.ready();
+  h.context.activateLoraField('moss',h.state.detail);
+  const kept={...muted};
+  h.state.loraStack.push(kept);h.state.loraDirty=true;
+  const preview=h.draft.snapshot();
+  h.draft.apply({selected:recipe,loraDrafts:{k2:{stack:[layer]}}},preview);
+  assert.equal(h.state.loraStack[0],kept);assert.equal(h.state.loraDirty,true);
+  assert.equal((await h.draft.save()).revision,4);
+  assert.deepEqual(store.documents.get('main').content.loraDrafts.k2.stack,[layer]);
+  h.el('#undoDraft').onclick();
+  assert.equal((await h.draft.save()).revision,5);
+  const reopened=await open(store);await reopened.draft.ready();
+  assert.deepEqual(reopened.draft.snapshot().content,preview.content);
+  assert.equal(reopened.context.collectParams(true).k2,undefined);
+});
+
+test('invalid cross-group patches preserve the prior undo, fields, links, stacks and ticket',async()=>{
+  const store=service(),h=await open(store,'dual');await h.draft.ready();
+  const preview=h.draft.apply({params:{text:'keep'},materials:[ref]},h.draft.snapshot());
+  const valid={stack:[layer]};
+  for(const invalid of [null,[],{missing:valid},{k2:null},{k2:{stack:'bad'}},{k2:{...valid,dirty:false}},
+    {k2:{stack:[{...layer,clipStrength:Infinity}]}},{k2:{stack:[{...layer,active:0}]}},
+    {k2:{stack:[{...layer,strength:Number.MAX_SAFE_INTEGER+1}]}},
+    {k2:{stack:[{...layer,name:'../bad'}]}},{k2:{stack:Array(129).fill(layer)}},
+    {k2:{stack:[{...layer,trigger:{enabled:true}}]}}]){
+    const loraDrafts=invalid===null||Array.isArray(invalid)?invalid:{moss:valid,...invalid};
+    assert.throws(()=>h.draft.apply({params:{text:'bad'},loraDrafts,materials:[]},preview),/LoRA/);
+    assert.deepEqual(h.draft.snapshot(),preview);
+  }
+  for(const params of [{run_mode:'moss'},{seed:Number.MAX_SAFE_INTEGER+1}]){
+    assert.throws(()=>h.draft.apply({params,loraDrafts:{k2:valid}},preview));
+  }
+  assert.throws(()=>h.draft.apply({loraDrafts:{moss:valid},references:[{}]},preview),/来源/);
+  assert.deepEqual(h.draft.snapshot(),preview);assert.equal(store.writes.length,0);
+  h.el('#undoDraft').onclick();assert.equal(h.el('#positive').value,'default');
+  assert.equal(h.draft.snapshot().content.materials,undefined);
+});
+
+test('group mappings must still be visible, unique and bound to the current editor',async()=>{
+  for(const change of [
+    (h,f)=>{f.hidden=true;},(h,f)=>{f.variants=['k2'];},(h,f)=>{f.node='2';},
+    (h,f)=>{f.targets={dual:{node:'2',input:'loras'}};h.context.renderLoraMini(h.state.detail);},
+    (h,f)=>{f.targets={dual:{node:'4',input:'unmapped'}};h.context.renderLoraMini(h.state.detail);},
+    (h,f)=>{f.lora_draft_error='unavailable';},(h,f)=>{f.node='retargeted';},
+    h=>{h.state.loraDetail=null;},h=>{delete h.state.loraDrafts.k2;},
+    h=>{h.state.detail.fields.push({key:'k2',type:'text'});}
+  ]){
+    const h=await open(service(),'dual');await h.draft.ready();
+    change(h,h.state.detail.fields.find(f=>f.key==='k2'));
+    const preview=h.draft.snapshot();
+    assert.throws(()=>h.draft.apply({params:{text:'bad'},loraDrafts:{moss:{stack:[layer]},k2:{stack:[]}}},preview),/LoRA/);
+    assert.deepEqual(h.draft.snapshot(),preview);assert.equal(h.el('#undoDraft').disabled,true);
+  }
+});
+
+test('a late style reply cannot overwrite an edit, a save in progress, or a newer revision',async()=>{
+  const store=service(),h=await open(store,'dual'),api=store.api;await h.draft.ready();
+  const patch={loraDrafts:{k2:{stack:[layer]}}},old=h.draft.snapshot();
+  h.state.loraDrafts.k2.stack.push({...muted});h.state.loraDrafts.k2.dirty=true;
+  assert.throws(()=>h.draft.apply(patch,old),/变化/);
+  const preview=h.draft.snapshot();let release;
+  store.api=(...args)=>new Promise(resolve=>{release=()=>resolve(api(...args));});
+  const saving=h.draft.save();
+  assert.throws(()=>h.draft.apply(patch,preview),/变化/);
+  release();await saving;
+  assert.throws(()=>h.draft.apply(patch,preview),/变化/);
+  assert.deepEqual(structuredClone(h.context.collectParams(true).k2),[muted]);
+  assert.equal(store.writes.length,1);
 });
 
 test('two windows conflict, retain local input and require an explicit choice with a fresh revision',async()=>{
