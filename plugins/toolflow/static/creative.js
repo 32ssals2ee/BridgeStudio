@@ -230,7 +230,8 @@
     }
 
     function loaded(previous) {
-      const saved = link?.restore(document, state.id) || previous;
+      const transferred = link?.restore(document, state.id);
+      const saved = previous || transferred;
       if (saved) {
         if (state.current.version === saved.version && state.current.revision === saved.revision) {
           Object.assign(state.draft, saved.edits);

@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 
 from agentbridge import MAX_PROMPT_CHARS, config, pathsafe, plugins, sqlite_util
 from agentbridge.output import CliError
-from agentbridge.services import gallery
+from agentbridge.services import gallery, preview_cache
 from . import folders, metadata
 from .web_api import output_scope
 
@@ -36,7 +36,6 @@ def _json_object(raw, fallback):
 
 _WRITE = threading.RLock()
 _INDEX = threading.Lock()
-_THUMBS = threading.BoundedSemaphore(2)
 
 
 def require(ok, message='请检查图库参数。'):
@@ -122,9 +121,6 @@ _SHELF_SCHEMA = (
     '''CREATE TABLE IF NOT EXISTS stars (
         scope TEXT, relative TEXT, PRIMARY KEY(scope, relative))''',
 )
-_PREVIEWS_SCHEMA = '''CREATE TABLE IF NOT EXISTS previews(
-    scope TEXT, relative TEXT, version TEXT, created INTEGER, data BLOB,
-    PRIMARY KEY(scope,relative))'''
 
 
 def _ensure_schema(db, path, key, statements):
@@ -755,7 +751,7 @@ _HUES = {'red': 15, 'orange': 45, 'yellow': 70, 'green': 165, 'cyan': 195,
 def _image_tone(path, version):
     # Only a tone query decodes pixels. Bucket by coverage so complementary colors don't average to gray.
     import colorsys
-    with _THUMBS:
+    with preview_cache.DECODERS:
         sample = _small_image(path, version, 32, optional=True)
     folders._file(path, version)
     counts = Counter()
@@ -774,22 +770,41 @@ def _image_tone(path, version):
     return counts.most_common(1)[0][0] if counts else 'none'
 
 
-def _make_webp(path, version):
+def _make_webp(path, version, edge):
     from PIL import WebPImagePlugin  # noqa: F401
     out = io.BytesIO()
     try:
-        _small_image(path, version, 420).save(out, format='WEBP', quality=82)
+        _small_image(path, version, edge).save(out, format='WEBP', quality=82)
     except (OSError, ValueError):
         raise CliError('image_missing', '无法生成这张图片的缩略图。') from None
     return out.getvalue()
 
 
-@contextmanager
 def _previews(home):
-    path = folders._database_path(home, 'previews.sqlite3')
-    with closing(sqlite_util.connect(path, timeout=5.0, create_parent=False)) as db:
-        _ensure_schema(db, path, 'gallery.previews.v1', (_PREVIEWS_SCHEMA,))
-        yield db
+    def rebuildable(scope, relative, version):
+        try:
+            path = folders.resolve(scope, relative, version)
+            with path.open('rb') as stream:
+                if folders.version_for(os.fstat(stream.fileno())) != version:
+                    return False
+        except OSError:
+            return False  # A locked or unreadable original cannot regenerate a preview.
+        except CliError as exc:
+            if exc.code not in ('not_found', 'version_conflict', 'source_stale', 'source_unavailable',
+                                'source_overlap', 'path_denied', 'io_error'):
+                raise
+            return False
+        return path.suffix.lower() in gallery.IMG_EXT and config.state_dir('gallery') == home
+
+    return preview_cache.PreviewCache(home / 'previews.sqlite3', rebuildable)
+
+
+def preview_usage():
+    return _previews(folders._home()).usage()
+
+
+def clear_previews():
+    return _previews(folders._home()).clear()
 
 
 def lora_info(body):
@@ -819,31 +834,23 @@ def lora_info(body):
 
 def thumbnail(q):
     keys = identity(q)
-    # Use a small independent cache, never the originals or the annotation DB.
-    # Source registration and file generation are checked even on a cache hit.
-    # Pixel encoding happens outside any SQLite transaction/connection.
-    with _THUMBS:
-        home = folders._home()
-        with _previews(home) as db:
-            hit = db.execute('SELECT data FROM previews WHERE scope=? AND relative=? AND version=?', keys).fetchone()
+    edge = preview_cache.edge(q['size']) if 'size' in q else 420
+    home = folders._home()
+    require(Path(keys[1]).suffix.lower() in gallery.IMG_EXT)
+
+    def create():
         path = folders.resolve(*keys)
-        require(path.suffix.lower() in gallery.IMG_EXT)
-        if hit:
-            blob = hit[0]
-        else:
-            blob = _make_webp(path, keys[2])
-            if len(blob) <= 262144:
-                if folders._home() != home:
-                    raise CliError('stale_root', '目录已切换。')
-                with _previews(home) as db, sqlite_util.immediate_tx(db):
-                    db.execute('INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)', (*keys, time.time_ns(), blob))
-                    # Keep at most 1,024 thumbnails even across many source folders.
-                    if db.execute('SELECT count(*) FROM previews').fetchone()[0] > 1024:
-                        db.execute('''DELETE FROM previews WHERE rowid IN (
-                            SELECT rowid FROM previews ORDER BY created LIMIT 64)''')
-            folders.resolve(*keys)
-        if config.state_dir('gallery') != home:
+        blob = _make_webp(path, keys[2], edge)
+        folders._file(path, keys[2])
+        if folders._home() != home:
             raise CliError('stale_root', '目录已切换。')
+        return blob
+
+    blob = _previews(home).fetch((*keys, edge), create)
+    # Recheck even a hit after any wait for concurrent decoders or cleanup.
+    folders.resolve(*keys)
+    if config.state_dir('gallery') != home:
+        raise CliError('stale_root', '目录已切换。')
     return 200, {'Content-Type': 'image/webp', 'Cache-Control': 'private, no-cache'}, blob
 
 

@@ -36,8 +36,24 @@ class Element {
   get firstElementChild() {return this.children[0] || null;}
   append(...items) {for (const item of items) {item.parentNode = item.parentElement = this; this.children.push(item);}}
   contains(target) {for (let node = target; node; node = node.parentElement) if (node === this) return true; return false;}
-  replaceChildren(...items) {this.children.length = 0; this.append(...items);}
-  remove() {if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this);}
+  insertBefore(item, next) {
+    const index = next ? this.children.indexOf(next) : this.children.length;
+    assert.notEqual(index, -1);
+    item.parentNode = item.parentElement = this;
+    this.children.splice(index, 0, item);
+  }
+  prepend(item) {this.insertBefore(item, this.firstElementChild);}
+  replaceChildren(...items) {
+    for (const child of this.children) {
+      if (child.parentNode === this) child.parentNode = child.parentElement = null;
+    }
+    this.children.length = 0;
+    this.append(...items);
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+    this.parentNode = this.parentElement = null;
+  }
   showModal() {assert.equal(this.open,false); this.open = true;}
   close() {this.open = false; this.onclose?.();}
   click(options = {}) {if (!this.disabled) return this.onclick?.({target:this,currentTarget:this,...options});}
@@ -900,4 +916,107 @@ test('image preview from another workspace never gets library actions',async()=>
   assert.ok($('shelfDetailPanel').hidden);
   h.key('Escape');
   assert.ok(!$('shelfLightbox').classList.contains('ms-preview-only'));
+});
+
+test('deep restore and reverse paging preserve the row, selection and annotations outside the DOM', async () => {
+  const items = Array.from({length:384}, (_,i) => row(i+'.png'));
+  const h = harness({items}), {$,context,log} = h;
+  const grid = $('gal'), scroller = $('shelfResults');
+  context.getComputedStyle = el => el === grid ?
+    {gridTemplateColumns:'90px 90px 90px 90px 90px', rowGap:'10px'} : {height:'90px'};
+  scroller.clientHeight = 180;
+  const scroll = y => { scroller.scrollTop = y; scroller.onscroll(); h.paint(); };
+  const cards = () => grid.children.filter(card => card.tagName === 'FIGURE');
+  const find = name => cards().find(card => card.firstElementChild.title.endsWith(' ' + name));
+  const page = q => {
+    const offset = Number(q.offset), end = offset + Number(q.limit);
+    return {items:items.slice(offset,end), count:items.length, offset, more:end < items.length, snapshot:'snap'};
+  };
+  h.get = (name,q) => name === 'list' ? page(q) : undefined;
+  for (let i = 0; i < 6; ++i) await h.load(i === 0);
+  assert.equal(cards().length, 15);
+  const first = h.frame(0).firstElementChild;
+  scroll(3925);
+  assert.ok(log.released.includes(first));
+  assert.equal(cards().length, 25);
+  assert.ok(find('195.png'));
+  h.main.hidden = true; h.observe();
+  assert.equal(grid.children.length, 0);
+  h.main.hidden = false; await h.load(true);
+  assert.equal(log.reads.at(-1).q.offset, '100');
+  assert.equal(scroller.scrollTop, 1925);
+  assert.ok(find('195.png'));
+  $('shelfSelectMode').click(); find('195.png').firstElementChild.click();
+  scroll(0);
+  assert.equal(find('195.png'), undefined);
+  h.winEvents['bridge:annotations-changed']({detail:{type:'gallery', id:JSON.stringify(['A','195.png']), tags:['新版']}});
+  h.paint(); await turn();
+  assert.equal(log.reads.at(-1).q.snapshot, 'snap');
+  assert.equal(log.reads.at(-1).q.offset, '50');
+  assert.equal(scroller.scrollTop, 1000);
+  scroll(2925);
+  assert.ok(find('195.png').classList.contains('ms-selected'));
+  assert.equal(find('195.png').children[2].children[2].textContent, '#新版');
+  scroll(1000);
+  await $('shelfBatchRecycle').click();
+  assert.equal(log.writes.at(-1).items[0].relative, '195.png');
+  scroll(2925);
+  assert.equal(find('195.png'), undefined);
+  assert.ok(find('196.png'));
+  $('galQuery').value = 'changed'; await h.load(true);
+  assert.equal(log.reads.at(-1).q.offset, '0');
+  assert.equal(scroller.scrollTop, 0);
+});
+
+test('graded thumbnails never fall back to originals, zoom upgrades only the active detail', async () => {
+  const thumb = '/api/gallery/thumb?scope=A&relative=art.png&version=v1';
+  const h = harness({items:[row('art.png', {thumb}),row('other.png', {thumb:thumb.replace('art','other')})]});
+  const {$,context} = h;
+  await h.load(true);
+  const card = h.frame(0).firstElementChild;
+  assert.equal(card.src, thumb + '&size=320');
+  card.onerror();
+  assert.ok(card.hidden);
+  assert.equal(card.src, thumb + '&size=320');
+  await h.frame(0).click();
+  const stage = $('shelfLightboxStage'), photo = stage.firstElementChild;
+  assert.equal(photo.src, thumb + '&size=640');
+  const pending = deferred(), reads = [];
+  context.ShelfGrid.original = (img,url) => { reads.push(url); return pending.promise; };
+  $('shelfZoomIn').click(); $('shelfActual').click();
+  assert.deepEqual(reads,[h.items[0].url]);
+  await $('shelfNext').click();
+  pending.resolve(true); await turn();
+  assert.equal(photo.src, '');
+  assert.equal(stage.firstElementChild.src, h.items[1].thumb + '&size=640');
+  context.ShelfGrid.original = async () => {throw Error('offline');};
+  $('shelfActual').click(); await turn();
+  assert.match($('shelfDetailStatus').textContent,/原图不可用/);
+  assert.equal(stage.firstElementChild.src, h.items[1].thumb + '&size=640');
+});
+
+test('releasing a card cancels queued and in-flight preview reads and revokes only owned URLs', async () => {
+  const {context} = harness(), grid = context.ShelfGrid;
+  const timer = new Map(), requests = [], revoked = [];
+  context.setTimeout = fn => { timer.set(fn,fn); return fn; };
+  context.clearTimeout = fn => timer.delete(fn);
+  context.URL = {createObjectURL:()=>'blob:preview',revokeObjectURL:url=>revoked.push(url)};
+  const body = deferred();
+  context.fetch = async (url, {signal}) => {
+    requests.push({url, signal});
+    return {ok:true, blob:()=>body.promise};
+  };
+  const img = new Element('img');
+  grid.image(img,'/thumb'); grid.release(img);
+  assert.equal(timer.size, 0);
+  grid.image(img,'/thumb');
+  const loading = [...timer.keys()][0]();
+  await turn(); grid.release(img);
+  assert.ok(requests[0].signal.aborted);
+  body.resolve('stale'); await loading;
+  assert.equal(img.src,'');
+  grid.image(img,'/fresh'); await [...timer.keys()][0]();
+  assert.equal(img.src,'blob:preview');
+  grid.release(img); grid.image(img,'blob:temporary'); grid.release(img);
+  assert.deepEqual(revoked,['blob:preview']);
 });

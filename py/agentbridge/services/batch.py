@@ -12,6 +12,7 @@ import random
 import re
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from .. import config, plugins, registry
@@ -32,7 +33,7 @@ def accept(request: dict) -> dict:
     return result
 
 
-def accept_prepared(request: dict, prepared: dict) -> dict:
+def accept_prepared(request: dict, prepared: dict | Callable) -> dict:
     result = batch_ledger.accept_prepared(request, prepared)
     batch_worker.wake()
     return result

@@ -5,14 +5,16 @@
   const tab = el('tab-gal'), grid = el('gal'), box = el('shelfLightbox');
   if (!tab || !grid || !box) return;
   const base = '/api/gallery/', limit = 48, maxBatch = 100;
-  const key = item => JSON.stringify([item.scope, item.relative, item.trash_id ?? null]);
+  const key = ({scope, relative, trash_id}) => JSON.stringify(
+    trash_id == null ? [scope, relative] : [scope, relative, trash_id]);
   const ref = ({scope, relative, version, trash_id}) => ({scope, relative, version,
     ...(trash_id != null ? {trash_id} : {})});
   const versioned = item => item.kind !== 'json' && !item.external && !!item.scope && !!item.relative &&
     item.version != null && item.version !== '';
   const read = (name, args, signal) => api(base + name + (args ? '?' + new URLSearchParams(args) : ''),
     {cache:'no-store', signal});
-  const selected = new Map(), errors = new Map(), cards = new Map();
+  const selected = new Map(), errors = new Map(), cards = new Map(), loaded = new Map();
+  let firstOffset = 0, resume;
   let rows = [], sources = [], count = 0, offset = 0, more = false, trash = false;
   let initialized = false, legacy = false, first = true, annotations = false;
   let listRequest, detailRequest, busy = false, refreshDue = false, filterKey = '', snapshot = '';
@@ -117,6 +119,7 @@
     } catch (_) { /* No navigable fallback for malformed media. */ }
     return '';
   }
+  const originals = new WeakMap();
   function media(item, large) {
     if (item.kind === 'json') return node('span','ms-json',large ? item.relative : '{ JSON }');
     const video = item.kind === 'video';
@@ -129,14 +132,19 @@
       out.alt = label(item); out.loading = large ? 'eager' : 'lazy'; out.decoding = 'async';
     }
     const url = validMedia(item.url);
-    const thumb = !large && !video && validMedia(item.thumb);
+    const thumb = validMedia(item.thumb);
+    const graded = !video && thumb.startsWith(base + 'thumb?');
+    const preview = graded ? thumb + '&size=' + (large ? 640 : 320) :
+      validMedia(large ? item.preview : item.thumb);
     out.onerror = () => {
-      if (thumb && url && out.getAttribute('src') === thumb && thumb !== url) { out.src = url; return; }
       out.hidden = true;
       if (out.parentNode) out.parentNode.dataset.unavailable = '无法预览';
     };
     if (url && video && !large && visibility) out.dataset.src = url;
-    else if (thumb || url) out.src = thumb || url;
+    else if (!video && preview) {
+      if (large) originals.set(out, {url});
+      win.ShelfGrid.image(out, preview, large);
+    } else if (url) out.src = url;
     else out.hidden = true;
     return out;
   }
@@ -164,6 +172,11 @@
   function release(out) {
     if (!out) return;
     disposers.get(out)?.(); disposers.delete(out);
+    if (out.tagName === 'IMG') {
+      out.onerror = out.onload = null;
+      originals.delete(out);
+      win.ShelfGrid.release(out);
+    }
     if (out.tagName === 'VIDEO') {
       if (out === preview) stopPreview();
       visibility?.unobserve(out); out.pause(); out.onerror = null; out.removeAttribute('src'); out.load();
@@ -260,6 +273,15 @@
   }
   let selecting = false, bulkOpen = false, restoreTools = false, marquee = null;
   const results = el('shelfResults');
+  const view = win.ShelfGrid({grid, scroller:results, create:createCard,
+    dispose(figure, item) {
+      const id = key(item);
+      release(cards.get(id)?.media);
+      cards.delete(id);
+    },
+    nearEnd() { if (more && !marquee && active()) void load(false); },
+    nearStart() { if (firstOffset && !marquee && active()) void load(false, null, true); }
+  });
   function showTools(show) {
     el('shelfTools').hidden = !show;
     el('shelfToolsToggle').setAttribute('aria-expanded', String(show));
@@ -297,6 +319,22 @@
     syncSelection();
   }
   el('shelfSelectMode').onclick = () => setSelecting(!selecting);
+  function syncCard(card, id) {
+    const mode = selecting || trash;
+    card.check.hidden = !mode || !versioned(card.item);
+    if (card.frame && versioned(card.item)) {
+      card.frame.title = (mode ? '选择 ' : '查看 ') + label(card.item);
+      card.frame.setAttribute('aria-label',card.frame.title);
+      if (mode) card.frame.setAttribute('aria-pressed',String(selected.has(id)));
+      else card.frame.removeAttribute('aria-pressed');
+    }
+    card.check.checked = selected.has(id); card.check.disabled = busy || !versioned(card.item);
+    card.figure.classList.toggle('ms-selected', card.check.checked);
+    card.error.textContent = errors.get(id) || '';
+    if (card.star) card.star.disabled = busy;
+    if (card.restore) card.restore.disabled = busy;
+    card.error.title = card.error.textContent;
+  }
   function syncSelection() {
     const mode = selecting || trash;
     el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
@@ -321,25 +359,12 @@
     el('shelfCompare').textContent = '双图对比' + (selected.size ? ' · ' + selected.size : '');
     el('shelfCompare').classList.toggle('primary', selected.size === 2 && !el('shelfCompare').disabled);
     el('shelfFileTools').hidden = trash;
-    for (const [id, card] of cards) {
-      card.check.hidden = !mode || !versioned(card.item);
-      if (card.frame && versioned(card.item)) {
-        card.frame.title = (mode ? '选择 ' : '查看 ') + label(card.item);
-        card.frame.setAttribute('aria-label',card.frame.title);
-        if (mode) card.frame.setAttribute('aria-pressed',String(selected.has(id)));
-        else card.frame.removeAttribute('aria-pressed');
-      }
-      card.check.checked = selected.has(id); card.check.disabled = busy || !versioned(card.item);
-      card.figure.classList.toggle('ms-selected', card.check.checked);
-      card.error.textContent = errors.get(id) || '';
-      if (card.star) card.star.disabled = busy;
-      if (card.restore) card.restore.disabled = busy;
-    }
+    for (const [id, card] of cards) syncCard(card, id);
     el('shelfBulkBar').hidden = !mode || !(trash || bulkOpen);
     el('shelfSelectedCount').textContent = `已选 ${selected.size} / ${maxBatch}`;
-    const all = rows.filter(versioned);
-    el('shelfSelectAll').disabled = busy || !all.length;
-    el('shelfSelectAll').textContent = selected.size && (selected.size === maxBatch || all.every(i => selected.has(key(i)))) ? '取消全选' : '全选已加载';
+    el('shelfSelectAll').disabled = busy || !rows.some(versioned);
+    const all = selected.size && (selected.size === maxBatch || rows.every(i => !versioned(i) || selected.has(key(i))));
+    el('shelfSelectAll').textContent = all ? '取消全选' : '全选已加载';
     el('shelfBatchRestore').hidden = !trash;
     el('shelfNormalActions').hidden = trash;
     el('shelfBulkBar').disabled = busy || !!listRequest || !selected.size;
@@ -393,9 +418,8 @@
     }
     host.replaceChildren(fragment);
   }
-  function addCard(item) {
+  function createCard(item, index) {
     const id = key(item);
-    if (cards.has(id)) return;
     const figure = node('figure', 'ms-card');
     const check = node('input','ms-check'); check.type = 'checkbox'; check.hidden = !versioned(item);
     check.setAttribute('aria-label', '选择 ' + label(item)); check.onchange = () => choose(item, check.checked);
@@ -409,6 +433,7 @@
         else return open(item, rows);
       });
       card.frame = frame; frame.className = 'ms-frame';
+      frame.dataset.index = index;
       card.media = media(item, false); frame.append(card.media);
       if (item.kind === 'video') {
         hover(frame, card.media);
@@ -435,10 +460,11 @@
       meta.append(card.restore);
     }
     paintTags(card); caption.append(name, meta, card.tags, card.error);
-    figure.append(check, caption); cards.set(id, card); rows.push(item); grid.append(figure);
+    figure.append(check, caption); cards.set(id, card);
+    syncCard(card, id);
+    return figure;
   }
-  // Cache card bounds in scroll coordinates once, including rows outside the viewport.
-  // Capturing only after the threshold preserves ordinary click and keyboard activation.
+  // Keep the coordinates crossed during auto-scroll, without retaining detached DOM.
   function paintMarquee() {
     const m = marquee;
     m.frame = null;
@@ -453,13 +479,20 @@
       height:Math.max(0,Math.min(r.bottom,bottom)-Math.max(r.top,top))+'px'});
     m.next = new Map(m.initial);
     m.overflow = false;
-    for (const {card,id,rect} of m.bounds) {
+    for (const [id, card] of cards) {
+      if (m.bounds.has(id) || !versioned(card.item)) continue;
+      const {left,right,top,bottom} = card.figure.getBoundingClientRect();
+      m.bounds.set(id, {left,right,top:top+results.scrollTop,bottom:bottom+results.scrollTop});
+    }
+    for (const [id,rect] of m.bounds) {
       const hit = left < rect.right && right > rect.left && top + results.scrollTop < rect.bottom &&
         bottom + results.scrollTop > rect.top;
       if (hit && !m.next.has(id)) {
-        if (m.next.size < maxBatch) m.next.set(id,card.item);
+        if (m.next.size < maxBatch) m.next.set(id,loaded.get(id));
         else m.overflow = true;
       }
+    }
+    for (const [id, card] of cards) {
       if (card.check.checked !== m.next.has(id)) {
         card.check.checked = m.next.has(id);
         card.figure.classList.toggle('ms-selected',card.check.checked);
@@ -499,12 +532,7 @@
       if (Math.hypot(m.x-m.x0,m.y-m.y0) < 5) return;
       grid.setPointerCapture(m.id);
       m.initial = new Map(selected);
-      m.bounds = [];
-      for (const [id,card] of cards) {
-        if (!versioned(card.item)) continue;
-        const {left,right,top,bottom} = card.figure.getBoundingClientRect();
-        m.bounds.push({id,card,rect:{left,right,top:top+results.scrollTop,bottom:bottom+results.scrollTop}});
-      }
+      m.bounds = new Map();
       m.overlay = node('div','ms-marquee');
       doc.body.append(m.overlay);
     }
@@ -526,9 +554,11 @@
   win.addEventListener('blur', () => finishMarquee(false));
   function clearGrid() {
     finishMarquee(false);
-    results.scrollTop = 0;
-    for (const card of cards.values()) release(card.media);
-    cards.clear(); rows = []; grid.replaceChildren();
+    view.clear(); loaded.clear(); rows = [];
+  }
+  function rememberPosition() {
+    const anchor = view.anchor();
+    if (anchor && rows.length) resume = {signature:filterKey, ...anchor, index:firstOffset + anchor.index};
   }
   function summary() {
     el('galMeta').textContent = (trash ? '回收站' : '作品') + `  ${rows.length} / ${count}`;
@@ -679,13 +709,17 @@
   function endPage() {
     snapshot = ''; more = false; el('more').hidden = true;
   }
-  async function load(reset = true, preferred) {
+  async function load(reset = true, preferred, prepend = false) {
     if (legacy) return false;
     // A filter can change before its debounced search fires.
     if (!reset && filterKey !== JSON.stringify([trash, filters()])) reset = true;
-    if (reset) endPage();
+    if (reset) {
+      prepend = false;
+      rememberPosition();
+      endPage();
+    }
     if (busy) { refreshDue ||= reset; return true; }
-    if (!reset && (listRequest || !more || trash)) return true;
+    if (!reset && (listRequest || trash || (prepend ? !firstOffset || !snapshot : !more))) return true;
     clearTimeout(tagTimer); refreshDue = false;
     listRequest?.abort();
     const request = listRequest = new AbortController();
@@ -721,12 +755,26 @@
         locating = true;
         if (!scope || !relative || filter.scope !== scope) throw Error('来源目录已切换或未登记，无法定位作品。');
       }
+      // A restored view can start deep in a fresh snapshot. Load its neighbours
+      // directly and page backwards on demand instead of replaying every page.
+      const anchor = reset && !target && resume?.signature === signature ? resume : null;
+      // Start each block on a complete row so prepending it keeps the same column.
+      const columns = anchor?.columns || view.columns;
+      const block = Math.ceil(limit / columns) * columns;
+      const start = anchor && !trash ? Math.max(0, Math.floor(anchor.index / block) - 1) * block : 0;
+      const pageStart = prepend ? Math.max(0, firstOffset - block) : offset;
+      const pageSize = prepend ? firstOffset - pageStart + 1 : limit;
       const args = trash ? filter : target ? {scope:target[0], file:target[1], offset:0, limit:2} :
-        {...filter, offset:reset ? 0 : offset, limit, ...(!reset && snapshot ? {snapshot} : {})};
+        {...filter, offset:reset ? start : pageStart,
+          limit:anchor?.index >= limit ? limit * 3 : pageSize, ...(!reset && snapshot ? {snapshot} : {})};
       // Recheck the page boundary when another batch may have filled gaps in the color index.
-      const overlap = !trash && args.tone && args.offset > 0;
+      const overlap = !reset && !prepend && args.tone && args.offset > 0;
       const query = overlap ? {...args, offset:offset - 1, limit:limit + 1} : args;
       let data = await read(trash ? 'trash' : 'list', query, signal);
+      if (start && !signal.aborted && data?.count <= start && data.snapshot) {
+        args.offset = 0;
+        data = await read('list', {...args, snapshot:data.snapshot}, signal);
+      }
       // Bound the wait even when a rare color is missing from a large catalog.
       let previous = Infinity;
       for (let batches = 1; batches < 4 && reset && !trash && args.tone && data.snapshot; batches++) {
@@ -747,8 +795,12 @@
       const incoming = data.items.map(item => ({...item, scope:item.scope || args.scope}));
       if (overlap && (!incoming.length || !rows.length || key(incoming.shift()) !== key(rows.at(-1)))) return load(true);
       if (args.scope && incoming.some(item => item.scope !== args.scope)) throw Error('目录不匹配，请刷新后重试。');
+      if (prepend && (incoming.length !== pageSize || !sameVersion(rows[0], incoming.pop()) ||
+          incoming.some(item => loaded.has(key(item))))) throw Error('图库快照已变化');
       if (reset) {
         clearGrid(); selected.clear(); errors.clear(); status('');
+        resume = null;
+        firstOffset = Number(data.offset ?? args.offset ?? 0);
         directoryBar(data.folders);
         folderMediaCount = data.folder_media_count || 0;
         filterKey = signature;
@@ -761,10 +813,28 @@
       for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch']) {
         el(id).disabled = !annotations;
       }
-      for (const item of incoming) addCard(item);
-      count = data.count ?? rows.length;
-      offset = Number(data.offset ?? query.offset ?? 0) + data.items.length;
-      more = !target && !trash && !!data.more && incoming.length > 0;
+      const page = [];
+      for (const item of incoming) {
+        const id = key(item);
+        if (loaded.has(id)) continue;
+        loaded.set(id, item);
+        page.push(item);
+      }
+      count = data.count ?? loaded.size;
+      if (prepend) {
+        const position = view.anchor();
+        const focused = grid.contains(doc.activeElement) && rows[Number(doc.activeElement?.dataset?.index)];
+        firstOffset = args.offset;
+        rows = page.concat(rows);
+        view.set(rows, {...position, index:position.index + page.length});
+        if (focused) cards.get(key(focused))?.frame?.focus({preventScroll:true});
+      } else {
+        rows.push(...page);
+        offset = Number(data.offset ?? args.offset ?? 0) + data.items.length;
+        more = !target && !trash && !!data.more && incoming.length > 0;
+        if (anchor) view.set(rows, {...anchor, index:Math.max(0, anchor.index - firstOffset)});
+        else view.append(page);
+      }
       el('shelfPendingBuild').hidden = trash || !!target || !(data.pending > 0);
       const indexing = args.tone ? '继续分析主色' : '继续构建索引';
       el('shelfPendingBuild').textContent = `${indexing} · ${data.pending || 0} 项待提取`;
@@ -797,10 +867,7 @@
 
   // Commit only acknowledged rows. Keep the exact failed version selected, including after recycling.
   function removeCard(item) {
-    const id = key(item), card = cards.get(id);
-    if (!card) return;
-    release(card.media); card.figure.remove(); cards.delete(id);
-    rows = rows.filter(row => key(row) !== id);
+    if (!loaded.delete(key(item))) return;
     count = Math.max(0, count - 1); offset = Math.max(0, offset - 1);
   }
   function applySuccess(item, action, options) {
@@ -828,7 +895,7 @@
     const {confirmed, ...payload} = options;
     if (action === 'recycle' && !confirmed && !win.confirm(`将 ${items.length} 项移入回收站？可从当前目录的回收站恢复。`)) return false;
     busy = true; syncSelection();
-    const needsRefresh = more && (action === 'recycle' || action === 'restore');
+    const needsRefresh = (more || firstOffset > 0) && (action === 'recycle' || action === 'restore');
     if (action === 'recycle' || action === 'restore') endPage();
     let failed = 0;
     try {
@@ -850,6 +917,10 @@
       if (current && items.includes(current)) detailStatus(errors.get(key(current)) || text, !!failed);
       return !failed;
     } finally {
+      if (rows.length !== loaded.size) {
+        rows = rows.filter(item => loaded.has(key(item)));
+        view.set(rows, view.top);
+      }
       busy = false; summary();
       if (refreshDue && !failed && active()) load(true);
     }
@@ -1082,6 +1153,39 @@
     el('shelfDetailPanel').hidden = true; current = null;
   }
   const stageView = el('shelfLightboxStage');
+  function originalReady(photo) {
+    const source = originals.get(photo);
+    if (!source) return true;
+    // A zoom, copy and editor activation can all be waiting on the same decode.
+    source.loading ||= loadOriginal(photo, source);
+    return source.loading;
+  }
+  async function loadOriginal(photo, source) {
+    try {
+      if (!source.url) throw Error('原图不可用');
+      const ready = await win.ShelfGrid.original(photo, source.url);
+      if (!ready || source !== originals.get(photo)) return false;
+      originals.delete(photo);
+      photo.hidden = false;
+      delete photo.parentElement.dataset.unavailable;
+      return true;
+    } catch (_) {
+      if (originals.get(photo) === source) {
+        source.loading = null;
+        detailStatus('原图不可用，请检查来源是否在线或刷新后重试。', true);
+      }
+      return false;
+    }
+  }
+  // The editor reads and decodes the stage image synchronously on activation.
+  el('stickerOpen')?.addEventListener?.('click', async event => {
+    const photo = stageView.firstElementChild;
+    if (!originals.has(photo)) return;
+    event.stopImmediatePropagation();
+    if (await originalReady(photo) && photo === stageView.firstElementChild && !el('stickerDialog').open) {
+      el('stickerOpen').click();
+    }
+  }, true);
   let immersive = false, pointer = null, dx = 0, dy = 0, pair = null, compareFlash = null;
   function fullscreen(value) {
     immersive = value;
@@ -1142,13 +1246,33 @@
     positionPhotos(!pointer);
     el('shelfZoomReset').textContent = zoom === 1 && !pair?.actual ? '适应' : Math.round(zoom / ratio * 100) + '%';
   }
+  let actualSize = false;
+  function upgradePhotos() {
+    const photos = pair && !pair.side && pair.single < 0 ? pair.images :
+      [pair ? pair.images[pair.index] : stageView.firstElementChild];
+    for (const photo of photos) {
+      if (!originals.has(photo)) continue;
+      void originalReady(photo);
+    }
+  }
   function actual() {
+    actualSize = true;
+    upgradePhotos();
     if (pair) pair.actual = true;
     dx = dy = 0;
     scale(1, null, true);
   }
-  function fit() { if (pair) pair.actual = false; scale(1); }
-  function changeZoom(next, event) { if (pair) pair.actual = false; scale(next,event); }
+  function fit() {
+    actualSize = false;
+    if (pair) pair.actual = false;
+    scale(1);
+  }
+  function changeZoom(next, event) {
+    actualSize = false;
+    if (pair) pair.actual = false;
+    if (next > 1) upgradePhotos();
+    scale(next,event);
+  }
   if (win.ResizeObserver) {
     new win.ResizeObserver(() => {
       if (!pair && box.open) positionPhotos(false);
@@ -1225,10 +1349,13 @@
   el('shelfCopyImage').onclick = async () => {
     const photo = stageView.firstElementChild;
     try {
-      if (!photo?.src || photo.tagName !== 'IMG') throw Error('图片不可用');
+      if (photo?.tagName !== 'IMG') throw Error('图片不可用');
+      if (!await originalReady(photo) || photo !== stageView.firstElementChild) return;
       await copyPhoto(photo);
-      detailStatus('已复制图片');
-    } catch (error) { detailStatus('复制失败 · ' + error.message, true); }
+      if (photo === stageView.firstElementChild) detailStatus('已复制图片');
+    } catch (error) {
+      if (photo === stageView.firstElementChild) detailStatus('复制失败 · ' + error.message, true);
+    }
   };
 
   function startCompare(source) {
@@ -1239,6 +1366,9 @@
     clearStage();
     const panes = items.map(() => node('div', 'ms-pane'));
     const images = items.map(item => media(item,true));
+    for (const photo of images) photo.onload = () => {
+      if (pair?.images === images && pair.actual) scale(1, null, true);
+    };
     const line = node('span','ms-wipe'), slider = node('input','ms-slider');
     slider.type = 'range'; slider.step = '0.01'; slider.value = 50;
     pair = {items,panes,images,line,slider,side:false,single:-1,follow:true,index:0,mode:'wipe'};
@@ -1399,15 +1529,17 @@
     if (!remove && !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.code)) return;
     const frames = [...grid.querySelectorAll('.ms-frame')];
     if (!frames.length) return;
-    const index = frames.indexOf(doc.activeElement);
+    const index = frames.includes(doc.activeElement) ? Number(doc.activeElement.dataset.index) : -1;
     // Each button is positioned relative to its own figure. Compare the grid items themselves.
     const firstRow = frames[0].parentElement.offsetTop;
     const nextRow = frames.findIndex(frame => frame.parentElement.offsetTop !== firstRow);
     const cols = nextRow < 0 ? frames.length : nextRow;
-    const move = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-cols, ArrowDown:cols, Home:-frames.length, End:frames.length}[e.code];
+    const move = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-cols, ArrowDown:cols, Home:-rows.length, End:rows.length}[e.code];
     if (move != null) {
       e.preventDefault();
-      frames[Math.max(0,Math.min(frames.length-1,index < 0 && e.code !== 'End' ? 0 : index+move))].focus();
+      const next = Math.max(0,Math.min(rows.length-1,index < 0 && e.code !== 'End' ? 0 : index+move));
+      view.reveal(next);
+      cards.get(key(rows[next]))?.frame?.focus();
     } else if (remove && index >= 0) {
       e.preventDefault();
       const item = rows[index];
@@ -1438,9 +1570,12 @@
     if (original.hidden) stage.dataset.unavailable = '无法预览';
     el('shelfZoom').hidden = item.kind !== 'image';
     if (item.kind === 'image') original.onload = () => {
-      if (stage.firstElementChild === original) positionPhotos(false);
+      if (stage.firstElementChild !== original) return;
+      if (actualSize) scale(1, null, true);
+      else if (zoom !== 1) scale(zoom);
+      else positionPhotos(false);
     };
-    scale(1);
+    fit();
     if (!box.open) box.showModal();
     el('shelfDetailScroll').scrollTop = 0;
     if (item.kind === 'video' && !doc.hidden) original.play()?.catch(() => {});
@@ -1491,6 +1626,7 @@
     if (!legacy) endPage();
     if (legacy) { grid.querySelectorAll('video').forEach(release); return; }
     if (selecting && restoreTools) showTools(true);
+    rememberPosition();
     selecting = bulkOpen = false; clearGrid(); selected.clear(); errors.clear(); syncSelection();
   }
   el('shelfSource').onchange = () => { folder = ''; return load(true); };
@@ -1514,7 +1650,7 @@
         const viewport = results.getBoundingClientRect();
         for (const {figure} of cards.values()) {
           const before = figure.getBoundingClientRect();
-          if (before.top >= viewport.bottom || visible.length >= 80) break;
+          if (before.top >= viewport.bottom || visible.length >= 80) continue;
           if (before.bottom > viewport.top) visible.push({figure,before});
         }
       }
@@ -1522,6 +1658,7 @@
       const animations = visible.flatMap(({figure}) => figure.getAnimations?.() || []);
       for (const animation of animations) if (animation.id === 'density') animation.cancel();
       grid.style.setProperty('--ms-width',width);
+      view.reflow();
       for (const item of visible) item.after = item.figure.getBoundingClientRect();
       for (const {figure,before,after} of visible) {
         if (after.width) figure.animate?.([{translate:(before.left-after.left)+'px '+(before.top-after.top)+'px',
@@ -1633,9 +1770,9 @@
       await load(true);
       if (payload.items && res.failed && selecting) {
         for (const [i,r] of res.results.entries()) {
-          const card = cards.get(key(r));
-          if (r.ok || !card || card.item.version !== payload.items[i]?.version) continue;
-          selected.set(key(r),card.item);
+          const item = loaded.get(key(r));
+          if (r.ok || !item || item.version !== payload.items[i]?.version) continue;
+          selected.set(key(r),item);
           errors.set(key(r),r.error);
         }
         syncSelection();
@@ -1762,7 +1899,7 @@
       if (current === item && typeof detail.favorite === 'boolean') paintDetailFavorite(item);
     };
     apply(current);
-    for (const card of cards.values()) apply(card.item);
+    apply(loaded.get(detail.id));
     refreshMarkFilters();
   });
   win.addEventListener('blur', stopPreview);

@@ -6,7 +6,7 @@
   container-type:inline-size; max-width:none; height:100%; grid-template-rows:auto minmax(0,1fr);
 }
 #tab-gal.ms-active #shelfResults {
-  min-height:0; height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable;
+  min-height:0; height:100%; overflow:auto; overscroll-behavior:contain; overflow-anchor:none; scrollbar-gutter:stable;
   scrollbar-width:thin; scrollbar-color:var(--line) transparent; padding:4px; scroll-padding:5px;
 }
 #tab-gal fieldset, #shelfLightbox fieldset { border:0; padding:0; margin:0; min-width:0; }
@@ -150,7 +150,12 @@
   position:absolute; bottom:8px; left:8px; border-radius:6px; padding:3px 7px; pointer-events:none;
   background:color-mix(in srgb,var(--panel) 92%,transparent); color:var(--fg); font-size:11px; letter-spacing:.05em;
 }
-#gal .ms-caption { display:grid; grid-template-columns:minmax(0,1fr); gap:1px; padding:8px 10px 6px; }
+#gal .ms-caption {
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto 34px 20px;
+  gap:1px; padding:8px 10px 6px;
+}
+#gal .ms-caption .ms-error { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#gal .ms-caption:has(.ms-error:not(:empty)) .ms-tags { display:none; }
 #gal.ms-trash .ms-caption { padding-left:38px; }
 .ms-title, .ms-data, .ms-tags, #shelfDetailName { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ms-title { font-size:14px; line-height:1.45; font-weight:600; }

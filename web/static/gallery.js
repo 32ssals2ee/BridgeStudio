@@ -207,3 +207,198 @@ function openViewer(url,name){
   window.StudioImages={install,open};
   install(document);
 })();
+
+// Both shelf layouts have uniform rows. Spacers preserve the full scroll range
+// even when the grid itself is the scroller.
+(function (win) {
+  'use strict';
+  function ShelfGrid({grid, scroller, create, dispose, nearEnd, nearStart}) {
+    const mounted = new Map();
+    let items = [], columns = 1, pitch = 0, gap = 0, top = 0, frame, restore;
+    let atStart = false, atEnd = false;
+    function spacer() {
+      const space = document.createElement('div');
+      space.setAttribute('aria-hidden','true');
+      space.style.gridColumn = '1 / -1';
+      return space;
+    }
+    const before = spacer(), after = spacer();
+    function remove(index) {
+      const card = mounted.get(index);
+      dispose(card, items[index]);
+      card.remove();
+      mounted.delete(index);
+    }
+    function clear() {
+      if (frame != null) win.cancelAnimationFrame(frame);
+      frame = null;
+      for (const index of mounted.keys()) remove(index);
+      grid.replaceChildren();
+      items = []; top = pitch = scroller.scrollTop = 0;
+      restore = null; atStart = atEnd = false;
+    }
+    function measure() {
+      const style = win.getComputedStyle(grid);
+      columns = style.gridTemplateColumns.trim().split(/\s+/).length;
+      gap = parseFloat(style.rowGap) || 0;
+      if (!mounted.size) {
+        const card = create(items[0], 0);
+        mounted.set(0, card);
+        grid.append(card);
+      }
+      // Computed height excludes transforms from density animations.
+      const card = mounted.values().next().value;
+      pitch = (parseFloat(win.getComputedStyle(card).height) || card.offsetHeight) + gap;
+    }
+    function render(position) {
+      if (!items.length || !scroller.clientHeight) return;
+      if (!pitch) measure();
+      if (!pitch) return;
+      if (restore) {
+        position = (Math.floor(restore.index / columns) + restore.fraction) * pitch;
+        restore = null;
+      }
+      const height = scroller.clientHeight;
+      const rows = Math.ceil(items.length / columns);
+      const y = Math.min(position, Math.max(0, rows * pitch - height));
+      const start = Math.max(0, Math.floor(y / pitch) - 1);
+      const end = Math.min(rows, Math.ceil((y + height) / pitch) + 1);
+      const first = start * columns, last = Math.min(items.length, end * columns);
+      for (const index of mounted.keys()) {
+        if (index < first || index >= last) remove(index);
+      }
+      if (start) {
+        before.style.height = start * pitch - gap + 'px';
+        if (!before.parentNode) grid.prepend(before);
+      } else before.remove();
+      if (end < rows) {
+        after.style.height = (rows - end) * pitch - gap + 'px';
+        if (!after.parentNode) grid.append(after);
+      } else after.remove();
+      let next = end < rows ? after : null;
+      for (let i = last - 1; i >= first; i--) {
+        if (!mounted.has(i)) {
+          const card = create(items[i], i);
+          mounted.set(i, card);
+          grid.insertBefore(card, next);
+        }
+        next = mounted.get(i);
+      }
+      if (scroller.scrollTop !== position) scroller.scrollTop = position;
+      top = scroller.scrollTop;
+      // Publish the cursor before requesting the next page.
+      const page = items, length = items.length;
+      const enteredStart = start <= 1 && !atStart && nearStart;
+      const enteredEnd = end >= rows - 1 && !atEnd && nearEnd;
+      atStart = start <= 1;
+      atEnd = end >= rows - 1;
+      if (enteredStart || enteredEnd) win.requestAnimationFrame(() => {
+        if (items !== page || items.length !== length || !scroller.clientHeight) return;
+        if (enteredStart && atStart) nearStart();
+        if (enteredEnd && atEnd) nearEnd();
+      });
+    }
+    function anchor() {
+      if (!pitch) return restore;
+      const position = scroller.clientHeight ? scroller.scrollTop : top;
+      const row = position / pitch;
+      return {index:Math.floor(row) * columns, fraction:row % 1, columns};
+    }
+    function reflow() {
+      if (!items.length || !scroller.clientHeight) return;
+      restore ||= anchor();
+      measure();
+      render(top);
+    }
+    scroller.addEventListener?.('scroll', () => {
+      if (!scroller.clientHeight || !items.length) return;
+      top = scroller.scrollTop;
+      if (frame != null) return;
+      frame = win.requestAnimationFrame(() => { frame = null; render(top); });
+    }, {passive:true});
+    if (win.ResizeObserver) new win.ResizeObserver(reflow).observe(scroller);
+    function append(page) {
+      const first = items.length;
+      for (const item of page) items.push(item);
+      atEnd = false;
+      if (win.getComputedStyle) render(first && scroller.clientHeight ? scroller.scrollTop : top);
+      else for (let i = first; i < items.length; i++) {
+        const card = create(items[i], i);
+        mounted.set(i, card);
+        grid.append(card);
+      }
+    }
+    return {
+      clear, append, reflow,
+      set(page, position = 0) {
+        clear();
+        if (typeof position === 'number') top = position;
+        else restore = position;
+        append(page);
+      },
+      anchor,
+      get top() { return top; },
+      get columns() { return columns; },
+      reveal(index) {
+        if (!mounted.has(index)) render(Math.floor(index / columns) * pitch);
+      }
+    };
+  }
+
+  // Avoid starting requests for cards that cross the window during a fling.
+  const pending = new WeakMap();
+  ShelfGrid.release = img => {
+    const request = pending.get(img);
+    if (request) {
+      clearTimeout(request.timer);
+      request.controller.abort();
+      if (request.src) URL.revokeObjectURL(request.src);
+      pending.delete(img);
+    }
+    img.onerror = null;
+    img.removeAttribute('src');
+  };
+  async function imageBlob(url, signal) {
+    const response = await win.fetch(url, {signal, mode:'same-origin', redirect:'error'});
+    if (!response.ok) throw Error('图片不可用');
+    return response.blob();
+  }
+  ShelfGrid.image = (img, url, immediate = false) => {
+    if (pending.has(img)) ShelfGrid.release(img);
+    if (!win.fetch || /^(blob|data):/i.test(url)) { img.src = url; return; }
+    const controller = new AbortController();
+    const request = {controller};
+    pending.set(img, request);
+    request.timer = setTimeout(async () => {
+      try {
+        const blob = await imageBlob(url, controller.signal);
+        if (!controller.signal.aborted && !request.full) img.src = request.src = URL.createObjectURL(blob);
+      } catch (_) {
+        if (!controller.signal.aborted && !request.full) img.onerror?.();
+      }
+    }, immediate ? 0 : 45);
+  };
+  // Keep a usable preview on screen if a referenced original has gone offline.
+  ShelfGrid.original = async (img, url) => {
+    const request = pending.get(img);
+    if (!request) { img.src = url; return true; }
+    const {signal} = request.controller;
+    const blob = await imageBlob(url, signal);
+    if (signal.aborted) return false;
+    const src = URL.createObjectURL(blob);
+    try {
+      const photo = new Image();
+      photo.src = src;
+      await photo.decode();
+      if (signal.aborted) return false;
+      request.full = true;
+      clearTimeout(request.timer);
+      if (request.src) URL.revokeObjectURL(request.src);
+      img.src = request.src = src;
+      return true;
+    } finally {
+      if (request.src !== src) URL.revokeObjectURL(src);
+    }
+  };
+  win.ShelfGrid = ShelfGrid;
+})(window);

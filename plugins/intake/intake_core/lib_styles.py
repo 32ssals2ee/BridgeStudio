@@ -161,6 +161,12 @@ def style_image_for_sha1(sha1: str) -> str:
     with _STYLE_CACHE_LOCK:
         return _STYLE_IMAGE_BY_SHA1.get(str(sha1 or "").lower(), "")
 
+def _remember_style_image(sha1: str, path: Path) -> None:
+    with _STYLE_CACHE_LOCK:
+        if len(_STYLE_IMAGE_BY_SHA1) >= _STYLE_CACHE_LIMIT:
+            _STYLE_IMAGE_BY_SHA1.clear()
+        _STYLE_IMAGE_BY_SHA1[sha1] = str(path)
+
 def _style_signature(lib_dir: Path) -> tuple:
     rows = []
     try:
@@ -1021,10 +1027,20 @@ def read_md(md_path: Path) -> dict:
     # `_md_groups` 已把 CLIP diff（含 hidden clip map）应用到 groups/all_loras；
     # 这里不能再调用一次，否则只有 active groups 作为 targets 会与全量 map 错位。
     groups, inactive, all_loras = _md_groups_detailed(text)
-    linked = re.search(r'^<!-- intake-asset-sha256: ([0-9a-f]{64}) -->$',
-                       _structure_text(text, header_only=True), re.M)
+    header = _structure_text(text, header_only=True)
+    linked = re.search(r'^<!-- intake-asset-sha256: ([0-9a-f]{64}) -->$', header, re.M)
+    fields = dict(re.findall(r'(?m)^-[ \t]*\*\*(来源|作者|别名)\*\*[ \t]*[：:][ \t]*(.*)$', header))
+    sampler_line = _md_sampler_line(_structure_text(text))
+    seed = re.search(r'(?:^| / )seed\s+(-?[0-9]+)(?: / |$)', sampler_line, re.I)
+    src_sha1, image_sha1 = _style_hash_pair(header)
     return {
         'asset_sha256': linked[1] if linked else '',
+        'src_sha1': src_sha1,
+        'image_sha1': image_sha1,
+        'source': fields.get('来源', '').strip(),
+        'author': fields.get('作者', '').strip(),
+        'alias': fields.get('别名', '').strip(),
+        'seed_text': seed[1] if seed else '',
         "title": _md_title(text) or md_path.stem,
         "model": _md_model(text),
         "pinned": _md_pinned(text),
@@ -1035,7 +1051,7 @@ def read_md(md_path: Path) -> dict:
         "all_loras": all_loras,
         "positive": _md_block(text, "正向提示词"),
         "negative": _md_block(text, "负向提示词"),
-        "sampler": _sampler_dict_from_line(_md_sampler_line(text)),
+        "sampler": _sampler_dict_from_line(sampler_line),
         "image": _md_image(text),
     }
 
@@ -1133,10 +1149,7 @@ def _style_item(md_path: Path, lib: dict, lib_dir: Path, vault: Path, *,
         if image_path is not None:
             sha1 = _cached_sha1(image_path) or sha1
     if image_path is not None and sha1:
-        with _STYLE_CACHE_LOCK:
-            if len(_STYLE_IMAGE_BY_SHA1) >= _STYLE_CACHE_LIMIT:
-                _STYLE_IMAGE_BY_SHA1.clear()
-            _STYLE_IMAGE_BY_SHA1[sha1] = str(image_path)
+        _remember_style_image(sha1, image_path)
     item = {
         "file": md_path.name,
         "path": _rel_posix(md_path, vault),

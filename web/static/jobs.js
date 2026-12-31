@@ -16,12 +16,14 @@ function renderOutputs(items){
 const sessionJobs = new Map();
 const jobLabels={queued:'等待中',running:'执行中',done:'完成',success:'完成',error:'失败',cancelled:'已取消',unknown:'等待确认'};
 const finishedJob=status=>['done','success','error','cancelled'].includes(status);
+const backgroundJob=job=>!job.batch && job.id!==state.job && !finishedJob(job.status) && (job.missed||0)<10;
 let checkingJobs=false;
 // Piggyback on status refresh, rotating through at most four other session jobs per tick.
 async function refreshSessionJobs(){
   if(checkingJobs||document.hidden||window.BridgeSDK?.isAuthLost?.())return;
-  const pending=[...sessionJobs.values()].filter(j=>j.id!==state.job&&!finishedJob(j.status)&&(j.missed||0)<10);
-  if(!pending.length)return;
+  const refreshing = batchJobs.refresh();
+  const pending=[...sessionJobs.values()].filter(backgroundJob);
+  if(!pending.length)return refreshing;
   checkingJobs=true;
   let changed=false;
   try{
@@ -44,25 +46,31 @@ async function refreshSessionJobs(){
       }
     }
     if(changed)jobButtons();
+    batchJobs.signal();
   }finally{checkingJobs=false;}
+  return refreshing;
 }
 function mediaURL(file){return '/api/image?path='+encodeURIComponent(file);}
 function jobButtons(){
   const box=$('#recentJobs');box.replaceChildren();
+  batchJobs.recent(box);
   for(const job of [...sessionJobs.values()].reverse()){
+    if(job.target && job.target!==$('#instanceSel')?.value)continue;
     const b=document.createElement('button');b.classList.toggle('active',job.id===state.job);
     b.textContent=`${job.id.slice(0,7)} · ${jobLabels[job.status]||job.status}`;
-    b.title=job.workflow; b.onclick=()=>followJob(job.id);box.append(b);
+    b.title=job.workflow||job.id; b.onclick=()=>followJob(job.id,job.target);box.append(b);
   }
 }
+const maxCopies = 20;
 async function generate(){
-  if(!state.detail||state.sending||state.loading)return;
+  if(!state.detail||state.sending||state.loading||!batchJobs.canSubmit())return;
   let params;
   try{params=collectParams(true);}catch(e){return toast(e.message);}
   const wf=state.wf, slot=state.detail.prompt_slot;
   if(slot&&!params[slot]&&!params.__studio_words?.length)return toast('请先填写画面描述');
   const count=Number($('#copies').value), plan=$('#seedPlan').value;
-  if(!Number.isInteger(count)||count<1||count>16)return toast('次数范围为 1 至 16');
+  if(!Number.isInteger(count)||count<1||count>maxCopies)return toast('次数范围为 1 至 '+maxCopies);
+  if(!['fixed','random','step'].includes(plan))return toast('请选择种子策略');
   const inputs=activeSeedInputs();
   const seeds=inputs.map(el=>el.dataset.k);
   if(seeds.some(key=>params[key]!=null&&!/^-?\d+$/.test(params[key])))return toast('种子必须是整数');
@@ -79,28 +87,554 @@ async function generate(){
   }
   await enqueue(wf,batch);
 }
-async function enqueue(wf,batch){
-  if(state.sending)return;
-  state.sending=true;updateSubmit();let sent=0;
-  try{
-    for(const params of batch){
-      $('#go').textContent=`提交 ${sent+1}/${batch.length}`;
-      const {prompt_id:id}=await post('/api/run',{workflow:wf,params});
-      sessionJobs.set(id,{id,workflow:wf,params,status:'queued'});
-      if(sessionJobs.size>32)sessionJobs.delete(sessionJobs.keys().next().value);
-      if(!sent++)followJob(id);
-      jobButtons();
-    }
-    toast(`已提交 ${sent} 个任务`);
-  }catch(e){toast(`已提交 ${sent}/${batch.length} · ${e.message}`,4500);}
-  finally{state.sending=false;updateSubmit();$('#go').textContent='✦ 生成';refreshStatus();}
+function enqueue(workflow, batch){
+  return batchJobs.submit(workflow, batch);
 }
+
+const batchJobs = (() => {
+  const labels = {accepted:'待派发', submitting:'投递中', submitted:'已投递', running:'运行中',
+    receipt_unknown:'回执待核对', completed:'已完成', failed:'失败', cancelled:'已取消'};
+  const terminal = item => ['completed','failed','cancelled'].includes(item.status);
+  const active = batch => batch.items.some(item => !terminal(item));
+  const currentTarget = () => $('#instanceSel')?.value;
+  function localAdmin(){
+    const panels = typeof window !== 'undefined' && window.agentBridgePanels;
+    return panels?.ready?.() && panels.localAdmin?.();
+  }
+  const batches = new Map(), views = new Map(), replay = new Map(), controls = new Map();
+  const receiptKey = 'mimi.pendingOperation';
+  let section, notice, rows, reading, sending, closing;
+  let pending, pendingVersion, autoFollow, rejected, failure = '', readError = '';
+  let checkedStorage = false, missing = false;
+  let tracked = {}, lastSignal, failedOperation;
+
+  // Use the same prompt and ledger snapshots as the creator. Never include job data in the event.
+  function signal(replay = false){
+    if(typeof window === 'undefined' || !window.dispatchEvent || !window.CustomEvent) return;
+    const target = currentTarget();
+    const status = (!tracked.target || tracked.target === target) && tracked.status;
+    const live = status && !finishedJob(status);
+    const detail = {
+      active: !!(sending || pending || live),
+      error: !!(failure || readError || status === 'error')
+    };
+    let progress = live ? tracked.progress : undefined;
+    for(const batch of batches.values()){
+      if(target && batch.target !== target) continue;
+      if(batch.operation_id === failedOperation) detail.error = true;
+      if(!active(batch)) continue;
+      if(batch.items.some(item=>item.status === 'failed' || item.status === 'receipt_unknown')) detail.error = true;
+      // /api/job can finish before the worker reconciles the same prompt.
+      if(!live){
+        const selected = status && batch.items.find(item=>item.prompt_id === state.job);
+        const done = batch.items.filter(item=>item === selected || terminal(item)).length;
+        if(done === batch.items.length) continue;
+        if(!detail.active || selected) progress = done ? done / batch.items.length : undefined;
+      }
+      detail.active = true;
+      if(batch.blocked) detail.error = true;
+    }
+    if(!detail.active) detail.active = [...sessionJobs.values()].some(backgroundJob);
+    if(!detail.error && detail.active && progress !== undefined) detail.progress = progress;
+    if(!replay && lastSignal?.active === detail.active && lastSignal.error === detail.error &&
+       lastSignal.progress === detail.progress) return;
+    lastSignal = Object.freeze(detail);
+    window.dispatchEvent(new window.CustomEvent('mimi:taskstatus',{detail:lastSignal}));
+  }
+
+  function track(status, target, sample){
+    if(!status){
+      tracked = {};
+      signal();
+      return;
+    }
+    if(tracked.id !== state.job) failedOperation = null;
+    const job = sessionJobs.get(state.job);
+    if(job?.batch && finishedJob(job.status) && !finishedJob(status)) status = job.status;
+    tracked = {id:state.job,status,target};
+    if(status === 'running' && sample?.state !== 'unknown' && Number.isFinite(sample?.value) &&
+       Number.isFinite(sample.max) && sample.max > 0){
+      tracked.progress = Math.max(0,Math.min(1,sample.value / sample.max));
+    }
+    signal();
+  }
+
+  // Only an opaque ID survives a reload during POST. Parameters stay in this page until takeover.
+  function remember(request){
+    pending = request;
+    missing = false;
+    try{
+      if(request) window.sessionStorage?.setItem(receiptKey,request.operation_id);
+      else window.sessionStorage?.removeItem(receiptKey);
+    }catch{
+      toast('本页无法保存接管标识，请在确认接管后再刷新');
+    }
+  }
+
+  function recoverOperation(){
+    if(checkedStorage || !localAdmin()) return;
+    checkedStorage = true;
+    try{
+      const operation_id = window.sessionStorage?.getItem(receiptKey);
+      if(operation_id){
+        pending = {operation_id};
+        failure = '接管待核对 · ' + operation_id;
+      }
+    }catch{
+      toast('无法读取本页接管标识，请核对任务中心');
+    }
+  }
+
+  function validate(batch, expected){
+    const id = value => typeof value === 'string' && value.trim();
+    if(!id(batch?.operation_id) || !id(batch.batch_id) || !id(batch.target) ||
+       !Array.isArray(batch.items) || !batch.items.length ||
+       batch.items.some(item => !id(item?.job_id) || !Object.hasOwn(labels,item.status) ||
+         (item.prompt_id != null && !id(item.prompt_id)) ||
+         (['submitted','running','completed'].includes(item.status) && !id(item.prompt_id))) ||
+       new Set(batch.items.map(item=>item.job_id)).size !== batch.items.length ||
+       !(Object.hasOwn(labels,batch.status) || ['paused','cancel_requested'].includes(batch.status))){
+      throw Error('批次回执不完整，请重新核对');
+    }
+    if(expected && expected.operation_id !== batch.operation_id) throw Error('批次操作 ID 不匹配');
+    if(expected?.items && (expected.target !== batch.target ||
+       expected.items.length !== batch.items.length || (expected.batch_id && expected.batch_id !== batch.batch_id) ||
+       expected.items.some((item,i) => (item.job_id && item.job_id !== batch.items[i].job_id) ||
+         (item.workflow && batch.items[i].workflow && item.workflow !== batch.items[i].workflow)))){
+      throw Error('批次回执与原请求不匹配');
+    }
+    return batch;
+  }
+
+  function describe(batch){
+    const counts = new Map();
+    for(const item of batch.items) counts.set(item.status,(counts.get(item.status)||0)+1);
+    const done = batch.items.filter(terminal).length;
+    const name = batch.items[0].workflow || replay.get(batch.items[0].job_id)?.workflow;
+    const parts = [name, batch.batch_id.slice(0,8), batch.target, '已结束 ' + done + '/' + batch.items.length].filter(Boolean);
+    if(batch.paused && counts.has('accepted')) parts.push('已暂停派发');
+    if(batch.cancel_requested && active(batch)) parts.push('已请求取消');
+    if(batch.blocked) parts.push('派发受阻 · ' + batch.blocked);
+    for(const [status,count] of counts) parts.push(labels[status] + ' ' + count);
+    return parts.join(' · ');
+  }
+
+  function itemRow(batch, item, index){
+    const row = taskElement('li','batch-item');
+    const label = taskElement('span','job-status',labels[item.status]);
+    label.dataset.status = item.status;
+    row.append(taskElement('span','',String(index+1)), label,
+      taskElement('code','',item.job_id));
+    if(item.prompt_id && item.status === 'receipt_unknown'){
+      row.append(taskElement('code','',item.prompt_id));
+    }else if(item.prompt_id){
+      const track = taskButton(item.prompt_id,'job-id',()=>{
+        if(batch.target !== currentTarget()) return toast('请先切回实例 ' + batch.target);
+        switchPage('gen');
+        followJob(item.prompt_id,batch.target);
+      });
+      track.title = '在创作台跟踪此任务';
+      row.append(track);
+    }
+    const info = [item.workflow, item.cancel_requested && !terminal(item) && '已请求取消',
+      item.code, ...(item.outputs||[]).map(output => output.filename)].filter(Boolean);
+    if(info.length) row.append(taskElement('span','batch-info',info.join(' · ')));
+    return row;
+  }
+
+  function batchRow(batch){
+    const op = batch.operation_id;
+    const key = JSON.stringify(batch);
+    const previous = views.get(op);
+    if(previous?.key === key) return previous.row;
+    const row = taskElement('article','batch-row');
+    const details = taskElement('details','');
+    details.open = previous?.details.open ?? false;
+    details.append(taskElement('summary','',describe(batch)),
+      taskElement('code','batch-info','批次 ' + batch.batch_id + ' · 操作 ' + op));
+    details.ontoggle = ()=>{
+      if(!details.open) return;
+      const list = taskElement('ol','batch-items');
+      batch.items.forEach((item,i)=>list.append(itemRow(batch,item,i)));
+      details.append(list);
+      details.ontoggle = null;
+    };
+    if(details.open) details.ontoggle();
+    row.append(details);
+    const buttons = taskElement('div','job-tools');
+    if(active(batch) && !batch.cancel_requested){
+      if(batch.items.some(item => item.status === 'accepted')){
+        const action = batch.paused ? 'resume' : 'pause';
+        buttons.append(taskButton(batch.paused ? '继续派发' : '暂停派发','',()=>control(batch,action)));
+      }
+      buttons.append(taskButton('取消批次','danger',()=>control(batch,'cancel')));
+      for(const button of buttons.children) button.disabled = controls.has(op);
+      row.append(buttons);
+    }
+    views.set(op,{key,row,details,buttons});
+    return row;
+  }
+
+  function recoveryActions(box){
+    if(sending) return;
+    if(pending){
+      box.append(taskButton('核对接管','',()=>retry(false)));
+      if(pending.items) box.append(taskButton('重试原批次','',()=>retry(true)));
+      if(missing) box.append(taskButton('结束核对','',()=>{
+        if(sending || closing || !pending || !missing) return;
+        if(!confirm('后台暂未查到本次操作。若仍在接管中，再次生成可能重复。确认结束本页核对？')) return;
+        remember(null);
+        failure = '';
+        render();
+      }));
+    }else if(rejected){
+      box.append(taskButton('放弃本次提交','',()=>{
+        rejected = null;
+        failure = '';
+        render();
+      }));
+    }
+  }
+
+  function render(){
+    if(!section){
+      section = taskElement('section','card generation-batches');
+      notice = taskElement('div','job-notice');
+      notice.setAttribute('role','status');
+      rows = taskElement('div','');
+      section.append(taskElement('h2','','生成批次'),notice,rows);
+      $('#queueNotice').after(section);
+    }
+    notice.textContent = [failure,readError].filter(Boolean).join(' · ');
+    recoveryActions(notice);
+    notice.hidden = !notice.textContent;
+    section.hidden = !batches.size && notice.hidden;
+    const order = Array.from(batches.values(),batchRow);
+    if(order.length !== rows.children.length || order.some((row,i)=>rows.children[i] !== row)){
+      rows.replaceChildren(...order);
+    }
+    jobButtons();
+    signal();
+  }
+
+  function recent(box){
+    if(failure || readError) box.append(taskElement('span','batch-alert',failure || readError));
+    recoveryActions(box);
+    const latest = [...batches.values()].find(active) || batches.values().next().value;
+    if(latest) box.append(taskButton(describe(latest),'batch-link',()=>switchPage('queue')));
+  }
+
+  function project(){
+    // Rebuild the current instance's receipt shortcuts. Reopen never reconstructs input from a receipt.
+    const previous = new Map(sessionJobs);
+    for(const [id,job] of sessionJobs) if(job.batch) sessionJobs.delete(id);
+    for(const batch of [...batches.values()].reverse()){
+      if(batch.target !== currentTarget()) continue;
+      for(const item of batch.items){
+        const id = item.prompt_id;
+        if(!id) continue;
+        if(item.status === 'receipt_unknown'){
+          if(state.job === id && previous.get(id)?.batch === batch.batch_id){
+            watchVersion++;
+            clearTimeout(state.timer);
+            resumeJob = null;
+            tracked = {};
+            $('#renderState').textContent = labels.receipt_unknown;
+            $('#result').textContent = '等待后台在原实例核对投递记录';
+            $('#jobActions').replaceChildren();
+          }
+          continue;
+        }
+        const status = {submitted:'queued',completed:'done',failed:'error'}[item.status] || item.status;
+        if(tracked.id === id && terminal(item)) tracked = {id,status,target:batch.target};
+        const old = previous.get(id);
+        const job = old?.batch === batch.batch_id ? old : {id,batch:batch.batch_id,target:batch.target};
+        job.status = status;
+        job.workflow = item.workflow || replay.get(item.job_id)?.workflow;
+        job.params = replay.get(item.job_id)?.params;
+        sessionJobs.set(id,job);
+      }
+    }
+    while(sessionJobs.size > 32) sessionJobs.delete(sessionJobs.keys().next().value);
+    render();
+    if(autoFollow){
+      const batch = batches.get(autoFollow.op);
+      const item = batch?.items.find(item=>item.prompt_id && item.status !== 'receipt_unknown');
+      if(!batch || autoFollow.version !== watchVersion || !active(batch) || item){
+        const follow = item && autoFollow.version === watchVersion && batch.target === currentTarget();
+        autoFollow = null;
+        if(follow) followJob(item.prompt_id,batch.target);
+      }
+    }
+  }
+
+  function applyBatch(batch){
+    reading = null;
+    batches.set(batch.operation_id,batch);
+    project();
+  }
+
+  function accepted(request,batch){
+    if(!localAdmin()) throw Error('面板身份已变化，请重新核对');
+    remember(null);
+    failure = '';
+    failedOperation = batch.status === 'failed' ? batch.operation_id : null;
+    if(request.items){
+      batch.items.forEach((item,i)=>replay.set(item.job_id,request.items[i]));
+      while(replay.size > 32) replay.delete(replay.keys().next().value);
+      autoFollow = {op:batch.operation_id,version:pendingVersion};
+    }
+    const older = [...batches];
+    batches.clear();
+    batches.set(batch.operation_id,batch);
+    for(const [id,other] of older) if(id !== batch.operation_id) batches.set(id,other);
+    reading = null;
+    project();
+    toast('后台已接管 ' + batch.items.length + ' 个任务');
+  }
+
+  async function readList(replayStatus = false){
+    if(!localAdmin()) throw Error('请从本机管理员面板查询批次');
+    recoverOperation();
+    const request = reading = api('/api/batches',{cache:'no-store'});
+    try{
+      const data = await request;
+      if(reading !== request) return;
+      if(!localAdmin()) throw Error('面板身份已变化，请重新打开任务中心');
+      if(!Array.isArray(data?.batches)) throw Error('批次列表不完整');
+      const next = new Map();
+      for(const batch of data.batches){
+        validate(batch,batches.get(batch?.operation_id));
+        if(next.has(batch.operation_id)) throw Error('批次列表包含重复的操作 ID');
+        next.set(batch.operation_id,batch);
+      }
+      let match = !sending && pending && next.get(pending.operation_id);
+      if(!match && pending && !pending.items && !sending && !missing){
+        try{match = await lookup(pending);}
+        catch(e){
+          if(reading !== request) return;
+          missing = e.code === 'batch_not_found';
+          failure = '接管待核对 · ' + pending.operation_id + ' · ' + e.message;
+        }
+        if(reading !== request) return;
+      }
+      if(match) validate(match,pending);
+      // Ignore historical failures on reopen, and retire the last error when new work arrives.
+      if(!next.has(failedOperation)) failedOperation = null;
+      const target = currentTarget();
+      for(const [op,batch] of next){
+        if(target && batch.target !== target) continue;
+        if(!batches.has(op) && active(batch)) failedOperation = null;
+        if(batch.status === 'failed' && batches.has(op) && active(batches.get(op))) failedOperation = op;
+      }
+      batches.clear();
+      for(const [op,batch] of next) batches.set(op,batch);
+      for(const op of views.keys()) if(!next.has(op)) views.delete(op);
+      readError = '';
+      if(replayStatus) lastSignal = null;
+      if(match) accepted(pending,match);
+      else project();
+    }catch(e){
+      if(reading !== request) return;
+      readError = '批次读取失败 · ' + e.message;
+      render();
+      throw e;
+    }finally{
+      if(reading === request) reading = null;
+    }
+  }
+
+  async function restore(){
+    if(controls.size) await Promise.allSettled(controls.values());
+    if(!closing) return readList(true);
+    const previous = lastSignal;
+    const result = await closing;
+    if(previous === lastSignal) signal(true);
+    return result;
+  }
+
+  function refresh(){
+    if(localAdmin() && !reading && !closing && !sending && !controls.size &&
+       !document.hidden && !window.BridgeSDK?.isAuthLost?.() &&
+       (queueActive || pending || [...batches.values()].some(active) || readError)){
+      return readList().catch(e=>toast('无法刷新生成批次 · ' + e.message));
+    }
+  }
+
+  async function control(batch,action){
+    const op = batch.operation_id;
+    if(!localAdmin()) return toast('请从本机管理员面板操作批次');
+    if(controls.has(op) || closing || views.get(op)?.key !== JSON.stringify(batch)) return;
+    if(action === 'cancel' && !confirm('取消此批次的待派发任务，并请求取消已投递任务？运行中的任务可能仍会完成。')) return;
+    reading = null;
+    const request = post('/api/batches/control',{operation_id:op,action});
+    controls.set(op,request);
+    const view = views.get(op);
+    for(const button of view.buttons.children) button.disabled = true;
+    try{
+      const result = validate(await request,batch);
+      if(!localAdmin()) throw Error('面板身份已变化，请重新核对');
+      readError = '';
+      applyBatch(result);
+    }catch(e){
+      readError = '批次操作未确认 · ' + e.message;
+      render();
+      toast(readError,4500);
+    }finally{
+      controls.delete(op);
+      for(const button of views.get(op)?.buttons.children||[]) button.disabled = false;
+    }
+  }
+
+  async function lookup(request){
+    const url = '/api/batches?operation_id=' + encodeURIComponent(request.operation_id);
+    return validate(await api(url,{cache:'no-store'}),request);
+  }
+
+  async function deliver(request){
+    if(!localAdmin()) throw Error('面板身份已变化，请重新核对');
+    if(currentTarget() && currentTarget() !== request.target) throw Error('请先切回实例 ' + request.target);
+    remember(request);
+    $('#go').textContent = '等待后台接管…';
+    let result;
+    try{
+      result = validate(await post('/api/batches',request),request);
+    }catch(e){
+      // The service rejects invalid input or a failed upstream preflight before ledger commit.
+      if(['operation_conflict','comfy_down','comfy_timeout','comfy_http_error'].includes(e.code) ||
+         [400,401,403,404,409,413,422,429].includes(e.status)){
+        remember(null);
+        rejected = e;
+        throw e;
+      }
+      // A transport error can occur after commit. Only a read is safe without a user retry.
+      try{result = await lookup(request);}
+      catch(check){throw Object.assign(Error(e.message + ' · ' + check.message),{code:check.code});}
+    }
+    accepted(request,result);
+  }
+
+  async function prepare(workflow,batch){
+    const panels = window.agentBridgePanels;
+    if(!panels?.ready?.()) throw Error('面板身份尚未确认');
+    if(!panels.localAdmin()){
+      if(batch.length !== 1) throw Error('请从本机管理员面板提交批次');
+      const [params] = batch;
+      const {prompt_id:id} = await post('/api/run',{workflow,params});
+      sessionJobs.set(id,{id,workflow,params,status:'queued'});
+      if(sessionJobs.size>32) sessionJobs.delete(sessionJobs.keys().next().value);
+      followJob(id);
+      return;
+    }
+    if(!window.MimiDraft?.save) throw Error('草稿服务尚未就绪');
+    pendingVersion = watchVersion;
+    const items = structuredClone(batch).map(params=>({workflow,params}));
+    const selected = currentTarget();
+    $('#go').textContent = '保存草稿…';
+    const saved = await window.MimiDraft.save();
+    if(!saved?.draft_id || !Number.isSafeInteger(saved.revision) || saved.revision < 1){
+      throw Error('未确认草稿保存结果');
+    }
+    const target = selected || (await api('/api/instances')).active;
+    if(!target) throw Error('请核对当前计算实例');
+    await deliver({operation_id:crypto.randomUUID(),target,draft_id:saved.draft_id,revision:saved.revision,items});
+  }
+
+  async function run(action){
+    if(sending || closing || state.sending) return;
+    state.sending = true;
+    updateSubmit();
+    failure = '';
+    rejected = null;
+    failedOperation = null;
+    if(finishedJob(tracked.status)) tracked = {};
+    sending = action();
+    signal();
+    try{
+      await sending;
+    }catch(e){
+      if(pending) missing = e.code === 'batch_not_found';
+      failure = pending ? '接管待核对 · ' + pending.operation_id + ' · ' + e.message : '生成失败 · ' + e.message;
+      toast(failure,5000);
+    }finally{
+      sending = null;
+      state.sending = false;
+      updateSubmit();
+      $('#go').textContent = '✦ 生成';
+      render();
+      refreshStatus();
+    }
+  }
+
+  function retry(resend){
+    const request = pending;
+    if(!request) return;
+    if(!localAdmin()) return toast('请从本机管理员面板核对批次');
+    return run(async()=>{
+      reading = null;
+      let result;
+      try{result = await lookup(request);}
+      catch(e){
+        if(!resend || !request.items || e.code !== 'batch_not_found') throw e;
+        return deliver(request);
+      }
+      accepted(request,result);
+    });
+  }
+
+  function canSubmit(){
+    recoverOperation();
+    if(pending){
+      render();
+      toast('上次提交状态不明，请先核对接管');
+    }
+    return !pending && !closing;
+  }
+
+  function submit(workflow,batch){
+    if(!canSubmit()) return;
+    if(!Array.isArray(batch) || !batch.length || batch.length > maxCopies) return toast('次数范围为 1 至 '+maxCopies);
+    return run(()=>prepare(workflow,batch));
+  }
+
+  async function checkClose(){
+    reading = null;
+    recoverOperation();
+    try{await sending;}
+    catch(e){if(!pending) throw e;}
+    if(rejected) throw rejected;
+    if(pending){
+      const request = pending;
+      accepted(request,await lookup(request));
+    }
+    await Promise.all(controls.values());
+    await readList();
+    return {accepted:true,active:[...batches.values()].some(active)};
+  }
+
+  function beforeClose(){
+    if(!closing) closing = checkClose().finally(()=>{closing = null;});
+    return closing;
+  }
+  return {submit,canSubmit,restore,beforeClose,refresh,recent,track,signal};
+})();
+if(typeof window !== 'undefined') window.MimiJobs = {restore:batchJobs.restore,beforeClose:batchJobs.beforeClose};
 let watchVersion=0, resumeJob=null;
-function followJob(id){
+function followJob(id,target){
+  if(target && target!==$('#instanceSel')?.value)return toast('请先切回实例 '+target);
   const version=++watchVersion;
   resumeJob=null;
   state.job=id;clearTimeout(state.timer);jobButtons();
   const job=sessionJobs.get(id), box=$('#result');
+  batchJobs.track(job?.status || 'unknown',target);
+  function canTrack(){
+    if(version!==watchVersion)return false;
+    if(!target || target===$('#instanceSel')?.value)return true;
+    $('#renderState').textContent='已暂停跟踪';
+    box.textContent='请切回实例 '+target+' 查看任务';
+    batchJobs.track();
+    return false;
+  }
   $('#renderState').textContent='等待状态';box.textContent='正在获取任务…';$('#jobActions').replaceChildren();
   let missed=0;
   let liveBox=null, liveLabel=null, liveBar=null, liveImg=null, liveRev=null, liveAttached=false;
@@ -116,15 +650,16 @@ function followJob(id){
     return liveBox;
   }
   async function tick(){
-    if(version!==watchVersion)return;
+    if(!canTrack())return;
     if(document.hidden){resumeJob=tick;return;}
     try{
       const d=await api('/api/job?id='+encodeURIComponent(id));
-      if(version!==watchVersion)return;
+      if(!canTrack())return;
       if(job&&!finishedJob(job.status)){job.status=d.status;job.missed=0;jobButtons();}
       $('#renderState').textContent=`${id.slice(0,7)} · ${jobLabels[d.status]||d.status}`;
       const done=finishedJob(d.status);
       if(done){
+        batchJobs.track(d.status,target);
         if(d.status==='done'||d.status==='success'){
           const out=d.outputs?.length?d.outputs:(d.images||[]);
           box.innerHTML=renderOutputs(out);
@@ -137,13 +672,18 @@ function followJob(id){
           }
           if($('#tab-gal').classList.contains('active'))loadGallery(true);
         }else box.textContent=d.status==='cancelled'?'任务已取消':[d.failure?.type,d.failure?.message||d.detail||'任务失败',d.hint].filter(Boolean).join(' · ');
-        if(job)addAction('用相同参数再生成',()=>enqueue(job.workflow,[job.params]));
+        if(job?.params)addAction('用相同参数再生成',()=>{
+          if(canTrack())return enqueue(job.workflow,[job.params]);
+        });
         refreshStatus();return;
       }
       let progress=null;
       if(d.status==='running')progress=await api('/api/progress?id='+encodeURIComponent(id)).catch(()=>null);
-      if(version!==watchVersion)return;
+      if(!canTrack())return;
+      if(progress?.prompt_id && progress.prompt_id!==id)progress=null;
       missed=d.status==='unknown'?missed+1:0;
+      const failed = missed>=10 || progress?.state==='error';
+      batchJobs.track(failed?'error':d.status,target,progress);
       const label=progress?.max ? `采样 ${progress.value} / ${progress.max}` : d.queue_pos!=null?`排队位置 ${d.queue_pos}`:jobLabels[d.status];
       const wrap=ensureLive();
       if(!liveAttached){box.replaceChildren(wrap);liveAttached=true;}
@@ -164,12 +704,13 @@ function followJob(id){
         liveRev=null;liveImg.hidden=true;
       }
     }catch(e){
-      if(version!==watchVersion)return;
+      if(!canTrack())return;
+      batchJobs.track('error',target);
       if(e && (e.status===401 || e.unauthorized)){box.textContent='登录已过期，请重新登录';return;}
       liveAttached=false;
       box.textContent=e.message;missed++;
     }
-    if(missed>=10){box.textContent='暂时找不到该任务，已暂停跟踪。';addAction('重新查询',()=>followJob(id));return;}
+    if(missed>=10){box.textContent='暂时找不到该任务，已暂停跟踪。';addAction('重新查询',()=>followJob(id,target));return;}
     if(typeof window!=='undefined' && window.BridgeSDK && window.BridgeSDK.isAuthLost && window.BridgeSDK.isAuthLost()){
       box.textContent='登录已过期，请重新登录';return;
     }
@@ -314,8 +855,9 @@ function markRemoved(id){
   if(job){job.status='cancelled';jobButtons();}
   if(state.job===id){
     watchVersion++;clearTimeout(state.timer);resumeJob=null;
+    batchJobs.track('cancelled',job?.target);
     $('#renderState').textContent='已移除';$('#result').textContent='该任务已从等待队列移除。';
-  }
+  }else if(job) batchJobs.signal();
 }
 async function removeWaiting(view){
   const {id,remove}=view;
@@ -426,7 +968,8 @@ async function refreshQueue(){
       renderTasks($(selector),[],live,'暂时无法读取');
     }
   };
-  await Promise.all([draw('queue','#liveJobs',true),draw('history','#pastJobs',false),refreshMemory()]);
+  await Promise.all([draw('queue','#liveJobs',true),draw('history','#pastJobs',false),refreshMemory(),batchJobs.refresh()]);
+  if(ver===queueVersion) batchJobs.signal();
   if(ver===queueVersion && notice){
     notice.hidden=!failures.length;
     notice.textContent=[...new Set(failures)].join(' · ');

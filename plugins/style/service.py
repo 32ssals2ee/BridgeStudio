@@ -29,6 +29,7 @@ import functools
 import json
 import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -54,19 +55,23 @@ def _locked(fn):
 
 # ---------------- 存储 ----------------
 
-def _path() -> Path:
-    return config.state_dir("presets") / FILE_NAME
+def _path(*, cfg=None) -> Path:
+    return config.state_root(cfg=cfg) / "presets" / FILE_NAME
 
 
 def _undo_path() -> Path:
     return config.state_dir("presets") / UNDO_NAME
 
 
-def _load() -> dict:
-    f = _path()
+def _load(*, cfg=None, strict=False) -> dict:
+    f = _path(cfg=cfg)
     try:
         info = f.stat()
+    except FileNotFoundError:
+        return {}
     except OSError:
+        if strict:
+            raise
         return {}
     key = (str(f), int(info.st_mtime_ns), int(info.st_size))
     with _LOAD_CACHE_LOCK:
@@ -78,6 +83,8 @@ def _load() -> dict:
     except Exception as exc:
         raise CliError(E_BAD_PARAM, f"画风文件不是合法 JSON：{f}", hint=str(exc))
     if not isinstance(data, dict):
+        if strict:
+            raise CliError(E_BAD_PARAM, "画风预设应为对象")
         return {}
     with _LOAD_CACHE_LOCK:
         if len(_LOAD_CACHE) >= 32:
@@ -206,14 +213,58 @@ def _stack_key(entries: list[dict]) -> tuple:
 
 # ---------------- 查询 ----------------
 
-def _list_styles(data: dict, workflow: str | None = None) -> list[dict]:
+_PRIVATE_PATH = re.compile(r"""(?i)file:/|(?<![a-z])[a-z]:[\\/]|\\\\|(?:^|[\s="'：])/(?!\s)""")
+
+
+def _check_snapshot(value):
+    # safe_public 处理路径字段与绝对路径值。标题、参数键或提示词里也可能嵌有路径。
+    if isinstance(value, str):
+        value.encode("utf-8")
+        if _PRIVATE_PATH.search(value):
+            raise ValueError("画风含本机路径")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_snapshot(key)
+            _check_snapshot(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_snapshot(item)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("画风参数必须是有限数值")
+
+
+def _snapshot_row(name, data):
+    from agentbridge import plugins
+    from agentbridge.services.lora import relative_lora
+
+    label = "<hidden>"
+    try:
+        if not name.strip() or "\0" in name:
+            raise ValueError("画风名称无效")
+        _check_snapshot(name)
+        label = plugins.safe_public(name)
+        row = resolve_style(name, _data=data)
+        if any(not relative_lora(entry["name"]) for entry in row["lora"]):
+            raise ValueError("LoRA 需要相对名称")
+        row["lora"] = registry.dump_lora_specs(row["lora"])
+        _check_snapshot(row)
+        # 脱敏后无法复原配方，避免把占位值当成模型或参数入库。
+        if plugins.safe_public(row) != row:
+            raise ValueError("画风含本机路径")
+    except (CliError, AttributeError, TypeError, ValueError, OverflowError, RecursionError):
+        return {"name": label, "error": "invalid_style"}
+    return row
+
+
+def _list_styles(data: dict, workflow: str | None = None, *, snapshots=False) -> list[dict]:
     rows = []
-    resolved: dict[str, dict | CliError] = {}
     for name in data:
+        if snapshots:
+            rows.append(_snapshot_row(name, data))
+            continue
         row = {"name": name, "workflow": data[name].get("workflow"), "created": data[name].get("created")}
         try:
             r = resolve_style(name, _data=data)
-            resolved[name] = r
             row.update(
                 workflow=r["workflow"],
                 extends=r["extends"],
@@ -222,7 +273,6 @@ def _list_styles(data: dict, workflow: str | None = None) -> list[dict]:
                 param_keys=sorted(r["params"]),
             )
         except CliError as exc:
-            resolved[name] = exc
             row.update(error=exc.message)
         if workflow and row.get("workflow") not in (None, "", workflow):
             continue
@@ -890,6 +940,21 @@ def _api_list(query):
     return {"items": items, "workflows": workflows, "current": current}
 
 
+def style_snapshots(payload):
+    from agentbridge import plugins
+
+    if not plugins.is_local_admin_context():
+        raise CliError("forbidden", "仅本机管理员可读取画风快照")
+    if payload:
+        raise CliError(E_BAD_PARAM, "画风快照不接受参数")
+    try:
+        cfg = config.load()
+        data = _load(cfg=cfg, strict=True)
+    except (CliError, OSError):
+        raise CliError(E_BAD_PARAM, "无法读取画风预设") from None
+    return {"instance_id": cfg["active_instance"], "items": _list_styles(data, snapshots=True)}
+
+
 def style_text(payload):
     from agentbridge import plugins
     if not plugins.can_write():
@@ -952,6 +1017,8 @@ def register_routes(ctx) -> None:
     ctx.register_route("GET", "/api/style/list", _api_list)
     ctx.register_route("GET", "/api/style/text", lambda query: style_text({'name': _q(query, 'name')}))
     ctx.register_capability('style.text', style_text, title='读取画风文本', kind='source', admin_only=True)
+    ctx.register_capability('style.snapshots', style_snapshots, title='读取画风快照', kind='source',
+                            scope='local', admin_only=True)
     ctx.register_route("POST", "/api/style/use", _api_use)
     ctx.register_route("POST", "/api/style/undo", _api_undo)
     ctx.register_route("POST", "/api/style/save", _api_save)

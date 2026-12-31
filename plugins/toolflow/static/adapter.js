@@ -6,7 +6,6 @@
   const results = el('div');
   results.id = 'ac-results';
   let workbench;
-  const drafts = new Map();
   const state = {loading: false, busy: false, generation: 0, requested: '', draft: {}, current: null};
   const post = (path, data) => sdk.api('/api/' + path, {method: 'POST', body: JSON.stringify(data)});
   const call = (op, data = {}) => post('toolflow/v1/adapt', {
@@ -91,19 +90,23 @@
   }
   function edit(key, val) {
     state.draft[key] = val;
+    scenes?.draft.changed();
     $('run').replaceChildren();
   }
   function updateBusy() {
-    $('submit').textContent = state.pendingReceipt ? '核对提交回执' : '生成图像';
-    for (const id of ['preview', 'submit', 'creative', 'ai', 'library', 'create', 'import', 'collect', 'reset']) {
-      $(id).disabled = !state.current || state.loading || state.busy;
+    $('submit').textContent = state.scenePending ? '核对并重试原构图' : state.pendingReceipt ? '核对提交回执' : '生成图像';
+    $('undo-scene').hidden = !state.current?.sceneUndo;
+    $('scene-job').hidden = !state.current || !state.sceneJob;
+    for (const id of ['preview', 'submit', 'creative', 'ai', 'library', 'create', 'import', 'collect', 'reset', 'layout', 'undo-scene']) {
+      $(id).disabled = !state.current || state.loading || state.busy || (id !== 'submit' && !!state.scenePending);
     }
-    $('select').disabled = $('refresh').disabled = state.loading || state.busy;
-    $('tiles').inert = $('modules').inert = state.busy;
+    $('select').disabled = $('refresh').disabled = state.loading || state.busy || !!state.scenePending;
+    $('tiles').inert = $('modules').inert = state.busy || !!state.scenePending;
   }
   function reset() {
     state.draft = Object.create(null);
     state.current.imageUndo = null;
+    state.current.sceneUndo = state.current.scene = null;
     styles.reset();
     state.preview = null;
     state.variants = Object.fromEntries(state.current.fields.map(f => [f.key, f.variant_defaults]));
@@ -115,10 +118,18 @@
     render();
   }
   async function load(wanted, refresh = false) {
-    if (state.busy) return;
-    const saved = window.ToolflowCreative.snapshot();
-    if (saved) {
-      drafts.set(saved.workflow,saved.draft);
+    if (state.busy || state.scenePending) return;
+    if (state.current && scenes) {
+      state.busy = true;
+      updateBusy();
+      try { await scenes.draft.save(); }
+      catch (error) {
+        if (!refresh || !confirm(error.message + '。放弃本页未保存的编辑并重载？')) {
+          $('select').value = state.id;
+          syncWorkflow();
+          return notify(error.message,true);
+        }
+      } finally { state.busy = false; updateBusy(); }
     }
     if (modal.open) modal.close();
     const gen = ++state.generation;
@@ -144,13 +155,16 @@
       if (!items.length) throw Error('请点击「导入工作流」或拖入工作流 JSON');
       const data = await call('open', {id, refresh});
       if (gen !== state.generation) return;
+      const doc = scenes && await scenes.draft.read('toolflow.' + data.version);
+      if (gen !== state.generation) return;
       state.current = data;
       sessionStorage.setItem('toolflow.adapter', id);
       reset();
       notify(state.pendingReceipt ? '上次提交回执未确认，请先核对。' : '');
       state.loading = false;
-      window.ToolflowCreative.loaded(drafts.get(id));
-      drafts.delete(id);
+      const stored = doc && scenes.draft.restore(doc);
+      window.ToolflowCreative.loaded(stored);
+      if (state.scenePending) await scenes.draft.recover();
     } catch (err) {
       if (gen === state.generation) notify(err.message, true);
     } finally {
@@ -158,6 +172,7 @@
     }
   }
   window.ToolflowAdapter = {
+    startScenes:() => scenes.start(),
     open(id, refresh = false) {
       state.requested = id;
       state.refresh = refresh;
@@ -172,7 +187,11 @@
     activate(refresh = false) {
       if (state.loading && !state.requested && !refresh && !state.refresh) return;
       const requested = state.requested;
-      const id = requested || sessionStorage.getItem('toolflow.adapter');
+      let id = requested || sessionStorage.getItem('toolflow.adapter');
+      if (!id) {
+        try { id = localStorage.getItem('toolflow.lastScene'); }
+        catch { id = ''; } // Storage may be disabled. Use the first available workflow.
+      }
       state.requested = '';
       if (!state.current || state.id !== id || state.refresh || refresh) state.pending = load(id, state.refresh || refresh);
       else if (requested) window.ToolflowCreative.loaded();
@@ -181,7 +200,7 @@
   };
   $('select').onchange = () => { state.pending = load($('select').value); };
   $('refresh').onclick = () => { state.pending = load(state.id, true); };
-  $('reset').onclick = reset;
+  $('reset').onclick = () => { reset(); updateBusy(); scenes?.draft.changed(); };
   $('close').onclick = () => modal.close();
   function remember(box, key, open = false, fill) {
     const storage = 'toolflow.fold.' + state.current.version + '/' + key;
@@ -628,6 +647,10 @@
   }
   async function run(submit, single = false) {
     if (state.busy || state.loading || !state.current) return;
+    if (submit && !single && !state.pendingReceipt && (state.scenePending || state.current.scene)) {
+      try { return await scenes.draft.generate(); }
+      catch (error) { notify(error.message,true); return; }
+    }
     state.busy = true;
     updateBusy();
     notify('');
@@ -683,14 +706,7 @@
   }
   $('preview').onclick = () => run(false);
   $('submit').onclick = () => run(true);
-  $('layout').onclick = guard(() => {
-    const panels = window.parent.agentBridgePanels;
-    if (panels && !panels.list().some(panel => panel.id === 'previz')) throw Error('请先启用构图预演插件');
-    const tab = document.getElementById('previz-tab');
-    tab.hidden = false;
-    tab.click();
-    tab.focus();
-  });
+  const scenes = window.ToolflowPreviz?.connect({...editors,$,sdk,call,tools,activeFields,updateBusy});
   window.ToolflowImages.connect({state, styles, edit, render, value, visible, run, post, el, select, dialog, modal, button});
   window.ToolflowCreative.connect({state, styles, $, edit, render, value, activeFields,
     recipeKeys, references, el, select, dialog, modal, button, guard, line, code, input, notify});

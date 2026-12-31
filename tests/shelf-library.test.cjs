@@ -18,12 +18,14 @@ class Element {
     this.options = [];
   }
   addEventListener(k, fn) { this.events[k] = fn; }
+  get firstElementChild() { return this.children[0]; }
+  after(node) { this.next = node; }
   setAttribute(k, v) { this[k] = v; }
   append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children.flatMap(child => child.tag==='fragment' ? child.children : [child]); }
+  replaceChildren(...children) { this.children = children; }
   querySelector(k) { return this.controls[k] ||= new Element(k); }
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() { this.open = false; this.events.close?.(); }
   closest() { return null; }
   add(option) { this.options.push(option); this.value = option.value; }
   find(name) {
@@ -37,19 +39,24 @@ class Element {
 function harness() {
   const window = new Element('window'), body = new Element('body');
   const tab = new Element('tab'), buttons = new Element('tools'), actions = new Element('actions');
-  const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,main:body};
+  const lightbox = new Element('dialog');
+  const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,'#shelfLightbox':lightbox,main:body};
   const posts = [], messages = [], opened = [], gets = [];
   const fileInput = new Element('input');
   const record = {kind:'vault',scope:'lib-A',path:'images/one.png',size:140,mtime:7,name:'one.png'};
   const app = {record, locate:record, meta:{positive:'prompt',negative:'noise',sampler:{seed_text:'18446744073709551001',sampler:'euler'},size:[512,768]}};
   const context = {
-    window, document:{body,createElement:tag=>tag==='input' ? fileInput : new Element(tag),createDocumentFragment:()=>new Element('fragment')}, $:q=>nodes[q],
+    window, document:Object.assign(new Element('document'),{body,createElement:tag=>tag==='input' ? fileInput : new Element(tag)}), $:q=>nodes[q],
+    AbortController, setTimeout, clearTimeout,
     toast:s=>messages.push(s), Image:class extends Element{constructor(){super('image');}},
     URL:{createObjectURL:()=> 'blob:test',revokeObjectURL:()=>{}},URLSearchParams,
     Option:class { constructor(name,value) {this.value=value;} },
     fileToBase64:async()=> 'fixture-base64',
-    api:async path=>{
+    api:async (path, options)=>{
+      if (options?.method === 'POST') return context.post(path, JSON.parse(options.body));
       gets.push(path);
+      if (path.startsWith('/api/intake/assets?')) return app.assets?.(new URLSearchParams(path.split('?')[1]), options.signal) ??
+        {scope:'index', items:[], counts:{total:0}, next_cursor:null};
       if (path.startsWith('/api/intake/gallery?')) return {total:1,items:[record]};
       if (path.startsWith('/api/intake/locate?')) return app.locate;
       if (path==='/api/intake/libraries') return {libraries:[{id:'target',type:'prompt-json',name:'库'}]};
@@ -62,11 +69,24 @@ function harness() {
       throw Error('unexpected '+p);
     }
   };
-  window.MediaShelf = {open(item) {opened.push(item);window.events['shelf:detail']({detail:item});}};
+  window.MediaShelf = {open(item) {lightbox.showModal();opened.push(item);window.events['shelf:detail']({detail:item});}};
+  window.BridgeAnnotations = {key:(...parts)=>JSON.stringify(parts.map(String)), mount:(slot, options)=>{app.note=options;}};
+  window.ShelfGrid = ({grid, create, dispose, nearEnd}) => {
+    app.nearEnd = nearEnd;
+    function clear() { grid.children.forEach(dispose); grid.replaceChildren(); }
+    function append(rows) { grid.append(...rows.map(create)); }
+    return {clear, append, anchor:()=>grid.scrollTop, set(rows, top=0) { clear(); grid.scrollTop=top; append(rows); }};
+  };
+  window.ShelfGrid.image = (img,url) => {img.src=url;};
+  window.ShelfGrid.release = img => {img.released=true;};
   vm.runInNewContext(source,context);
   const dialog=body.children[0];
   function drop(files){tab.events.drop({dataTransfer:{files},preventDefault(){}});}
-  return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window,context,fileInput};
+  const grid=dialog.querySelector('.library-grid'), picker=dialog.querySelector('select');
+  const search=dialog.querySelector('input'), status=dialog.querySelector('[role=status]');
+  const browse=()=>buttons.find('库内图片').onclick();
+  return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window,context,fileInput,
+    lightbox,grid,picker,search,status,browse};
 }
 
 test('temporary drop scans only and sends bytes for import only after choosing a library and confirming',async()=>{
@@ -204,4 +224,161 @@ test('temporary reference uses the chosen visible slot and ignores a late upload
   finish({ref:'fresh.jpg'});await pending;
   assert.deepEqual(filled,[[slots[1].input,'fresh.jpg','preview-ref.jpg']]);
   assert.deepEqual(pages,['gen']);
+});
+
+const indexed = {scope:'index+1', id:15, resource_id:'a/b', version:'v=1', kind:'image', slug:'Ink',
+  preview_ready:false, has_original:true, last_status:'offline'};
+const page = (items, next_cursor=null) => ({scope:indexed.scope, items, counts:{total:items.length}, next_cursor});
+const detail = {...indexed, variants:[{role:'original',mime:'image/webp',size:123,width:320,height:240}],
+  style:{model:'Moss', positive:'sky', sampler:{seed_text:'18446744073709551614'}}};
+const queryOf = url => Object.fromEntries(new URL(url, 'http://localhost').searchParams);
+
+test('indexed cards, metadata, and explicit original operations share one versioned reference', async () => {
+  const h = harness();
+  h.app.assets = q => q.has('view') ? page([indexed]) : detail;
+  const fetched = [];
+  h.context.fetch = async url => { fetched.push(url); return {ok:true, blob:async()=>({size:123})}; };
+  await h.browse();
+  assert.equal(h.gets.length, 1);
+  assert.equal(queryOf(h.gets[0]).view, 'image');
+  const card = h.grid.firstElementChild, img = card.firstElementChild;
+  assert.match(card.title, /离线/);
+  const ref = {scope:indexed.scope, resource_id:indexed.resource_id, version:indexed.version};
+  assert.ok(img.src.startsWith('/api/intake/assets/preview?'));
+  assert.deepEqual(queryOf(img.src), {...ref, size:'320'});
+  img.onerror();
+  assert.equal(img.next.textContent, '预览不可用');
+  assert.ok(!img.src.includes('original'));
+  h.grid.scrollTop = 450;
+  await card.onclick();
+  assert.equal(img.released, true);
+  assert.equal(h.grid.children.length, 0);
+  const item = h.opened[0];
+  assert.deepEqual(queryOf(h.gets[1]), ref);
+  assert.ok(item.preview.startsWith('/api/intake/assets/preview?'));
+  assert.deepEqual(queryOf(item.preview), {...ref, size:'640'});
+  assert.ok(item.url.startsWith('/api/intake/assets/original?'));
+  assert.deepEqual(queryOf(item.url), ref);
+  assert.equal(item.settings.seed, detail.style.sampler.seed_text);
+  assert.equal(item.settings.height, 240);
+  assert.equal(item.auto.model, 'Moss');
+  assert.equal(h.app.note.type, 'asset');
+  assert.equal(h.app.note.id, JSON.stringify([indexed.scope, '15']));
+  assert.ok(h.actions.find('原图离线'));
+  await h.actions.find('选择入库目标').onclick();
+  assert.deepEqual(fetched, []);
+  assert.deepEqual(h.posts, []);
+  await h.actions.find('确认入库').onclick();
+  assert.deepEqual(fetched, [item.url]);
+  assert.equal(h.posts[0][1].data_b64, 'fixture-base64');
+  h.lightbox.close();
+  assert.equal(h.grid.scrollTop, 450);
+  assert.match(h.grid.firstElementChild.title, /Ink/);
+});
+
+test('near-end and manual paging share a request, filtering aborts it and starts at the first cursor', async () => {
+  const h = harness();
+  const pending = [];
+  h.app.assets = (params,signal) => {
+    if (!params.has('cursor') && !params.has('filters')) return page([indexed], 'next+1');
+    return new Promise(resolve => pending.push({params,signal,resolve}));
+  };
+  await h.browse();
+  const more = h.dialog.querySelector('[data-bottom]').find('加载更多');
+  h.app.nearEnd();
+  await more.onclick();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].params.get('cursor'), 'next+1');
+  assert.equal(pending[0].params.get('scope'), indexed.scope);
+  const first = h.grid.firstElementChild;
+  pending[0].resolve(page([{...indexed, resource_id:'other'}], 'next+2'));
+  await tick();
+  assert.equal(h.grid.firstElementChild, first);
+  assert.equal(h.grid.children.length, 2);
+  h.app.nearEnd();
+  let delayed;
+  h.context.setTimeout = fn => {delayed=fn;};
+  h.search.value = ' 地图 & Sky ';
+  h.search.oninput();
+  assert.ok(pending[1].signal.aborted);
+  assert.equal(first.firstElementChild.released, true);
+  delayed();
+  const filter = pending[2].params;
+  assert.deepEqual(JSON.parse(filter.get('filters')), {q:'地图 & Sky'});
+  assert.equal(filter.get('scope'), indexed.scope);
+  assert.equal(filter.has('cursor'), false);
+  pending[2].resolve(page([]));
+  pending[1].resolve(page([indexed]));
+  await tick();
+  assert.equal(h.grid.children.length, 0);
+  assert.equal(more.hidden, true);
+  assert.ok(!h.gets.some(path => path.includes('/gallery?')));
+});
+
+test('forbidden reads and stale versions fail closed, retry stays on the same resource page', async () => {
+  const h = harness();
+  h.app.assets = () => {throw Object.assign(Error('无权访问'), {status:403});};
+  await h.browse();
+  assert.match(h.status.textContent, /无权访问/);
+  assert.equal(h.gets.length, 1);
+  h.app.assets = () => page([{...indexed,scope:'elsewhere'}]);
+  const retry = h.dialog.querySelector('[data-bottom]').find('重试');
+  await retry.onclick();
+  assert.equal(h.grid.children.length, 0);
+  assert.match(h.status.textContent, /变化/);
+  h.app.assets = q => q.has('view') ? page([indexed]) : {...detail,version:'new'};
+  await retry.onclick();
+  await h.grid.firstElementChild.onclick();
+  assert.equal(h.opened.length, 0);
+  assert.match(h.status.textContent, /版本/);
+  let finish, inspection;
+  h.app.assets = (_,signal) => new Promise(resolve => {finish=resolve;inspection=signal;});
+  const read = h.grid.firstElementChild.onclick();
+  h.dialog.querySelector('[data-close]').onclick();
+  assert.ok(inspection.aborted);
+  finish(detail);
+  await read;
+  assert.equal(h.opened.length, 0);
+  assert.equal(h.grid.children.length, 0);
+  assert.ok(h.gets.every(url => url.startsWith('/api/intake/assets?')));
+});
+
+test('an old host supports the original source picker and annotation links', async () => {
+  const h = harness();
+  h.app.assets = () => ({scope:'index', items:[indexed]});
+  await h.browse();
+  assert.equal(h.picker.value, 'all');
+  assert.equal(h.grid.children.length, 1);
+  h.picker.value='upload';
+  h.picker.onchange();
+  assert.equal(h.grid.children.length, 0);
+  h.picker.value='vault';
+  h.picker.onchange();
+  assert.equal(h.grid.firstElementChild.title, h.app.record.name);
+  h.dialog.close();
+  await h.window.openShelfNote({type:'vault', parts:[h.app.record.scope, h.app.record.path]});
+  assert.equal(h.opened[0].source, 'vault');
+  assert.equal(h.app.note.id, JSON.stringify([h.app.record.scope,h.app.record.path]));
+  assert.equal(h.gets.filter(url=>url.startsWith('/api/intake/locate?')).length, 1);
+  h.app.locate = {...h.app.record, kind:'upload'};
+  await h.window.openShelfNote({type:'vault', parts:[h.app.record.scope, h.app.record.path]});
+  assert.equal(h.opened.length, 1);
+  assert.equal(h.posts.length, 1);
+});
+
+test('closing the detail aborts the original read before import', async () => {
+  const h = harness();
+  h.app.assets = q => q.has('view') ? page([indexed]) : detail;
+  let signal, finish;
+  h.context.fetch = (_,opts) => new Promise(resolve => {signal=opts.signal;finish=resolve;});
+  await h.browse();
+  await h.grid.firstElementChild.onclick();
+  await h.actions.find('选择入库目标').onclick();
+  const sending = h.actions.find('确认入库').onclick();
+  h.lightbox.close();
+  assert.ok(signal.aborted);
+  finish({ok:true, blob:async()=>({size:123})});
+  await sending;
+  assert.deepEqual(h.posts, []);
+  assert.deepEqual(h.messages, []);
 });
