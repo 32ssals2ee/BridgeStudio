@@ -13,6 +13,7 @@ _FIELDS = {
     'link': {'recipe', 'image'}, 'unlink': {'recipe', 'image'},
     'split': {'recipe'}, 'main': {'recipe'}, 'use': {'recipe'},
     'merge': {'recipe', 'target'}, 'exclude': {'recipe', 'target'},
+    'exclude_visual': {'image', 'target'},
     'favorite': {'recipe', 'image', 'family_id', 'value'},
     'undo': set(), 'sync': set(), 'rebuild': set(),
 }
@@ -68,6 +69,9 @@ def get(query):
     params = resources._page_params(resources._params(query))
     index, state, settings = _open(params)
     scope = resources.index_scope(index.database)
+    if params.get('view') == 'visual':
+        from . import visual_neighbors
+        return visual_neighbors.search(index, state, settings, scope, params)
     inventory = _inventory(params.get('filters'))
     with recipe_store.ready(index, state, settings) as db:
         revision = recipe_store.revision(db)
@@ -164,6 +168,11 @@ def _edits(db, body):
     action, scope = body['action'], body['scope']
     if action == 'favorite':
         return _favorite(db, body)
+    if action == 'exclude_visual':
+        first, second = sorted(_image(db, scope, body.get(field)) for field in ('image', 'target'))
+        if first == second:
+            raise CliError('bad_param', '请选择两张不同的例图。')
+        return [('visual', first, second, '1')]
     if action in ('link', 'unlink'):
         key, version = _reference(body.get('recipe'), scope, 'recipe_id')
         image = _image(db, scope, body.get('image'))
@@ -238,7 +247,7 @@ def post(query, body):
     with recipe_store.ready(index, state, settings, write=True) as db:
         if recipe_store.revision(db) != body['revision']:
             raise CliError('asset_conflict', '画风库已变更，请刷新后再操作。')
-        if action not in ('sync', 'rebuild', 'undo', 'create'):
+        if action not in ('sync', 'rebuild', 'undo', 'create', 'exclude_visual'):
             recipe_query.prepare(db)
         before = db.total_changes
         if action in ('create', 'update'):
