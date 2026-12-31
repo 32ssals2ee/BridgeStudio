@@ -97,6 +97,32 @@ test('clean requires a current, nonempty single-category plan and explicit confi
   assert.equal(calls.at(-1).revision, 'r2');
 });
 
+test('training preview uses fresh reclaimable bytes and requires confirmation before clearing', async () => {
+  const item = {key: 'training', label: '训练临时文件', entries: 3, bytes: 100, reclaimable: 60, can_clean: true};
+  const {nodes, calls, replies} = await panel({...snapshot, categories: [item]});
+  assert.match(nodes.categories.text, /训练临时文件.*100 B.*3 项.*可回收 60 B/);
+  const button = () => nodes.caches.children.at(-1).children.at(-1);
+  const plan = {plan: 'fresh', bytes: 42, expires_in: 120};
+  replies.push({bytes: 0, plan: null}, plan, plan, {removed_bytes: 42},
+    {...snapshot, categories: [{...item, can_clean: false, reclaimable: 0}]});
+  await button().onclick();
+  assert.equal(nodes.confirm.hidden, true);
+  nodes.cancel.onclick();
+  await button().onclick();
+  assert.match(nodes.details.text, /已结束.*42 B.*原图.*标注.*结果.*120 秒/);
+  nodes.cancel.onclick();
+  await nodes.confirm.onclick();
+  assert.equal(calls.length, 3);
+  await button().onclick();
+  await Promise.all([nodes.confirm.onclick(), nodes.confirm.onclick()]);
+  assert.deepEqual(calls.slice(3), [
+    {action: 'plan', category: 'training', revision: 'r1'},
+    {action: 'clear', category: 'training', revision: 'r1', plan: 'fresh', confirm: true}, 'get'
+  ]);
+  assert.match(nodes.status.text, /已移除 42 B/);
+  assert.equal(button().disabled, true);
+});
+
 test('location changes require a viable plan and use exactly the reviewed paths', async () => {
   const {nodes, calls, replies} = await panel();
   const plan = {plan: 'move', drives: [{label: 'B', free: 100, total: 200, required: 150}], notes: ['空间不足']};

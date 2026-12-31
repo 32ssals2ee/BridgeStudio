@@ -104,6 +104,82 @@ class Space(unittest.TestCase):
             self.assertIsNone(missing['categories'][0]['bytes'])
             self.reject('not_found', 'plan', category='assets')
 
+    def test_training_cleanup_rechecks_provider_session_and_activity(self):
+        instance = storage.snapshot()['instance']
+        state = dict(instance=instance, active=False)
+        usage = dict(bytes=80, entries=3, reclaimable=60, revision='training-version')
+        calls = []
+        ctx = plugins.PluginContext('training', self.base, {}, permissions_decl={'fs': ['read', 'write']})
+        ctx.register_capability('training.usage', lambda: usage, admin_only=True, scope='local')
+        ctx.register_capability('training.status', lambda: state, admin_only=True, scope='local')
+
+        def clear(query, body):
+            calls.append(body)
+            if usage['revision'] == 'interrupted':
+                raise CliError('unavailable', '清理中断，请重新核对。')
+            if body['revision'] != usage['revision']:
+                raise CliError('conflict', '缓存已变化。')
+            return dict(bytes=20, entries=1, reclaimable=0, revision='next')
+
+        clear.local_browser_only = True
+        ctx.register_route('POST', '/api/training/clear', clear)
+        providers = plugins.discover()
+        providers.append(ctx)
+
+        def row():
+            return next(item for item in self.get(ROUTE)['categories'] if item['key'] == 'training')
+
+        def preview():
+            plan = self.manage('plan', category='training')
+            self.assertEqual(plan['bytes'], 60)
+            return dict(category='training', plan=plan['plan'], confirm=True)
+
+        self.assertTrue(row()['can_clean'])
+        fields = preview()
+        self.reject('bad_param', 'clear', **dict(fields, confirm=1))
+        state['active'] = True
+        self.assertFalse(row()['can_clean'])
+        self.reject('busy', 'clear', **fields)
+        state['active'] = False
+        self.reject('version_conflict', 'clear', **fields)
+        fields = preview()
+        ctx.permissions['fs'].remove('write')
+        self.assertFalse(row()['can_clean'])
+        self.reject('permission_denied', 'clear', **fields)
+        ctx.permissions['fs'].append('write')
+        fields = preview()
+        with patch.object(plugins, 'browser_session_revoked', return_value=True):
+            self.reject('forbidden', 'clear', **fields)
+        fields = preview()
+        providers.remove(ctx)
+        self.reject('not_found', 'clear', **fields)
+        providers.append(ctx)
+        fields = preview()
+        with patch.object(storage.time, 'monotonic', return_value=10**12):
+            self.reject('version_conflict', 'clear', **fields)
+        fields = preview()
+        state['instance'] = 'other'
+        self.reject('version_conflict', 'clear', **fields)
+        state['instance'] = instance
+        self.assertEqual(calls, [])
+        fields = preview()
+        usage['revision'] = 'changed'
+        self.reject('conflict', 'clear', **fields)
+        self.assertEqual(calls, [dict(instance=instance, confirm=True, revision='training-version')])
+        usage['revision'] = 'interrupted'
+        fields = preview()
+        self.reject('unavailable', 'clear', **fields)
+        self.reject('version_conflict', 'clear', **fields)
+        usage['revision'] = 'recovered'
+        fields = preview()
+        self.assertEqual(self.manage('clear', **fields)['removed_bytes'], 60)
+        self.reject('version_conflict', 'clear', **fields)
+        self.assertEqual([call['revision'] for call in calls], ['training-version', 'interrupted', 'recovered'])
+        usage['reclaimable'] = 0
+        self.assertIsNone(self.manage('plan', category='training')['plan'])
+        usage.pop('revision')
+        self.assertIsNone(row()['bytes'])
+
     def test_ai_cleanup_delegates_only_to_registered_owner(self):
         owner = SimpleNamespace(usage=lambda: dict(entries=3, bytes=60, database_bytes=8192, budget_bytes=1024))
         with patch.dict(sys.modules, {'agentbridge.services.ai_cache': owner}):

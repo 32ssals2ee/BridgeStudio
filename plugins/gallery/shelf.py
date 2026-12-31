@@ -878,8 +878,10 @@ def register(ctx):
             except (OSError, sqlite3.Error, UnicodeError):
                 raise CliError('gallery_io', '目录或索引暂不可用，请检查文件与目录权限。') from None
         call.local_browser_only = True
-        if name == 'storage':
+        if name in ('storage', 'watch'):
             call.no_store = True
+        if name == 'watch':
+            call.browser_session_only = True
         ctx.register_route(method, '/api/gallery/' + name, call)
 
     def trash(q):
@@ -898,10 +900,34 @@ def register(ctx):
         from .storage import execute
         return execute(body)
 
+    watches = None
+    watch_lock = threading.Lock()
+    retired = False
+
+    def stop_watches():
+        nonlocal retired
+        with watch_lock:
+            retired = True
+            if watches:
+                watches.retire()
+
+    ctx.register_retire(stop_watches)
+
+    def watch(body):
+        nonlocal watches
+        with watch_lock:
+            if retired:
+                raise CliError('unavailable', '图库已停用，请刷新。')
+            if watches is None:
+                from .watch import OutputWatches
+                watches = OutputWatches()
+        return watches.execute(body)
+
     ctx.register_static('/plugin/gallery')
     ctx.register_panel(dict(id='gallery', title='空间管理', order=90))
     mount('GET', 'storage', usage)
     mount('POST', 'storage', manage)
+    mount('POST', 'watch', watch)
 
     mount('POST', 'semantic', semantic)
     mount('GET', 'copies', sharing.listing)
