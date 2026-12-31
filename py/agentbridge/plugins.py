@@ -56,7 +56,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__, config, pathsafe
-from . import permissions, plugin_contract, plugin_logs, plugin_registry, plugin_settings
+from . import permissions, plugin_contract, plugin_logs, plugin_settings
 from .filelock import FileLock, atomic_write_json
 
 API_VERSION = 2
@@ -238,6 +238,56 @@ from .plugin_catalog import (
     _scrub_paths,
     build_catalog,
 )
+
+
+def _registry_path() -> Path:
+    return config.global_state_root() / "plugin_registry.json"
+
+
+def _registry_load() -> dict:
+    """发现与包管理共用登记校验，精简宿主读取状态时无需加载安装工具。"""
+    try:
+        data = plugin_contract.decode(_registry_path().read_text(encoding='utf-8-sig'))
+        packages = data["packages"]
+        if not isinstance(packages, dict):
+            raise ValueError()
+        for pid, record in packages.items():
+            if not _PLUGIN_ID.fullmatch(pid) or not plugin_contract.VERSION.fullmatch(record["version"]):
+                raise ValueError()
+            if type(record.get('data_version', 1)) is not int or not 1 <= record.get('data_version', 1) <= 65535:
+                raise ValueError()
+            history = record["previous"]
+            if not isinstance(history, list):
+                raise ValueError()
+            for item in history:
+                if (not plugin_contract.VERSION.fullmatch(item["version"]) or
+                        not isinstance(item["backup"], str) or not item["backup"]):
+                    raise ValueError()
+        removed = data.setdefault('removed', {})
+        if not isinstance(removed, dict) or packages.keys() & removed.keys():
+            raise ValueError()
+        for pid, row in removed.items():
+            if not _PLUGIN_ID.fullmatch(pid) or not isinstance(row, dict):
+                raise ValueError()
+            if not re.fullmatch(re.escape(pid) + r'-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?', row['archive']):
+                raise ValueError()
+            if type(row.get('data_version', 1)) is not int or not 1 <= row.get('data_version', 1) <= 65535:
+                raise ValueError()
+            if row.get('restorable'):
+                if not plugin_contract.VERSION.fullmatch(row['version']):
+                    raise ValueError()
+                if not re.fullmatch('[a-f0-9]{64}', row['tree_sha256']):
+                    raise ValueError()
+        return data
+    except FileNotFoundError:
+        return {"packages": {}, "removed": {}}
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise CliError("plugin_error", f"插件登记读取失败：{type(exc).__name__}") from exc
+
+
+def registry_snapshot() -> dict:
+    with _discover_lock:
+        return _registry_load()
 
 
 def _disabled_ids():
@@ -1074,7 +1124,7 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
         raise ValueError("官方插件必须使用发行入口")
     elif not installing and pid not in permissions.CORE_PLUGINS:
         if registry is None:
-            registry = plugin_registry.load()
+            registry = _registry_load()
         if pid in registry['removed'] or pid in registry['packages']:
             from . import plugin_packages
             plugin_packages.verify_official(directory, registry)
@@ -1243,7 +1293,7 @@ def _scan(previous, errors):
     kept = [previous[e["dir"]] for e in errors]
     skip = set(_disabled_ids()) | {ctx.plugin_id for ctx in kept}
     try:
-        registry = plugin_registry.load()
+        registry = _registry_load()
         skip.update(registry['removed'].keys() - permissions.CORE_PLUGINS)
     except CliError as exc:
         if previous:
@@ -1574,8 +1624,8 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         directory, manifest = _plugin_dir(plugin_id)
         disabled = _disabled_ids()
         # 旧版本手工移回原归档后仍需明确启用。先核对目录与卸载时的摘要。
-        from . import plugin_packages
-        if plugin_id in disabled and plugin_id in plugin_packages.registry_snapshot()['removed']:
+        if plugin_id in disabled and plugin_id in _registry_load()['removed']:
+            from . import plugin_packages
             plugin_packages.adopt_restored(directory)
         old_err = _error_for(plugin_id) or {}
         if target is not None:
@@ -1666,7 +1716,7 @@ def _catalog_locked(loaded, errors):
     inactive = directories.keys() - {ctx.plugin_id for ctx in loaded}
     if inactive:
         try:
-            removed = plugin_registry.load()['removed']
+            removed = _registry_load()['removed']
             for pid in inactive.intersection(removed) - permissions.CORE_PLUGINS:
                 directories.pop(pid)
         except CliError as exc:
@@ -1907,8 +1957,7 @@ def settings_schema(plugin_id: str) -> list[dict]:
     for ctx in discover():
         if ctx.plugin_id == plugin_id:
             return list(ctx.settings_schema or [])
-    from . import plugin_packages
-    if plugin_id not in permissions.CORE_PLUGINS and plugin_id in plugin_packages.registry_snapshot()['removed']:
+    if plugin_id not in permissions.CORE_PLUGINS and plugin_id in registry_snapshot()['removed']:
         raise CliError('not_found', '插件已卸载')
     directory = _plugin_dir_path(plugin_id)
     try:
@@ -2019,14 +2068,13 @@ def route_owner(method: str, path: str) -> str | None:
 
 def diagnose_plugins() -> dict:
     """插件中心诊断摘要：加载错误 + 日志统计 + 本地包注册表。"""
-    from . import plugin_logs, plugin_packages
     snap = snapshot()
     return {
         "missing_core": sorted(permissions.CORE_PLUGINS - {item['id'] for item in snap['plugins']}),
         "core_only": os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1',
         "errors": snap.get("errors", []),
         "logs": plugin_logs.stats(),
-        "packages": plugin_packages.registry_snapshot().get("packages", {}),
+        "packages": registry_snapshot()["packages"],
         "slots": len(ui_slots()),
         "drops": len(ui_drops()),
     }

@@ -23,7 +23,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import __version__, config, pathsafe, permissions, plugin_contract, plugin_logs
-from . import plugin_registry, plugin_settings, plugins
+from . import plugin_settings, plugins
 from .filelock import FileLock, atomic_write_json
 from .output import CliError
 from .plugin_catalog import _metadata
@@ -42,12 +42,11 @@ def _bad(msg: str, hint: str = "") -> CliError:
 
 
 def _registry_save(data: dict) -> None:
-    atomic_write_json(plugin_registry.path(), data)
+    atomic_write_json(plugins._registry_path(), data)
 
 
 def registry_snapshot() -> dict:
-    with plugins._discover_lock:
-        return plugin_registry.load()
+    return plugins.registry_snapshot()
 
 
 def _digest(directory):
@@ -94,7 +93,7 @@ def verify_official(directory, registry):
 
 def verify_installed(directory, registry=None):
     if registry is None:
-        registry = plugin_registry.load()
+        registry = plugins._registry_load()
     if directory.name in registry['removed']:
         raise _bad('扩展已卸载，请从插件管理装回')
     record = registry['packages'].get(directory.name)
@@ -286,8 +285,8 @@ def rollback_local(plugin_id: str, *, confirm: bool = False, activate: bool = Fa
 @contextmanager
 def _registry_change():
     try:
-        with FileLock(plugin_registry.path().with_suffix(".lock"), timeout=3, required=True):
-            yield plugin_registry.load()
+        with FileLock(plugins._registry_path().with_suffix(".lock"), timeout=3, required=True):
+            yield plugins._registry_load()
     except (OSError, zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError) as exc:
         raise CliError("plugin_error", f"插件包处理失败：{type(exc).__name__}") from exc
 
