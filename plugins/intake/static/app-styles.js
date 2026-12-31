@@ -39,15 +39,24 @@ async function jumpToNote() {
 function workflowStyleButton(item) {
   const send = el('button', 'btn', '发送到工作流总控');
   send.type = 'button';
-  send.onclick = () => {
+  send.onclick = async () => {
+    if (send.disabled) return;
+    send.disabled = true;
     try {
       const deliver = window.parent.beginWorkflowStyle?.(document);
       if (!deliver) throw Error('请在工作台中打开画风档案库');
-      const archive = item.scope ? {id:item.id, scope:item.scope} : {
-        title:item.title, groups:item.groups, inactive:item.inactive, all_loras:item.all_loras
-      };
+      const keys = item.scope ? ['id','scope','resource_id','version'] :
+        ['title','archive_status','archive_version','groups','inactive','all_loras'];
+      if (!item.scope && item.archive_version) {
+        await RecipeDraft.verifyArchive(item);
+        if (item.archive_status === 'complete') keys.push('archive_groups');
+      }
+      const archive = Object.fromEntries(keys.filter(key => Object.hasOwn(item,key)).map(key => [key,item[key]]));
+      const modelVersion = item.model_version || item.style?.model_version;
+      if (modelVersion) archive.model_version = modelVersion;
       deliver({archive});
     } catch (error) { toast(errText(error), 'err'); }
+    finally { send.disabled = false; }
   };
   return send;
 }
@@ -213,8 +222,8 @@ function styleCard(item) {
       return styleToRecipe(source, recipeBtn);
     });
     actions.appendChild(recipeBtn);
-    if (window.parent !== window) actions.append(workflowStyleButton(original));
   }
+  if (embedded) actions.append(workflowStyleButton(original));
   if (item?.library_id && item.file) notes?.mount(actions,{type:'intake-style',
     id:notes.key(item.library_id,item.file),title:item.title||item.file,getText:()=>words(item)});
   main.appendChild(actions);

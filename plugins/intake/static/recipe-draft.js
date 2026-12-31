@@ -481,5 +481,5 @@ window.RecipeDraft = (() => {
     actions.append(button('应用画风',()=>begin('style'),true),button('恢复整份草稿',()=>begin('restore')));
     if (compare) actions.append(button('对照生成',()=>begin('compare')));
   }
-  return {mount, works, archive};
+  return {mount, works, archive, verifyArchive};
 })();
