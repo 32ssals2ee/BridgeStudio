@@ -1,0 +1,385 @@
+// Only the operation reference survives reloads. Snapshots stay in the ledger.
+(() => {
+  'use strict';
+  const labels = {accepted:'待派发', submitting:'投递中', submitted:'已投递', running:'运行中',
+    completed:'已完成', failed:'失败', receipt_unknown:'回执待核对', cancelled:'已取消'};
+  const actions = {branch:'工作流接力', reseed:'换种子', retry:'重试失败阶段'};
+  const admin = () => window.agentBridgePanels?.ready() && window.agentBridgePanels.localAdmin();
+  const works = data => post('/api/studio/works', data);
+  const key = 'mimi.pendingRelay';
+  const dialog = taskElement('dialog', 'work-history');
+  const status = taskElement('div', 'work-message');
+  const receipt = taskElement('div', 'row work-receipt');
+  const body = taskElement('fieldset');
+  const close = taskButton('关闭', '', () => dialog.close());
+  let version = 0, busy = false;
+  status.setAttribute('role', 'status');
+  dialog.setAttribute('aria-label', '作品历史');
+  dialog.append(line(taskElement('h2', '', '作品历史'), close), receipt, status, body);
+  dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    version++;
+    body.replaceChildren();
+    receipt.replaceChildren();
+  };
+
+  function message(text, error = false) {
+    status.textContent = text;
+    status.classList.toggle('bad', error);
+  }
+  function line(...items) {
+    const row = taskElement('div', 'row');
+    row.append(...items);
+    return row;
+  }
+  function control(tag, name) {
+    const item = taskElement(tag);
+    item.setAttribute('aria-label', name);
+    return item;
+  }
+  function checked() {
+    if (!admin() || !dialog.open) throw Error('请在本机管理员面板重新打开历史');
+  }
+  function checkTarget(work) {
+    checked();
+    if (!work.target || $('#instanceSel').value !== work.target) throw Error('请先切回实例 ' + work.target);
+  }
+  async function run(action) {
+    if (busy) return;
+    busy = close.disabled = receipt.inert = body.disabled = true;
+    message('处理中…');
+    try {
+      checked();
+      await action();
+    } catch (error) {
+      if (dialog.open) message(error.message, true);
+    } finally {
+      busy = close.disabled = receipt.inert = body.disabled = false;
+    }
+  }
+  const button = (title, action, cls = '') => taskButton(title, cls, () => run(action));
+  function summary(item) {
+    return [item.workflow, labels[item.status] || item.status, item.target,
+      new Date(item.created * 1000).toLocaleString(), item.outputs?.[0]?.filename].filter(Boolean).join(' · ');
+  }
+  function link(item) {
+    const entry = taskButton(summary(item), 'work-entry', () => detail(item.job_id));
+    entry.append(taskElement('small', '', item.job_id));
+    return entry;
+  }
+  async function navigate(request, render) {
+    if (!admin() || !dialog.open) return;
+    const turn = ++version;
+    message('读取中…');
+    body.replaceChildren();
+    body.scrollTop = 0;
+    try {
+      const data = await works(request);
+      if (turn !== version) return;
+      checked();
+      message('');
+      return render(data);
+    } catch (error) {
+      if (turn !== version || !dialog.open) return;
+      message(error.message, true);
+      body.replaceChildren(taskButton('重新读取', '', () => navigate(request, render)), all());
+    }
+  }
+  const all = () => taskButton('全部历史', '', () => list());
+  function list(filter = {}, previous = []) {
+    return navigate({action:'list', ...filter}, ({items, next_cursor}) => {
+      if (filter.output && items.length === 1 && !next_cursor && !previous.length) return detail(items[0].job_id);
+      const tools = taskElement('form', 'row');
+      const search = control('input', '搜索作品');
+      search.type = 'search';
+      search.placeholder = '工作流、文件名或任务编号';
+      search.maxLength = 200;
+      search.value = filter.q || '';
+      tools.onsubmit = event => {
+        event.preventDefault();
+        const q = search.value.trim();
+        return list(q ? {q} : {});
+      };
+      tools.append(search, taskElement('button', '', '搜索'));
+      if (filter.output || filter.operation_id || filter.q) tools.append(all());
+      body.append(tools);
+      if (filter.output) body.append(taskElement('strong', '', filter.output.relative));
+      if (filter.operation_id) body.append(taskElement('strong', '', '操作 ' + filter.operation_id));
+      if (!items.length) body.append(taskElement('p', 'hint', '未找到对应的作品记录。'));
+      const pages = line();
+      if (previous.length) pages.append(taskButton('上一页', '', () => list(previous.at(-1), previous.slice(0, -1))));
+      if (next_cursor) pages.append(taskButton('下一页', '', () => list({...filter, cursor:next_cursor}, [...previous, filter])));
+      body.append(...items.map(link), pages);
+    });
+  }
+  function detail(job_id) {
+    return navigate({action:'detail', job_id}, item => {
+      if (item.job_id !== job_id) throw Error('作品编号与请求不一致');
+      const nav = line(all(), taskButton('同批次', '', () => list({operation_id:item.operation_id})),
+        taskButton('刷新记录', '', () => detail(job_id)));
+      body.append(nav, taskElement('strong', '', summary(item)),
+        taskElement('small', '', [job_id, item.prompt_id, item.code].filter(Boolean).join(' · ')));
+      for (const warning of item.warnings || []) body.append(taskElement('div', 'work-warning', warning));
+      if (item.origin?.job_id) {
+        const parent = item.origin;
+        const from = parent.output_index == null ? '' : ' · 产物 ' + (parent.output_index + 1);
+        body.append(taskButton('来源 · ' + actions[parent.action] + from + ' · ' + parent.job_id, 'work-entry',
+          () => detail(parent.job_id)));
+      }
+      if (item.children?.length) body.append(taskElement('strong', '', '后续阶段'), ...item.children.map(link));
+      const controls = line(button('恢复草稿', () => restore(item)));
+      if (item.status === 'failed') controls.append(button(actions.retry, () => relay(item, 'retry', {})));
+      body.append(controls);
+      for (const seed of item.seeds || []) {
+        body.append(taskElement('code', '', '#' + seed.node + ' · ' + seed.key + ' = ' + seed.value));
+      }
+      if (item.status === 'completed') seedControls(item);
+      outputs(item);
+      const {operation_id, graph_hash, mode, template_id} = item;
+      for (const [title, value] of [['实际参数',item.params], ['抽取结果',item.draw], ['配方',item.recipe],
+        ['模型',item.models], ['LoRA 组',item.loraDrafts], ['素材',item.materials], ['参考',item.references], ['选中项',item.selected],
+        ['已入库',item.extracted], ['执行快照',{operation_id, graph_hash, mode, template_id}]]) {
+        if (value == null || (typeof value === 'object' && !Object.keys(value).length)) continue;
+        const section = taskElement('details');
+        section.append(taskElement('summary', '', title), taskElement('pre', '', JSON.stringify(value, null, 2)));
+        section.open = title === '实际参数';
+        body.append(section);
+      }
+    });
+  }
+  function seedControls(item) {
+    const fields = item.seed_fields;
+    if (!(fields ?? item.seeds)?.length) {
+      body.append(taskElement('div', 'hint', '此记录缺少可编辑的种子字段，请恢复草稿后调整。'));
+      return;
+    }
+    const picker = control('select', '要修改的种子');
+    if (fields?.length > 1) {
+      for (const field of fields) {
+        picker.add(new Option((field.label || field.key) + ' · #' + field.node + '.' + field.input, field.key));
+      }
+      body.append(picker);
+    }
+    const seed = control('input', '新种子');
+    seed.inputMode = 'numeric';
+    seed.value = randomSeed();
+    body.append(line(seed, button('换种子生成', () => {
+      const value = seed.value.trim();
+      if (!/^[0-9]{1,20}$/.test(value) || BigInt(value) > 18446744073709551615n) throw Error('请输入无符号 64 位整数种子');
+      const options = {seed:value};
+      if (fields?.length > 1) options.seed_field = picker.value;
+      return relay(item, 'reseed', options);
+    })));
+  }
+  async function restore(item) {
+    if (!item.workflow || state.wf !== item.workflow || state.detail?.id !== item.workflow) {
+      throw Error('请先在创作台选定工作流 ' + item.workflow + '，再恢复此记录');
+    }
+    const draft = window.MimiDraft, preview = draft.snapshot();
+    const result = await works({action:'restore', job_id:item.job_id});
+    checked();
+    if (result.workflow !== preview.content.workflow || result.workflow !== item.workflow) throw Error('工作流已变化，请重新核对');
+    if (!confirm([...(result.warnings || []), '将这份作品的参数填入当前草稿？可撤销。'].join('\n'))) return message('已取消恢复');
+    draft.apply(result.patch, preview);
+    dialog.close();
+    if ($('#shelfLightbox').open) window.MediaShelf.close();
+    switchPage('gen');
+    toast('已恢复草稿 · 可撤销');
+  }
+  function outputs(item) {
+    const images = control('select', '选择正式图片');
+    for (const [i, output] of item.outputs.entries()) {
+      const path = [output.subfolder, output.filename].filter(Boolean).join('/');
+      const row = line(taskElement('span', '', '产物 ' + (i + 1) + ' · #' + output.node + ' · ' + path));
+      if (item.output_current && output.type === 'output' && ['image','video','audio'].includes(output.kind)) {
+        row.append(button('在图库查看', () => {
+          checkTarget(item);
+          dialog.close();
+          return openImagePanel(path);
+        }));
+      }
+      body.append(row);
+      if (item.status === 'completed' && output.type === 'output' && output.kind === 'image') {
+        images.add(new Option((i + 1) + ' · ' + path, i));
+      }
+    }
+    if (images.options.length) {
+      body.append(images);
+      const slots = control('select', '接力图像输入');
+      for (const {f} of activeImageSlots()) slots.add(new Option(f.label || f.key, f.key));
+      if (slots.options.length) {
+        const workflow = state.wf;
+        body.append(line(taskElement('span', '', '接力至 ' + workflow), slots, button('接力生成', () => {
+          if (workflow !== state.wf || state.loading || state.sending || !activeImageSlots().some(s => s.f.key === slots.value)) {
+            throw Error('当前工作流或输入已变化，请刷新记录');
+          }
+          return relay(item, 'branch', {workflow, slot:slots.value, params:collectParams(true, slots.value),
+            output_index:Number(images.value)});
+        }, 'primary')));
+      } else body.append(taskElement('div', 'hint', '要从此阶段接力，请先在创作台选择带图像输入的工作流。'));
+    }
+    if (item.status === 'completed' && window.agentBridgePanels.list().some(panel => panel.id === 'intake')) {
+      const box = taskElement('div', 'work-import');
+      box.append(button('提取入库', () => libraries(box, item, images)));
+      body.append(box);
+    }
+  }
+  async function libraries(box, item, images) {
+    const [{libraries}, {scope}] = await Promise.all([api('/api/intake/libraries'), api('/api/intake/assets/scope')]);
+    checked();
+    const choices = libraries.filter(lib => lib.enabled !== false && ['prompt-json','style-md'].includes(lib.type));
+    if (!choices.length || !scope) throw Error('请先启用提示词库或画风库');
+    const checks = choices.map(lib => {
+      const input = taskElement('input');
+      input.type = 'checkbox';
+      const label = taskElement('label', 'row');
+      label.append(input, (lib.type === 'prompt-json' ? '提示词 · ' : '画风 · ') + (lib.name || lib.id));
+      return {input, label, id:lib.id};
+    });
+    box.replaceChildren(...checks.map(c => c.label));
+    const include = taskElement('input');
+    include.type = 'checkbox';
+    if (images.options.length) {
+      const label = taskElement('label', 'row');
+      label.append(include, '附所选图片预览');
+      box.append(label);
+    }
+    box.append(button('确认入库', async () => {
+      const targets = checks.filter(c => c.input.checked).map(c => c.id);
+      if (!targets.length) throw Error('请勾选目标库');
+      const data = {action:'extract', job_id:item.job_id, scope, targets, confirm:true};
+      if (include.checked) {
+        checkTarget(item);
+        data.output_index = Number(images.value);
+      }
+      const result = await works(data);
+      checked();
+      if (!result?.resource_id || !result.version || result.scope !== scope) throw Error('入库回执不完整，请刷新核对');
+      const preview = include.checked && !result.preview_ready ? ' · 预览暂不可用' : '';
+      box.textContent = (result.duplicate ? '库中已有' : '已入库') + ' · ' + result.resource_id + ' · ' + result.version + preview;
+      message('');
+    }));
+    message('');
+  }
+
+  function pending() {
+    return JSON.parse(window.localStorage.getItem(key));
+  }
+  function clearPending(request) {
+    if (pending()?.operation_id === request.operation_id) window.localStorage.removeItem(key);
+    receipt.replaceChildren();
+  }
+  function showPending(request, missing = false) {
+    receipt.replaceChildren('接力待核对 · ' + request.operation_id, button('核对接管', () => lookup(request)));
+    if (missing) receipt.append(button('续接已上传阶段', async () => {
+      checkTarget(request);
+      if (!confirm('仅在原图片已有上传回执时，继续接管这次接力？')) return message('已取消续接');
+      const {operation_id, target} = request;
+      const result = await post('/api/studio/relay', {action:'resume', operation_id, target, confirm:true});
+      return accept(request, result);
+    }), button('结束核对', () => {
+      if (confirm('后台尚未查到本次接力。若仍在处理，再次提交可能重复。确认结束核对？')) clearPending(request);
+      message('');
+    }));
+  }
+  function accept(request, result) {
+    checked();
+    if (!result?.batch_id || result.operation_id !== request.operation_id || result.target !== request.target ||
+        result.items?.length !== 1 || !result.items[0].job_id || !Object.hasOwn(labels, result.items[0].status)) {
+      throw Error('接力回执与原请求不一致，请核对');
+    }
+    clearPending(request);
+    window.MimiJobs.restore().catch(error => toast('批次刷新失败 · ' + error.message));
+    return detail(result.items[0].job_id);
+  }
+  async function lookup(request) {
+    try {
+      const batch = await api('/api/batches?operation_id=' + encodeURIComponent(request.operation_id), {cache:'no-store'});
+      return accept(request, batch);
+    } catch (error) {
+      showPending(request, error.code === 'batch_not_found');
+      throw error;
+    }
+  }
+  async function relay(item, action, options) {
+    checkTarget(item);
+    const existing = pending();
+    if (existing) {
+      showPending(existing);
+      throw Error('请先核对上一次接力');
+    }
+    let description = '仅重试此失败阶段';
+    if (action === 'branch') description = '产物 ' + (options.output_index + 1) + ' → ' + options.workflow + ' · ' + options.slot;
+    if (action === 'reseed') description = (options.seed_field || '新种子') + ' → ' + options.seed;
+    if (!confirm([actions[action] + ' · ' + item.target, description, '确认提交给后台？'].join('\n'))) return message('已取消提交');
+    if (action === 'branch') {
+      const saved = await window.MimiDraft.save();
+      if (!saved?.draft_id || !Number.isSafeInteger(saved.revision) || saved.revision < 1 || state.wf !== options.workflow) {
+        throw Error('接力草稿未确认，请刷新核对');
+      }
+      options.draft_id = saved.draft_id;
+      options.revision = saved.revision;
+    }
+    checkTarget(item);
+    const request = {operation_id:crypto.randomUUID(), target:item.target};
+    if (pending()) throw Error('接力待核对，请重新打开作品历史');
+    window.localStorage.setItem(key, JSON.stringify(request));
+    showPending(request);
+    try {
+      const result = await post('/api/studio/relay', {action, job_id:item.job_id, ...options, ...request, confirm:true});
+      return accept(request, result);
+    } catch (error) {
+      if (error.code === 'upload_unknown') throw error;
+      if ([400,401,403,404,409,413,422,429].includes(error.status)) {
+        clearPending(request);
+        throw error;
+      }
+      // The POST may already have committed. Only a read can resolve an uncertain reply.
+      return lookup(request);
+    }
+  }
+
+  function open(load) {
+    if (!admin() || dialog.open) return;
+    if (!dialog.isConnected) document.body.append(dialog);
+    dialog.showModal();
+    receipt.replaceChildren();
+    try {
+      const request = pending();
+      if (request) showPending(request);
+    } catch (error) {
+      receipt.textContent = '无法读取待核对操作 · ' + error.message;
+    }
+    return load();
+  }
+  window.MimiWorks = {
+    attach(box, {scope, relative}) {
+      if (admin()) box.append(taskButton('作品历史与接力', '', () => open(() => list({output:{scope, relative}}))));
+    }
+  };
+  const history = taskButton('作品历史', '', () => open(() => list()));
+  history.setAttribute('aria-haspopup', 'dialog');
+  $('#refreshQueue').after(history);
+  function syncAdmin() {
+    history.hidden = !admin();
+    if (history.hidden && dialog.open) dialog.close();
+  }
+  // panel.js updates local identity before rebuilding the panel list.
+  new MutationObserver(syncAdmin).observe($('#mobilePanels'), {childList:true});
+  window.addEventListener('mimi:taskstatus', syncAdmin);
+  syncAdmin();
+  // jobs.js creates rows in the target's ontoggle. Attach after it runs, on the shared drawer/page node.
+  $('#tab-queue').addEventListener('toggle', event => {
+    const section = event.target;
+    if (!section.open || !section.matches('.batch-row > details') || !admin()) return;
+    section.addEventListener('toggle', () => {
+      for (const row of section.querySelectorAll('.batch-item')) {
+        const id = row.querySelector('code')?.textContent;
+        if (id && !row.querySelector('.work-open')) {
+          row.append(taskButton('生成记录', 'work-open', () => open(() => detail(id))));
+        }
+      }
+    }, {once:true});
+  }, true);
+})();

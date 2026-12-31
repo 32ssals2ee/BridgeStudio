@@ -10,6 +10,9 @@
 
   window.addEventListener('shelf:detail', ({detail}) => {
     sticker('Open').hidden = search('Similar').hidden = detail.kind !== 'image';
+    if (!detail.external && detail.trash_id == null && detail.scope && detail.relative) {
+      window.MimiWorks?.attach(el('shelfExtraActions'), detail);
+    }
   });
   function status(panel, message, error = false) {
     panel('Status').textContent = message;
