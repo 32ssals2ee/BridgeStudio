@@ -26,6 +26,7 @@ LoRA 链通常是「公共底子 + 一条画风件」。每条画风都抄一遍
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
 import os
@@ -38,7 +39,6 @@ from pathlib import Path
 
 from agentbridge import config, plugins, registry, workflow_store
 from agentbridge.output import CliError, E_BAD_PARAM, E_NOT_FOUND, emit_ok
-from agentbridge.services.storage import fingerprint
 
 FILE_NAME = "style.json"
 UNDO_NAME = "style.undo.json"
@@ -374,6 +374,12 @@ def _check_instance(cfg, instance):
         raise CliError(E_BAD_PARAM, "实例已切换，请刷新参数配方")
 
 
+def _fingerprint(value) -> str:
+    # 精简宿主没有空间预算服务。沿用原序列化格式，兼容已签发的预览和撤销标识。
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _snapshot_defaults(defaults: dict, keys: list[str]) -> dict:
     return {
         "set": {k: defaults[k] for k in keys if k in defaults},
@@ -418,7 +424,7 @@ def apply_style(name: str, workflow: str | None = None, dry_run: bool = False, *
     params, stack, has_stack = _recipe_parts(recipe, spec, data)
     managers = _managers(spec, params) if has_stack else {}
     choices = [{"key": key, "label": field.get("label") or key} for key, field in managers.items()]
-    stamp = fingerprint([cfg["active_instance"], recipe, spec, managers, has_stack])
+    stamp = _fingerprint([cfg["active_instance"], recipe, spec, managers, has_stack])
     if revision is not None and stamp != revision:
         raise CliError(E_BAD_PARAM, "配方或工作流已变化，请重新预览")
     if target is not None or (has_stack and (not dry_run or len(managers) == 1)):
@@ -445,7 +451,7 @@ def apply_style(name: str, workflow: str | None = None, dry_run: bool = False, *
 
     undo_path = _undo_path(cfg=cfg)
     previous = _load_json(undo_path)
-    record = dict(style=name, ts=int(time.time()), operation=secrets.token_hex(16), fields=fingerprint(spec["fields"]),
+    record = dict(style=name, ts=int(time.time()), operation=secrets.token_hex(16), fields=_fingerprint(spec["fields"]),
                   after=updates, target=target, **snap)
     _check_instance(config.load(), cfg["active_instance"])
     _write_json_atomic(undo_path, {**previous, wf: record})
@@ -457,7 +463,7 @@ def apply_style(name: str, workflow: str | None = None, dry_run: bool = False, *
         else:
             undo_path.unlink(missing_ok=True)
         raise
-    return dict(result, changed=True, undo_id=fingerprint(record))
+    return dict(result, changed=True, undo_id=_fingerprint(record))
 
 
 @_locked
@@ -472,7 +478,7 @@ def undo_style(workflow: str, *, instance=None, undo_id=None) -> dict:
     if workflow not in data:
         raise CliError(E_NOT_FOUND, f"{workflow} 没有可撤销的切换记录")
     rec = data[workflow]
-    if undo_id is not None and undo_id != fingerprint(rec):
+    if undo_id is not None and undo_id != _fingerprint(rec):
         raise CliError(E_BAD_PARAM, "撤销记录已更新，请刷新后核对")
 
     previous = rec.get("set") or {}
@@ -483,7 +489,7 @@ def undo_style(workflow: str, *, instance=None, undo_id=None) -> dict:
     restored = _snapshot_defaults(defaults, [*previous, *remove]) == dict(set=previous, remove=remove)
     if not restored and any(defaults.get(k) != v for k, v in rec.get("after", {}).items()):
         raise CliError(E_BAD_PARAM, "工作流默认值已变化，已保留当前设置")
-    if not restored and "fields" in rec and rec["fields"] != fingerprint(spec["fields"]):
+    if not restored and "fields" in rec and rec["fields"] != _fingerprint(spec["fields"]):
         raise CliError(E_BAD_PARAM, "管理器映射已变化，请先核对工作流")
 
     def mutate(d: dict) -> None:
@@ -501,7 +507,7 @@ def undo_style(workflow: str, *, instance=None, undo_id=None) -> dict:
     data.pop(workflow)
     _write_json_atomic(path, data)
     return dict(workflow=workflow, restored=rec.get("style"), keys=sorted((rec.get("set") or {}).keys()),
-                restored_target=rec.get("target"), undo_id=fingerprint(rec))
+                restored_target=rec.get("target"), undo_id=_fingerprint(rec))
 
 
 @_locked
@@ -1001,7 +1007,7 @@ def _api_list(query):
         except CliError:
             current[w] = []
     undo = _load_json(_undo_path(cfg=cfg))
-    history = [{"workflow": key, "name": rec.get("style"), "undo_id": fingerprint(rec)}
+    history = [{"workflow": key, "name": rec.get("style"), "undo_id": _fingerprint(rec)}
                for key, rec in undo.items() if not wf or key == wf]
     return dict(items=items, workflows=workflows, current=current, instance_id=cfg["active_instance"], undo=history)
 
