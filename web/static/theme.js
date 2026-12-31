@@ -12,7 +12,8 @@
   const light = window.matchMedia?.('(prefers-color-scheme: light)');
   let mode, theme;
   const pickers = [];
-  let star = readStar(read(starKey));
+  let star = starDisplay(parseStarRecord(read(starKey)));
+  let pendingStar = {};
   let task = { active: false, error: false };
   let timeBoundary, settings;
   const marks = [];
@@ -21,15 +22,19 @@
     try { return localStorage.getItem(name); } catch { return null; }
   }
 
-  function readStar(value) {
+  function parseStarRecord(value) {
     let saved;
     try { saved = JSON.parse(value || 'null'); } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  }
+
+  function starDisplay(saved) {
     return {
-      mode: typeof saved?.mode === 'string' && Object.hasOwn(starModes, saved.mode) ? saved.mode : 'classic',
-      color: typeof saved?.color === 'string' && /^#[0-9a-f]{6}$/i.test(saved.color) ? saved.color : classic,
-      feedback: saved?.feedback !== false
+      mode: typeof saved.mode === 'string' && Object.hasOwn(starModes, saved.mode) ? saved.mode : 'classic',
+      color: typeof saved.color === 'string' && /^#[0-9a-f]{6}$/i.test(saved.color) ? saved.color : classic,
+      feedback: saved.feedback !== false
     };
   }
 
@@ -131,11 +136,16 @@
   }
 
   function updateStar(change) {
-    star = { ...star, ...change };
+    pendingStar = { ...pendingStar, ...change };
     try {
-      localStorage.setItem(starKey, JSON.stringify(star));
+      // A newer tab may have written extensions before its storage event arrives.
+      const saved = { ...parseStarRecord(localStorage.getItem(starKey)), ...pendingStar };
+      localStorage.setItem(starKey, JSON.stringify(saved));
+      star = starDisplay(saved);
+      pendingStar = {};
       settings.warning.hidden = true;
     } catch {
+      star = { ...star, ...change };
       settings.warning.hidden = false;
     }
     renderStar();
@@ -279,7 +289,9 @@
   window.addEventListener('storage', event => {
     if (event.key === key || event.key === null) render(modes.includes(event.newValue) ? event.newValue : 'system');
     if (event.key === starKey || event.key === null) {
-      star = readStar(event.newValue);
+      pendingStar = {};
+      star = starDisplay(parseStarRecord(event.newValue));
+      if (settings) settings.warning.hidden = true;
       renderStar();
     }
   });
