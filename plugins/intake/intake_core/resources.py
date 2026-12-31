@@ -452,6 +452,8 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     ctx.register_capability('asset.source', scoped(source), kind='source', title='统一库抽取数据', admin_only=True,
                             public=lambda result: result)
     ctx.register_capability('asset.list', scoped(list_items), kind='source', title='检索资源', admin_only=True)
+    ctx.register_capability('recipe.candidates', scoped(recipes.candidates), kind='source', title='抽取当前画风配方',
+                            scope='local', admin_only=True)
     ctx.register_capability('asset.inspect', scoped(_inspect), kind='source', title='检查待审素材',
                             scope='local', admin_only=True, public=lambda result: result)
     ctx.register_capability('asset.contribute', scoped(_contribute), kind='sink', title='复核后写入统一资源库',

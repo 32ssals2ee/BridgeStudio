@@ -1,6 +1,6 @@
 """抽取器终端插件（API v2）。
 
-- CLI：`comfyctl extractor status|library|import|migrate|save`
+- CLI：`comfyctl extractor status|draw|library|import|migrate|save`
 - Web：`/api/extractor/v1/*`（全部 /api/ 前缀，沿用框架 token/admin 守卫）
 - 面板：`/plugin/extractor/`
 - 发送：服务端取正文 → render → validate → `run_api.submit`，强制覆盖 prompt_slot
@@ -22,6 +22,7 @@ from agentbridge.comfy import ComfyClient
 from agentbridge.output import CliError, emit_ok
 from agentbridge.services import run_api
 
+from . import draw_routes, mix
 from .terminal_core import (
     TerminalCoreError,
     TerminalStore,
@@ -677,6 +678,11 @@ def _register_cli(ctx):
         st = sp.add_parser("status", help="数据根 / ComfyUI / 限制")
         st.set_defaults(handler=lambda a: _cli_status(ctx, a))
 
+        draw = sp.add_parser('draw', help='列出可用抽取组件或预览实际组合')
+        draw.add_argument('action', choices=('providers', 'preview'))
+        draw.add_argument('--request', default='{}', help='抽取请求 JSON 对象')
+        draw.set_defaults(handler=_cli_draw)
+
         lib = sp.add_parser("library", help="库管理")
         lsub = lib.add_subparsers(dest="library_cmd", required=True)
         ll = lsub.add_parser("list", help="列出库")
@@ -705,6 +711,11 @@ def _register_cli(ctx):
         sv.set_defaults(handler=lambda a: _cli_save(ctx, a))
 
     ctx.register_command(register)
+
+
+def _cli_draw(args) -> int:
+    result = draw_routes.cli(args)
+    return _emit(args, result, json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def _cli_status(ctx, args) -> int:
@@ -906,8 +917,8 @@ def setup(ctx) -> None:
     for method, path, handler in routes:
         ctx.register_route(method, path, handler)
 
-    from . import mix
     mix.register(ctx)
+    draw_routes.register(ctx)
     _register_cli(ctx)
     if hasattr(ctx, "register_capability"):
         _register_capabilities(ctx)

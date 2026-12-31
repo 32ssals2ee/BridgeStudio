@@ -1,5 +1,6 @@
 """先对配方与资源的关联行筛选，再按三种稳定身份折叠和分页。"""
 import json
+import re
 
 from . import catalog_query, recipe_model
 from .assets import _normalized
@@ -11,10 +12,7 @@ from .recipe_model import digest
 _KEYS = {'image': 'resource_id', 'recipe': 'recipe_id', 'family': 'family_id'}
 
 
-def prepare(db):
-    # 临时表只在本次读快照中存在。先确定主配方，筛选不会把命中项误设为主。
-    db.execute('''CREATE TEMP TABLE members AS
-        WITH families AS (
+_FAMILIES = '''
             SELECT c.recipe_id,c.seq,coalesce(f.value,c.auto_family) AS family_id,
                 coalesce(CAST(star.value AS INTEGER),c.pinned OR EXISTS (
                     SELECT 1 FROM recipe_sources s JOIN recipe_stars USING(asset_id)
@@ -22,7 +20,14 @@ def prepare(db):
                 )) AS favorite
             FROM recipe_cards c
             LEFT JOIN recipe_choices f ON f.kind='family' AND f.subject=c.recipe_id AND f.target=''
-            LEFT JOIN recipe_choices star ON star.kind='recipe' AND star.subject=c.recipe_id AND star.target='')
+            LEFT JOIN recipe_choices star ON star.kind='recipe' AND star.subject=c.recipe_id AND star.target=''
+'''
+
+
+def prepare(db):
+    # 临时表只在本次读快照中存在。先确定主配方，筛选不会把命中项误设为主。
+    db.execute(f'''CREATE TEMP TABLE members AS
+        WITH families AS ({_FAMILIES})
         SELECT f.*,first_value(recipe_id) OVER (PARTITION BY family_id
             ORDER BY (p.value=recipe_id) DESC,seq) AS main_id,
             coalesce(u.uses,0) AS uses,u.last_used FROM families f
@@ -335,6 +340,83 @@ def _detail(db, scope, view, key, version):
                           (row[0], item['version'])).fetchone()
         members.append(dict(item, **recipe_model.compare(snapshot, json.loads(data[0]))))
     return dict(family, recipes=members)
+
+
+# 与 style.snapshots 同样检查内嵌路径；归档标题的脱敏占位符不能当成抽取正文。
+_PRIVATE_PATH = re.compile(r"""(?i)file:/|(?<![a-z])[a-z]:[\\/]|\\\\|(?:^|[\s="'：])/(?!\s)""")
+
+
+def _candidate(scope, row):
+    text = (row['style_words'] or row['artist'] or row['title']).strip()
+    if _PRIVATE_PATH.search(text):
+        raise CliError('private_path', '画风正文含有本机路径，无法抽取。')
+    return dict(recipe=_ref(scope, row), entry_id=row['recipe_id'], field='style', text=text,
+                family_id=row['family_id'], favorite=bool(row['favorite']), uses=row['uses'])
+
+
+# artist 在卡片索引中已转成小写，回填时只取原文。常见的画风词配方无需读取版本正文。
+_DRAW_FIELDS = '''r.recipe_id,r.version,r.title,r.style_words,r.created_at,f.family_id,f.favorite,
+    CASE WHEN r.style_words='' AND r.artist<>'' THEN (
+        SELECT json_extract(v.snapshot,'$.artist') FROM recipe_versions v
+        WHERE v.recipe_id=r.recipe_id AND v.version=r.version) END AS artist'''
+
+
+def current_candidate(db, scope, key, version):
+    from agentbridge import plugins
+
+    row = db.execute(f'''WITH families AS ({_FAMILIES} WHERE c.recipe_id=?)
+        SELECT {_DRAW_FIELDS},coalesce(u.uses,0) AS uses,v.snapshot
+        FROM recipe_cards r JOIN families f USING(recipe_id) JOIN recipe_versions v USING(recipe_id,version)
+        LEFT JOIN recipe_usage u USING(recipe_id) WHERE r.recipe_id=? AND r.version=?''', (key, key, version)).fetchone()
+    if not row:
+        raise CliError('asset_conflict', '配方已移除或版本已变更。')
+    snapshot = json.loads(row['snapshot'])
+    if plugins.safe_public(snapshot) != snapshot or _private(snapshot):
+        raise CliError('private_path', '配方含有本机路径，无法完整抽取。')
+    return dict(_candidate(scope, row), snapshot=snapshot)
+
+
+def _private(value):
+    if isinstance(value, dict):
+        return any(_private(key) or _private(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_private(item) for item in value)
+    return isinstance(value, str) and _PRIVATE_PATH.search(value) is not None
+
+
+def candidates(db, scope, revision, params, inventory):
+    consume = params.get('consume')
+    limit = params.get('limit', 200 if consume is not None else 40)
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise CliError('bad_param', '每页 1 至 200 项。')
+    filters = params.get('filters', {})
+    fingerprint, lora_index = inventory or (None, None)
+    context = digest([scope, 'recipe.candidates', filters, fingerprint])
+    clauses, args = [], []
+    if 'cursor' in params:
+        high, date, key = catalog_query._resume(params['cursor'], context)
+        if high != revision:
+            raise CliError('asset_conflict', '画风库已更新，请从第一页重新查询。')
+        clauses.append('(r.created_at,r.recipe_id) < (?,?)')
+        args.extend((date, key))
+    prepare(db)
+    if filters != {}:
+        _match(db, scope, 'recipe', filters, lora_index)
+        clauses.append('r.recipe_id IN (SELECT recipe_id FROM matches)')
+    where = ' AND '.join(clauses) or '1'
+    rows = db.execute(f'''SELECT {_DRAW_FIELDS},f.uses FROM recipe_cards r JOIN members f USING(recipe_id)
+        WHERE {where} ORDER BY r.created_at DESC,r.recipe_id DESC LIMIT ?''',
+        [*args, -1 if consume is not None else limit + 1])
+    if consume is not None:
+        while batch := rows.fetchmany(limit):
+            consume([_candidate(scope, row) for row in batch])
+        return {}
+    page = rows.fetchall()
+    token = None
+    if len(page) > limit:
+        last = page[limit - 1]
+        token = catalog_query._cursor(context, revision, last['created_at'], last['recipe_id'])
+    return dict(items=[_candidate(scope, row) for row in page[:limit]], next_cursor=token)
 
 
 def read(db, scope, revision, params, inventory=None):

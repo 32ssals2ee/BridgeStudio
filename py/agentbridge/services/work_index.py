@@ -4,7 +4,7 @@ import json
 import os
 
 from .. import config, sqlite_util
-from ..output import CliError
+from ..output import CliError, E_BAD_PARAM
 
 
 def schema(db):
@@ -43,6 +43,59 @@ def link(db, job_id, kind, value):
         db.execute('INSERT OR IGNORE INTO work_links VALUES(?,?,?,?,?)', (job_id, kind, *ref.values()))
 
 
+def validate_draw(draw, size, positions):
+    if draw == {}:
+        return
+    if not isinstance(draw, dict):
+        raise CliError(E_BAD_PARAM, '请提供已完成的抽取结果')
+    entries = draw.get('items')
+    seed = draw.get('draw_seed')
+    versioned = 'count' in draw or 'strategy_provider' in draw
+    count = draw.get('count') if versioned else 1
+    keys = ('strategy', 'strategy_version', 'strategy_provider') if versioned else ('strategy', 'strategy_version')
+    if ('sources' in draw or 'engine' in draw and draw['engine'] is not True
+            or not all(isinstance(draw.get(k), str) and draw[k].strip() for k in keys)
+            or type(seed) is not int or not 0 <= seed < 2**53
+            or type(count) is not int or count not in (1, size)
+            or not isinstance(entries, list) or not entries):
+        raise CliError(E_BAD_PARAM, '请提供与批次匹配的实际抽取结果')
+    keys = ('source_id', 'source_version', 'entry_id', 'field')
+    if versioned:
+        keys += ('provider',)
+    present = set()
+    slots = set()
+    for entry in entries:
+        if (not isinstance(entry, dict) or not isinstance(entry.get('text'), str) or not entry['text'].strip()
+                or not all(isinstance(entry.get(k), str) and entry[k].strip() for k in keys)):
+            raise CliError(E_BAD_PARAM, '抽取条目缺少来源、版本或正文')
+        index = entry.get('position', None if versioned else 0)
+        if type(index) is not int or not 0 <= index < count:
+            raise CliError(E_BAD_PARAM, '抽取条目序号无效')
+        slot = index, entry['field']
+        if versioned and slot in slots:
+            raise CliError(E_BAD_PARAM, '同一批次项的抽取字段重复')
+        slots.add(slot)
+        present.add(index)
+        for kind in ('recipe', 'resource'):
+            if kind in entry and (entry[kind] is None or reference(entry[kind], kind) != entry[kind]):
+                raise CliError(E_BAD_PARAM, '抽取条目引用缺少来源、标识或版本')
+    if count > 1 and not present.issuperset(positions):
+        raise CliError(E_BAD_PARAM, '缺少本项对应的抽取结果')
+
+
+def draw_for(item, draft, position):
+    """Preserve the original position on replay, including a retry of a nonzero row."""
+    draw = item.get('draw', draft.get('draw', {}))
+    origin = item.get('origin')
+    if isinstance(origin, dict) and origin.get('action') in ('retry', 'reseed'):
+        return draw
+    if 'strategy_provider' not in draw or 'count' not in draw or not isinstance(draw.get('items'), list):
+        return draw
+    index = 0 if draw['count'] == 1 else position
+    entries = [e for e in draw['items'] if isinstance(e, dict) and e.get('position') == index]
+    return dict(draw, items=entries)
+
+
 def record(db, request, job_id, position, draft, *, scope=None, legacy=False):
     item = request['items'][position]
     origin = {} if legacy else item.get('origin', {})
@@ -63,7 +116,7 @@ def record(db, request, job_id, position, draft, *, scope=None, legacy=False):
         if isinstance(refs, list):
             for value in refs:
                 link(db, job_id, 'resource', value)
-    entries = item.get('draw', {}).get('items')
+    entries = draw_for(item, draft, position).get('items')
     if isinstance(entries, list):
         for entry in entries:
             if isinstance(entry, dict):
@@ -79,9 +132,12 @@ def index_legacy(db):
                  WHERE work_records.job_id IS NULL LIMIT 32'''
     while operations := db.execute(missing).fetchall():
         for (operation_id,) in operations:
-            raw, = db.execute('SELECT request FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
+            raw, workflow, content = db.execute('''SELECT request, workflow, content FROM batches
+                LEFT JOIN batch_drafts USING(operation_id) WHERE operation_id=?''', (operation_id,)).fetchone()
             request = json.loads(raw)
+            draft = json.loads(content) if content else {}
             with sqlite_util.immediate_tx(db):
                 for job_id, position in db.execute('SELECT job_id, position FROM jobs WHERE operation_id=?',
                                                    (operation_id,)):
-                    record(db, request, job_id, position, None, legacy=True)
+                    links = draft if request['items'][position]['workflow'] == workflow else {}
+                    record(db, request, job_id, position, links, legacy=True)
