@@ -1,5 +1,5 @@
 // ---------- 状态（单飞 + 隐藏页退避 + 错误指数退避） ----------
-const pollSt = {busy:false, timer:0, fail:0};
+const pollSt = {busy:false, timer:0, fail:0, paused:!!document.hidden};
 let authStopped = false;
 if(typeof window !== 'undefined' && window.BridgeSDK && window.BridgeSDK.onUnauthorized){
   window.BridgeSDK.onUnauthorized(() => {
@@ -10,7 +10,8 @@ if(typeof window !== 'undefined' && window.BridgeSDK && window.BridgeSDK.onUnaut
 }
 function scheduleStatus(delay){
   clearTimeout(pollSt.timer);
-  if(!document.hidden && !authStopped) pollSt.timer = setTimeout(refreshStatus, delay);
+  if(!document.hidden && !authStopped && !pollSt.paused)
+    pollSt.timer = setTimeout(refreshStatus, delay);
 }
 function statusDelay(){
   if(launcher.busy || launcher.until) return 2000;
@@ -18,7 +19,7 @@ function statusDelay(){
   return launcher.online ? 5000 : 15000;
 }
 async function refreshStatus(){
-  if(pollSt.busy) return;              // 上一次没回来就不叠加请求
+  if(pollSt.busy || pollSt.paused) return;
   pollSt.busy = true;
   try{
     const d = await api('/api/status');
@@ -36,9 +37,9 @@ async function refreshStatus(){
     if(!launcher.busy && !launcher.online && launcher.link && (launcher.until || !launcher.initialized)) {
       launcher.initialized = true; checkLaunchProgress();
     }
-    const jobs = running + pending;
-    if(jobs && !pollMon.active) refreshMonitor();
-    if(!jobs){ pollMon.active=false; clearTimeout(pollMon.timer); $('#monitorCard').style.display='none'; }
+    pollMon.queued = running + pending > 0;
+    if(pollMon.queued && !pollMon.active) refreshMonitor();
+    if(!pollMon.queued){ pollMon.active=false; clearTimeout(pollMon.timer); $('#monitorCard').style.display='none'; }
     pollSt.fail = 0;
   }catch(e){
     renderLauncher(null);
@@ -144,18 +145,29 @@ function renderStat(d){
 }
 
 // ---------- 监控（单飞 + 隐藏页退避 + 错误指数退避） ----------
-const pollMon = {busy:false, timer:0, fail:0};
+const pollMon = {busy:false, timer:0, fail:0, queued:false, visible:!document.hidden};
 function monitorVisible(){
   const policy = window.MimiPerformance?.snapshot();
   return !document.hidden && (!policy || (policy.visible && policy.route === 'gen'));
 }
 function showMonitorImages(){
   const policy = window.MimiPerformance?.snapshot();
-  return !policy || (policy.mode === 'standard' && policy.preview);
+  return !policy || (policy.mode === 'standard' && policy.preview && !$('#monitorCard').closest?.('.wb-hidden'));
 }
 window.addEventListener('mimi:performance',({detail})=>{
+  if(!detail.visible){
+    clearTimeout(pollSt.timer);
+    pollSt.paused = true;
+  }else if(pollSt.paused && !authStopped){
+    pollSt.paused = false;
+    pollSt.fail = pollMon.fail = 0;
+    refreshStatus();
+  }
   if(!detail.preview || detail.mode === 'priority') $('#monitor .mon-imgs')?.replaceChildren();
-  if(!monitorVisible()){
+  const visible = monitorVisible();
+  if(visible && !pollMon.visible && pollMon.queued && !authStopped) refreshMonitor();
+  pollMon.visible = visible;
+  if(!visible){
     clearTimeout(pollMon.timer);
     pollMon.active = false;
     $('#monitorCard').style.display = 'none';
@@ -220,6 +232,8 @@ async function refreshMonitor(){
 }
 
 document.addEventListener('visibilitychange', ()=>{
+  if(window.MimiPerformance) return;
+  pollSt.paused = document.hidden;
   if(!document.hidden && !authStopped){
     pollSt.fail = 0; pollMon.fail = 0;
     refreshStatus();

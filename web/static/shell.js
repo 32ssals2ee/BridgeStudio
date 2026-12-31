@@ -11,7 +11,7 @@ function performanceSettings(){
   function render(){
     select.value = jobPerformance.snapshot().mode;
     note.textContent = select.value === 'priority'
-      ? '保留采样进度，减少后台刷新。需要时在创作台点「查看中间预览」。'
+      ? '保留采样进度，缩小图库索引批次。需要时在创作台点「查看中间预览」。'
       : '创作台自动显示生成中的预览。可在进度条下关闭。';
   }
   select.onchange = () => {
@@ -26,14 +26,23 @@ function performanceSettings(){
     hint.textContent = '请在桌面端关闭主窗口时选「释放界面，进入纯后台」。已记住其他操作时，先从托盘右键菜单的「关闭主窗口时」恢复询问。';
   });
   background.id = 'studioBackground';
-  const hint = taskElement('div','hint','桌面端将保存草稿并确认任务已接管，再释放窗口。可从托盘重新打开。');
+  const hint = taskElement('div','hint',window.bridgeNativeComfy === true
+    ? '支持此操作的桌面端会保存草稿、核对任务并释放窗口，仅本次生效。可从托盘重新打开。'
+    : '纯后台仅支持桌面主窗口。请在桌面端操作，之后可从托盘重新打开。');
   hint.id = 'backgroundNote';
   hint.setAttribute('role','status');
   background.setAttribute('aria-describedby',hint.id);
   const row = taskElement('div','preference','桌面窗口');
   row.append(background);
   cpu.before(row,hint);
-  $('#cpuNotice').textContent = '仅影响桌面界面，重启桌面端生效';
+  $('#cpuNotice').textContent = '仅影响桌面界面，下次打开桌面窗口时生效';
+  // WorkbenchGrid replaces the toolbar chips on hide, restore and workflow changes.
+  const syncLayout = () => {
+    jobPerformance.update();
+    if(!showMonitorImages()) $('#monitor .mon-imgs')?.replaceChildren();
+  };
+  new MutationObserver(syncLayout).observe($('#composerTools'),{childList:true,subtree:true});
+  syncLayout();
   $('#panelHost').addEventListener('load',event=>{
     if(event.target.matches('iframe.panel-frame')) jobPerformance.notifyPanel(event.target);
   },true);
@@ -90,7 +99,7 @@ function performanceSettings(){
       try {
         const result=await rendering({cpu:cpuMode.checked});
         cpuMode.checked=result.cpu;
-        $('#cpuNotice').textContent='已保存，重启桌面端后生效';
+        $('#cpuNotice').textContent='已保存，下次打开桌面窗口时生效';
       } catch(error) {cpuMode.checked=!cpuMode.checked;toast(error.message);}
       finally{cpuMode.disabled=false;}
     };
@@ -185,10 +194,11 @@ function performanceSettings(){
   }
   function schedule(){
     clearTimeout(timer);
-    if(!document.hidden && !paused)timer=setTimeout(refresh,dialog.open||samples.length<2?2100:10000);
+    if(visible && !paused)
+      timer=setTimeout(refresh,dialog.open||samples.length<2?2100:10000);
   }
   async function refresh(){
-    if(busy || paused || document.hidden) return;
+    if(busy || paused || !visible) return;
     busy=true;
     try{
       const data=await api('/api/status/metrics',{cache:'no-store',timeout:5500});
@@ -208,7 +218,13 @@ function performanceSettings(){
     if(paused){clearTimeout(timer);$('#machineClock').textContent='已暂停';}
     else refresh();
   };
-  document.addEventListener('visibilitychange',()=>document.hidden?clearTimeout(timer):refresh());
+  let visible = !document.hidden;
+  window.addEventListener('mimi:performance',({detail})=>{
+    if(visible === detail.visible) return;
+    visible = detail.visible;
+    if(visible) refresh();
+    else clearTimeout(timer);
+  });
   refresh();
 })();
 
