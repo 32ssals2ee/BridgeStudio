@@ -274,6 +274,7 @@ def run() -> int:
     _silence(2)
     from agentbridge import __version__, config, tray
     from agentbridge.cli import main
+    from agentbridge.desktop_renderer import cpu_only
     from agentbridge.services import web
 
     try:
@@ -283,6 +284,12 @@ def run() -> int:
     except (TypeError, ValueError, OSError):
         print('CONFIG_ERROR', flush=True)
         return 2
+    # Import a legacy instance preference before the desktop can observe a ready port.
+    try:
+        cpu_only()
+    except OSError as exc:
+        from agentbridge.services import applog
+        applog.write('warning', 'desktop', '无法迁移桌面渲染设置', error=type(exc).__name__)
     try:
         pipe = _pipe(name, sid)
     except OSError:

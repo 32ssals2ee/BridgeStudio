@@ -26,6 +26,60 @@ function page(options = {}) {
   return {window, sent, calls, run};
 }
 
+// Run the document-created script with the same origin, per-window proof and navigation ID.
+function pointerGate(options = {}) {
+  const p = page(options);
+  const listeners = {};
+  const messages = [];
+  class Element {
+    constructor(selector) { this.selector = selector; }
+    closest(selector) { return this.selector === selector ? this : null; }
+  }
+  p.window.Element = Element;
+  p.window.addEventListener = (type, handler, capture) => {
+    if (type === 'click') assert.equal(capture, true);
+    listeners[type] = handler;
+  };
+  p.window.chrome.webview.addEventListener = (type, handler) => messages.push(handler);
+  const script = source.split('string PointerGate()')[1].split('return @"')[1].split('";')[0]
+    .replaceAll('" + service.Origin.GetLeftPart(UriPartial.Authority) + @"', origin)
+    .replaceAll('" + pointerGuard + @"', 'proof');
+  vm.runInNewContext(script, p.window);
+  function ready(doc) {
+    for (const listener of messages) listener({data:'shelf-ready ' + doc});
+  }
+  function click(selector, trusted = true, caption) {
+    const target = new Element(selector);
+    target.dataset = {caption};
+    let prevented = false, stopped = false;
+    listeners.click?.({target, isTrusted:trusted, preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; }});
+    return prevented && stopped;
+  }
+  return {sent:p.sent, ready, click};
+}
+
+test('explicit background is restricted to trusted main-page clicks after navigation', () => {
+  const selector = 'button#studioBackground';
+  const doc = 'b'.repeat(32);
+  for (const options of [{frame:true}, {location:{origin:origin+'0'}}, {location:{pathname:'/plugin/'}}]) {
+    const p = pointerGate(options);
+    p.ready(doc);
+    assert.equal(p.click(selector), false);
+    assert.deepEqual(p.sent, []);
+  }
+  const p = pointerGate({location:{pathname:'/index.html'}});
+  assert.equal(p.click(selector), false);
+  p.ready(doc);
+  assert.equal(p.click(selector, false), true);
+  p.click('#studioWindow button[data-caption]', true, 'background');
+  assert.deepEqual(p.sent, []);
+  assert.equal(p.click(selector), true);
+  assert.equal(p.click('#studioExit'), true);
+  p.click('#studioWindow button[data-caption]', true, 'close');
+  assert.deepEqual(p.sent, ['window-background', 'window-exit', 'window-close'].map(x => x + ' proof ' + doc));
+});
+
 test('a close uses the service tray and waits for the main document before release', () => {
   assert.equal(source.includes('new NotifyIcon'), false);
   assert.match(source, /await ConfirmPage/);

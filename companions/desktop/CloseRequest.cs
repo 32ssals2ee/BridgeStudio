@@ -5,12 +5,17 @@ using System.Threading.Tasks;
 
 namespace BridgeDesktop
 {
+    internal enum CloseIntent { Window, Background, Exit }
+
     internal static class ClosePreference
     {
         internal static readonly string[] Choices = { "tray", "background", "exit", "smart" };
 
-        internal static string Read(string path)
+        internal static string Read(string path, CloseIntent intent = CloseIntent.Window)
         {
+            // Explicit commands are one-shot, even if the saved preference is unavailable.
+            if (intent == CloseIntent.Background) return "background";
+            if (intent == CloseIntent.Exit) return "exit";
             try
             {
                 string value = File.ReadAllText(path, Encoding.ASCII).Trim();
