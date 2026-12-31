@@ -54,18 +54,13 @@ def setup(ctx):
 
     def renderer(query, body):
         authorize(query)
-        from agentbridge import config
-        flag = config.state_dir('desktop') / 'cpu-only'
-        if body:
-            if set(body) != {'cpu'} or type(body['cpu']) is not bool:
-                raise CliError(E_BAD_PARAM, '渲染模式无效')
-            if body['cpu']:
-                if not flag.exists():
-                    with flag.open('xb'):
-                        pass
-            else:
-                flag.unlink(missing_ok=True)
-        return dict(cpu=flag.is_file())
+        if not isinstance(body, dict) or (body and (set(body) != {'cpu'} or type(body['cpu']) is not bool)):
+            raise CliError(E_BAD_PARAM, '渲染模式无效')
+        from agentbridge.desktop_renderer import cpu_only
+        try:
+            return dict(cpu=cpu_only(body.get('cpu')))
+        except OSError as exc:
+            raise CliError('path_denied', '无法读写桌面渲染设置，请检查目录权限后重试。') from exc
 
     renderer.local_browser_only = True
     ctx.register_route('POST', '/api/status/renderer', renderer)

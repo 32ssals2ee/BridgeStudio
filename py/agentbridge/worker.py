@@ -93,8 +93,16 @@ def decode(line):
 
 def options(manifest):
     opts = manifest.get('worker', {})
-    if not isinstance(opts, dict) or opts.keys() - {'startup_timeout', 'timeout', 'max_concurrency', 'max_failures'}:
+    if not isinstance(opts, dict) or opts.keys() - {
+            'startup_timeout', 'timeout', 'max_concurrency', 'max_failures', 'on_demand'}:
         raise ValueError('worker 配置无效或含未知字段')
+
+    on_demand = opts.get('on_demand', False)
+    if type(on_demand) is not bool:
+        raise ValueError('worker.on_demand 必须为布尔值')
+    if on_demand and (manifest.get('sdk') != 1 or manifest.get('execution', 'process') != 'process'
+                      or not manifest.get('provides')):
+        raise ValueError('worker.on_demand 需要 SDK 1 进程插件声明固定能力')
 
     def option(key, default, low, high):
         value = opts.get(key, default)
@@ -294,6 +302,52 @@ def _resource_result(item, selection):
     return plugins.safe_public(result)
 
 
+def capability_metadata(ctx):
+    """宿主预登记与进程握手共用同一套 JSON 字段。"""
+    rows = []
+    for cap in ctx._capabilities:
+        row = {k: v for k, v in cap.items() if k not in ('handler', 'public')}
+        row['path_keys'] = list(cap['path_keys'])
+        rows.append(row)
+    return rows
+
+
+def _same_registration(expected, actual):
+    # provides 是映射，不能依赖清单键顺序。JSON 区分 true、1 和 1.0。
+    if not isinstance(actual, dict) or actual.keys() != expected.keys() or actual['routes'] != []:
+        return False
+    caps = actual['capabilities']
+    if not isinstance(caps, list) or len(caps) != len(expected['capabilities']):
+        return False
+
+    def canonical(rows):
+        return sorted(json.dumps(row, sort_keys=True) for row in rows)
+
+    return canonical(caps) == canonical(expected['capabilities'])
+
+
+def _declared_schema(ctx, call):
+    manifest = ctx.manifest
+    on_demand = manifest.get('worker', {}).get('on_demand', False)
+    if ctx._draw:
+        from .draw_contract import data_only
+        on_demand = on_demand or data_only(manifest)
+    if not on_demand:
+        return None
+
+    # 只构造公开登记信息，不执行插件。仍交给 attach 校验保留名、权限和版本。
+    from . import sdk
+    api = sdk.Context(ctx)
+    for name, version in manifest['provides'].items():
+        handler = partial(call, name)
+        if name in ctx._draw:
+            row = ctx._draw[name]
+            api.register_draw(row['kind'], row['id'], handler)
+        else:
+            api.register_capability(name, handler, version=version, scope='local', admin_only=True)
+    return dict(capabilities=capability_metadata(ctx), routes=[])
+
+
 class Worker:
     def __init__(self, ctx, entry):
         self.ctx = ctx
@@ -311,7 +365,8 @@ class Worker:
         self._starting = 0
         self.active = self.failures = 0
         self.closed = False
-        self.schema = None
+        self.schema = _declared_schema(ctx, self.call)
+        self.on_demand = self.schema is not None
         atexit.register(self.close)
         try:
             root = ctx.root.resolve()
@@ -325,6 +380,8 @@ class Worker:
                 root = snapshot
             manifest = {k: v for k, v in ctx.manifest.items() if k != 'uses'}
             self.init = dict(root=str(root), entry=str(entry.resolve()), manifest=manifest, private=str(private))
+            if self.on_demand:
+                return
             child = self._start()
         except BaseException:
             with self.lock:
@@ -404,6 +461,8 @@ class Worker:
         manifest = self.ctx.manifest
         deps = [*manifest.get('requires', ()), *manifest.get('optional', ())]
         loaded = plugins.discover()
+        if self.on_demand and plugins.browser_session_revoked():
+            raise CliError('permission_denied', FAILURES['permission_denied'])
         if self.closed or self.ctx not in loaded or config.state_root() != self.instance:
             return {'error': 'instance_changed'}
         if not any(r['provider'] == pid and r['capability'] == name and plugin_contract.available(r, loaded)
@@ -428,14 +487,23 @@ class Worker:
             raise CliError('permission_denied', FAILURES['permission_denied'])
         reply = plugins.call_capability('asset.source', payload, plugin='intake')
         result = _resource_result(reply['result'], selection)
-        self._check_resource_context()
+        self._check_context()
         return {'plugin': 'intake', 'name': 'asset.source', 'result': result}
 
-    def _check_resource_context(self):
+    def _check_context(self, *, request_boundary=False):
         if plugins.browser_session_revoked():
+            if request_boundary:
+                raise CliError('forbidden', '会话已失效')
             raise CliError('permission_denied', FAILURES['permission_denied'])
         if self.closed or config.state_root() != self.instance or self.ctx not in plugins.discover():
             raise CliError('instance_changed', '实例已切换，请重新加载插件')
+
+    def probe(self):
+        """安装、重载和故障恢复先验证 setup，成功后释放试运行进程。"""
+        child = self._start()
+        error = self._dispose([child])
+        if error is not None:
+            raise error
 
     def _start(self):
         with self.lock:
@@ -458,6 +526,9 @@ class Worker:
                 if self.schema is None:
                     self.setup_changes = reply['changes']
                     self.schema = schema
+                elif self.on_demand:
+                    if reply['changes'] or not _same_registration(self.schema, schema):
+                        raise CliError('worker_changed', FAILURES['worker_changed'])
                 elif self.schema != schema:
                     raise CliError('worker_changed', '插件注册信息已变化，请重新发现插件')
                 return child
@@ -540,8 +611,9 @@ class Worker:
         if draw:
             from . import draw_contract
             plugins._require_draw_access()
-            self._check_resource_context()
             payload = draw_contract.request(draw, payload)
+        if draw or self.on_demand:
+            self._check_context(request_boundary=True)
         request = dict(target=target, payload=payload, body=body,
                        role=plugins.current_role(), remote=plugins.current_remote())
         try:
@@ -560,6 +632,8 @@ class Worker:
         try:
             if child is None:
                 child = self._start()
+                if self.on_demand:
+                    self._check_context(request_boundary=True)
             stage = 'call'
             request.update(self._state())
             selection = None
@@ -572,8 +646,8 @@ class Worker:
                     reply['result'] = draw_contract.response(draw, payload, reply['result'])
                 except (TypeError, ValueError):
                     raise CliError('worker_protocol', FAILURES['worker_protocol']) from None
-            if (selection or draw) and 'result' in reply:
-                self._check_resource_context()
+            if (selection or draw or self.on_demand) and 'result' in reply:
+                self._check_context(request_boundary=self.on_demand)
             with self.lock:
                 if self.closed:
                     raise CliError('worker_disabled', '插件进程已停用')
@@ -634,7 +708,7 @@ class Worker:
             raise err
 
 
-def attach(ctx, entry, loaded):
+def attach(ctx, entry, loaded, *, probe=False):
     ctx._draw = {}
     for row in ctx.manifest.get('draw', ()):
         from .draw_contract import name
@@ -658,10 +732,13 @@ def attach(ctx, entry, loaded):
                 raise CliError('permission_denied', FAILURES['permission_denied'])
             if cap['name'] in ctx._draw and (cap['scope'] != 'local' or not cap['admin_only']):
                 raise CliError('permission_denied', FAILURES['permission_denied'])
-            ctx.register_capability(handler=partial(worker.call, cap['name']), **cap)
+            if not worker.on_demand:
+                ctx.register_capability(handler=partial(worker.call, cap['name']), **cap)
         actual = {cap['name']: cap['version'] for cap in ctx._capabilities}
         if 'provides' in ctx.manifest and actual != ctx.manifest['provides']:
             raise CliError('worker_changed', FAILURES['worker_changed'])
+        if worker.on_demand and probe:
+            worker.probe()
         for route in schema['routes']:
             if (not isinstance(route, list) or len(route) != 4 or not isinstance(route[1], str)
                     or any(type(flag) is not bool for flag in route[2:])):

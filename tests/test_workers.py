@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -369,6 +370,53 @@ def setup(ctx):
         while not file.is_file() and time.monotonic() < end:
             time.sleep(.01)
         self.assertTrue(file.is_file(), file.name)
+
+    def test_on_demand_first_call_disable_and_reload(self):
+        from agentbridge import worker
+        folder = shutil.copytree(ROOT / 'examples/plugins/draw_outfits', self.base / 'draw_outfits')
+        pid = folder.name
+        initial = self.load()[pid]._worker
+        self.assertFalse(initial._children)
+        entered, release = threading.Event(), threading.Event()
+        exchange = worker._Child.exchange
+
+        def paused(child, *args, **kwargs):
+            reply = exchange(child, *args, **kwargs)
+            if kwargs.get('starting'):
+                entered.set()
+                self.assertTrue(release.wait(15))
+            return reply
+
+        def draw():
+            return plugins.call_draw('engine', 'outfits', dict(draw_seed=42))
+
+        with patch.object(worker._Child, 'exchange', paused), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(draw)
+            try:
+                self.assertTrue(entered.wait(10))
+                self.assertEqual(len(initial._children), 1)
+                with self.error('worker_busy'):
+                    draw()
+                self.assertFalse(plugins.set_enabled(pid, False)['loaded'])
+                self.assertFalse(initial._children)
+                with self.error('capability_not_found'):
+                    draw()
+                self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
+            finally:
+                release.set()
+            with self.error('instance_changed'):
+                pending.result(timeout=5)
+        self.assertEqual(initial.active, 0)
+        current = next(c._worker for c in plugins.discover() if c.plugin_id == pid)
+        self.assertFalse(current._children)
+        first = draw()
+        self.assertTrue(first['items'])
+        entry = folder / 'plugin.py'
+        entry.write_text('raise RuntimeError()', encoding='utf8')
+        self.assertTrue(plugins.reload_plugin(pid)['fallback'])
+        self.assertEqual(draw(), first)
+        self.assertEqual(len(current.idle), 1)
+        self.local_ok()
 
     def test_parallel_limit_and_backpressure(self):
         d = self.install('heavy', max_concurrency=2, timeout=10)

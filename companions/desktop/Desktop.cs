@@ -133,7 +133,7 @@ namespace BridgeDesktop
                         Activate(main);
                     }, null, Timeout.Infinite, false);
                     exitRequest = ThreadPool.RegisterWaitForSingleObject(exit, (state, timedOut) => {
-                        try { main.BeginInvoke((Action)(() => main.RequestClose(true))); }
+                        try { main.BeginInvoke((Action)(() => main.RequestClose(CloseIntent.Exit))); }
                         catch (InvalidOperationException) { } // Window already disposed.
                     }, null, Timeout.Infinite, false);
                     await main.StartAsync();
@@ -195,7 +195,7 @@ namespace BridgeDesktop
                 FormClosing += delegate(object sender, FormClosingEventArgs args) {
                     if (args.CloseReason != CloseReason.UserClosing || quitting || Failed) return;
                     args.Cancel = true;
-                    RequestClose(false);
+                    RequestClose(CloseIntent.Window);
                 };
             }
             FormClosed += delegate {
@@ -242,12 +242,12 @@ namespace BridgeDesktop
             }
         }
 
-        public void RequestClose(bool explicitExit)
+        public void RequestClose(CloseIntent intent)
         {
             if (closed || secondary || quitting || closePending) return;
             closePending = true;
             // Leave both WM_CLOSE and WebView callbacks before starting any modal UI.
-            BeginInvoke((Action)(() => CloseAsync(explicitExit)));
+            BeginInvoke((Action)(() => CloseAsync(intent)));
         }
 
         void VerifyPage(CloseRequest request)
@@ -283,7 +283,7 @@ namespace BridgeDesktop
             UseWaitCursor = locked;
         }
 
-        async void CloseAsync(bool explicitExit)
+        async void CloseAsync(CloseIntent intent)
         {
             string failure = "请等待工作台就绪，并核对当前服务和登录状态后重试。";
             try
@@ -296,7 +296,7 @@ namespace BridgeDesktop
                 VerifyPage(request);
                 string path = Path.Combine(LocalService.Root, ".state", "desktop", "close-action");
                 failure = "无法读取关窗设置。请检查程序目录的读取权限后重试。";
-                string preference = explicitExit ? "exit" : ClosePreference.Read(path);
+                string preference = ClosePreference.Read(path, intent);
                 string choice = preference == "ask" ? AskClose() : preference;
                 if (choice == null || closed) return;
                 failure = "未能确认草稿保存和任务接管。请核对工作台中的草稿与任务后重试。";
@@ -304,7 +304,7 @@ namespace BridgeDesktop
                 bool active = await ConfirmPage(request);
                 VerifyPage(request);
                 string action = ClosePreference.Resolve(choice, active);
-                if (action == "exit" && (active || explicitExit))
+                if (action == "exit" && (active || intent == CloseIntent.Exit))
                 {
                     string warning = active ? "还有未结束的任务。" : "";
                     if (MessageBox.Show(this, warning + "退出将停止后续派发和回执核对，已交给 ComfyUI 的任务不会取消。继续退出？",
@@ -614,15 +614,18 @@ namespace BridgeDesktop
                 });
                 addEventListener('click', e => {
                     if (!doc) return;
-                    if (closest(e.target, '#studioExit')) {
+                    const background = closest(e.target, 'button#studioBackground');
+                    if (background || closest(e.target, '#studioExit')) {
                         e.preventDefault();
                         e.stopImmediatePropagation();
-                        if (e.isTrusted) emit('window-exit " + pointerGuard + @" ' + doc);
+                        if (e.isTrusted) emit((background ? 'window-background' : 'window-exit') + ' " + pointerGuard + @" ' + doc);
                         return;
                     }
                     if (!e.isTrusted) return;
                     const button = closest(e.target, '#studioWindow button[data-caption]');
-                    if (button) emit('window-' + button.dataset.caption + ' " + pointerGuard + @" ' + doc);
+                    const caption = button?.dataset.caption;
+                    if (caption === 'min' || caption === 'max' || caption === 'close')
+                        emit('window-' + caption + ' " + pointerGuard + @" ' + doc);
                 }, true);
                 const release = e => {
                     if (e.isTrusted && held === e.pointerId) { cancelHold(); held = null; emit('shelf-up ' + doc); }
@@ -685,20 +688,21 @@ namespace BridgeDesktop
                     if (pendingPage != null) pendingPage.Reply(documentId, e.Source, message);
                     return;
                 }
-                if (!nativeActive && message == "window-exit " + pointerGuard + " " + documentId)
+                string proof = " " + pointerGuard + " " + documentId;
+                bool background = message == "window-background" + proof;
+                if (!nativeActive && (background || message == "window-exit" + proof))
                 {
-                    RequestClose(true);
+                    RequestClose(background ? CloseIntent.Background : CloseIntent.Exit);
                     return;
                 }
                 if (message == "shelf-up " + documentId) { pressId = null; return; }
                 if (canDrag && !nativeActive && message != null && message.StartsWith("window-", StringComparison.Ordinal))
                 {
-                    string proof = " " + pointerGuard + " " + documentId;
                     if (message == "window-ready" + proof) Frame(true);
                     else if (message == "window-min" + proof) WindowState = FormWindowState.Minimized;
                     else if (message == "window-max" + proof) WindowState =
                         WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-                    else if (message == "window-close" + proof) RequestClose(false);
+                    else if (message == "window-close" + proof) RequestClose(CloseIntent.Window);
                     return;
                 }
                 if (copying) return;

@@ -84,6 +84,19 @@
 
       <div class="card" id="import-card" hidden>
         <h2>入库</h2>
+        <fieldset id="manual-input" class="recipe-section" hidden>
+          <legend>手动补录</legend>
+          <p class="hint" id="manual-source"></p>
+          <div class="recipe-fields">
+            <label>正向提示词<textarea id="manual-positive" rows="4"></textarea></label>
+            <label>负向提示词<textarea id="manual-negative" rows="4"></textarea></label>
+            <label>画风词<textarea id="manual-style" rows="4" placeholder="单独保存到画风库"></textarea></label>
+          </div>
+          <details><summary>补充 LoRA 组合</summary>
+            <p class="hint">阶段可填 main、moss、k2 或 krea。阶段、版本不明可留空。</p>
+            <div id="manual-groups"></div>
+          </details>
+        </fieldset>
         <label class="field-label" for="target-prompt-lib">提示词库分类</label>
         <select id="target-prompt-lib"></select>
         <label class="field-label" for="target-style-lib">画风库分类</label>
@@ -101,6 +114,7 @@
           <button type="button" class="btn" id="import-style-btn">画风入库</button>
           <button type="button" class="btn primary" id="import-both-btn">两个都入库</button>
         </div>
+        <div id="manual-status" role="status"></div>
         <div class="results" id="import-results"></div>
       </div>
     </section>

@@ -57,8 +57,11 @@ function fakeCanvas() {
   };
 }
 
-async function previzPage({ search = '', local = true, embedded = true } = {}) {
+async function previzPage({ search = '', local = true, embedded = true, hidden = false, getCatalog = catalog } = {}) {
   const messages = [], renders = [], encoders = [];
+  const frames = new Map(), intervals = new Map(), requests = [], scripts = [];
+  const size = {left:0, top:0, width:640, height:480};
+  let nextId = 0;
   const location = { origin: 'http://localhost', search };
   const listeners = {};
   function element() {
@@ -66,9 +69,11 @@ async function previzPage({ search = '', local = true, embedded = true } = {}) {
     return {
       ...fakeCanvas(), style: {}, dataset: {}, value: '',
       classList: { add() {}, remove() {}, toggle() {} },
-      appendChild() {}, append() {}, setAttribute() {}, querySelectorAll: () => [],
-      addEventListener(name, listener) { events[name] = listener; },
-      click() { events.click?.(); },
+      appendChild(child) { this.lastChild = child; }, append() {}, setAttribute() {}, querySelectorAll: () => [],
+      getBoundingClientRect: () => size,
+      addEventListener(name, listener) { (events[name] ??= []).push(listener); },
+      fire(name, event) { for (const listener of events[name] || []) listener(event); },
+      click() { this.fire('click'); },
       toBlob(callback) { encoders.push(callback); }
     };
   }
@@ -78,8 +83,15 @@ async function previzPage({ search = '', local = true, embedded = true } = {}) {
   }
   nodes.exportResSelect.value = '1920x1080';
   nodes.exportModeSelect.value = 'depth';
+  nodes.mainCanvas.parentElement = nodes.viewportContainer;
   const document = {
-    readyState: 'loading', body: element(), createElement: element, getElementById: id => nodes[id],
+    hidden, readyState: 'loading', body: element(), createElement: element, getElementById: id => nodes[id],
+    head: {appendChild(script) {
+      scripts.push(script.src);
+      if (script.src === 'projections.js') window.PrevizProjections = require(path.join(PLUGIN,'static/projections.js'));
+      if (script.src === 'engine.js') window.PrevizEngine = renderer;
+      script.onload();
+    }},
     addEventListener(name, fn) { listeners[name] = [fn]; }, querySelectorAll: () => []
   };
   const frame = name => ({ postMessage(data, origin) {
@@ -87,36 +99,180 @@ async function previzPage({ search = '', local = true, embedded = true } = {}) {
     messages.push({ name, ...structuredClone(data) });
   } });
   const window = {
-    parent: frame('parent'), top: frame('top'), setInterval() {},
+    parent: frame('parent'), top: frame('top'),
+    setInterval(fn, ms) { intervals.set(++nextId, {fn, ms}); return nextId; },
+    clearInterval(id) { intervals.delete(id); },
     addEventListener(name, fn) { (listeners[name] ??= []).push(fn); },
     BridgeSDK: {
-      api: async url => url === '/api/me' ? { role: 'admin', local_admin: local } : catalog(),
+      api: async url => {
+        requests.push(url);
+        if (url === '/api/me') return { role: 'admin', local_admin: local };
+        assert.equal(url, '/api/previz/v1/catalog');
+        return getCatalog();
+      },
       onUnauthorized(fn) { listeners.unauthorized = [fn]; }
-    },
-    PrevizEngine: { ...Engine, create(data) {
-      const engine = Engine.create(data), render = engine.render;
-      engine.render = (ctx, width, height, opts) => {
-        renders.push({ width, height, yaw: engine.state.yaw, ...opts });
-        return render(ctx, width, height, opts);
-      };
-      return engine;
-    } }
+    }
+  };
+  const renderer = { ...Engine, create(data, invalidate) {
+    const engine = Engine.create(data, invalidate), render = engine.render;
+    engine.render = (ctx, width, height, opts) => {
+      renders.push({ width, height, yaw: engine.state.yaw, ...opts });
+      return render(ctx, width, height, opts);
+    };
+    return engine;
+  } };
+  const tick = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    callbacks.forEach(fn => fn());
   };
   if (!embedded) window.parent = window;
   require('node:vm').runInNewContext(read('static/app.js'), {
     document, window, location, URLSearchParams, structuredClone, crypto: require('node:crypto'), Blob,
-    requestAnimationFrame() {}, setTimeout() {}, clearTimeout() {}
+    requestAnimationFrame(fn) { frames.set(++nextId,fn); return nextId; },
+    cancelAnimationFrame(id) { frames.delete(id); }, setTimeout() {}, clearTimeout() {}
   });
   await listeners.DOMContentLoaded[0]();
   const send = (data, source = window.parent, origin = location.origin) => {
     const event = { source, origin, data: { type: 'mimi.previz', version: 1, ...data } };
     for (const fn of listeners.message || []) fn(event);
   };
-  return { window, nodes, messages, renders, send, encoders, expire: listeners.unauthorized[0] };
+  const dispatch = (event,detail) => Promise.all(listeners[event].map(fn => fn({detail})));
+  const policy = visible => dispatch('mimi:performance',{visible,mode:'priority',deferModelLoads:true,preview:false});
+  return { window, nodes, messages, renders, send, encoders, expire: () => listeners.unauthorized[0](),
+    document, scripts, requests, policy, dispatch, tick, frames, intervals, size };
 }
 
+test('a hidden panel starts once and redraws only for edits, visible morphs or resume', async () => {
+  const p = await previzPage({hidden:true});
+  assert.deepEqual([p.scripts, p.requests, p.frames.size], [[], [], 0]);
+  await p.policy(false);
+  p.document.hidden = false;
+  await p.dispatch('visibilitychange');
+  assert.equal(p.window.Previz, undefined);
+  await Promise.all([p.policy(true),p.policy(true)]);
+  assert.deepEqual(p.scripts, ['projections.js','engine.js']);
+  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog']);
+  const {engine} = p.window.Previz;
+  const state = engine.state;
+  p.tick();
+  assert.equal(p.frames.size,0);
+  assert.equal(p.renders.length,1);
+  assert.equal(p.nodes.poseLibGrid.lastChild,undefined);
+  p.nodes.openPoseLibBarBtn.click();
+  assert.ok(p.nodes.poseLibGrid.lastChild);
+  p.nodes.closePoseLibBtn.click();
+  const canvas = p.nodes.mainCanvas;
+  const yaw = state.yaw;
+  canvas.fire('pointerdown',{button:2,clientX:240,clientY:210});
+  canvas.fire('pointermove',{clientX:270,clientY:210});
+  assert.notEqual(state.yaw,yaw);
+  const moved = state.yaw;
+  await p.policy(false);
+  canvas.fire('pointermove',{clientX:330,clientY:210});
+  assert.equal(state.yaw,moved);
+  p.size.width = 801;
+  p.window.devicePixelRatio = 2;
+  await p.dispatch('resize');
+  assert.equal(p.frames.size,0);
+  await p.policy(true);
+  p.tick();
+  assert.equal(canvas.width,1602);
+  assert.equal(p.renders.at(-1).yaw,moved);
+  engine.setTool('brush');
+  canvas.fire('pointerdown',{button:0,clientX:400,clientY:240});
+  canvas.fire('pointermove',{clientX:430,clientY:250});
+  canvas.fire('pointerup');
+  assert.ok(state.sphereStrokes.length + state.strokes3D.length);
+  p.nodes.morphPlayBtn.click();
+  for (let i=0; i<5; i++) {
+    p.tick();
+    const weight = state.blendWeight;
+    assert.equal(p.frames.size,1);
+    await p.policy(false);
+    assert.equal(p.frames.size,0);
+    p.tick();
+    assert.equal(state.blendWeight,weight);
+    await p.policy(true);
+    await p.policy(true);
+  }
+  p.nodes.morphPlayBtn.click();
+  p.tick();
+  assert.equal(p.frames.size,0);
+  assert.equal(p.window.Previz.engine,engine);
+  assert.equal(p.requests.length,2);
+});
+
+test('standalone visibility and page cache resume retain the scene and engine API invalidation', async () => {
+  const p = await previzPage({embedded:false});
+  p.tick();
+  p.document.hidden = true;
+  await p.dispatch('visibilitychange');
+  p.window.FRUSTUM_API.loadScene({yaw:31});
+  await p.dispatch('pagehide');
+  p.document.hidden = false;
+  await p.dispatch('visibilitychange');
+  assert.equal(p.frames.size,0);
+  await p.dispatch('pageshow');
+  p.tick();
+  assert.equal(p.renders.at(-1).yaw,31);
+  p.window.Previz.applyView({patch:{yaw:12}});
+  assert.equal(p.frames.size,1);
+  const width = p.size.width;
+  p.size.width = 0;
+  p.tick();
+  assert.equal(p.frames.size,0);
+  p.size.width = width;
+  await p.dispatch('resize');
+  p.tick();
+  assert.equal(p.renders.at(-1).yaw,12);
+  await p.dispatch('resize');
+  assert.equal(p.frames.size,0);
+});
+
+test('catalog retry reuses scripts and does not duplicate bindings when an in-flight panel is parked', async () => {
+  let finish, attempts = 0;
+  const p = await previzPage({getCatalog() {
+    attempts++;
+    if (attempts !== 2) throw Error('offline');
+    return new Promise(resolve => { finish = resolve; });
+  }});
+  assert.match(p.nodes.pvNotice.textContent, /offline/);
+  p.nodes.pvNotice.lastChild.click();
+  p.nodes.pvNotice.lastChild.click();
+  assert.equal(attempts,2);
+  await p.policy(false);
+  finish(catalog());
+  await new Promise(setImmediate);
+  assert.equal(p.window.Previz,undefined);
+  await p.policy(true);
+  assert.equal(p.scripts.length,2);
+  assert.equal(attempts,2);
+  assert.equal(p.messages.length,1);
+  const before = p.window.Previz.engine.state.sceneObjects.length;
+  p.nodes.addBoxBtn.click();
+  assert.equal(p.window.Previz.engine.state.sceneObjects.length,before+1);
+});
+
+test('creative autosave flushes dirty state on hide and only runs once after resume', async () => {
+  const ticket = 'b'.repeat(32);
+  const p = await previzPage({search:'?creative='+ticket});
+  p.send({type:'scene.load',ticket,page:'one'});
+  assert.equal(p.intervals.size,1);
+  p.window.Previz.engine.state.yaw += 15;
+  await p.policy(false);
+  assert.equal(p.intervals.size,0);
+  assert.equal(p.messages.at(-1).type,'scene.save');
+  p.send({type:'scene.capture',ticket,page:'one',width:512,height:768});
+  assert.equal(p.messages.at(-1).type,'scene.layout');
+  await p.policy(true);
+  await p.policy(true);
+  assert.equal(p.intervals.size,1);
+  assert.equal(p.intervals.values().next().value.ms,1100);
+});
+
 test('embedded previz offers a frozen layout and renders only requested channels', async () => {
-  const { window, nodes, messages, renders, send, encoders } = await previzPage();
+  const { window, nodes, messages, renders, send, encoders, policy, frames } = await previzPage();
   assert.deepEqual(messages, [{ name: 'parent', type: 'mimi.previz', version: 1, action: 'ready' }]);
   const enable = { action: 'availability', enabled: true };
   send(enable, window.top);
@@ -135,6 +291,8 @@ test('embedded previz offers a frozen layout and renders only requested channels
   assert.deepEqual([scene.layout.width, scene.layout.height], [1024, 1536]);
   assert.ok(scene.camera && scene.layout.items[0].sourceId);
   state.yaw += 20;
+  await policy(false);
+  assert.equal(frames.size, 0);
   send({ action: 'render', id: 'old', mode: 'normal' });
   assert.equal(renders.length, 0);
   // Synthetic 1-bit black PNG at the default 1024 × 1536 canvas size.
@@ -251,7 +409,7 @@ test('static CSP, scripts, DOM ids and safety gates', () => {
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(html), false);
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(headless), false);
   const srcs = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(srcs, ['projections.js', 'engine.js', '/static/bridge-sdk.js', 'app.js']);
+  assert.deepEqual(srcs, ['/static/bridge-sdk.js', 'app.js']);
   assert.deepEqual([...headless.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]), ['projections.js', 'engine.js', 'headless.js']);
   assert.equal(/https?:\/\//.test(srcs.join(' ')), false);
   assert.equal(/(?:src|href)="https?:\/\//.test(html), false);

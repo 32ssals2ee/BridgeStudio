@@ -30,7 +30,7 @@ def _validate(body):
     from agentbridge.services.lora import relative_lora
 
     fields = {'action', 'scope', 'collection', 'operation_id', 'result', 'dataset', 'items'}
-    _require(body.keys() - {'preserve_links'} == fields and type(body.get('preserve_links', False)) is bool,
+    _require(body.keys() - {'instance', 'preserve_links'} == fields and type(body.get('preserve_links', False)) is bool,
              '请核对集合登记字段。')
     _identifier(body['operation_id'])
     _require(_string(body['collection'], 256), '请提供集合名称。')

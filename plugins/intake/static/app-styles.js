@@ -646,6 +646,7 @@ function exampleButton(entry, scope) {
     try {
       const image_b64 = await exampleData(input.files[0]);
       const saved = await promptApi('example', {type:entry.type, key:entry.key, scope, image_b64});
+      invalidateLibraries();
       entry.image_url = 'data:image/webp;base64,' + saved.preview;
       paint();
     } catch (error) { toast(errText(error),'err'); }
@@ -655,7 +656,7 @@ function exampleButton(entry, scope) {
   return button;
 }
 
-function promptDetail(entry) {
+function promptDetail(entry, scope) {
   const reader = byId('prompt-reader'), content = byId('prompt-detail');
   const actions = el('div','row');
   content.replaceChildren(el('pre','',entry.p));
@@ -668,6 +669,10 @@ function promptDetail(entry) {
     actions.append(copyButton('复制反向',entry.n,'反向提示词'));
   }
   actions.append(studioButton(entry.p, entry.n), pushNodeButton({title:entry.label,positive:entry.p,negative:entry.n}));
+  if (entry.type === 'asset' && scope) actions.append(promptAction('查看关联资源', () => {
+    reader.close();
+    showAsset(entry.id, false, scope);
+  }));
   content.append(actions);
   byId('prompt-reader-status').textContent = '';
   reader.showModal();
@@ -707,7 +712,7 @@ async function rerunPrompt(entry, button) {
 
 function promptRow(entry, scope) {
   const row = el('article', 'prompt-row');
-  const text = promptAction(entry.p, () => promptDetail(entry), 'prompt-summary');
+  const text = promptAction(entry.p, () => promptDetail(entry, scope), 'prompt-summary');
   text.title = '查看完整提示词';
   const actions = el('div','prompt-actions');
   actions.append(copyButton('复制提示词',entry.p,'提示词','btn primary'));
@@ -746,6 +751,14 @@ function renderPrompts(items, scope, append=false) {
     promptList.append(promptRow(card,scope));
   }
   promptsEmpty.hidden = promptList.childElementCount > 0;
+}
+
+function selectPromptLibrary(id) {
+  promptSearch.value = '';
+  promptLibSelect.value = promptLibSelect.dataset.manual = id;
+  promptStar.setAttribute('aria-pressed','false');
+  promptStar.textContent = '☆ 收藏';
+  promptsLoaded = false;
 }
 
 async function loadPrompts({append=false, random=false}={}) {
@@ -806,11 +819,10 @@ async function preparePromptTools() {
       const file = byId('prompt-image').files[0];
       if (file) body.image_b64 = await exampleData(file);
       const result = await promptApi('save',body);
+      invalidateLibraries();
       promptEditor.close();
       byId('prompt-create').reset();
-      promptSearch.value = '';
-      promptLibSelect.value = promptLibSelect.dataset.manual = body.targets[0];
-      promptStar.setAttribute('aria-pressed','false'); promptStar.textContent='☆ 收藏';
+      selectPromptLibrary(body.targets[0]);
       toast(result.duplicate ? '已在提示词库中' : '已存入提示词库','ok');
       await loadPrompts();
     } catch (error) { byId('prompt-feedback').textContent = errText(error); }

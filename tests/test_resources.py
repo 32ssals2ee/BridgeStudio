@@ -148,6 +148,9 @@ class Resources(unittest.TestCase):
     def test_collection_record_rejects_unconfirmed_stale_and_unauthorized_inputs(self):
         body = self.registration()
         first, second = body['items']
+        with self.assertRaises(CliError) as stale:
+            self.post('register_collection', instance='other', **body)
+        self.assertEqual(stale.exception.code, 'version_conflict')
         for role, remote in [('admin', '203.0.113.8'), ('viewer', '127.0.0.1')]:
             with plugins.request_context(role, remote):
                 with self.assertRaises(CliError):

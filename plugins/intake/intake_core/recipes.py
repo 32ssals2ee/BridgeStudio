@@ -173,7 +173,7 @@ def _edits(db, body):
                 SELECT 1 FROM recipe_sources s WHERE s.recipe_id=r.recipe_id AND s.version=? AND s.live)))''',
             (key, version, version)).fetchone()
         if not allowed and action == 'unlink':
-            recipe_query._edges(db)
+            recipe_query._edges(db, scope)
             allowed = db.execute('''SELECT 1 FROM edges e JOIN catalog_items c USING(asset_id)
                 WHERE e.recipe_id=? AND e.version=? AND c.resource_id=?''', (key, version, image)).fetchone()
         if not allowed:

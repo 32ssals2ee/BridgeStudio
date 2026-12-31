@@ -429,7 +429,9 @@ function studioButton(positive, negative) {
   button.hidden = parent === window;
   button.onclick = () => {
     const ticket = parent.beginBridgeEdit?.(document);
-    if (ticket) parent.postMessage({type:'bridge.edit', ticket, positive, negative}, location.origin);
+    if (!ticket) return;
+    parent.postMessage({type:'bridge.edit', ticket, positive, negative}, location.origin);
+    button.closest('dialog[open]')?.close();
   };
   return button;
 }

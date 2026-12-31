@@ -661,6 +661,98 @@ def setup(ctx):
         self.assertEqual(plugins.draw_providers('strategy')[0]['provider'], 'draw_pick')
         self.assertEqual(self.managed_row('draw_pick')['permissions'], rows[1]['permissions'])
 
+    def test_on_demand_settings_permission_and_upgrade(self):
+        pid = 'tag_report'
+        folder = self.app / 'examples/plugins' / pid
+        manifest = json.loads((folder / 'manifest.json').read_bytes())
+        code = (folder / 'plugin.py').read_text(encoding='utf8')
+        meta = config.state_dir('workflows') / 'meta.json'
+        rows = dict(first=dict(tags=['sky'], favorite=True), second=dict(tags=['sky']))
+        meta.write_text(json.dumps(dict(version=1, workflows=rows)), encoding='utf8')
+
+        def install(version, entry, upgrade=True):
+            data = package(dict(manifest, version=version), entry)
+            return self.manage('install-local', confirm=True, upgrade=upgrade,
+                               archive_base64=base64.b64encode(data).decode())
+
+        def report():
+            return plugins.call_capability('tag_report.top', plugin=pid)['result']
+
+        self.assertTrue(install('1.0.0', code, False)['loaded'])
+        plugins.discover(refresh=True)
+        ctx = next(c for c in plugins.discover() if c.plugin_id == pid)
+        info = plugins.capability_providers('tag_report.top')[0]
+        self.assertTrue(info['admin_only'])
+        self.assertEqual(info['scope'], 'local')
+        self.assertFalse(self.managed_row(pid)['permissions']['trusted'])
+        path = '/api/plugin-settings'
+        settings = json.loads(server.API['GET', path]({'id': [pid]})[-1])['data']
+        self.assertFalse(settings['values']['favorites_only'])
+        body = dict(id=pid, values=dict(favorites_only=True))
+        for role, remote in [('viewer', 'localhost'), ('admin', '203.0.113.1')]:
+            with plugins.request_context(role, remote):
+                with self.error('forbidden'):
+                    report()
+                with self.error('forbidden'):
+                    server.API['POST', path]({}, body)
+        with plugins.request_context('admin', 'localhost', browser_check=lambda: None), self.error('forbidden'):
+            report()
+        self.assertEqual(server.API['POST', path]({}, body)[0], 200)
+        self.assertFalse(ctx._worker._children)
+        self.assertEqual(report(), [dict(tag='sky', count=1)])
+        self.assertNotEqual(ctx._worker.idle[0].proc.pid, os.getpid())
+        self.assertNotIn('agentbridge_plugin_tag_report', sys.modules)
+        with self.error('plugin_error'):
+            install('2.0.0', code.replace('admin_only=True', 'admin_only=False'))
+        self.assertEqual(report(), [dict(tag='sky', count=1)])
+        self.assertTrue(install('2.0.0', code.replace("'count':", "'frequency':"))['upgraded'])
+        self.assertFalse(ctx._worker._children)
+        self.assertEqual(report(), [dict(tag='sky', frequency=1)])
+        self.manage('rollback', id=pid, confirm=True)
+        self.assertEqual(report(), [dict(tag='sky', count=1)])
+        server.API['POST', path]({}, dict(id=pid, reset=True))
+        self.assertEqual(report(), [dict(tag='sky', count=2)])
+        current = next(c for c in plugins.discover() if c.plugin_id == pid)
+        self.assertTrue(self.manage('uninstall', id=pid, confirm=True)['removed'])
+        self.assertFalse(current._worker._children)
+        self.assertFalse(plugins.capability_providers('tag_report.top'))
+        self.assertEqual(plugins.call_capability('workflow.meta')['result'], rows)
+        self.assertTrue(self.manage('restore', id=pid, confirm=True)['restored'])
+        self.assertTrue(self.manage('enable', id=pid)['loaded'])
+        self.assertEqual(report(), [dict(tag='sky', count=2)])
+
+    def test_on_demand_fault_retry_and_missing_grant(self):
+        pid = 'tag_report'
+        folder = shutil.copytree(self.app / 'examples/plugins' / pid, self.app / 'plugins' / pid)
+        path = folder / 'manifest.json'
+        manifest = json.loads(path.read_bytes())
+        manifest['permissions'] = {'storage': True}
+        manifest['ui'] = {'status': [dict(id='stats', label='Stats', url='/plugin/tag_report')]}
+        path.write_text(json.dumps(manifest), encoding='utf8')
+        entry = folder / 'plugin.py'
+        code = entry.read_text(encoding='utf8')
+        entry.write_text(code + "\n    ctx.store.set('early', True)\n", encoding='utf8')
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
+        ctx = next(c for c in plugins.discover() if c.plugin_id == pid)
+        self.assertIn(pid, {item['plugin_id'] for item in plugins.ui_slots()})
+        self.assertFalse(ctx._worker._children)
+        with self.error('worker_changed'):
+            plugins.call_capability('tag_report.top')
+        self.assertEqual(ctx.store.all(), {})
+        self.assertEqual(self.catalog(pid)['fault']['stage'], 'start')
+        self.assertNotIn(pid, {item['plugin_id'] for item in plugins.ui_slots()})
+        plugins.discover(refresh=True)
+        self.assertFalse(plugins.capability_providers('tag_report.top'))
+        self.assertFalse(plugins.set_enabled(pid, True)['loaded'])
+        self.assertIsNotNone(plugin_logs.read_fault(pid))
+        entry.write_text(code, encoding='utf8')
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
+        self.assertIsNone(plugin_logs.read_fault(pid))
+        with self.error('permission_denied'):
+            plugins.call_capability('tag_report.top')
+        self.assertEqual(self.catalog(pid)['fault'], dict(stage='call', code='permission_denied'))
+        self.assertIsInstance(plugins.call_capability('workflow.meta')['result'], dict)
+
     def test_repository_install_identity_update_and_access(self):
         root = config.global_state_dir('plugin_repository')
         pid = 'sample'
@@ -761,7 +853,8 @@ def setup(ctx):
         base = dict(id='third', api=2, version='1.0.0')
         code = "def setup(ctx): ctx.register_capability('third.read', lambda: 1)"
         for bad in (dict(id='console'), dict(id='run'), dict(group='core'), dict(sdk=9),
-                    dict(worker={'timeout': 0}), dict(requires=[{}]), dict(permissions={'python': True}),
+                    dict(worker={'timeout': 0}), dict(worker={'on_demand': True}),
+                    dict(worker={'on_demand': 1}), dict(requires=[{}]), dict(permissions={'python': True}),
                     dict(permissions={'capabilities': ['run:run.submit']}), dict(min_framework_version='later')):
             with self.subTest(fields=bad), self.assertRaises(CliError):
                 plugin_packages.install_local(package(dict(base, **bad), code), confirm=True)

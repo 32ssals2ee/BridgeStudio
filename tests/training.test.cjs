@@ -264,17 +264,18 @@ test('resource collection and picture show frozen results without the training p
     if (!nodes.has(id)) nodes.set(id, new Node('div'));
     return nodes.get(id);
   }
-  const context = vm.createContext({URL, URLSearchParams, location:{pathname:'/'},
+  const context = vm.createContext({URL, URLSearchParams, location:{pathname:'/'}, addEventListener() {},
     document:{body:new Node('body'), createElement:tag => new Node(tag), getElementById:byId, querySelectorAll:() => []},
     Option:class extends Node { constructor(label, value) { super('option', label, value); } }});
   context.window = context.parent = context;
-  for (const name of ['logic', 'app-core', 'app-styles', 'app-manage']) {
+  for (const name of ['logic', 'app-core', 'app-styles', 'app-ingest', 'app-manage']) {
     const file = require.resolve('../plugins/intake/static/' + name + '.js');
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, {filename:file});
   }
   const registration = {operation_id:'op', count:2, collection:'sample', dataset:{id:'d', name:'study', revision:3, config},
     result:{name:'trained.safetensors', version:'a'.repeat(64)}};
-  const asset = {...ref, id:4, tags:['manual'], collections:['sample'], has_original:true, variants:[{role:'original'}],
+  const asset = {...ref, id:4, tags:['manual'], collections:['sample'], has_original:true, preview_ready:true,
+    variants:[{role:'original'}, {role:'preview'}],
     registrations:[{...registration, caption:'<night>', position:1, confirmed:true}]};
   context.api = async path => {
     assert.ok(path.startsWith('/api/intake/assets'));
@@ -288,6 +289,7 @@ test('resource collection and picture show frozen results without the training p
   assert.ok(byId('asset-list').firstChild, byId('asset-status').textContent);
   await byId('asset-list').firstChild.onclick();
   const body = byId('asset-body');
+  assert.ok(body.find('用此例图另存补录'), byId('asset-feedback').textContent);
   for (const label of ['炼制结果 · study · v3 · 第 1 / 2 张', '<night>', 'manual', 'trained.safetensors', 'a'.repeat(64)]) {
     assert.ok(body.find(label), label + ' ' + byId('asset-feedback').textContent);
   }

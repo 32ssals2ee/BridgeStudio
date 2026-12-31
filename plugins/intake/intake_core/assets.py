@@ -25,7 +25,8 @@ from .resource_schema import install_v2
 _APP_ID = int.from_bytes(b'ABAS', 'big')
 _VERSION = 2
 _STORAGE = "CASE WHEN d.external_path IS NULL THEN 'managed' ELSE 'external' END AS storage"
-_CAPTION = """substr(coalesce(nullif(p.positive,''),nullif(s.positive,''),nullif(p.negative,''),
+_CAPTION = """substr(coalesce(nullif(p.positive,''),nullif(s.positive,''),
+    nullif(json_extract(s.extra,'$.style_words'),''),nullif(p.negative,''),
     nullif(s.negative,''),json_extract(coalesce(s.extra,p.extra),'$.groups[0].loras[0].name'),''),
     1,180) AS caption"""
 _MIME = {'png': 'image/png', 'jpg': 'image/jpeg', 'webp': 'image/webp'}
@@ -363,6 +364,15 @@ class AssetIndex:
         if not db.execute('SELECT 1 FROM assets WHERE id=? AND deleted_at IS NULL', (asset_id,)).fetchone():
             raise CliError('not_found', '资源不存在或已移入回收站。')
 
+    def _require_example(self, db, image):
+        if not isinstance(image, dict):
+            raise CliError('bad_param', '请提供例图引用。')
+        key = self._resolve(db, image.get('resource_id'), image.get('version'))
+        self._require_live(db, key)
+        if not db.execute("SELECT 1 FROM variants WHERE asset_id=? AND role IN ('original','preview')",
+                          (key,)).fetchone():
+            raise CliError('not_found', '该资源没有图片。')
+
     def import_text(self, *, prompt=None, style=None, preview: bytes | None = None,
                     collections=(), tags=()) -> dict:
         """无原图的审核结果。集合、标签不参与身份，相同提交可增补关联。"""
@@ -380,6 +390,10 @@ class AssetIndex:
             digest = hashlib.sha256(identity.encode('utf-8')).hexdigest()
             created = []
             with self._transaction(write=True, created=created) as db:
+                # 在同一写事务内复核所选例图，重试也不能绑定已回收或换版的资源。
+                record = style if style is not None else prompt
+                if isinstance(record, dict) and 'example_image' in record:
+                    self._require_example(db, record['example_image'])
                 db.execute("""CREATE TABLE IF NOT EXISTS text_dedupe (
                     sha256 TEXT PRIMARY KEY NOT NULL, asset_id INTEGER NOT NULL UNIQUE REFERENCES assets(id))""")
                 row = db.execute('SELECT a.id,a.deleted_at FROM text_dedupe t JOIN assets a ON a.id=t.asset_id '
@@ -521,6 +535,10 @@ class AssetIndex:
         with self._transaction() as db:
             total = db.execute('SELECT count(*)' + source, values).fetchone()[0]
             columns = '''SELECT a.id, p.positive AS p, p.negative AS n,
+                (SELECT json_object('scope',json_extract(p.extra,'$.example_image.scope'),
+                                    'resource_id',i.resource_id,'version',i.version) FROM assets i
+                 WHERE i.resource_id=json_extract(p.extra,'$.example_image.resource_id')
+                 AND i.version=json_extract(p.extra,'$.example_image.version') AND i.deleted_at IS NULL) AS example_image,
                 EXISTS(SELECT 1 FROM variants v WHERE v.asset_id=a.id AND v.role='preview') AS preview'''
             rows = db.execute(columns + source + ' ORDER BY a.id DESC LIMIT ? OFFSET ?', [*values, limit, offset])
             return [dict(row) for row in rows], total
@@ -571,7 +589,7 @@ class AssetIndex:
             # 提示词的底模及纯 LoRA 画风都在 extra 中，只搜值，不匹配 JSON 键名。
             for role in ('p', 's'):
                 matches.append(f"""EXISTS (SELECT 1 FROM json_tree({role}.extra)
-                    WHERE key IN ('model','name','unet') AND instr(lower(atom),lower(?))>0)""")
+                    WHERE key IN ('model','name','unet','style_words') AND instr(lower(atom),lower(?))>0)""")
             clauses.append('(' + ' OR '.join(matches) + ')')
             args.extend([q] * len(matches))
         args.extend((max(1, min(int(limit), 200)), max(0, int(offset))))

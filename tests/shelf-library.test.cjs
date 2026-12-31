@@ -22,6 +22,7 @@ class Element {
   after(node) { this.next = node; }
   setAttribute(k, v) { this[k] = v; }
   append(...children) { this.children.push(...children); }
+  insertBefore(child, before) { this.children.splice(this.children.indexOf(before),0,child); }
   replaceChildren(...children) { this.children = children; }
   querySelector(k) { return this.controls[k] ||= new Element(k); }
   showModal() { this.open = true; }
@@ -62,7 +63,7 @@ function harness() {
         {scope:'index', items:[], counts:{total:0}, next_cursor:null};
       if (path.startsWith('/api/intake/gallery?')) return {total:1,items:[record]};
       if (path.startsWith('/api/intake/locate?')) return app.locate;
-      if (path==='/api/intake/libraries') return {libraries:[{id:'target',type:'prompt-json',name:'库'}]};
+      if (path==='/api/intake/libraries') return {libraries:app.libraries || [{id:'target',type:'prompt-json',name:'库'}]};
       throw Error('unexpected '+path);
     },
     post:async (p,data)=>{
@@ -98,6 +99,67 @@ function harness() {
   return {dialog,tab,buttons,actions,opened,posts,gets,drop,app,messages,window,context,fileInput,
     lightbox,grid,picker,search,status,browse};
 }
+
+function manualDetail() {
+  const h = harness();
+  h.app.libraries = [{id:'styles',type:'style-md'},{id:'words',type:'prompt-json'}];
+  const item = {kind:'image',scope:'local',relative:'a b/one.png',name:'one.png',version:'v1',size:3,positive:'auto'};
+  const messages = [], reads = [];
+  h.context.File = File;
+  h.window.agentBridgePanels = {ready:()=>true,localAdmin:()=>true,list:()=>[{id:'intake'}]};
+  h.context.sendToPanel = (...args) => messages.push(args);
+  h.context.fetch = async (url, options) => {
+    reads.push([url,options]);
+    return {ok:true,blob:async()=>new Blob(['png'],{type:'image/png'})};
+  };
+  h.app.manual = {negative:''};
+  h.window.MediaShelf.manualFor = row => row === item && h.app.manual;
+  h.window.MediaShelf.close = () => h.lightbox.close();
+  h.window.MediaShelf.open(item,[item]);
+  return {...h,item,reads,sent:messages};
+}
+
+test('explicit transfer carries only checked overrides and a versioned File to the selected library',async()=>{
+  for (const [id,target] of [['styles','style'],['words','prompt']]) {
+    const h = manualDetail();
+    await h.actions.find('选择入库目标').onclick();
+    const box = h.actions.children.at(-1);
+    box.children[0].value = id;
+    assert.equal(h.reads.length,0);
+    const send = h.actions.find('带补录去素材页确认');
+    await Promise.all([send.onclick(),send.onclick(),h.actions.find('确认入库').onclick()]);
+    assert.equal(h.reads.length,1);
+    assert.equal(h.reads[0][0],'/api/gallery/file?scope=local&relative=a+b%2Fone.png&version=v1');
+    assert.equal(h.sent.length,1);
+    const [panel,ready,payload] = h.sent[0];
+    assert.deepEqual([panel,ready,payload.type,payload.target,payload.library_id],['intake','dropzone','bridge.material',target,id]);
+    assert.deepEqual({...payload.manual},{negative:''});
+    assert.ok(payload.file instanceof File);
+    assert.equal(payload.file.name,'one.png');
+    assert.equal(await payload.file.text(),'png');
+    assert.equal(h.posts.length,0);
+    assert.equal(h.lightbox.open,false);
+  }
+});
+
+test('manual transfer discards stale detail, overrides, library, instance and refused originals',async()=>{
+  for (const change of ['detail','version','manual','library','instance','refused','empty']) {
+    const h = manualDetail();
+    await h.actions.find('选择入库目标').onclick();
+    if (change === 'empty') h.app.manual = {};
+    if (change === 'refused') h.context.fetch = async()=>({ok:false});
+    const transfer = h.actions.find('带补录去素材页确认').onclick();
+    if (change === 'detail') h.lightbox.close();
+    if (change === 'version') h.item.version = 'v2';
+    if (change === 'manual') h.app.manual.positive = 'updated';
+    if (change === 'library') h.actions.children.at(-1).children[0].value = 'styles';
+    if (change === 'instance') h.context.$('#instanceSel').value = 'another';
+    await transfer;
+    assert.equal(h.sent.length,0,change);
+    assert.equal(h.posts.length,0);
+    if (change === 'empty') assert.equal(h.reads.length,0);
+  }
+});
 
 test('temporary drop scans only and sends bytes for import only after choosing a library and confirming',async()=>{
   const h=harness();

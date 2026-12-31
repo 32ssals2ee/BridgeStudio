@@ -206,6 +206,63 @@ test('a historical image uses its linked version, previews current text and appl
   assert.ok(h.reads.some(row=>row.recipe_id==='R'&&row.version==='v1'&&row.scope==='S'));
 });
 
+function manualRecipe(groups=[]) {
+  const source={type:'asset',source:'text',scope:'S',resource_id:'T',version:'text-v1',
+    image:{scope:'S',resource_id:'I',version:'H'}};
+  return {...recipe(),candidate:true,source,sources:[{...source,recipe_version:'v1'}],
+    images:[{...source.image,recipe_version:'v1'}],
+    snapshot:{source:'text',positive:'boat',negative:'',style_words:'ink',groups}};
+}
+
+test('manual style keeps the current subject and binds the actual referenced image, including from recipe view',async()=>{
+  const h=page(manualRecipe());
+  h.intake.api=async path=>({item:path.includes('view=image') ? image : manualRecipe()});
+  assert.equal(h.find('恢复整份草稿'),undefined);
+  await h.click('应用画风');
+  await h.click('确认应用');
+  assert.deepEqual(h.writes[0].params,{text:'my character, ink'});
+  assert.deepEqual(h.writes[0].materials,[{scope:'S',resource_id:'I',version:'H'}]);
+});
+
+test('manual preview needs explicit mapping, preserves group state and permits an explicit empty negative',async()=>{
+  const row={name:'Ink',active:true,model_weight:.777001,clip_weight:0};
+  const source=manualRecipe([{active:false,loras:[row,{...row,active:false}]},group('k2',member('B'))]);
+  const h=page(source,{image});
+  h.host.MimiDraft.loraGroups=1;
+  h.host.activateLoraField=key=>{h.active=key;};
+  h.content.params.negative='';
+  await h.click('使用手补内容');
+  const selects=h.root.all().filter(el=>el.tag==='select');
+  assert.equal(selects[0].value,'');
+  await h.click('确认应用');
+  assert.equal(h.writes.length,0);
+  selects[0].value='moss';
+  selects[1].value='';
+  selects[1].selectedIndex=selects[1].children.length-1;
+  const negative=h.root.all().find(el=>el.tag==='label' && el.children[1]?.textContent.includes('清空当前内容'));
+  assert.equal(negative.children[0].checked,false);
+  negative.children[0].checked=true;
+  await h.click('确认应用');
+  assert.deepEqual(h.writes[0].params,{text:'boat, ink',negative:''});
+  assert.equal(h.active,'moss');
+  assert.deepEqual(h.writes[0].loraDrafts,{moss:{active:false,order:0,version:'v1',stack:[
+    {name:'Ink',strength:.777001,clipStrength:0,active:true},
+    {name:'Ink',strength:.777001,clipStrength:0,active:false}]}});
+});
+
+test('removed manual sources or stale example links never reach the workbench',async()=>{
+  for (const removed of ['sources','link']) {
+    const source=manualRecipe(), options={image};
+    const h=page(source,options);
+    await h.click('使用手补内容');
+    if (removed==='sources') source.sources=[];
+    else options.image={...image,recipes:[]};
+    await h.click('确认应用');
+    assert.equal(h.writes.length,0);
+    assert.match(h.notices.at(-1),/来源|关联/);
+  }
+});
+
 test('cross-group recall preserves duplicates, precision, disabled entries and explicit clears',async()=>{
   const source=recipe({groups:[group('moss',member('A',.700001),{...member('A'),active:false}),group('k2')]});
   const h=page(source);

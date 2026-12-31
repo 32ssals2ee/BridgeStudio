@@ -95,8 +95,13 @@ def _page(payload, index, offset, limit):
     rows, total = index.prompt_page(q, library, ids, offset, limit)
     for row in rows:
         row.update(type='asset', key=_key(scope, row['id']), label='资源 #' + str(row['id']))
+        image = row.pop('example_image')
         if row.pop('preview'):
             row['image_url'] = '/api/intake/assets/preview?' + urlencode(dict(id=row['id'], scope=scope))
+        elif image:
+            ref = json.loads(image)
+            if ref['scope'] == scope:
+                row['image_url'] = '/api/intake/assets/preview?' + urlencode(dict(ref, size=320))
     if not library:
         # The extractor owns its favorites. Read just the slice intersecting this page.
         source = _optional('extractor', 'prompt.favorites', dict(q=q, offset=max(0, offset-total),
@@ -198,7 +203,8 @@ def rerun(payload):
 
 def register(ctx, local, scoped):
     routes = {'cards': cards, 'example': example,
-              'save': lambda query, body: contribution.contribute(body), 'rerun': lambda query, body: rerun(body)}
+              'save': lambda query, body: contribution.contribute(body, manual=True),
+              'rerun': lambda query, body: rerun(body)}
     for name, fn in routes.items():
         ctx.register_route('POST', '/api/intake/prompts/' + name, local(fn))
     for name, title, fn in [('search', '检索提示词库', search), ('random', '随机抽取提示词', draw),

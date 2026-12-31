@@ -97,7 +97,7 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
     document:doc, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, localStorage,
     location:new URL('https://studio.invalid/?tab=gal'), state:{galOffset:0}, $:s => $(s.slice(1)),
     CustomEvent:class {constructor(type, init){this.type = type; this.detail = init.detail;}},
-    MutationObserver:class {constructor(fn){h.observe=fn;} observe(){}},
+    MutationObserver:class {constructor(fn){h.observe=fn;} observe(){} disconnect(){}},
     addEventListener:(type,fn) => {winEvents[type] = fn;},
     dispatchEvent:e => {if (e.type === 'shelf:detail') log.details.push(e.detail); winEvents[e.type]?.(e);},
     confirm:() => h.confirm, navigator:{clipboard:{writeText:async text => log.copies.push(text)}},
@@ -398,6 +398,8 @@ test('original prompts retain tags for copy and transfer while an empty override
   await h.load(true); await h.frame(0).click();
   assert.equal($('shelf-positive').textContent,'sky');
   assert.equal($('shelf-auto-positive').textContent,original.positive);
+  assert.deepEqual({...h.shelf.manualFor(log.details.at(-1))},{negative:''});
+  assert.equal(h.shelf.manualFor({...log.details.at(-1)}),null);
   await $('shelfCopyAuto').click();
   assert.deepEqual(log.copies,[original.positive+'\n\n'+original.negative]);
   $('shelfDetailTransfer').click();
@@ -419,7 +421,10 @@ test('gallery keeps unsaved overrides per file version and clears stale LoRA car
   enabled.checked = true;
   enabled.onchange({target:enabled});
   field.value = 'unsaved'; field.oninput();
+  const first = h.log.details.at(-1);
+  assert.deepEqual({...h.shelf.manualFor(first)},{positive:'unsaved'});
   await $('shelfNext').click();
+  assert.equal(h.shelf.manualFor(first),null);
   lookup.resolve({items:[{name:'late'}]});
   await turn();
   assert.equal(stack.hidden,true);
@@ -432,6 +437,7 @@ test('gallery keeps unsaved overrides per file version and clears stale LoRA car
   await h.load(true);
   await h.frame(0).click();
   assert.equal(field.value,'');
+  assert.deepEqual({...h.shelf.manualFor(h.log.details.at(-1))},{});
 });
 
 test('recorder buttons follow the current image and preserve tag order', async () => {
@@ -1012,6 +1018,103 @@ test('a failed detail preview keeps the original reachable by explicit 1:1', asy
   assert.equal(stage.dataset.unavailable,undefined);
 });
 
+test('training discovery probes cold and restored windows, only rechecks active jobs and ignores stale replies',async () => {
+  const {shelf, context, $, doc, events, winEvents} = harness();
+  const timers = new Map(), requests = [];
+  $('instanceSel').value = 'local';
+  context.setTimeout = (fn,ms) => { timers.set(fn,ms); return fn; };
+  context.clearTimeout = fn => timers.delete(fn);
+  let admin = false;
+  context.agentBridgePanels = {localAdmin:()=>admin};
+  context.api = (path, options) => {
+    const reply = deferred();
+    requests.push({path,options,reply});
+    return reply.promise;
+  };
+  const status = active => ({instance:'local',active});
+  const signal = active => winEvents['mimi:trainingstatus']({detail:status(active)});
+  shelf.trainingAvailable(true);
+  assert.equal(requests.length,0);
+  admin = true;
+  shelf.trainingAvailable(false);
+  signal(true);
+  assert.equal(shelf.indexLimit(),200);
+  shelf.trainingAvailable(true);
+  assert.equal(shelf.indexLimit(),0);
+  const first = requests[0];
+  assert.deepEqual([first.path,first.options.method,first.options.body],['/api/training/status','POST','{}']);
+  first.reply.resolve(status(true));await turn();
+  assert.deepEqual([...timers.values()],[30000]);
+  const [next] = timers.keys();
+  next();
+  signal(false);
+  assert.ok(requests[1].options.signal.aborted);
+  requests[1].reply.resolve(status(true));await turn();
+  assert.equal(shelf.indexLimit(),200);
+  assert.equal(timers.size,0);
+  doc.hidden=true;events.visibilitychange();
+  doc.hidden=false;events.visibilitychange();
+  assert.equal(requests.length,3);
+  requests[2].reply.resolve(status(false));await turn();
+  assert.equal(timers.size,0);
+  signal(true);
+  shelf.trainingAvailable(false);
+  assert.equal(timers.size,0);
+  assert.equal(shelf.indexLimit(),200);
+});
+
+test('output changes are distinct from stale pages, failed jobs and training signals', async () => {
+  const h = harness();
+  const {winEvents, shelf, $, context} = h;
+  let revision = 'one', changes = 0;
+  h.get = name => name === 'list' ? {items:[],count:0,output_revision:revision} : undefined;
+  winEvents['shelf:outputchange'] = () => changes++;
+  $('instanceSel').value = 'local';
+  await h.load(true);
+  await h.load(true);
+  assert.equal(changes,0);
+  revision = 'two';
+  await h.load(true);
+  assert.equal(changes,1);
+  winEvents['mimi:performance']({detail:{visible:true, backgroundConcurrency:1}});
+  assert.equal(shelf.indexLimit(),4);
+  const training = (instance,active) => winEvents['mimi:trainingstatus']({detail:{instance,active}});
+  context.agentBridgePanels = {localAdmin:()=>true};
+  const originalApi = context.api;
+  context.api = async () => ({instance:'local',active:false});
+  shelf.trainingAvailable(true);
+  await turn();
+  context.api = originalApi;
+  training('other', true);
+  training('local', 'false');
+  assert.equal(shelf.indexLimit(),4);
+  training('local',true);
+  assert.equal(shelf.indexLimit(),0);
+  await h.load(true);
+  assert.equal(h.log.reads.at(-1).q.index_batch,'1');
+  training('local',false);
+  shelf.trainingAvailable(false);
+  const task = (active,error=false) => winEvents['mimi:taskstatus']({detail:{active,error}});
+  task(true);
+  assert.equal(shelf.indexLimit(),0);
+  task(false,true);
+  task(false);
+  assert.equal(changes,1);
+  task(true); task(false); task(false);
+  assert.equal(changes,2);
+  revision = 'three';
+  await h.load(true);
+  assert.equal(changes,3);
+  assert.equal(shelf.indexLimit(),4);
+  context.state.sending = true;
+  assert.equal(shelf.indexLimit(),0);
+  context.state.sending = false;
+  winEvents.pagehide();
+  assert.equal(shelf.indexLimit(),0);
+  winEvents.pageshow();
+  assert.equal(shelf.indexLimit(),4);
+});
+
 test('releasing a card cancels queued and in-flight preview reads and revokes only owned URLs', async () => {
   const {context} = harness(), grid = context.ShelfGrid;
   const timer = new Map(), requests = [], revoked = [];
@@ -1024,13 +1127,17 @@ test('releasing a card cancels queued and in-flight preview reads and revokes on
     return {ok:true, blob:()=>body.promise};
   };
   const img = new Element('img');
-  grid.image(img,'/thumb'); grid.release(img);
+  grid.image(img,'/thumb');
+  assert.equal(grid.reading(),true);
+  grid.release(img);
+  assert.equal(grid.reading(),false);
   assert.equal(timer.size, 0);
   grid.image(img,'/thumb');
   const loading = [...timer.keys()][0]();
   await turn(); grid.release(img);
   assert.ok(requests[0].signal.aborted);
   body.resolve('stale'); await loading;
+  assert.equal(grid.reading(),false);
   assert.equal(img.src,'');
   grid.image(img,'/fresh'); await [...timer.keys()][0]();
   assert.equal(img.src,'blob:preview');

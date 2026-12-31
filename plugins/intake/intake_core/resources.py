@@ -371,6 +371,12 @@ def change(body):
     return {'id': key, 'changed': which(key)}
 
 
+def _local_scope():
+    from . import api
+    host = api._HOST_PATHS.get()
+    return dict(scope=index_scope(open_index().database), instance=host.instance_id if host else None)
+
+
 def _local_change(query, body):
     """目录扫描、索引维护和集合登记仅在宿主本机管理员路由提供。"""
     action = body.get('action') if isinstance(body, dict) else None
@@ -378,7 +384,14 @@ def _local_change(query, body):
         return change(body)
     if set(query) - {'t'} or 'scope' not in body:
         raise CliError('bad_param', '请在请求体中指定当前资源索引范围。')
+    from agentbridge.services import storage
     from . import api, catalog
+    host = api._HOST_PATHS.get()
+    if 'instance' in body and (not host or body['instance'] != host.instance_id):
+        raise CliError('version_conflict', '实例已切换，请刷新后重试。')
+    limit = body.get('limit', 40 if action == 'scan' else 200)
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise CliError('bad_param', '请指定 1 至 200 的整数批量。')
     state = api.state_dir()
     settings, _ = api.load_settings(state)
     index = open_index(state, settings)
@@ -386,13 +399,14 @@ def _local_change(query, body):
     if action == 'register_collection':
         from . import collection_records
         return collection_records.register(index, body)
+    limit = min(limit, storage.budgets()['index_batch'])
     if action == 'scan':
         from . import catalog_scan
-        result = catalog_scan.scan(index, state, settings, body)
-        return dict(result, sync=catalog.sync(index))
-    if set(body) - {'action', 'scope', 'limit'}:
-        raise CliError('bad_param', '同步索引仅接受范围和处理数量。')
-    result = catalog.sync(index, limit=body.get('limit', 200), rebuild=action == 'rebuild')
+        result = catalog_scan.scan(index, state, settings, dict(body, limit=limit))
+        return dict(result, sync=catalog.sync(index, limit=limit))
+    if set(body) - {'action', 'scope', 'instance', 'limit'}:
+        raise CliError('bad_param', '同步索引仅接受实例、范围和处理数量。')
+    result = catalog.sync(index, limit=limit, rebuild=action == 'rebuild')
     return dict(result, scope=body['scope'])
 
 
@@ -447,7 +461,7 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     ctx.register_route('GET', '/api/intake/recipes', local_route(recipes.get))
     ctx.register_route('POST', '/api/intake/recipes', local_route(recipes.post))
     ctx.register_route('GET', '/api/intake/locate', local_route(lambda q: locate(q, ctx)))
-    ctx.register_route('GET', '/api/intake/assets/scope', local_route(lambda: {'scope': index_scope(open_index().database)}))
+    ctx.register_route('GET', '/api/intake/assets/scope', local_route(_local_scope))
     ctx.register_route('GET', '/api/intake/assets', local_route(lambda query: get(query, records=True)))
     ctx.register_route('GET', '/api/intake/assets/preview', local_route(preview))
     ctx.register_route('GET', '/api/intake/assets/original', local_route(original))

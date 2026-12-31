@@ -105,9 +105,14 @@ class Session {
 
     static async Task CheckClose(string path) {
         Check(ClosePreference.Read(path) == "ask");
+        Check(ClosePreference.Read(path, CloseIntent.Background) == "background");
+        Check(!File.Exists(path));
         foreach (string value in ClosePreference.Choices) {
             ClosePreference.Remember(path, value);
             Check(ClosePreference.Read(path) == value);
+            Check(ClosePreference.Read(path, CloseIntent.Background) == "background");
+            Check(ClosePreference.Read(path, CloseIntent.Exit) == "exit");
+            Check(File.ReadAllText(path) == value);
             ClosePreference.Remember(path, "tray");
             Check(ClosePreference.Read(path) == value);
             File.WriteAllText(path, "ask");
@@ -285,12 +290,25 @@ TrayIcon.start = record_icon
             BUILD['install'](self.build, self.root)
 
     def test_commands_and_concurrent_start(self):
+        # An old non-default instance could save the switch where WebView2 never looked.
+        path = self.root / 'config.json'
+        cfg = json.loads(path.read_bytes())
+        cfg.update(instances=[dict(id='other')], active_instance='other')
+        path.write_text(json.dumps(cfg), encoding='utf-8')
+        legacy = self.root / '.state/instances/other/desktop/cpu-only'
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.touch()
+        self.addCleanup(legacy.unlink, missing_ok=True)
+        native = self.root / '.state/desktop/cpu-only'
+        self.addCleanup(native.unlink, missing_ok=True)
+        self.assertFalse(native.exists())
         self.assertEqual(self.command('--status', expected=(3,)), 'stopped')
         self.command('--unknown', expected=(2,))
         self.command('--start', '--stop', expected=(2,))
         with ThreadPoolExecutor(max_workers=6) as pool:
             starts = list(pool.map(self.command, ['--start'] * 6))
         self.assertEqual(len(set(starts)), 1)
+        self.assertTrue(native.is_file())
         self.assertRegex(starts[0], rf'^background pid=\d+ port={self.port}$')
         self.assertEqual(self.command('--status'), starts[0])
         with socket.create_connection(('127.0.0.1', self.port), 3) as client:

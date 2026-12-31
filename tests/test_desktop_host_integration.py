@@ -61,6 +61,61 @@ if sys.platform == 'win32':
             self.assertTrue(activate(name))
 
 
+class DesktopRenderer(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=HOME)
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.cfg = dict(active_instance='second', data_dir=str(self.home / 'moved'))
+        self.enterContext(patch.object(config, 'data_root', return_value=self.home))
+        self.enterContext(patch.object(config, 'load', return_value=self.cfg))
+        ctx, entry = plugins._prepare(ROOT / 'plugins/status')
+        plugins._setup_local(ctx, entry)
+        self.handler = next(h for method, path, h in ctx._routes
+                            if (method, path) == ('POST', '/api/status/renderer'))
+        self.flag = self.home / '.state/desktop/cpu-only'
+
+    def render(self, body, role='admin', remote='127.0.0.1'):
+        with plugins.request_context(role, remote):
+            return plugins.call_route(self.handler, {}, body)
+
+    def test_copy_wide_preference_and_legacy_migration(self):
+        self.assertEqual(self.render({}), {'cpu': False})
+        legacy = config.state_dir('desktop') / 'cpu-only'
+        legacy.touch()
+        self.assertEqual(self.render({}), {'cpu': True})
+        self.assertTrue(self.flag.is_file())
+        self.cfg['active_instance'] = 'default'
+        self.assertEqual(self.render({}), {'cpu': True})
+        self.assertEqual(self.render({'cpu': False}), {'cpu': False})
+        self.assertFalse(self.flag.exists())
+        self.cfg['active_instance'] = 'second'
+        self.assertEqual(self.render({}), {'cpu': False})
+        self.assertTrue(legacy.is_file())
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(list(pool.map(self.render, [{'cpu': True}] * 4)), [{'cpu': True}] * 4)
+        self.assertTrue(self.flag.is_file())
+        self.assertEqual(self.cfg, dict(active_instance='second', data_dir=str(self.home / 'moved')))
+
+    def test_renderer_local_authorization_and_existing_flag(self):
+        self.assertTrue(self.handler.local_browser_only)
+        self.flag.parent.mkdir(parents=True, exist_ok=True)
+        self.flag.touch()
+        for role, remote in [('viewer', '127.0.0.1'), ('admin', '203.0.113.4'), ('admin', None)]:
+            with self.assertRaises(CliError) as error:
+                self.render({'cpu': False}, role, remote)
+            self.assertEqual(error.exception.code, 'forbidden')
+        for body in ({'cpu': 1}, {'cpu': False, 'device': 'cpu'}, [], 'cpu'):
+            with self.assertRaises(CliError) as error:
+                self.render(body)
+            self.assertEqual(error.exception.code, 'bad_param')
+        self.assertEqual(self.render({}, remote='::1'), {'cpu': True})
+        with patch.object(Path, 'unlink', side_effect=PermissionError), self.assertRaises(CliError):
+            self.render({'cpu': False})
+        self.assertEqual(self.render({}), {'cpu': True})
+        self.assertEqual(self.render({'cpu': False}), {'cpu': False})
+
+
 class HttpSlotLifecycle(unittest.TestCase):
     def setUp(self):
         # Keep the real dispatcher and shutdown event, but never create a socket.

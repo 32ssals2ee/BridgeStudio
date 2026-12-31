@@ -165,8 +165,8 @@ window.beginRecipeDraft = doc => {
     panels.openTab('gen');
     toast('已填入创作草稿 · 可撤回');
   }
-  function applyArchive(patch, firstGroup) {
-    apply(patch);
+  function applyArchive(patch, firstGroup, recipe, image) {
+    apply(patch, recipe, image);
     if (firstGroup) activateLoraField(firstGroup, detail);
     const target = firstGroup ? 'loraCard' : 'promptBox';
     $('#quickSections [data-jump="' + target + '"]')?.click();

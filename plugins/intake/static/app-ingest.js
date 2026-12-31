@@ -15,17 +15,40 @@ function arrayBufferToBase64(buffer) {
 
 var scanVersion = 0, localPreview = '';
 window.addEventListener('pagehide', function () { if (localPreview) { try { URL.revokeObjectURL(localPreview); } catch (e) {} localPreview = ''; } });
-function beginScan() {
+function beginScan(target) {
+  if (scanState.saving) {
+    toast('正在入库，请稍后再换图。', 'warn');
+    return;
+  }
+  if (scanState.dirty && !scanState.saved && !confirm('换图会放弃尚未保存的补录，继续吗？')) return;
+  if (scanState.handoff) {
+    const {select} = scanState.handoff;
+    delete scanState.handoff;
+    const libs = select === targetPromptLib ? promptLibs : libsOfType('style-md', true);
+    select.value = LOGIC.libraryChoice(libs, select.dataset.manual);
+    describeTargets();
+  }
   if (localPreview) URL.revokeObjectURL(localPreview);
   localPreview = '';
+  if (scanState.manual) slugInput.value = byId('asset-tags').value = '';
   scanState = {meta:null};
+  importBothBtn.classList.toggle('primary', !target);
+  importStyleBtn.classList.toggle('primary', target === 'style');
+  importPromptBtn.classList.toggle('primary', target === 'prompt');
+  byId('manual-input').hidden = true;
+  byId('manual-input').disabled = false;
+  importCard.querySelector('.import-actions').hidden = false;
+  setStatus(byId('manual-status'), '');
+  for (const button of importButtons()) button.disabled = false;
+  clear(importResults);
   scanCard.hidden = importCard.hidden = true;
   return ++scanVersion;
 }
 
-function handleFile(file) {
+function handleFile(file, handoff = {}) {
   if (!file) return;
-  const version = beginScan();
+  const version = beginScan(handoff.target);
+  if (!version) return;
   if (file.size > MAX_BYTES) {
     /* 清掉上一张的结果，避免用户误把旧结果显示成这张图的解析结果 */
     scanCard.hidden = true;
@@ -45,7 +68,15 @@ function handleFile(file) {
   reader.onload = function () {
     try {
       if (version !== scanVersion) return;
-      doScan({name:file.name, temporary:true, data_b64:arrayBufferToBase64(reader.result)}, file.name, file);
+      const bytes = arrayBufferToBase64(reader.result);
+      if (handoff.manual) {
+        // 图库已按版本核对原件。这里只在本地预览，确认后才提交图片。
+        if (!canSupplement()) return setStatus(ingestStatus, '请从本机管理员工作台补录。', 'warn');
+        localPreview = URL.createObjectURL(file);
+        scanState = {name:file.name, bytes};
+        return prepareManual(handoff);
+      }
+      doScan({name:file.name, temporary:true, data_b64:bytes}, file.name, file, version);
     } catch (error) {
       setStatus(ingestStatus, '编码失败：' + (error && error.message ? error.message : error), 'err');
     }
@@ -58,8 +89,8 @@ function handleFile(file) {
   reader.readAsArrayBuffer(file);
 }
 
-async function doScan(body, displayName, file) {
-  const version = beginScan();
+async function doScan(body, displayName, file, version = beginScan()) {
+  if (!version) return;
   scanCard.hidden = true;
   importCard.hidden = true;
   clear(scanBody);
@@ -78,11 +109,14 @@ async function doScan(body, displayName, file) {
     renderScan(meta, scanState.name);
     if (meta && meta.ok) {
       setStatus(ingestStatus, '解析完成（' + sourceLabel(meta.source) + '）。确认目标后入库。', 'ok');
+    } else if (file && meta && canSupplement()) {
+      return prepareManual();
     } else {
       var warnings = meta && Array.isArray(meta.warnings) && meta.warnings.length
         ? '：' + meta.warnings.map(explainWarning).join(' / ')
         : '。';
-      setStatus(ingestStatus, '未解析到可用元数据，无法入库' + warnings, 'warn');
+      const help = canSupplement() ? '请用「选择文件」打开原图后手动补录。' : '';
+      setStatus(ingestStatus, '未解析到可用元数据' + warnings + help, 'warn');
     }
   } catch (error) {
     if (version !== scanVersion) return;
@@ -185,7 +219,7 @@ function buildScanView(meta, name) {
   box.appendChild(fileRow);
 
   if (!meta.ok) {
-    box.appendChild(el('div', 'notice', '没有解析到可用的 ComfyUI / A1111 元数据，无法入库。'));
+    box.appendChild(el('div', 'notice', '没有解析到可用的 ComfyUI / A1111 元数据。'));
     appendWarnings(meta.warnings, box);
     return box;
   }
@@ -314,13 +348,155 @@ function importButtons() {
   return [importPromptBtn, importStyleBtn, importBothBtn];
 }
 
+function canSupplement() {
+  return !IS_STANDALONE && (parent === window || parent.agentBridgePanels?.localAdmin?.());
+}
+
+function resourceLink(item, note = '') {
+  importResults.append(promptAction('查看资源 #' + item.id + note, () => {
+    selectTab('assets');
+    showAsset(item.id, false, item.scope);
+  }));
+}
+
+function supplementImage(item) {
+  if (!beginScan()) return;
+  selectTab('ingest');
+  const {scope, resource_id, version} = item;
+  scanState.image = item.style?.example_image || item.prompt?.example_image || {scope, resource_id, version};
+  scanState.name = (item.style?.slug || item.caption || '已有例图').slice(0, 256);
+  prepareManual({manual:item.prompt || item.style || {}});
+}
+
+function prepareManual({manual = {}, target, library_id} = {}) {
+  const current = scanState;
+  const existing = current.image;
+  slugInput.value = byId('asset-tags').value = '';
+  if (!current.meta) {
+    const photo = el('img');
+    photo.alt = current.name;
+    photo.src = localPreview || withToken('/api/intake/assets/preview?' + new URLSearchParams({...existing, size:320}));
+    const box = el('div','scan-preview');
+    box.append(photo);
+    scanBody.replaceChildren(box, el('div','scan-file',current.name));
+    scanSource.textContent = existing ? '库内例图' : '图库补录';
+    scanCard.hidden = false;
+  }
+  const prefilled = [];
+  for (const [key, title] of [['positive','正向'], ['negative','负向']]) {
+    const supplied = Object.hasOwn(manual, key) && typeof manual[key] === 'string';
+    byId('manual-' + key).value = supplied ? manual[key] : '';
+    if (supplied) prefilled.push(title + (manual[key] === '' ? '（空）' : ''));
+  }
+  if (target === 'prompt' || target === 'style') {
+    const select = target === 'prompt' ? targetPromptLib : targetStyleLib;
+    const id = typeof library_id === 'string' ? library_id : '';
+    current.handoff = {select, id};
+    select.value = id;
+  }
+  byId('manual-style').value = '';
+  const groups = byId('manual-groups');
+  groups.closest('details').open = false;
+  clear(groups);
+  current.manual = RecipeVariants.groupFields(groups, []);
+  current.dirty = prefilled.length > 0;
+  const note = existing ? '另存补录，关联所选例图版本，原记录保留。' : '仅保存去除元数据的例图预览，原件留在原处。';
+  byId('manual-source').textContent = note + (prefilled.length ? ' 已带入' + prefilled.join('、') + '，请核对。' : '');
+  byId('manual-input').hidden = importCard.hidden = importPromptBtn.hidden = importBothBtn.hidden = false;
+  setStatus(ingestStatus, current.meta ? '未找到生成参数，可在下方手动补录。' : '请核对补录内容和目标库。', 'warn');
+  if (current.handoff) describeTargets();
+  current.scope = existing?.scope;
+  if (!existing) {
+    current.ready = api('/api/intake/assets/scope').then(({scope}) => {
+      current.scope = scope;
+    }).catch(error => {
+      if (current === scanState) setStatus(byId('manual-status'), '读取资源库失败，入库时将重试 · ' + errText(error), 'err');
+    });
+  }
+}
+
+function manualTargets(kind) {
+  const targets = [];
+  if (kind !== 'style') targets.push(promptLibs.find(lib => lib.id === targetPromptLib.value));
+  if (kind !== 'prompt') targets.push(libsOfType('style-md', true).find(lib => lib.id === targetStyleLib.value));
+  if (targets.some(lib => !lib)) throw Error('请选择已启用的目标库。');
+  return targets;
+}
+
+async function saveManual(kind) {
+  const current = scanState;
+  if (current.saving || current.saved) return;
+  current.saving = true;
+  importCard.inert = true;
+  try {
+    const groups = current.manual();
+    for (const group of groups) {
+      if (group.stage) group.stage = group.stage.toLowerCase();
+      if (!group.loras.length) throw Error('请添加 LoRA 成员或移除空阶段。');
+      if (group.loras.some(row => row.active == null || row.model_weight == null || row.clip_weight == null)) {
+        throw Error('请核对每个 LoRA 的状态、模型和 CLIP 权重。');
+      }
+    }
+    const positive = byId('manual-positive').value, negative = byId('manual-negative').value;
+    const style_words = byId('manual-style').value;
+    if (kind === 'prompt' && style_words.trim()) throw Error('保存画风词请选择「画风入库」或「两个都入库」。');
+    if (kind !== 'style' && !positive.trim()) throw Error('提示词库需要正向正文，纯画风请选择「画风入库」。');
+    if (!positive.trim() && !style_words.trim() && !groups.length) throw Error('请补充正向正文、画风词或 LoRA。');
+    await current.ready;
+    if (!current.scope) current.scope = (await api('/api/intake/assets/scope')).scope;
+    const scope = current.scope;
+    if (!scope || !canSupplement()) throw Error('请核对本机管理员权限和当前资源库。');
+    const libraries = manualTargets(kind);
+    const labels = libraries.map(lib => (lib.name || lib.id) + ' [' + lib.id + ']');
+    setStatus(byId('manual-status'), '');
+    const note = current.image ? '关联现有例图版本，另存一份。' : '只保存例图预览，不另存原件。';
+    if (!confirm('将「' + current.name + '」的补录保存到 ' + labels.join('、') + '？\n' + note)) return;
+    const body = {scope, targets:libraries.map(lib => lib.id), positive, negative, style_words, groups,
+      slug:slugInput.value.trim() || current.name, tags:assetTags()};
+    if (current.image) body.image = current.image;
+    else Object.assign(body, {image_b64:current.bytes, keep_original:false});
+    setStatus(ingestStatus, '正在保存补录…', 'busy');
+    const result = await promptApi('save', body);
+    current.saved = true;
+    importCard.querySelector('.import-actions').hidden = true;
+    invalidateLibraries();
+    const message = (result.duplicate ? '复用已有记录 · ' : '已保存补录 · ') + labels.join('、');
+    setStatus(ingestStatus, message + '。' + note, 'ok');
+    setStatus(byId('manual-status'), message, 'ok');
+    resourceLink(result);
+    if (kind !== 'prompt' || groups.length) {
+      importResults.append(promptAction('查看关联画风', () => selectTab('styles', current.image || result), 'btn primary'));
+    }
+    if (kind !== 'style') importResults.append(promptAction('查看提示词库', () => {
+      selectPromptLibrary(body.targets[0]);
+      selectTab('prompts');
+    }));
+    if (!groups.length && !style_words.trim()) importResults.append(studioButton(positive, negative));
+    importResults.scrollIntoView({block:'nearest'});
+  } catch (error) {
+    setStatus(ingestStatus, '补录未完成，请核对后重试。', 'err');
+    setStatus(byId('manual-status'), errText(error), 'err');
+  } finally {
+    current.saving = false;
+    importCard.inert = false;
+    byId('manual-input').disabled = current.saved === true;
+    for (const btn of importButtons()) btn.disabled = current.saved === true;
+  }
+}
+
+function assetTags() {
+  return byId('asset-tags').value.split(/[,，]/).map(x => x.trim()).filter(Boolean);
+}
+
 async function doImport(kind) {
+  if (scanState.manual) return saveManual(kind);
+  if (scanState.saving) return;
   if (!scanState.meta || !scanState.meta.ok) {
     setStatus(ingestStatus, '没有可入库的解析结果，请先解析图片。', 'warn');
     return;
   }
   var targets = importTargets(kind);
-  var body = { targets: targets, tags: byId('asset-tags').value.split(/[,，]/).map(x=>x.trim()).filter(Boolean) };
+  var body = { targets: targets, tags: assetTags() };
   const version = scanVersion;
   if (scanState.bytes) body.data_b64 = scanState.bytes;
   else if (scanState.upload) body.upload = scanState.upload;
@@ -332,6 +508,7 @@ async function doImport(kind) {
   var slug = slugInput.value.trim();
   if (slug) body.slug = slug;
 
+  scanState.saving = true;
   importButtons().forEach(function (btn) { if (btn) btn.disabled = true; });
   setStatus(ingestStatus, '正在入库…', 'busy');
   try {
@@ -348,13 +525,10 @@ async function doImport(kind) {
     renderImportResults(results);
     if (data.asset) {
       const note = data.asset.preview_ready ? '' : ' · 缺少 WebP 预览，可安装 Pillow 后重新导入';
-      const link = el('button', 'btn', '查看资源 #' + data.asset.id + note);
-      link.onclick = () => { selectTab('assets'); showAsset(data.asset.id, false, data.asset.scope); };
-      importResults.appendChild(link);
+      resourceLink(data.asset, note);
       const status = LOGIC.archiveStatus(data);
       setStatus(ingestStatus, status.message, status.kind);
       invalidateLibraries();
-      promptsLoaded = stylesLoaded = false;
       if (kind === 'prompt' || kind === 'style') {
         const library = el('button', 'btn primary', kind === 'prompt' ? '查看提示词库' : '查看画风库');
         library.onclick = () => selectTab(kind === 'prompt' ? 'prompts' : 'styles');
@@ -403,6 +577,7 @@ async function doImport(kind) {
   } catch (error) {
     setStatus(ingestStatus, '入库失败：' + errText(error), 'err');
   } finally {
+    scanState.saving = false;
     importButtons().forEach(function (btn) { if (btn) btn.disabled = false; });
   }
 }

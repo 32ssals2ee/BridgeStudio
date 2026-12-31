@@ -395,7 +395,8 @@ def register(store, op):
         items = [dict(reference(row), confirmed=row['confirmed'], caption=row['caption']) for row in dataset['items']]
         store.current()
         receipt = local('POST', '/api/intake/assets', body=dict(
-            action='register_collection', scope=items[0]['scope'], operation_id=op, collection=collection,
+            action='register_collection', instance=store.instance, scope=items[0]['scope'], operation_id=op,
+            collection=collection,
             result=dict(name=job['_installed'], version=job['sha256']), preserve_links=bool(job['registered']),
             dataset={k: dataset[k] for k in ('id', 'revision', 'name', 'config')}, items=items))
         require(receipt.get('operation_id') == op and receipt.get('scope') == items[0]['scope'],
