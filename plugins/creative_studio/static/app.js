@@ -78,6 +78,15 @@ async function flush(){
 }
 window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue='';}});
 function go(s,p){
+  if(S.s!==s||S.p!==(p||s.pages[0])){
+    S.pageRequest=(S.pageRequest||0)+1;
+    S.fileRequest=(S.fileRequest||0)+1;
+    S.inspectRequest=(S.inspectRequest||0)+1;
+    if(S.image){
+      S.image.busy=false;
+      if(!S.image.models&&!S.image.modelError)S.image=null;
+    }
+  }
   if(S.s!==s){S.attachment=null;S.side=false;S.sideChat=null;}
   S.s=s;S.p=p||s.pages[0];S.picked=null;
   if(!s.pages.some(x=>S.selection.has(x.id)))S.selection.clear();
@@ -197,6 +206,7 @@ function editor(){
         }else x.locked=!x.locked;
         change('更新锁定',true);await flush();
       },x.locked?'active':''),btn('润色',()=>assistSection(x,a,false)),btn('翻译',()=>assistSection(x,a,true)),
+      btn('重新翻译',()=>assistSection(x,a,true,true),'retranslate','跳过缓存重新翻译，结果待审'),
       btn('×',()=>{if(x.locked||pg.sections.length<2)return notify('保留一段并先解锁');
         pg.sections.splice(i,1);change('删除段落',true);},'','删除段落'));
     draggable(tools,pg.sections,i);
