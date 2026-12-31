@@ -148,12 +148,13 @@ test('member and stage edits preserve extensions and derive from the viewed vers
   editor.click('移除成员', 2);
   editor.click('添加阶段');
   editor.field('阶段', 1).value = 'k2';
+  editor.field('整组状态', 1).value = 'false';
   editor.click('添加成员', 1);
   editor.field('LoRA 名称', 2).value = 'C';
   editor.click('下移');
   await editor.click('另存变种');
   assert.deepEqual(sent, [{action:'create', title:'二号', snapshot:{...original.snapshot,
-    derived_from:reference, groups:[{stage:'k2', loras:[{name:'C', active:true, model_weight:1, clip_weight:1}]},
+    derived_from:reference, groups:[{stage:'k2', active:false, loras:[{name:'C', active:true, model_weight:1, clip_weight:1}]},
       {stage:'moss', loras:[{...member, marker:7, version:'2', active:false, model_weight:-0.700001, clip_weight:0}, member]}]}}]);
   assert.deepEqual(source, original);
 });

@@ -15,12 +15,17 @@ function describeTargets() {
   const states = [], paths = [];
   for (const [label, sel] of [['提示词',targetPromptLib], ['画风',targetStyleLib]]) {
     const lib = libraryData.libraries.find(x => x.id === sel.value && x.enabled !== false);
-    const mode = lib ? (sel.dataset.manual ? '手选' : '跟随默认') : '无可用库';
+    const fromShelf = scanState.handoff?.select === sel && scanState.handoff.id === sel.value;
+    const mode = lib ? (fromShelf ? '图库所选' : sel.dataset.manual ? '手选' : '跟随默认') : '请选择可用库';
     states.push(label + '：' + mode);
     if (lib) paths.push(`${label}（${mode}）：${lib.name} [${lib.id}]` + (lib.path ? ' · ' + lib.path : ''));
   }
   byId('target-mode').textContent = states.join(' / ');
-  byId('follow-defaults').disabled = !targetPromptLib.dataset.manual && !targetStyleLib.dataset.manual;
+  byId('follow-defaults').disabled = !scanState.handoff && !targetPromptLib.dataset.manual && !targetStyleLib.dataset.manual;
+  if (scanState.handoff && !scanState.saved) {
+    const unavailable = !scanState.handoff.select.value;
+    setStatus(byId('manual-status'), unavailable ? '图库所选目标库不可用，请重新选择。' : '', 'warn');
+  }
   byId('settings-selection').textContent = '入库页当前选择（手选优先）\n' + paths.join('\n');
 }
 
@@ -85,6 +90,7 @@ function applyLibraryData(data) {
   });
   fillLibSelect(targetPromptLib, promptLibs, 'prompt-json', 'prompt', 'intake.target.prompt');
   fillLibSelect(targetStyleLib, libsOfType('style-md', true), 'style-md', 'style', 'intake.target.style');
+  if (scanState.handoff) scanState.handoff.select.value = scanState.handoff.id;
   fillLibSelect(promptLibSelect, promptLibs, 'prompt-json', '', '');
   if (!IS_STANDALONE) {
     promptLibSelect.prepend(new Option('全部提示词库', ''));
@@ -239,6 +245,10 @@ function boot() {
     if (galSource) galSource.textContent = '图库来源：vault + uploads（独立模式）';
   }
   wire();
+  importCard.addEventListener('input', () => { if (scanState.manual) scanState.dirty = true; });
+  byId('manual-groups').addEventListener('click', event => {
+    if (event.target.closest('button')) scanState.dirty = true;
+  });
   preparePromptTools();
   const host = parent !== window && parent.agentBridgePanels;
   if (!IS_STANDALONE && (!host || host.localAdmin?.())) RecipeBrowser.init();
@@ -257,11 +267,7 @@ function boot() {
     if (msg?.type === 'bridge.library') libraryView(msg.view);
     if (msg?.type !== 'bridge.material' || !(msg.file instanceof File)) return;
     selectTab('ingest');
-    byId('import-both-btn').classList.remove('primary');
-    for (const kind of ['style', 'prompt']) {
-      byId('import-' + kind + '-btn').classList.toggle('primary', msg.target === kind);
-    }
-    handleFile(msg.file);
+    handleFile(msg.file, msg);
   });
   if (host) libraryView(window.frameElement.dataset.libraryView);
   else selectTab('ingest');

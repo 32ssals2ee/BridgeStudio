@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS gallery_state(
 INSERT OR IGNORE INTO gallery_state(key,value) VALUES('revision','0');
 CREATE TABLE IF NOT EXISTS gallery_snapshots(
   snapshot_id TEXT PRIMARY KEY, scope TEXT NOT NULL, signature TEXT NOT NULL,
-  tree_signature TEXT NOT NULL DEFAULT '',
+  tree_signature TEXT NOT NULL DEFAULT '', output_signature TEXT NOT NULL DEFAULT '',
   revision INTEGER NOT NULL DEFAULT 0, created_ns INTEGER NOT NULL, expires_ns INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS media_index(
   snapshot_id TEXT NOT NULL, scope TEXT NOT NULL, relative TEXT NOT NULL,
@@ -309,10 +309,13 @@ def _schema(db):
         with sqlite_util.immediate_tx(db):
             if 'revision' not in columns('gallery_snapshots'):
                 db.execute("ALTER TABLE gallery_snapshots ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
-    if 'tree_signature' not in columns('gallery_snapshots'):
+    if not {'tree_signature', 'output_signature'} <= columns('gallery_snapshots'):
         with sqlite_util.immediate_tx(db):
-            if 'tree_signature' not in columns('gallery_snapshots'):
+            existing = columns('gallery_snapshots')
+            if 'tree_signature' not in existing:
                 db.execute("ALTER TABLE gallery_snapshots ADD COLUMN tree_signature TEXT NOT NULL DEFAULT ''")
+            if 'output_signature' not in existing:
+                db.execute("ALTER TABLE gallery_snapshots ADD COLUMN output_signature TEXT NOT NULL DEFAULT ''")
 
 
 def _database_path(home, name):
@@ -464,6 +467,11 @@ def _build_snapshot(db, home, scope, sources=None):
                            _scan(src, strict=True, fingerprints=fingerprints))
             _check(_directory(src.root) == src.identity, 'source_stale', '扫描期间目录已变化')
     tree_signature = _snapshot_tree_signature(fingerprints)
+    # A multi-source refresh must not treat edits in unrelated folders as output changes.
+    output_signature = ''
+    if not scope or sources[scope].default:
+        output_signature = tree_signature if scope or len(sources) == 1 else _snapshot_tree_signature(
+            row for row in fingerprints if sources[row[0]].default)
     snapshot_id = uuid.uuid4().hex
     with _LOCK, db:
         db.execute('BEGIN IMMEDIATE')
@@ -475,9 +483,9 @@ def _build_snapshot(db, home, scope, sources=None):
                       SELECT ?,scope,relative,version,size,mtime,kind FROM snapshot_stage''', (snapshot_id,))
         now = time.time_ns()
         db.execute('''INSERT INTO gallery_snapshots
-                      (snapshot_id, scope, signature, tree_signature, revision, created_ns, expires_ns)
-                      VALUES(?,?,?,?,?,?,?)''',
-                   (snapshot_id, scope, signature, tree_signature, revision, now, now + _SNAPSHOT_TTL_NS))
+                      (snapshot_id, scope, signature, tree_signature, output_signature, revision, created_ns, expires_ns)
+                      VALUES(?,?,?,?,?,?,?,?)''',
+                   (snapshot_id, scope, signature, tree_signature, output_signature, revision, now, now + _SNAPSHOT_TTL_NS))
     return snapshot_id
 
 

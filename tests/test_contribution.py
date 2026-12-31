@@ -97,6 +97,41 @@ class ContributionTests(unittest.TestCase):
         self.assertFalse(resources.save_workflow_style({}, larger)['duplicate'])
         self.assertEqual(len(resources.list_items({'kind': 'style'})['items']), 2)
 
+    def test_group_boundaries_and_versions_round_trip(self):
+        row = dict(name='Wash', model_weight=0.7654321, clip_weight=0, active=True, version='v1')
+        groups = [dict(stage='k2', active=False, version='source-2', unet='base',
+                       loras=[row, dict(row, active=False, version='v2', origin='lora_manager')]),
+                  dict(stage='unknown', loras=[]), dict(stage='moss', active=True, loras=[row])]
+        scope = resources.index_scope(resources.open_index().database)
+        body = review(positive='', groups=groups, targets=['s'], model_version='base-1', scope=scope)
+        saved = resources.save_workflow_style({}, body)
+        self.assertEqual(contribute(body), dict(saved, duplicate=True))
+        ref = {key: saved[key] for key in ('scope', 'resource_id', 'version')}
+        style = resources.source(ref)['style']
+        self.assertEqual(style['groups'], groups)
+        self.assertEqual(style['model_version'], 'base-1')
+        disabled = dict(body, groups=groups[:1])
+        with self.assertRaises(CliError):
+            contribute(disabled)
+        archived = resources.save_workflow_style({}, disabled)
+        self.assertEqual(resources.source({'id': archived['id']})['style']['groups'], groups[:1])
+        with self.assertRaises(CliError):
+            resources.save_workflow_style({}, dict(body, groups=[dict(loras=[])]))
+
+    def test_original_retries_check_manager_and_versions(self):
+        row = dict(name='Wash', version='v1')
+        group = dict(stage='moss', active=False, loras=[row])
+        body = review(groups=[group], model_version='base-1', targets=['s'], image_b64=ENCODED, keep_original=True)
+        with patch.object(inspect_media, 'inspect_media', return_value=checked()):
+            saved = contribute(body)
+            for changes in [dict(model_version='base-2'), dict(groups=[dict(group, active=True)]),
+                            dict(groups=[dict(stage='moss', loras=[row])]),
+                            dict(groups=[dict(group, loras=[dict(row, version='v2')])])]:
+                with self.subTest(changes=changes), self.assertRaises(CliError) as error:
+                    contribute(dict(body, **changes))
+                self.assertEqual(error.exception.code, 'asset_conflict')
+            self.assertEqual(contribute(body), dict(saved, duplicate=True))
+
     def test_library_choices_and_contribute_never_read_history(self):
         ctx = Mock()
         resources.routes(ctx)
@@ -236,6 +271,8 @@ class ContributionTests(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [self.registry])
         text = contribute(review(positive='水墨', groups=muted, targets=['s']))
         self.assertEqual(resources.source({'id': text['id']})['style']['positive'], '水墨')
+        manual = contribute(review(positive='', style_words='', groups=muted, targets=['s']))
+        self.assertFalse(resources.source({'id': manual['id']})['style']['groups'][0]['loras'][0]['active'])
 
     def test_lora_only_idempotency_trash_and_restore(self):
         groups = [{'loras': [{'name': 'Muted', 'active': False}]},
@@ -326,14 +363,14 @@ class ContributionTests(unittest.TestCase):
                         self.assertNotIn(encoded.encode('ascii'), stored)
 
     def test_original_conflicts_and_retry(self):
-        payload = review(image_b64=ENCODED, keep_original=True, targets=['s', 'p'])
+        payload = review(image_b64=ENCODED, keep_original=True, targets=['s', 'p'], style_words='ink')
         with patch.object(inspect_media, 'inspect_media', return_value=checked()):
             first = contribute(payload)
             self.assertTrue(first['has_original'] and first['preview_ready'])
             key = first['id']
             self.assertEqual(resources.original({'id': [str(key)]})[2], RAW)
             self.assertEqual(contribute(payload), dict(first, duplicate=True))
-            for edits in [dict(positive='改词'), dict(slug='改名'), dict(model='m2'),
+            for edits in [dict(positive='改词'), dict(slug='改名'), dict(model='m2'), dict(style_words='chalk'),
                           dict(sampler={'seed': 1}), dict(size=[1, 2]),
                           dict(groups=[{'loras': [{'name': 'ink'}]}])]:
                 with self.subTest(edits=edits), self.assertRaises(CliError) as err:
@@ -341,6 +378,8 @@ class ContributionTests(unittest.TestCase):
                 self.assertEqual(err.exception.code, 'asset_conflict')
             saved = resources.source({'id': key})
             self.assertEqual(saved['prompt']['positive'], '远山')
+            self.assertNotIn('style_words', saved['prompt'])
+            self.assertEqual(saved['style']['style_words'], 'ink')
             self.assertEqual(saved['tags'], ['ink'])
             self.assertEqual(saved['collections'], ['p', 's'])
             separate = dict(payload, keep_original=False, positive='改词')
@@ -348,6 +387,34 @@ class ContributionTests(unittest.TestCase):
             self.assertNotEqual(new['id'], key)
             self.assertEqual(contribute(separate), dict(new, duplicate=True))
             self.assertEqual(len(resources.list_items({})['items']), 2)
+
+    def test_example_reference_checked_on_write_and_retry(self):
+        index = resources.open_index()
+        scope = resources.index_scope(index.database)
+        first = index.import_image(RAW)
+        words = dict(scope=scope, targets=['s'], style_words='chalk')
+        text = contribute(words)
+        image = dict(scope=scope, resource_id=first['resource_id'], version=first['version'])
+        linked = dict(words, image=image, tags=['new'])
+        for change in (dict(image={}), dict(image=dict(image, scope='stale')),
+                       dict(image=dict(image, version='stale')), dict(image=dict(image, resource_id='unknown')),
+                       dict(image={k: text[k] for k in image}), dict(image_b64=ENCODED), dict(keep_original=True)):
+            with self.subTest(change=change), self.assertRaises(CliError):
+                contribute(dict(linked, **change))
+        with patch.object(assets.AssetIndex, '_touch', side_effect=OSError('interrupted')), self.assertRaises(OSError):
+            contribute(linked)
+        self.assertEqual(len(index.search()), 2)
+        self.assertEqual(index.facets()['tags'], [])
+        saved = contribute(linked)
+        self.assertFalse(saved['duplicate'] or saved['has_original'] or saved['preview_ready'])
+        self.assertEqual(index.get(saved['id'])['variants'], [])
+        self.assertEqual(index.get(first['id'])['collections'], [])
+        index.soft_delete(first['id'])
+        with self.assertRaises(CliError):
+            contribute(linked)
+        index.restore(first['id'])
+        self.assertEqual(contribute(linked), dict(saved, duplicate=True))
+        self.assertEqual(len(resources.list_items({'q': 'chalk'})['items']), 2)
 
     def test_existing_v1_image_and_no_schema_rewrite(self):
         idx = resources.open_index()
@@ -393,6 +460,9 @@ class ContributionTests(unittest.TestCase):
                        dict(tags=[' ']), dict(tags=['x' * 81]), dict(positive='', negative=''),
                        dict(positive='x' * 1_000_001), dict(sampler={'seed': 1.5}),
                        dict(sampler={'cfg': float('inf')}), dict(size=[2, False]), dict(image_b64='!'),
+                       dict(model_version=123), dict(model_version='v' * 1025),
+                       dict(groups=[dict(active=1, loras=[dict(name='x')])]),
+                       dict(groups=[{'loras': [dict(name='x', version=True)]}]),
                        dict(groups=[{'loras': [dict(name='x', active='no')]}]),
                        dict(groups=[{'loras': [dict(name='x', model_weight=float('nan'))]}]),
                        dict(groups=[{'loras': [dict(name='x', path='somewhere')]}])]:

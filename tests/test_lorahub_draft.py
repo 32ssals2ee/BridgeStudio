@@ -180,6 +180,35 @@ class Draft(unittest.TestCase):
             edits.draft(Path(tmp), save)
             self.assertEqual(edits.draft(Path(tmp), dict(workflow='demo'))['data'], data)
 
+    def test_draft_preserves_group_and_row_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            first = edits.draft(base, dict(workflow='demo'))
+
+            def save(group, rev):
+                data = dict(positive='', negative='', fields=[], loraActiveKey='weights',
+                            loraDrafts={'weights': group}, autoTriggers=False, components={})
+                edits.draft(base, dict(workflow='demo', action='save', rev=rev,
+                                       fingerprint=first['fingerprint'], data=data))
+                return data
+
+            stack = [dict(self.items[0], version='v1'), self.items[1], dict(self.items[0], version='v2')]
+            group = dict(stack=stack, dirty=True, active=False, order=0, stage='moss', version='a' * 512)
+            saved = save(group, 0)
+            self.assertEqual(edits.draft(base, dict(workflow='demo'))['data'], saved)
+            invalid = [dict(stack=stack), dict(dirty=True), dict(group, active=1), dict(group, extra=True),
+                       dict(group, stack=[dict(stack[0], stage='moss')])]
+            invalid.extend(dict(group, order=value) for value in (-1, True, 1.5, 2**53))
+            for value in (None, 42, '', '  \t', 'a\0b', 'a' * 513):
+                invalid.extend([dict(group, stage=value), dict(group, version=value),
+                                dict(group, stack=[dict(stack[0], version=value)])])
+            for bad in invalid:
+                with self.subTest(group=bad), self.assertRaises(CliError):
+                    save(bad, 1)
+            self.assertEqual(edits.draft(base, dict(workflow='demo'))['data'], saved)
+            enabled = save(dict(group, active=True, order=2**53 - 1), 1)
+            self.assertEqual(edits.draft(base, dict(workflow='demo'))['data'], enabled)
+
     def test_draft_versions_fingerprint_and_clear(self):
         with tempfile.TemporaryDirectory() as tmp:
             def call(**kw):

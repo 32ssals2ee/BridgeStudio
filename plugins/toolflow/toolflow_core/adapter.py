@@ -214,6 +214,12 @@ def _library(plan, state):
     return library
 
 
+def _editable_rows(preset):
+    if 'row_sources' not in preset:
+        return preset['rows']
+    return [dict(row, **source) for row, source in zip(preset['rows'], preset['row_sources'], strict=True)]
+
+
 def _draft_library(plan, state, drafts):
     library = _library(plan, state)
     slots = {'draft_' + f['key']: f for f in _fields(plan, state) if f['type'] == 'slot'}
@@ -249,7 +255,7 @@ def _fields(plan, state):
             selected = key or field['default']
             field = dict(field, default=selected if selected in library else '')
         elif field['type'] == 'loras' and key in library:
-            field = dict(field, default=library[key]['rows'])
+            field = dict(field, default=_editable_rows(library[key]))
         fields.append(field)
     return fields
 
@@ -259,7 +265,7 @@ def _public(plan, state):
     for f in _fields(plan, state):
         item = {k: f[k] for k in ('key', 'label', 'section', 'type', 'default', 'advanced', 'hidden',
                 'options', 'choices', 'hint', 'when', 'bank', 'input', 'min', 'max', 'step', 'variant_defaults',
-                'dynamic_image', 'image_role') if k in f}
+                'dynamic_image', 'image_role', 'stage') if k in f}
         if item['type'] == 'seed':
             item['default'] = str(item.get('default', -1))
             if 'variant_defaults' in item:
@@ -310,6 +316,11 @@ def _save(plan, state, payload):
         bank = original['bank'] if key else 'user'
         key = key or 'user_' + secrets.token_hex(10)
         state['styles'][key] = dict(name=name.strip(), rows=rows, bank=bank)
+        sources = [{k: row[k] for k in ('version', 'origin') if isinstance(row.get(k), str)}
+                   for row in payload['rows']]
+        if any(sources):
+            require(all(len(v) <= 1024 for source in sources for v in source.values()), 'LoRA 来源或版本过长')
+            state['styles'][key]['row_sources'] = sources
         if source:
             state['styles'][key]['origin'] = original.get('origin', source)
         if 'node' in original:
@@ -550,14 +561,14 @@ def dispatch(payload):
             library = _library(plan, state)
             require(isinstance(keys, list) and len(keys) <= 1000 and
                     all(isinstance(k, str) and k in library for k in keys), '画风不存在')
-            rows = [library[key]['rows'] for key in keys]
+            rows = [_editable_rows(library[key]) for key in keys]
             require(sum(map(len, rows)) <= 1000, '合并画风最多 1000 条 LoRA')
             return dict(rows=rows)
         if op == 'style':
             key = payload.get('style')
             library = _library(plan, state)
             require(isinstance(key, str) and key in library, '画风不存在')
-            rows = library[key]['rows']
+            rows = _editable_rows(library[key])
             return dict(rows=rows, name=library[key]['name'], **_resolve_rows(rows, plan['available']))
         if op == 'check':
             return dict(layout=check_layout(plan, payload.get('layout')))

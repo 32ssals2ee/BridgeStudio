@@ -86,7 +86,7 @@ def _combinations(filters, clauses, args):
             args.extend((name, count))
 
 
-def _conditions(filters, view):
+def _conditions(filters, view, *, media='c'):
     if not isinstance(filters, dict):
         raise CliError('bad_param', 'filters 需要对象。')
     remaining = filters.copy()
@@ -97,7 +97,7 @@ def _conditions(filters, view):
             value = remaining.pop(key)
             if value not in options:
                 raise CliError('bad_param', '资源状态或存储方式无效。')
-            clauses.append('c.last_status=?' if key == 'status' else 'c.storage=?')
+            clauses.append(f'{media}.last_status=?' if key == 'status' else f'{media}.storage=?')
             args.append(value)
     for key in ('model', 'source'):
         if key in remaining:
@@ -126,6 +126,9 @@ def _conditions(filters, view):
             matches.append(f'''EXISTS (SELECT 1 FROM {table} WHERE asset_id=c.asset_id
                             AND (instr(lower(positive),lower(?)) OR instr(lower(negative),lower(?))))''')
             args.extend((term, term))
+        matches.append('''EXISTS (SELECT 1 FROM styles WHERE asset_id=c.asset_id
+                          AND instr(lower(json_extract(extra,'$.style_words')),lower(?)))''')
+        args.append(term)
         clauses.append('(' + ' OR '.join(matches) + ')')
     if remaining:
         raise CliError('bad_param', '存在不支持的资源筛选条件。')

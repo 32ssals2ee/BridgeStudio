@@ -129,13 +129,14 @@ window.beginRecipeDraft = doc => {
   const groups = visibleLoraFields(detail).filter(f => !f.hidden && !f.lora_model_only);
   const instance = $('#instanceSel')?.value;
   let used = false;
-  function check() {
+  function current() {
     const live = activeEditPanel(doc);
-    if (used || live?.id !== 'intake' || live.generation !== panel.generation || !panels.localAdmin() ||
-        state.loading || state.sending || state.detail !== detail || turn !== selection ||
-        instance !== $('#instanceSel')?.value || currentVariant(detail) !== variant || draft !== window.MimiDraft) {
-      throw Error('面板、工作流或实例已变化，请重新预览');
-    }
+    return !used && live?.id === 'intake' && live.generation === panel.generation && panels.localAdmin() &&
+      !state.loading && !state.sending && state.detail === detail && turn === selection &&
+      instance === $('#instanceSel')?.value && currentVariant(detail) === variant && draft === window.MimiDraft;
+  }
+  function check() {
+    if (!current()) throw Error('面板、工作流或实例已变化，请重新预览');
     used = true;
   }
   function apply(patch, recipe, image) {
@@ -164,6 +165,12 @@ window.beginRecipeDraft = doc => {
     panels.openTab('gen');
     toast('已填入创作草稿 · 可撤回');
   }
+  function applyArchive(patch, firstGroup, recipe, image) {
+    apply(patch, recipe, image);
+    if (firstGroup) activateLoraField(firstGroup, detail);
+    const target = firstGroup ? 'loraCard' : 'promptBox';
+    $('#quickSections [data-jump="' + target + '"]')?.click();
+  }
   function compare({params, loraDrafts}, axis) {
     check();
     if (!window.LoRASweep?.open || $('#sweepDialog').open) throw Error('请先确认测试中心对照实验可用');
@@ -171,9 +178,14 @@ window.beginRecipeDraft = doc => {
     // 用实际提交参数保证角色、种子和未改动的分组一致。替换组不沿用上一组的触发词。
     const base = {...collectParams(true), ...params};
     if (loraDrafts) {
-      for (const [key, group] of Object.entries(loraDrafts)) base[key] = checkedLoraStack(group.stack);
+      for (const [key, group] of Object.entries(loraDrafts)) {
+        base[key] = draft.loraGroups === 1 ? draft.loraParams(group) : checkedLoraStack(group.stack);
+      }
       if (base.__studio_words) {
-        const kept = visibleLoraFields(detail).flatMap(f => loraDrafts[f.key] ? [] : content.loraDrafts[f.key].stack);
+        const kept = visibleLoraFields(detail).flatMap(f => {
+          const group = content.loraDrafts[f.key];
+          return loraDrafts[f.key] || group.active === false ? [] : group.stack;
+        });
         const words = window.StudioEdits.activeWords(kept);
         if (words.length) base.__studio_words = words;
         else delete base.__studio_words;
@@ -183,7 +195,7 @@ window.beginRecipeDraft = doc => {
   }
   return {workflow, revision:preview.revision, prompt:detail.prompt_slot, negative:detail.negative_slot || 'negative',
     model:detail.model_slot, variantField:detail.variant_field, params:structuredClone(content.params),
-    fixed:content.fixed || [], seedPlan:content.seedPlan,
+    fixed:content.fixed || [], seedPlan:content.seedPlan, loraGroups:draft.loraGroups,
     fields:fields.map(({key,label,type,input}) => ({key,label,type,input})),
-    groups:groups.map(({key,label}) => ({key,label})), apply, compare};
+    groups:groups.map(({key,label}) => ({key,label})), current, applyArchive, apply, compare};
 };

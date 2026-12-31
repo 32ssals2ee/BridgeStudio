@@ -111,6 +111,142 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(restored['selected'], RECIPE)
         self.assertEqual(self.api.calls, [])
 
+    def managers(self, *keys):
+        path = self.graph.parent / 'moss.json'
+        spec = json.loads(path.read_text())
+        graph = json.loads(self.graph.read_text())
+        groups = {}
+        for order, key in enumerate(keys):
+            node = str(order + 2)
+            spec['fields'].append(dict(key=key, node=node, input='loras', type='loras'))
+            graph[node] = dict(class_type='Lora Loader (LoraManager)', inputs={'loras': {'__value__': []}})
+            rows = [dict(name=f'{key}/{i % 4}.safetensors', strength=.87654321, clipStrength=i / 16,
+                         active=i % 3 != 1, version=f'row-{i}') for i in range(16)]
+            groups[key] = dict(stack=rows, active=key != 'moss', stage=key, order=order, version='archive-1')
+        path.write_text(json.dumps(spec))
+        self.graph.write_text(json.dumps(graph))
+        return groups
+
+    def save_groups(self, groups, revision=0):
+        saved = deepcopy(groups)
+        params = self.request['items'][0]['params']
+        for key, group in saved.items():
+            group.update(target=json.dumps([key, str(group['order'] + 2), 'loras']), dirty=True,
+                         future={'origin': 'private'})
+            params[key] = [dict(name=row['name'], strength=row['strength'], clipStrength=row['clipStrength'],
+                                active=group['active'] and row['active']) for row in group['stack']]
+        document = self.http('/api/draft', dict(draft_id='d1', format_version=1, revision=revision,
+                             content=dict(workflow='moss', loraDrafts=saved, selected=RECIPE)))
+        self.request['revision'] = document['revision']
+        return document
+
+    def test_disabled_manager_retains_editable_rows_across_reopen_reseed_and_one_side_edit(self):
+        groups = self.managers('moss', 'k2')
+        saved = self.save_groups(groups)
+        accepted = self.http(host.BATCHES, self.request)
+        job = accepted['items'][0]['job_id']
+        edited = deepcopy(groups)
+        edited['k2']['stack'][1]['clipStrength'] = .0123456789
+        edited['k2']['version'] = 'archive-2'
+        original = deepcopy(self.request)
+        self.save_groups(edited, saved['revision'])
+        self.assertEqual(self.http(host.BATCHES, original), accepted)
+        second = self.http(host.BATCHES, dict(self.request, operation_id='edit'))['items'][0]['job_id']
+        registry.load_all(refresh=True)
+        detail = self.detail(job)
+        params = original['items'][0]['params']
+        self.assertEqual(detail['loraDrafts'], {k: dict(stack=params[k]) for k in groups})
+        self.assertFalse(any(name.startswith('moss/') for name in detail['models']))
+        self.assertNotIn('future', json.dumps(detail))
+        info = {'Draw': {'input': {}}, 'Lora Loader (LoraManager)': {'input': {}}}
+        with patch.object(ledger.ComfyClient, 'object_info_for', return_value=info):
+            self.assertEqual(self.finish(), job)
+        graph = self.api.posts[0][2]
+        for node, count in [('2', 0), ('3', 11)]:
+            self.assertEqual(sum(row['active'] for row in graph[node]['inputs']['loras']['__value__']), count)
+        child = self.http(RELAY, dict(action='reseed', job_id=job, operation_id='new', target='local',
+                                      confirm=True, seed='205'))['items'][0]['job_id']
+        for key, expected in [(second, edited), (child, groups), (job, groups)]:
+            restored = self.http(WORKS, dict(action='restore', job_id=key))
+            self.assertEqual(restored['patch']['loraDrafts'], expected)
+            self.assertEqual(studio_works.read_work(key)['draft']['loraDrafts']['moss']['future'], {'origin': 'private'})
+        self.assertEqual(len(self.api.posts), 1)
+
+    def test_single_group_never_borrows_metadata_from_different_execution_or_revision(self):
+        groups = self.managers('k2')
+        self.save_groups(groups)
+        item = self.request['items'][0]
+        rows = item['params']['k2']
+        changed = deepcopy(rows)
+        changed[0], changed[4] = changed[4], changed[0]  # Same name, different CLIP and switch.
+        self.request['items'] = [item, dict(item, params=dict(item['params'], k2=changed)),
+                                 dict(item, recipe=dict(RECIPE, version='v2'))]
+        jobs = self.http(host.BATCHES, self.request)['items']
+        first = self.http(WORKS, dict(action='restore', job_id=jobs[0]['job_id']))
+        self.assertEqual(first['patch']['loraDrafts'], groups)
+        stale = self.http(host.BATCHES, dict(self.request, operation_id='stale', revision=2))['items'][0]
+        for job, expected in [(jobs[1], changed), (jobs[2], rows), (stale, rows)]:
+            result = self.http(WORKS, dict(action='restore', job_id=job['job_id']))
+            self.assertEqual(result['patch']['loraDrafts'], {'k2': dict(stack=expected)})
+            self.assertTrue(any('LoRA' in warning for warning in result['warnings']))
+
+    def test_unverified_group_never_populates_execution_or_moves_to_a_new_target(self):
+        groups = self.managers('moss')
+        self.save_groups(groups)
+        item = self.request['items'][0]
+        job = batch.accept(self.request)['items'][0]['job_id']
+        prepared = run_api.prepare_submission('moss', item['params'])
+        del prepared['graph']['2']
+        incomplete = batch.accept_prepared(dict(self.request, operation_id='missing'), prepared)['items'][0]
+        detail = self.detail(incomplete['job_id'])
+        self.assertFalse(detail['loraDrafts'])
+        self.assertTrue(any('执行栈' in message for message in detail['warnings']))
+        self.assertNotIn('loraDrafts', self.http(WORKS, dict(action='restore', job_id=incomplete['job_id']))['patch'])
+        fields = registry.get('moss')['fields']
+        for replacement in [[dict(fields[-1], node='9')], [fields[-1], dict(fields[-1], key='other')]]:
+            with patch.dict(registry.get('moss'), fields=fields[:-1] + replacement):
+                result = self.http(WORKS, dict(action='restore', job_id=job))
+                self.assertNotIn('loraDrafts', result['patch'])
+                self.assertTrue(any('LoRA' in warning for warning in result['warnings']))
+
+    def test_virtual_group_checks_the_loader_not_just_the_slot_number(self):
+        graph = json.loads(self.graph.read_text())
+        graph['2'] = dict(class_type='LoraLoader', inputs=dict(model=['1', 0], clip=['1', 1], lora_name='old'))
+        self.graph.write_text(json.dumps(graph))
+        key = 'studio_loras_0'
+        row = dict(name='Ink.safetensors', strength=.5, clipStrength=0, active=True)
+        group = dict(active=False, stack=[dict(row, version='v1')], stage='moss')
+        content = dict(workflow='moss', loraDrafts={key: dict(group, target=json.dumps([key, key, 'loras']))})
+        saved = self.http('/api/draft', dict(draft_id='d1', revision=0, format_version=1, content=content))
+        self.request['items'][0]['params'][key] = [dict(row, active=False)]
+        job = self.http(host.BATCHES, dict(self.request, revision=saved['revision']))['items'][0]['job_id']
+        self.assertNotIn('2', studio_works.read_work(job)['graph'])
+        result = self.http(WORKS, dict(action='restore', job_id=job))
+        self.assertEqual(result['patch']['loraDrafts'], {key: group})
+        self.assertTrue(any('动态' in warning for warning in result['warnings']))
+        graph['5'] = graph.pop('2')
+        for replacement in (graph, {'nodes': []}):
+            self.graph.write_text(json.dumps(replacement))
+            moved = self.http(WORKS, dict(action='restore', job_id=job))
+            self.assertNotIn('loraDrafts', moved['patch'])
+            self.assertTrue(any('映射' in warning for warning in moved['warnings']))
+
+    def test_old_stack_only_or_conflicting_source_keeps_the_verified_execution(self):
+        groups = self.managers('moss')
+        saved = self.save_groups(groups)
+        item = self.request['items'][0]
+        actual = item['params']['moss']
+        group = saved['content']['loraDrafts']['moss']
+        for i, source in enumerate([dict(stack=actual), dict(stack=group['stack']),
+                                    dict(group, target='["moss","9","loras"]'), dict(group, active=0),
+                                    dict(group, order=-1), dict(group, version='')]):
+            saved['content']['loraDrafts']['moss'] = source
+            saved = self.http('/api/draft', saved)
+            accepted = batch.accept(dict(self.request, operation_id=f'old{i}', revision=saved['revision']))
+            result = self.http(WORKS, dict(action='restore', job_id=accepted['items'][0]['job_id']))
+            self.assertEqual(result['patch']['loraDrafts'], {'moss': dict(stack=actual)})
+            self.assertTrue(any('LoRA' in warning for warning in result['warnings']))
+
     def test_extract_and_find_from_gallery_and_versioned_library(self):
         os.environ.update(INTAKE_STATE=str(self.root / 'intake'), INTAKE_VAULT=str(self.root / 'vault'))
         self.install('intake')

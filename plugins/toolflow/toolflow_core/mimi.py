@@ -217,7 +217,7 @@ def describe(ui, client):
             when={'mode': STAGES[side], 'bus': ['分侧']})
         for bank in ('A', 'B'):
             key = side.upper() + bank
-            add(key, name + ' · ' + bank, '画风库', selected[key], kind='slot', bank=key,
+            add(key, name + ' · ' + bank, '画风库', selected[key], kind='slot', bank=key, stage=name.lower(),
                 when={'mode': STAGES[side], side + '_source': [bank]})
     main_fields = widgets(76, '提示词', label='主提示词', advanced=False)
     resolution = widgets(19, '画面', advanced=False)
@@ -238,7 +238,7 @@ def describe(ui, client):
         side = 'k' if nid in (441, 424) else 'm'
         when = {'mode': STAGES[side], side + '_source': ['A']}
         add(f'on{nid}', title, 'A 库叠加', active(nid), advanced=True, when=when)
-        add(str(nid), title, 'A 库叠加', str(nid), kind='slot', bank='layer', advanced=True,
+        add(str(nid), title, 'A 库叠加', str(nid), kind='slot', bank='layer', stage=SIDES[side].lower(), advanced=True,
             when={**when, f'on{nid}': [True]})
     for nid, name, branch in [(dual, 'MOSS 首采', '双采'), (276, 'K2 二采', '双采'),
                               (single, 'MOSS 单采', 'MOSS 单采'), (563, 'K2 单采', 'K2 单采')]:

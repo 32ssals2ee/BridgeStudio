@@ -62,13 +62,38 @@
     return asText(group.loras_text).trim();
   }
 
+  // 完整档案有自己的有序分组，不能再拼接旧视图中汇总的停用行。
+  function archiveStyle(item) {
+    if (item.archive_status !== 'complete') return item;
+    const groups = item.archive_groups;
+    const invalid = row => typeof row?.active !== 'boolean' || !Number.isFinite(row.model_weight) ||
+      !Number.isFinite(row.clip_weight);
+    if (typeof item.archive_version !== 'string' || !item.archive_version.trim() || !Array.isArray(groups) ||
+        groups.some(group => !Array.isArray(group?.loras) || group.loras.some(invalid) ||
+          (group.active != null && typeof group.active !== 'boolean'))) {
+      return {...item,archive_status:'conflict'};
+    }
+    const display = groups.map(group => {
+      const rows = group.active === false ? [] : group.loras.filter(row => row.active);
+      const lines = rows.map(row => [row.name,weightText(row.model_weight),weightText(row.clip_weight)].join(':'));
+      return {...group, loras_text:groupText(group), loras_rows:lines.join('\n')};
+    });
+    return {...item, inactive:[], groups:display};
+  }
+
+  function stageChoice(item, index) {
+    const group = item.groups[index];
+    const stage = (group.stage || 'unknown').toUpperCase();
+    return {...item, title:(item.title || item.file || '画风') + ' · ' + stage,
+      groups:[group], sourceIndex:index, all_loras:group.loras};
+  }
+
   function stageChoices(item) {
     const groups = item?.groups || [];
     if (groups.length !== 2 || !groups.some(g => g?.stage === 'moss') || !groups.some(g => g?.stage === 'k2')) {
       return [item];
     }
-    return groups.map(group => ({...item, title: (item.title || item.file || '画风') + ' · ' + group.stage.toUpperCase(),
-      groups: [group], all_loras: group.loras}));
+    return groups.map((_,index) => stageChoice(item,index));
   }
 
   /* 画风档案 → lora_stack：按 groups 顺序、空格 join、跳过空组。 */
@@ -204,7 +229,8 @@
   }
 
   return {
-    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields, scanLabel, groupText, stageChoices,
+    libraryChoice, exactAsset, studioMessage, archiveStatus, promptFields, scanLabel, groupText,
+    archiveStyle, stageChoice, stageChoices,
     detectMode: detectMode,
     buildRunParams: buildRunParams,
     withToken: withToken

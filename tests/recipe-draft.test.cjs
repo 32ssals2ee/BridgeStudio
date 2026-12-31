@@ -29,6 +29,9 @@ class Element {
   before() {}
   after() {}
   focus() {}
+  showModal() { this.open=true; }
+  close() { this.open=false; this.onclose(); }
+  remove() { this.isConnected=false; }
   closest() { return null; }
   addEventListener() {}
   all() { return [this,...this.children.flatMap(child=>child.all())]; }
@@ -92,6 +95,101 @@ function page(source=recipe(),options={}) {
   return {host,intake,doc,root,click,find,content,fields,reads,sweeps,writes,calls,notices};
 }
 
+function archivePage(check={lora_checked:true}) {
+  const h=page();
+  h.doc.body=h.root;
+  h.host.activateLoraField=key=>{h.active=key;};
+  Object.assign(h.intake, {
+    LOGIC:require('../plugins/intake/static/logic.js'),styleCheckBusy:false,styleCheckState:{},
+    api:async path=>{h.reads.push(path);return check;},
+  });
+  vm.runInContext(read('plugins/intake/static/app-gen.js'),h.intake);
+  return h;
+}
+
+test('embedded archive previews the chosen stage, skips unrelated missing files and confirms once',async()=>{
+  const h=archivePage({lora_checked:true,has_missing:true,missing_loras:[{name:'other'}]});
+  const ink={name:'ink',model_weight:-.700001,clip_weight:0};
+  const item={file:'A.md',path:'styles/A.md',groups:[group('moss',ink,{...ink,clip_weight:1e-7}),
+    group('k2',member('other'))]};
+  const [choice]=h.intake.LOGIC.stageChoices(item);
+  const loading=h.intake.styleToGen(choice);
+  await h.intake.styleToGen(choice);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.reads,['/api/intake/style-check?file=A.md&path=styles%2FA.md']);
+  assert.equal(h.writes.length,0);
+  const confirm=h.find('确认应用');
+  confirm.onclick();
+  confirm.onclick();
+  await loading;
+  assert.equal(h.active,'moss');
+  assert.deepEqual(h.calls,['gen']);
+  assert.deepEqual(h.writes,[{params:{},loraDrafts:{moss:{stack:[
+    {name:'ink',active:true,strength:-.700001,clipStrength:0},
+    {name:'ink',active:true,strength:-.700001,clipStrength:1e-7},
+  ]}}}]);
+});
+
+test('archive keeps a declined prompt, preserves JSON verbatim and rejects stale panels',async()=>{
+  const item={file:'B.md',positive:'{"lines":[1, 2]}',negative:'rain',sampler:{seed:25},groups:[]};
+  for(const action of ['取消','过期','应用']) {
+    const h=archivePage();
+    const loading=h.intake.styleToGen(item);
+    await new Promise(resolve=>setImmediate(resolve));
+    const prompts=h.root.all().filter(el=>el.type==='checkbox');
+    assert.equal(prompts.length,2);
+    prompts[1].checked=false;
+    if(action==='过期') h.host.agentBridgePanels.generation=()=>2;
+    h.click(action==='取消'?'取消':'确认应用');
+    await loading;
+    assert.deepEqual(h.writes,action==='应用'?[{params:{text:item.positive}}]:[]);
+    if(action==='过期') assert.match(h.notices.at(-1),/重新预览/);
+  }
+});
+
+test('complete archive keeps source order and switches independent of each row, even for one side',async()=>{
+  const rows=Array.from({length:16},(_,i)=>({...member('same',i/16),version:'v'+i,active:i%4!==0,clip_weight:i/32}));
+  const item={file:'pair.md',library_id:'old',archive_status:'complete',archive_version:'digest',
+    groups:[],inactive:[member('legacy')],archive_groups:[group('k2',...rows),{...group('moss',...rows),active:false}]};
+  const original=structuredClone(item);
+  for(const single of [true,false]) {
+    const h=archivePage({items:[item],lora_checked:true});
+    h.host.MimiDraft.loraGroups=1;
+    const source=h.intake.LOGIC.archiveStyle(item);
+    const loading=h.intake.styleToGen(single?h.intake.LOGIC.stageChoices(source)[1]:source);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(h.root.all().map(el=>el.textContent).join(' '),/整组停用/);
+    await h.click('确认应用');
+    await loading;
+    const stack=rows.map(row=>({name:row.name,active:row.active,version:row.version,
+      strength:row.model_weight,clipStrength:row.clip_weight}));
+    const groups=h.writes[0].loraDrafts;
+    assert.deepEqual(groups.moss,{active:false,version:'digest',stage:'moss',order:1,stack});
+    assert.deepEqual(groups.k2,single?undefined:{version:'digest',stage:'k2',order:0,stack});
+    assert.equal(h.active,single?'moss':'k2');
+  }
+  assert.deepEqual(item,original);
+});
+
+test('archives require an explicit uncertain mapping and reject stale or unrepresentable sources',async()=>{
+  const item={file:'A.md',archive_status:'conflict',archive_version:'before',groups:[group('unknown',member('A'))],
+    archive_groups:[group('moss',member('hidden'))]};
+  const h=archivePage({items:[{...item,archive_version:'after'}]});
+  const loading=h.intake.styleToGen(h.intake.LOGIC.archiveStyle(item));
+  await new Promise(resolve=>setImmediate(resolve));
+  const select=h.root.all().find(el=>el.tag==='select');
+  assert.equal(select.value,'');
+  await h.click('确认应用');
+  assert.equal(h.writes.length,0);
+  select.value='k2';
+  await h.click('确认应用');
+  await loading;
+  assert.match(h.notices.at(-1),/档案已变化/);
+  await h.intake.styleToGen({file:'B.md',groups:[{...group('moss',member('A')),active:false}]});
+  assert.match(h.notices.at(-1),/无法保留整组停用/);
+  assert.equal(h.writes.length,0);
+});
+
 test('a historical image uses its linked version, previews current text and applies only style once',async()=>{
   let used=0;
   const h=page(recipe(),{image,onApplied:()=>{used++;}});
@@ -106,6 +204,63 @@ test('a historical image uses its linked version, previews current text and appl
   assert.deepEqual(h.writes[0],{params:{text:'my character, ink'},selected:{material:'ref',scope:'S',
     recipe_id:'R',version:'v1'},materials:[{scope:'S',resource_id:'I',version:'H'}]});
   assert.ok(h.reads.some(row=>row.recipe_id==='R'&&row.version==='v1'&&row.scope==='S'));
+});
+
+function manualRecipe(groups=[]) {
+  const source={type:'asset',source:'text',scope:'S',resource_id:'T',version:'text-v1',
+    image:{scope:'S',resource_id:'I',version:'H'}};
+  return {...recipe(),candidate:true,source,sources:[{...source,recipe_version:'v1'}],
+    images:[{...source.image,recipe_version:'v1'}],
+    snapshot:{source:'text',positive:'boat',negative:'',style_words:'ink',groups}};
+}
+
+test('manual style keeps the current subject and binds the actual referenced image, including from recipe view',async()=>{
+  const h=page(manualRecipe());
+  h.intake.api=async path=>({item:path.includes('view=image') ? image : manualRecipe()});
+  assert.equal(h.find('恢复整份草稿'),undefined);
+  await h.click('应用画风');
+  await h.click('确认应用');
+  assert.deepEqual(h.writes[0].params,{text:'my character, ink'});
+  assert.deepEqual(h.writes[0].materials,[{scope:'S',resource_id:'I',version:'H'}]);
+});
+
+test('manual preview needs explicit mapping, preserves group state and permits an explicit empty negative',async()=>{
+  const row={name:'Ink',active:true,model_weight:.777001,clip_weight:0};
+  const source=manualRecipe([{active:false,loras:[row,{...row,active:false}]},group('k2',member('B'))]);
+  const h=page(source,{image});
+  h.host.MimiDraft.loraGroups=1;
+  h.host.activateLoraField=key=>{h.active=key;};
+  h.content.params.negative='';
+  await h.click('使用手补内容');
+  const selects=h.root.all().filter(el=>el.tag==='select');
+  assert.equal(selects[0].value,'');
+  await h.click('确认应用');
+  assert.equal(h.writes.length,0);
+  selects[0].value='moss';
+  selects[1].value='';
+  selects[1].selectedIndex=selects[1].children.length-1;
+  const negative=h.root.all().find(el=>el.tag==='label' && el.children[1]?.textContent.includes('清空当前内容'));
+  assert.equal(negative.children[0].checked,false);
+  negative.children[0].checked=true;
+  await h.click('确认应用');
+  assert.deepEqual(h.writes[0].params,{text:'boat, ink',negative:''});
+  assert.equal(h.active,'moss');
+  assert.deepEqual(h.writes[0].loraDrafts,{moss:{active:false,order:0,version:'v1',stack:[
+    {name:'Ink',strength:.777001,clipStrength:0,active:true},
+    {name:'Ink',strength:.777001,clipStrength:0,active:false}]}});
+});
+
+test('removed manual sources or stale example links never reach the workbench',async()=>{
+  for (const removed of ['sources','link']) {
+    const source=manualRecipe(), options={image};
+    const h=page(source,options);
+    await h.click('使用手补内容');
+    if (removed==='sources') source.sources=[];
+    else options.image={...image,recipes:[]};
+    await h.click('确认应用');
+    assert.equal(h.writes.length,0);
+    assert.match(h.notices.at(-1),/来源|关联/);
+  }
 });
 
 test('cross-group recall preserves duplicates, precision, disabled entries and explicit clears',async()=>{
@@ -123,6 +278,22 @@ test('cross-group recall preserves duplicates, precision, disabled entries and e
   assert.deepEqual(h.writes,[{params:{text:'my character, ink'},selected:{scope:'S',recipe_id:'R',version:'v1'},
     loraDrafts:{moss:{stack:[{name:'A',active:true,strength:.700001,clipStrength:.5},
       {name:'A',active:false,strength:.7,clipStrength:.5}]},k2:{stack:[]}}}]);
+});
+
+test('versioned recipe carries independent group metadata to apply and uses execution rows for comparison',async()=>{
+  const muted={...group('k2',member('B')),active:false};
+  const source=recipe({groups:[muted,group('moss',member('A'))]});
+  const compare=recipe({groups:[muted,group('moss',member('A',.9))]},'v2');
+  const h=page(source,{compare});
+  h.host.MimiDraft.loraGroups=1;
+  h.host.MimiDraft.loraParams=group=>group.stack.map(({version,...row})=>({...row,active:group.active!==false && row.active}));
+  await h.click('应用画风');
+  await h.click('确认应用');
+  assert.deepEqual(h.writes[0].loraDrafts.k2,{stage:'k2',order:0,version:'v1',active:false,
+    stack:[{name:'B',active:true,strength:.7,clipStrength:.5,version:'1'}]});
+  await h.click('对照生成');
+  await h.click('打开对照实验');
+  assert.deepEqual(h.sweeps[0].params.k2,[{name:'B',active:false,strength:.7,clipStrength:.5}]);
 });
 
 test('full restore maps the original prompt and exact seed, rejecting locked or mismatched workflows',async()=>{

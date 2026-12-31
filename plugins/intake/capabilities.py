@@ -8,6 +8,7 @@ from pathlib import Path
 from agentbridge.output import CliError
 
 from .intake_core import api as core
+from .intake_core import contribution
 from .intake_core import libraries as libs
 
 
@@ -34,6 +35,8 @@ def _style_row(item: dict) -> dict:
         "note": item.get("note"),
         "loras": active,
         "all_loras": item.get("all_loras") or [],
+        **{key: item[key] for key in ('archive_status', 'archive_version', 'archive_groups', 'model_version')
+           if key in item},
     }
 
 
@@ -82,6 +85,29 @@ def cap_style_libraries(payload=None):
     return core.libraries()
 
 
+def _style_groups(payload):
+    if 'groups' in payload:
+        return contribution._groups(payload['groups'], workflow=True)
+
+    # 旧调用只传扁平行，保留连续的同阶段片段，不能跨其他阶段合并。
+    groups = []
+    for raw in payload.get('loras') or []:
+        if not isinstance(raw, dict) or not raw.get('name'):
+            continue
+        strength = raw.get('strength', 1.0)
+        clip = raw.get('clip_strength', raw.get('clipStrength', strength))
+        stage = str(raw.get('stage') or 'unknown')
+        if not groups or groups[-1]['stage'] != stage:
+            groups.append(dict(stage=stage, loras=[]))
+        row = dict(name=str(raw['name']), model_weight=float(strength) if strength is not None else 1.0,
+                   clip_weight=float(clip) if clip is not None else 1.0, active=raw.get('active', True),
+                   local=raw.get('local'))
+        if 'version' in raw:
+            row['version'] = raw['version']
+        groups[-1]['loras'].append(row)
+    return groups
+
+
 def cap_style_save(payload=None):
     payload = payload or {}
     state, vault, libraries = _vault_libs()
@@ -105,32 +131,14 @@ def cap_style_save(payload=None):
     if lib is None:
         raise CliError("not_found", f"没有可写的 style-md 库：{wanted or '（默认）'}")
 
-    flat = payload.get("loras") or []
-    # 逐条过滤 + 归组一次算完：以前先建过滤后的 loras 再 zip(flat) 取 stage，
-    # 只要有一条没名字被跳过，后面的 stage 就整体错位（LoRA 落进错误的段）。
-    by_stage: dict[str, list[dict]] = {}
-    for raw in flat:
-        if not isinstance(raw, dict) or not raw.get("name"):
-            continue
-        strength = raw.get("strength", 1.0)
-        clip = raw.get("clip_strength", raw.get("clipStrength", strength))
-        entry = {
-            "name": str(raw["name"]),
-            "model_weight": float(strength) if strength is not None else 1.0,
-            "clip_weight": float(clip) if clip is not None else 1.0,
-            "active": bool(raw.get("active", True)),
-            "local": raw.get("local") if isinstance(raw.get("local"), bool) else None,
-        }
-        stage = str(raw.get("stage") or "main")
-        by_stage.setdefault(stage, []).append(entry)
-    groups = [{"stage": k, "loras": v} for k, v in by_stage.items()]
     body = {
         "slug": payload.get("slug") or payload.get("title") or "toolflow",
         "model": payload.get("model") or "",
         "source": payload.get("source") or "toolflow",
         "positive": payload.get("positive") or "",
         "negative": payload.get("negative") or "",
-        "groups": groups,
+        "groups": _style_groups(payload),
+        **{key: payload[key] for key in ('model_version', 'style_words', 'artist') if key in payload},
         "sampler": payload.get("sampler") or {},
         "title": payload.get("title") or "",
         "trigger": payload.get("trigger") or "",

@@ -87,6 +87,9 @@ def validate(manifest, perms):
             identities.add(identity)
     if set((perms or {}).get("capabilities", ())) - identities:
         raise ManifestError("清单 permissions.capabilities 需要声明相应依赖")
+    if 'draw' in manifest:
+        from . import draw_contract
+        draw_contract.validate(manifest)
 
 
 def order(candidates):

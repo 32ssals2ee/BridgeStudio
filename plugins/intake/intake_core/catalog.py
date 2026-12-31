@@ -28,14 +28,15 @@ _SCHEMA = (
         asset_id INTEGER NOT NULL REFERENCES catalog_items(asset_id) ON DELETE CASCADE,
         position INTEGER NOT NULL, name TEXT NOT NULL, model_weight REAL NOT NULL, clip_weight REAL NOT NULL,
         active INTEGER NOT NULL, stage TEXT NOT NULL, PRIMARY KEY(asset_id, position)) WITHOUT ROWID''',
-    'CREATE INDEX catalog_member ON catalog_loras(name,active,asset_id)',
+    'CREATE INDEX catalog_member_v2 ON catalog_loras(name,active,asset_id)',
 )
 
 
 def _checkpoint(db):
-    tables = db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
-        AND name IN ('catalog_progress','catalog_items','catalog_loras')""").fetchone()[0]
-    if tables == 3:
+    # 旧成员投影只看行开关，复用原有的断点重建，不改资源和句柄。
+    tables = db.execute("""SELECT count(*) FROM sqlite_master
+        WHERE name IN ('catalog_progress','catalog_items','catalog_loras','catalog_member_v2')""").fetchone()[0]
+    if tables == 4:
         return db.execute('SELECT max(after_seq) FROM catalog_progress').fetchone()[0]
     return None
 
@@ -52,6 +53,13 @@ def _weight(value, default):
     return weight if math.isfinite(weight) else default
 
 
+def _enabled(item):
+    active = item.get('active', True)
+    if isinstance(active, str):
+        return active.strip().lower() not in ('false', '0', 'no', 'off', '')
+    return bool(active)
+
+
 def _members(data):
     # 早期记录把 loras 直接放在提示词下，使用 strength 表示权重。
     groups = data.get('groups') or [data]
@@ -60,16 +68,14 @@ def _members(data):
     for group in groups:
         if not isinstance(group, dict) or not isinstance(group.get('loras'), list):
             continue
+        enabled = _enabled(group)
         for member in group['loras']:
             name = _normalized(member.get('name')) if isinstance(member, dict) else ''
             if not name:
                 continue
             model = _weight(member.get('model_weight', member.get('strength')), 1.0)
             clip = _weight(member.get('clip_weight'), model)
-            active = member.get('active', True)
-            if isinstance(active, str):
-                active = active.strip().lower() not in ('false', '0', 'no', 'off', '')
-            yield name, model, clip, bool(active), str(group.get('stage') or '')
+            yield name, model, clip, enabled and _enabled(member), str(group.get('stage') or '')
 
 
 def _project(db, change):

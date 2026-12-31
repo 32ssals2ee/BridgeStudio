@@ -347,6 +347,20 @@ function openViewer(url,name){
 
   // Avoid starting requests for cards that cross the window during a fling.
   const pending = new WeakMap();
+  let reading = 0;
+  ShelfGrid.reading = () => reading > 0;
+  function beginPreview(signal) {
+    reading++;
+    let complete = false;
+    function done() {
+      if (complete) return;
+      complete = true;
+      signal.removeEventListener('abort', done);
+      if (!--reading) win.dispatchEvent(new CustomEvent('shelf:ready', {}));
+    }
+    signal.addEventListener('abort', done);
+    return done;
+  }
   ShelfGrid.release = img => {
     const request = pending.get(img);
     if (request) {
@@ -367,7 +381,7 @@ function openViewer(url,name){
     if (pending.has(img)) ShelfGrid.release(img);
     if (!win.fetch || /^(blob|data):/i.test(url)) { img.src = url; return; }
     const controller = new AbortController();
-    const request = {controller};
+    const request = {controller, finish:beginPreview(controller.signal)};
     pending.set(img, request);
     request.timer = setTimeout(async () => {
       try {
@@ -375,7 +389,7 @@ function openViewer(url,name){
         if (!controller.signal.aborted && !request.full) img.src = request.src = URL.createObjectURL(blob);
       } catch (_) {
         if (!controller.signal.aborted && !request.full) img.onerror?.();
-      }
+      } finally { request.finish(); }
     }, immediate ? 0 : 45);
   };
   // Keep a usable preview on screen if a referenced original has gone offline.
@@ -383,7 +397,8 @@ function openViewer(url,name){
     const request = pending.get(img);
     if (!request) { img.src = url; return true; }
     const {signal} = request.controller;
-    const blob = await imageBlob(url, signal);
+    const finish = beginPreview(signal);
+    const blob = await imageBlob(url, signal).finally(finish);
     if (signal.aborted) return false;
     const src = URL.createObjectURL(blob);
     try {
@@ -393,6 +408,7 @@ function openViewer(url,name){
       if (signal.aborted) return false;
       request.full = true;
       clearTimeout(request.timer);
+      request.finish();
       if (request.src) URL.revokeObjectURL(request.src);
       img.src = request.src = src;
       return true;

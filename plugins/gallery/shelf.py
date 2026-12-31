@@ -366,7 +366,8 @@ _PAGE = ' LIMIT :limit OFFSET :offset'
 
 
 def _enrich(db, candidates, args, sources):
-    if not _INDEX.acquire(blocking=False):
+    batch = args['index_batch']
+    if not batch or not _INDEX.acquire(blocking=False):
         return
     try:
         # Prioritize a requested later page, then spend the remaining budget
@@ -377,14 +378,14 @@ def _enrich(db, candidates, args, sources):
         wanted = {}
         order = _SORTS[args['sort']]
         if args['offset'] and not args['term'] and not args['tone']:
-            page = f'SELECT * FROM ({keys + candidates + order + _PAGE}) WHERE parse LIMIT 64'
+            page = f'SELECT * FROM ({keys + candidates + order + _PAGE}) WHERE parse LIMIT :index_batch'
             wanted = {row[:3]: row for row in db.execute(page, args)}
-        if len(wanted) < 64:
-            sql = keys + candidates + ' AND ' + pending + order + ' LIMIT 64'
+        if len(wanted) < batch:
+            sql = keys + candidates + ' AND ' + pending + order + ' LIMIT :index_batch'
             wanted.update((row[:3], row) for row in db.execute(sql, args))
         deadline = time.monotonic() + 0.65
         parsed, tones = [], []
-        for key, row in islice(wanted.items(), 64):
+        for key, row in islice(wanted.items(), batch):
             if time.monotonic() >= deadline:
                 break
             _check_index(db, args['snapshot'])
@@ -499,6 +500,8 @@ def _date_filter(q):
 
 
 def listing(q):
+    from agentbridge.services import storage
+    batch = min(number(q.get('index_batch', '64'), 0, 64), storage.budgets()['index_batch'])
     scope = q.get('scope', '')
     kind = q.get('kind', '')
     require(kind in ('', 'image', 'video', 'json'))
@@ -533,7 +536,7 @@ def listing(q):
         default = next(src for src in sources.values() if src.default)
         favorites = gallery.load_fav() if not scope or scope == default.scope else set()
         args = dict(snapshot=snapshot_id, scope=scope, kind=kind, tone=tone, file=exact, parser=PARSER_VERSION,
-                    offset=offset, limit=limit, term=term, default_scope=default.scope,
+                    offset=offset, limit=limit, index_batch=batch, term=term, default_scope=default.scope,
                     lora=text(q.get('lora', ''), 512).casefold(), members=members)
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
@@ -584,6 +587,9 @@ def listing(q):
         _enrich(db, candidates, args, sources)
         with sqlite_util.read_tx(db):
             page, count, pending = _read_page(db, candidates, args, star, marks, family, meta_only)
+            stamp = db.execute('SELECT output_signature FROM catalog.gallery_snapshots WHERE snapshot_id=?',
+                               (snapshot_id,)).fetchone()
+            require(stamp, '图库快照已过期，请刷新。')
         if not (term or tag):
             marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
     _resolve_workflows(auto for _, _, auto, _ in page)
@@ -594,7 +600,7 @@ def listing(q):
             item['loras'] = [dict(row, name=metadata._basename(row['name'])) for row in auto['loras']]
     return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
                 pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
-                folder_media_count=folder_media_count)
+                folder_media_count=folder_media_count, output_revision=stamp[0])
 
 
 def detail(q):

@@ -536,6 +536,12 @@ class Worker:
         plugins._worker_fault(self.ctx, code, stage)
 
     def call(self, target, payload, body=None):
+        draw = self.ctx._draw.get(target) if isinstance(target, str) else None
+        if draw:
+            from . import draw_contract
+            plugins._require_draw_access()
+            self._check_resource_context()
+            payload = draw_contract.request(draw, payload)
         request = dict(target=target, payload=payload, body=body,
                        role=plugins.current_role(), remote=plugins.current_remote())
         try:
@@ -561,7 +567,12 @@ class Worker:
                 selection = _resource_selection(body if isinstance(target, list) else payload)
             callback = partial(self._callback, selection=selection) if selection else self._callback
             reply = child.exchange(request, self.timeout, callback=callback)
-            if selection and 'result' in reply:
+            if draw and 'result' in reply:
+                try:
+                    reply['result'] = draw_contract.response(draw, payload, reply['result'])
+                except (TypeError, ValueError):
+                    raise CliError('worker_protocol', FAILURES['worker_protocol']) from None
+            if (selection or draw) and 'result' in reply:
                 self._check_resource_context()
             with self.lock:
                 if self.closed:
@@ -624,6 +635,11 @@ class Worker:
 
 
 def attach(ctx, entry, loaded):
+    ctx._draw = {}
+    for row in ctx.manifest.get('draw', ()):
+        from .draw_contract import name
+        descriptor = {k: v for k, v in row.items() if k != 'data'}
+        ctx._draw[name(row['kind'], row['id'])] = dict(descriptor, provider=ctx.plugin_id)
     worker = Worker(ctx, entry)
     ctx._worker = worker
     try:
@@ -639,6 +655,8 @@ def attach(ctx, entry, loaded):
                     or type(cap['admin_only']) is not bool or not isinstance(cap['path_keys'], list)):
                 raise CliError('worker_protocol', FAILURES['worker_protocol'])
             if cap['name'] in protected or cap['name'].split('.')[0] in permissions.CORE_PLUGINS:
+                raise CliError('permission_denied', FAILURES['permission_denied'])
+            if cap['name'] in ctx._draw and (cap['scope'] != 'local' or not cap['admin_only']):
                 raise CliError('permission_denied', FAILURES['permission_denied'])
             ctx.register_capability(handler=partial(worker.call, cap['name']), **cap)
         actual = {cap['name']: cap['version'] for cap in ctx._capabilities}

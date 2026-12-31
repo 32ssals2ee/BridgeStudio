@@ -51,6 +51,34 @@
     return item.compatible === true ? '兼容' : '兼容性未知';
   }
 
+  function permissionText(perm) {
+    if (perm?.trusted) return '内置可信（不拦截）';
+    if (!perm?.declared) return '未声明（按最严格处理）';
+    var p = perm.permissions || {};
+    var parts = [];
+    if (p.fs?.includes('read')) parts.push('文件读取');
+    if (p.fs?.includes('write')) parts.push('文件写入');
+    if (Array.isArray(p.http) && p.http.length) parts.push('联网 ' + p.http.join('、'));
+    if (Array.isArray(p.capabilities)) parts.push(...p.capabilities);
+    if (p.storage) parts.push('插件私有存储');
+    ['git', 'python', 'shell', 'system', 'metrics', 'gallery'].forEach(function (k) { if (p[k]) parts.push(k); });
+    return parts.join('、') || '无特权';
+  }
+
+  function drawDetails(item) {
+    if (!Array.isArray(item.draw) || !item.draw.length) return [];
+    var types = {source: '抽取来源', strategy: '抽取策略', engine: '抽取引擎'};
+    var actions = {search: '搜索', sample: '抽样', draw: '抽取', reroll: '局部重抽', deterministic: '固定种子复现'};
+    var lines = item.draw.map(function (entry) {
+      var ops = entry.supports.map(key => Object.hasOwn(actions, key) ? actions[key] : key);
+      var label = types[entry.kind] + ' ' + entry.id + ' v' + entry.version + ' · 协议 ' + entry.protocol;
+      return ops.length ? label + ' · ' + ops.join('、') : label;
+    });
+    lines.push('宿主 ≥ ' + item.min_framework_version + ' · API ' + item.api + ' · SDK ' + item.sdk);
+    lines.push('所需权限 · ' + permissionText(item.permissions));
+    return lines;
+  }
+
   function needsAttention(item) {
     return item.status === 'error' || item.error || item.fault || item.fallback || item.close_failed ||
       item.compatible === false || item.dependencies?.some(dep => dep.required && !dep.available);
@@ -133,8 +161,8 @@
       return '将「' + name + '」从 v' + item.version + ' 回滚到 v' + item.previous_version + '？仅回滚插件程序。' + impactNotice(item);
     }
     if (action === 'install-repository') {
-      return (item.update ? '更新' : '安装') + '仓库插件「' + item.id + '」至 v' + item.version +
-        '？请核对来源与包摘要。\nSHA-256 ' + item.sha256;
+      var title = (item.update ? '更新' : '安装') + '仓库插件「' + item.id + '」至 v' + item.version + '？请核对来源与包摘要。';
+      return [title, ...drawDetails(item), 'SHA-256 ' + item.sha256].join('\n');
     }
     if (action === 'disable') {
       return '关闭「' + name + '」？关闭后当前实例会立即停止加载它，相关入口与其他插件的联动会失效，可随时在此页重新启用。' + impactNotice(item);
@@ -330,19 +358,7 @@
     if (item.error) appendKV(body, '错误', item.error);
     var perm = item.permissions;
     if (perm && typeof perm === 'object') {
-      var permText = '';
-      if (perm.trusted) permText = '内置可信（不拦截）';
-      else if (!perm.declared) permText = '未声明（按最严格处理）';
-      else {
-        var p = perm.permissions || {};
-        var parts = [];
-        if (Array.isArray(p.fs) && p.fs.length) parts.push('fs:' + p.fs.join('/'));
-        if (Array.isArray(p.http) && p.http.length) parts.push('http:' + p.http.length + ' 个来源');
-        if (Array.isArray(p.capabilities)) parts.push(...p.capabilities);
-        ['git', 'python', 'shell', 'storage', 'system', 'metrics', 'gallery'].forEach(function (k) { if (p[k]) parts.push(k); });
-        permText = parts.join('、') || '（无特权）';
-      }
-      appendKV(body, '权限', permText);
+      appendKV(body, '权限', permissionText(perm));
     }
     if (item.permission_warning) appendKV(body, '权限提醒', item.permission_warning);
     if (item.settings_count) appendKV(body, '声明式设置', item.settings_count + ' 项');
@@ -414,6 +430,8 @@
     main.appendChild(node('span', 'hint', versions + ' · ' + (item.official ? '官方扩展 ID' : '社区扩展')));
     main.appendChild(node('span', item.compatible ? 'pm-badge pm-loaded' : 'pm-badge pm-error', compatibility(item)));
     row.appendChild(main);
+    if (item.metadata_error) row.appendChild(node('div', 'plugin-manage-error', item.metadata_error));
+    drawDetails(item).forEach(line => row.appendChild(node('div', 'hint', line)));
     row.appendChild(node('div', 'pm-digest hint', 'SHA-256 ' + item.sha256));
     if (item.installed && !item.update) {
       var current = installed?.version ? '已安装 v' + installed.version : '已安装';

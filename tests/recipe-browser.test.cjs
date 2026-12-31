@@ -67,7 +67,8 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
     return respond(query, options);
   };
   context.RecipeBrowser.init();
-  return {views, tabs, filters, drafts, errors, requests, detail, grid:byId('recipe-grid'),
+  return {views, tabs, filters, drafts, errors, requests, detail, byId, studioButton:context.studioButton,
+    host:context.parent, grid:byId('recipe-grid'),
     pager:byId('recipe-pages'), search:byId('style-search'), reload:context.loadStyles,
     context:byId('recipe-context'), reopen:() => context.selectTab('styles')};
 }
@@ -129,6 +130,47 @@ test('keyboard view changes preserve page and scroll until filters change', asyn
   assert.equal(query.sort, 'oldest');
   assert.deepEqual(JSON.parse(query.filters), {favorite:false});
   assert.equal(ui.pager.button('上一页').disabled, true);
+});
+
+test('returning to the studio dismisses only an accepted prompt, and opening styles exits hidden modals', () => {
+  const ui=mount(()=>({...result,items:[]}));
+  const reader=ui.byId('prompt-reader'), editor=ui.byId('prompt-editor');
+  for (const dialog of [reader,editor]) {
+    dialog.open=true;
+    dialog.close=()=>{dialog.open=false;};
+  }
+  const sent=[];
+  ui.host.postMessage=message=>sent.push(message);
+  ui.host.location={origin:'https://example.test'};
+  const send=ui.studioButton('boat','');
+  send.closest=()=>reader;
+  send.click();
+  assert.ok(reader.open);
+  ui.host.beginBridgeEdit=()=> 'ticket';
+  send.click();
+  assert.equal(sent.length,1);
+  assert.equal(reader.open,false);
+  assert.equal(editor.open,true);
+  reader.open=true;
+  ui.reopen();
+  assert.equal(reader.open,false);
+  assert.equal(editor.open,false);
+});
+
+test('a parked browser picks up a workflow save in all views with one list request', async () => {
+  let committed = false;
+  const ui = mount(() => committed ? {...result, items:[recipe]} :
+    {...result, revision:2, counts:{image:0, recipe:0, family:0}, items:[]});
+  ui.search.value = '水墨';
+  await ui.reload();
+  assert.deepEqual(ui.tabs.map(tab => tab.textContent), ['图片 0', '配方 0', '画风族 0']);
+  committed = true;
+  ui.reopen();
+  await settle();
+  assert.equal(ui.requests.length, 2);
+  assert.deepEqual(JSON.parse(ui.requests[1].filters), {q:'水墨'});
+  assert.deepEqual(ui.tabs.map(tab => tab.textContent), ['图片 1', '配方 1', '画风族 1']);
+  assert.equal(ui.grid.children.length, 1);
 });
 
 test('availability rechecks on panel return, instance reload and expired inventory cursor', async () => {

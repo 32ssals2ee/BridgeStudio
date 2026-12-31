@@ -1,5 +1,32 @@
 (() => {
   'use strict';
+  const stages = [['unknown','阶段待确认'], ['moss','MOSS'], ['k2','K2']];
+  const stageOf = stage => stage === 'krea' ? 'k2' : ['moss','k2'].includes(stage) ? stage : 'unknown';
+  function sourceFields(source, fields) {
+    return Object.fromEntries(fields.filter(key => typeof source[key] === 'string').map(key => [key,source[key]]));
+  }
+  const rowSource = row => sourceFields(row, ['version','origin']);
+  function archiveGroup(group) {
+    return {...sourceFields(group, ['version','unet']), stage:stageOf(group.stage), active:group.active,
+      loras:group.rows.map(row => ({name:row.name, ...rowSource(row), model_weight:Number(row.strength),
+        clip_weight:Number(row.clipStrength ?? row.strength), active:row.active !== false}))};
+  }
+  function unpack(style, legacy) {
+    const complete = style.archive_status === 'complete' && style.archive_version && Array.isArray(style.archive_groups);
+    const source = complete ? style.archive_groups : style.groups || [];
+    const groups = source.map(group => ({...sourceFields(group, ['version','unet']),
+      stage:stageOf(group.stage), active:group.active, rows:(group.loras || []).map(row => ({
+        name:row.name, ...rowSource(row), strength:row.model_weight ?? 1,
+        clipStrength:row.clip_weight ?? row.model_weight ?? 1, active:row.active !== false
+      }))}));
+    if (legacy && !complete) {
+      const disabled = style.inactive || (style.all_loras || []).filter(row => row.active === false);
+      if (disabled.length) groups.push({stage:'unknown', rows:disabled.map(row => ({name:row.name,
+        ...rowSource(row), strength:row.model_weight ?? 1, clipStrength:row.clip_weight ?? row.model_weight ?? 1,
+        active:false}))});
+    }
+    return {groups, uncertain:legacy && !complete};
+  }
   function connect(helpers) {
     const {state, $, sdk, call, post, guard, notify, el, input, select, wrapChoice, line, button,
       dialog, modal, fold, edit, value, visible, render, load, remember} = helpers;
@@ -20,8 +47,10 @@
     const counts = item => '共 ' + item.count + ' 条 · 启用 ' + item.active + ' 条';
     const slotLabel = item => item.id + ' · ' + label(item) + ' · ' + counts(item);
     const stacks = new Map();
-    let pending;
+    let pending, undo;
     function reset() {
+      undo = null;
+      $('undo-styles').hidden = true;
       stacks.clear();
       state.draftStyles = Object.create(null);
       state.draftInfo = Object.create(null);
@@ -37,18 +66,35 @@
       }
       return keys.map(id => clone(state.draftStyles[id] || stacks.get(id)));
     }
-    function applyDraft(field, rows, name) {
+    function applyDraft(field, rows, name, group) {
+      const key = 'draft_' + field.key;
+      // The runner only knows row switches. Keep the independent switches in the editable draft.
+      const execution = group?.active === false ? rows.map(row => ({...row, active:false})) : clone(rows);
+      delete state.draftInfo[key];
       if (field.type === 'loras') {
         delete state.picked[field.key];
-        edit(field.key, clone(rows));
-        return;
+        if (group) state.draftInfo[key] = {group};
+        edit(field.key, execution);
+      } else {
+        state.draftStyles[key] = execution;
+        state.draftInfo[key] = {id:key, bank:'draft', name:(name || field.label) + ' · 临时',
+          ...stats(execution), group, origin:style(state.defaults[field.key])?.origin};
+        edit(field.key, key);
       }
+    }
+    function draftGroup(field) {
+      if (!field || !(field.key in state.draft)) return;
       const key = 'draft_' + field.key;
-      state.draftStyles[key] = clone(rows);
-      state.draftInfo[key] = {id:key, bank:'draft', name:(name || field.label) + ' · 临时',
-        ...stats(rows),
-        origin:style(state.defaults[field.key])?.origin};
-      edit(field.key, key);
+      if (field.type === 'slot' ? value(field.key) !== key : selected(field)) return;
+      return state.draftInfo[key]?.group;
+    }
+    function managerGroup(rows, field, key) {
+      const saved = draftGroup(field);
+      if (saved) return structuredClone(saved);
+      const slot = style(key);
+      const owner = field || managers().find(f => f.key === (slot?.bank === 'layer' ? key : slot?.bank));
+      const active = owner ? visible(owner) && (!!field || selected(owner) === key) : undefined;
+      return {stage:stageOf(owner?.stage), active, version:state.current.version, rows};
     }
     async function apply(field, key) {
       if (field.type === 'slot') edit(field.key, key);
@@ -171,8 +217,13 @@
     }
     async function editStyle(field, key, customRows) {
       const preset = style(key);
+      const saved = draftGroup(field);
+      if (saved && selected(field) === key && !customRows) {
+        return review([structuredClone(saved)], preset?.name || field.label, {field});
+      }
       const rows = customRows || (key ? (await read([key]))[0] : field?.type === 'loras' ? value(field.key) : []);
-      editor(rows, preset?.name || '', {field, key:preset?.bank === 'draft' ? '' : key});
+      const group = managerGroup(rows, field && selected(field) === key ? field : null, key);
+      editor(rows, preset?.name || '', {field, key:preset?.bank === 'draft' ? '' : key, meta:{group}});
     }
     function importRows(rows, name = '', meta = {}) {
       editor(rows, name, {incoming:true, meta});
@@ -235,7 +286,7 @@
       }
       const actions = line(button('返回画风管理', () => library(field)), draft, persist);
       if (key || choices.length) actions.append(button('另存为预设', () => save('copy')));
-      actions.append(button('存入画风库', () => collect(stack, name.value, {...meta,
+      actions.append(button('存入画风库', () => collect([{...meta.group, rows:stack}], name.value, {...meta,
         back:() => editor(stack, name.value, {field, key, incoming, meta})})));
       if (key) actions.append(button('删除画风', async () => {
         if (!confirm('删除「' + title + '」？')) return;
@@ -259,23 +310,49 @@
         }
       }
     }
-    async function collect(rows, title = '', meta = {}) {
-      const groups = meta.groups || [rows];
-      validate(groups.flat());
-      if (!groups.some(group => group.length)) throw Error('请先添加 LoRA');
+    function groupPanel(group, index, refresh) {
+      const stage = select(stages, stageOf(group.stage), '阶段 · ' + (index + 1));
+      const enabled = select([['','组开关待确认'], ['on','整组启用'], ['off','整组停用']],
+        group.active == null ? '' : group.active ? 'on' : 'off', '组开关 · ' + (index + 1));
+      stage.onchange = () => { group.stage = stage.value; };
+      enabled.onchange = () => { group.active = enabled.value ? enabled.value === 'on' : undefined; };
+      const editRows = button('编辑第 ' + (index + 1) + ' 组', () => {
+        const rows = clone(group.rows);
+        dialog('编辑分组', ...loras.editor(rows), line(button('取消', refresh), button('更新分组', () => {
+          validate(rows);
+          group.rows = rows;
+          refresh();
+        }, 'ac-primary')));
+      });
+      const block = el('section','ac-style-group');
+      block.append(line(el('strong', '', '第 ' + (index + 1) + ' 组'), stage, enabled, editRows));
+      if (group.version) {
+        const version = el('small', '', '来源版本 · ' + group.version);
+        version.title = group.version;
+        block.append(version);
+      }
+      block.append(fold('组内开关 · ' + counts(stats(group.rows)), preview(group.rows)));
+      return block;
+    }
+    async function collect(groups, title = '', meta = {}) {
+      validate(groups.flatMap(group => group.rows));
+      if (!groups.some(group => group.rows.length)) throw Error('请先添加 LoRA');
       const [data, {scope}] = await Promise.all([sdk.api('/api/intake/libraries'), sdk.api('/api/intake/assets/scope')]);
       const libraries = data.libraries.filter(x => x.enabled && x.type === 'style-md');
       if (!libraries.length) throw Error('请在画风档案库的设置中启用画风库');
       const name = input(title, '画风名称');
       const target = select(libraries.map(x => [x.id, x.name]), libraries.find(x => x.default)?.id || libraries[0].id, '目标画风库');
       const save = button('保存到画风库', async () => {
+        if (save.disabled) return;
         if (!name.value.trim()) throw Error('请输入画风名称');
+        validate(groups.flatMap(group => group.rows));
         save.disabled = true;
         try {
-          const payload = {scope, targets:[target.value], slug:name.value, groups:groups.map(group => ({
-            loras:group.map(row => ({name:row.name, model_weight:Number(row.strength),
-              clip_weight:Number(row.clipStrength ?? row.strength), active:row.active !== false}))
-          })), positive:meta.positive || '', negative:meta.negative || ''};
+          const source = groups[0].source;
+          const same = source?.version && groups.every(group => group.source?.version === source.version);
+          const payload = {scope, targets:[target.value], slug:name.value, groups:groups.map(archiveGroup),
+            ...sourceFields(same ? source : meta,['model','model_version']),
+            positive:meta.positive || '', negative:meta.negative || ''};
           if (meta.image_b64) payload.image_b64 = meta.image_b64;
           const saved = await post('intake/assets/style', payload);
           modal.close();
@@ -283,15 +360,15 @@
         } finally { save.disabled = false; }
       }, 'ac-primary');
       const list = el('div', 'ac-list');
-      for (const [i, group] of groups.entries()) {
-        if (groups.length > 1) list.append(el('strong', '', '管理器 ' + (i + 1) + ' · ' + group.length + ' 条'));
-        list.append(preview(group));
-      }
       const details = [];
       if (meta.positive || meta.negative) details.push(fold('随画风保存的提示词', el('p', '', [meta.positive, meta.negative].filter(Boolean).join('\n'))));
       if (meta.image_b64) details.push(el('small', '', '将同时保存图片预览'));
-      dialog('存入画风库', name, line(el('small', '', '画风档案库 · 统一资源'), target), ...details, list,
-        line(...(meta.back ? [button('返回选择', meta.back)] : []), save));
+      function show() {
+        list.replaceChildren(...groups.map((group,i) => groupPanel(group,i,show)));
+        dialog('存入画风库', name, line(el('small', '', '画风档案库 · 统一资源'), target), ...details, list,
+          line(...(meta.back ? [button('返回选择', meta.back)] : []), save));
+      }
+      show();
     }
     function selectManagers() {
       const search = input('', '搜索管理器、分库或画风', 'search');
@@ -303,19 +380,19 @@
         if (field.type === 'slot' && !key) continue;
         const row = style(key);
         const summary = field.type === 'slot' ? row : stats(value(field.key) || []);
-        if (!summary?.count) continue;
+        if (!summary) continue;
         if (row && (field.key === row.id || field.key === row.bank)) selectedSlots.add(key);
         records.push({id:'field/' + field.key, label:field.label + ' · ' + (row ? label(row) : field.key) + ' · ' + counts(summary),
           key:field.type === 'slot' ? key : '', field});
       }
       for (const row of state.current.styles) {
-        if (row.count && !selectedSlots.has(row.id)) records.push({id:row.id, label:slotLabel(row), key:row.id});
+        if (!selectedSlots.has(row.id)) records.push({id:row.id, label:slotLabel(row), key:row.id});
       }
       const save = button('下一步', async () => {
         const rows = [...chosen.values()];
-        const groups = await read(rows.map(row => row.key));
-        rows.forEach((row,i) => { if (!row.key) groups[i] = clone(value(row.field.key)); });
-        await collect(groups.flat(), '', {groups, back:show});
+        const stacks = await read(rows.map(row => row.key));
+        const groups = rows.map(({field,key},i) => managerGroup(key ? stacks[i] : clone(value(field.key)), field, key));
+        await collect(groups, '', {back:show});
       }, 'ac-primary');
       function paint() {
         const filtered = records.filter(row => row.label.toLowerCase().includes(search.value.trim().toLowerCase()));
@@ -361,29 +438,115 @@
       paint();
       order();
     }
-    function unpack(style) {
-      const groups = (style.groups || []).map(group => (group.loras || []).map(row => ({
-        name:row.name, strength:row.model_weight ?? 1, clipStrength:row.clip_weight ?? row.model_weight ?? 1,
-        active:group.active !== false && row.active !== false
-      })));
-      const disabled = style.inactive || (style.all_loras || []).filter(row => row.active === false);
-      if (disabled.length) groups.push(disabled.map(row => ({name:row.name, strength:row.model_weight ?? 1,
-        clipStrength:row.clip_weight ?? row.model_weight ?? 1, active:false})));
-      return groups.filter(group => group.length);
+    function applyGroups(assignments, name) {
+      if (!assignments.length) throw Error('请选择要载入的组和目标管理器');
+      const keys = new Set();
+      for (const {field, group} of assignments) {
+        if (!field || !visible(field)) throw Error('请逐组确认目标管理器，或选择跳过');
+        if (keys.has(field.key)) throw Error('同一管理器只能接收一组，请调整目标或明确合并为单栈');
+        if (field.stage && group.stage !== 'unknown' && field.stage !== group.stage) throw Error('阶段与目标不一致，请核对后调整阶段');
+        if (group.active == null) throw Error('请先确认组开关');
+        validate(group.rows);
+        keys.add(field.key);
+      }
+      const current = state.current, revision = current.revision;
+      const changes = [];
+      for (const key of keys) {
+        for (const prop of ['draft','picked','draftStyles','draftInfo']) {
+          const id = prop === 'draft' || prop === 'picked' ? key : 'draft_' + key;
+          changes.push({prop, id, before:state[prop][id]});
+        }
+      }
+      for (const {field, group} of assignments) applyDraft(field, group.rows, name, structuredClone(group));
+      const stamp = () => JSON.stringify(changes.map(({prop,id}) => state[prop][id]));
+      const applied = stamp();
+      undo = () => {
+        if (current !== state.current || current.revision !== revision || applied !== stamp()) {
+          throw Error('管理器已变化，已保留当前编辑');
+        }
+        for (const {prop,id,before} of changes) {
+          if (before === undefined) delete state[prop][id];
+          else state[prop][id] = before;
+        }
+        $('run').replaceChildren();
+        helpers.changed();
+        render();
+      };
+      $('undo-styles').hidden = false;
+      modal.close();
+      render();
+      notify('已临时载入 ' + assignments.length + ' 组画风');
+    }
+    $('undo-styles').onclick = guard(() => {
+      undo();
+      undo = null;
+      $('undo-styles').hidden = true;
+    });
+    function review(groups, name, meta) {
+      const available = managers().filter(field => visible(field));
+      const uniqueStages = new Set(groups.map(group => group.stage));
+      for (const stage of uniqueStages) {
+        if (groups.filter(group => group.stage === stage).length > 1) uniqueStages.delete(stage);
+      }
+      const targets = groups.map((group,i) => {
+        const matches = available.filter(f => f.stage === group.stage && f.bank !== 'layer');
+        const unique = uniqueStages.has(group.stage) && matches.length === 1;
+        const target = groups.length === 1 && meta.field ? meta.field : unique ? matches[0] : null;
+        return select([['','请选择管理器'], ['skip','跳过'], ...available.map(f => [f.key, f.label])],
+          target?.key || '', '目标管理器 · ' + (i + 1));
+      });
+      const single = select([['','选择单栈导入方式'], ...groups.map((g,i) => [i,'仅第 ' + (i+1) + ' 组']),
+        ...(groups.length > 1 ? [['all','合并全部管理器']] : [])], '', '导入分组');
+      function useSingle() {
+        if (!single.value) throw Error('请选择一组或明确合并');
+        const chosen = single.value === 'all' ? groups : [groups[Number(single.value)]];
+        if (chosen.some(g => g.active === false)) throw Error('单栈无法保留整组停用，请按组载入或先明确启用');
+        const group = chosen.length === 1 ? chosen[0] : undefined;
+        editor(chosen.flatMap(g => g.rows), name, {field:meta.field, incoming:true, meta:{group}});
+      }
+      function show() {
+        const list = el('div','ac-list');
+        groups.forEach((group,i) => {
+          const block = groupPanel(group,i,show);
+          block.append(line(el('small','','替换到'), targets[i]));
+          list.append(block);
+        });
+        const apply = button('按组临时载入', () => {
+          const selected = groups.flatMap((group,i) => targets[i].value === 'skip' ? [] :
+            [{group, field:available.find(f => f.key === targets[i].value)}]);
+          applyGroups(selected, name);
+        }, 'ac-primary');
+        const hint = meta.uncertain ? '旧档案不完整或已变更，停用行的原阶段和顺序待确认。请核对分组。' :
+          '逐组选择当前分支的管理器，跳过的组不改动目标。';
+        dialog(name, el('small',meta.uncertain ? 'bad' : '', hint), list,
+          line(apply, button('另存到画风库', () => collect(groups, name, {...meta, back:show}))),
+          line(single, button('选择目标管理器', useSingle)));
+      }
+      show();
     }
     async function importArchive(item, field) {
-      const style = item.scope ? (await sdk.api('/api/intake/assets?' + new URLSearchParams({id:item.id, scope:item.scope}))).style : item;
-      const groups = unpack(style);
-      if (!groups.length) throw Error('画风中没有 LoRA，请选择其他画风');
-      const name = style.slug || style.title || style.file || '画风';
-      const use = rows => editor(rows, name, {field, incoming:true});
-      if (groups.length === 1) return use(groups[0]);
-      const index = select([['all','合并全部管理器'], ...groups.map((rows,i) => [i, '仅第 ' + (i + 1) + ' 组 · ' + rows.length + ' 条'])], 'all', '导入分组');
-      const selected = () => index.value === 'all' ? groups.flat() : groups[Number(index.value)];
-      const list = el('div', 'ac-list');
-      index.onchange = () => list.replaceChildren(preview(selected()));
-      dialog(name, line(index), list, line(button('选择目标管理器', () => use(selected()), 'ac-primary')));
-      index.onchange();
+      const current = state.current, revision = current.revision;
+      const params = new URLSearchParams({id:item.id, scope:item.scope});
+      if (item.resource_id && item.version) {
+        params.set('resource_id', item.resource_id);
+        params.set('version', item.version);
+      }
+      const resource = item.scope ? await sdk.api('/api/intake/assets?' + params) : null;
+      if (current !== state.current || revision !== current.revision) throw Error('工作流已变化，请重新选择画风');
+      if (item.scope && item.version && resource.version !== item.version) throw Error('画风版本已变化，请重新选择');
+      const style = resource ? resource.style : item;
+      if (!style) throw Error('资源没有画风');
+      const {groups, uncertain} = unpack(style, !resource);
+      if (!groups.some(group => group.rows.length)) throw Error('画风中没有 LoRA，请选择其他画风');
+      const version = resource?.version || style.archive_version;
+      groups.forEach((group, order) => {
+        group.order = order;
+        group.source = {scope:item.scope, resource_id:resource?.resource_id, version,
+          ...sourceFields(style,['model','model_version'])};
+        if (!group.version && version) group.version = version;
+      });
+      review(groups, style.slug || style.title || style.file || '画风',
+        {field, uncertain, ...sourceFields(style,['model','model_version'])});
     }
     async function browse(field = null) {
       const query = input('', '搜索画风或 LoRA', 'search');
