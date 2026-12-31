@@ -30,25 +30,31 @@ def check(folder):
 
 
 def pack(folder, manifest, output):
-    from agentbridge import draw_contract, plugin_packages
-    if not draw_contract.data_only(manifest):
-        raise ValueError('pack 仅打包只读数据，代码插件按插件指南制作 ZIP')
+    from agentbridge import draw_contract, plugin_repository
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(folder / 'manifest.json', 'manifest.json')
-        # API 2 安装器要求的占位文件。数据读取器不导入插件代码。
-        archive.writestr('plugin.py', b'')
-        for file in sorted({row['data']['file'] for row in manifest['draw']}):
-            archive.write(folder / file, file)
+        if draw_contract.data_only(manifest):
+            # API 2 安装器要求的占位文件。数据读取器不导入插件代码。
+            archive.writestr('plugin.py', b'')
+            for file in sorted({row['data']['file'] for row in manifest['draw']}):
+                archive.write(folder / file, file)
+        else:
+            entry = manifest.get('entry', 'plugin.py')
+            if any(path.name not in {'manifest.json', entry, '__pycache__'} for path in folder.iterdir()):
+                raise ValueError('含其他文件的代码插件请先制作 ZIP，再用 index 生成仓库条目')
+            archive.write(folder / entry, entry)
     data = buf.getvalue()
-    if len(data) > plugin_packages.MAX_ARCHIVE_BYTES:
-        raise ValueError('超出本地插件压缩包上限')
-    with tempfile.TemporaryDirectory() as staging:
-        plugin_packages._extract_zip(data, Path(staging))
-        plugin_packages._validate_package_manifest(Path(staging))
+    # 本地包可使用中文文件名，仓库索引另有文件名要求。
+    result = dict(id=manifest['id'], bytes=len(data))
+    if plugin_repository.valid_filename(output.name):
+        result['repository'] = plugin_repository.draw_entry(output.name, data)
+    else:
+        plugin_repository.draw_package(data)
+        result['repository_error'] = '请改用英文或数字组成的 ZIP 文件名，再用 index 生成仓库条目'
     with output.open('xb') as stream:
         stream.write(data)
-    return dict(id=manifest['id'], bytes=len(data))
+    return result
 
 
 def select(folder, key, kinds):
@@ -87,6 +93,10 @@ def trial(args):
 def run(args, temp):
     os.environ.update(AGENT_BRIDGE_ROOT=str(temp), AGENT_BRIDGE_HOME=str(temp / 'state'))
     from agentbridge import plugins
+    if args.action == 'index':
+        from agentbridge import plugin_packages, plugin_repository
+        data = plugin_repository._read(args.archive.absolute(), plugin_packages.MAX_ARCHIVE_BYTES)
+        return plugin_repository.draw_entry(args.archive.name, data)
     manifest = check(args.folder)
     if args.action == 'check':
         return dict(id=manifest['id'], version=manifest['version'], draw=manifest['draw'])
@@ -114,6 +124,7 @@ def run(args, temp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
+    commands.add_parser('index', help='从已有 ZIP 生成仓库条目').add_argument('archive', type=Path)
     for action in ('check', 'preview', 'try', 'pack'):
         cmd = commands.add_parser(action)
         cmd.add_argument('folder', type=Path)

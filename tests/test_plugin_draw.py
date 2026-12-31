@@ -200,6 +200,9 @@ def setup(ctx):
         self.assertEqual(self.tool(*args), self.tool(*args))
         self.assertEqual(self.tool('try', EXAMPLES / 'draw_outfits')['items'][0]['field'], 'outfit')
         archive = self.root / 'demo.zip'
+        local = self.root / '配色.zip'
+        self.assertIn('repository_error', self.tool('pack', pack, local))
+        self.assertTrue(local.is_file())
         self.tool('pack', pack, archive)
         data = archive.read_bytes()
         packages.install_local(data, confirm=True, activate=True)

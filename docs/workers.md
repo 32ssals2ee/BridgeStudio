@@ -12,11 +12,15 @@ python -I -B -X utf8 tools/draw_author.py preview examples/plugins/draw_pack --l
 python -I -B -X utf8 tools/draw_author.py try examples/plugins/draw_pack --strategy examples/plugins/draw_pick --seed 15
 python -I -B -X utf8 tools/draw_author.py try examples/plugins/draw_outfits --seed 15
 python -I -B -X utf8 tools/draw_author.py pack examples/plugins/draw_pack draw_pack.zip
+python -I -B -X utf8 tools/draw_author.py pack examples/plugins/draw_pick draw_pick.zip
+python -I -B -X utf8 tools/draw_author.py pack examples/plugins/draw_outfits draw_outfits.zip
+python -I -B -X utf8 tools/draw_author.py index draw_pick.zip
 ```
 
 1. `check` 静态检查目录、清单、映射、文件边界和进程参数。首次 `preview` 构建索引并校验各行。示例前两项应为 s42 雾蓝和 s43 青灰。可加 `--q 雾` 搜索。一个插件有多个声明时用 `--id` 和 `--strategy-id` 指定。
 2. `try` 试抽来源的一页，默认取 32 条，允许 1 到 100 条。省略策略时在该页等概率选一条。引擎直接接受种子。保持包版本、顺序、参数和种子一致，重跑核对实际选择。试抽只在临时实例中加载命令行给出的包，有强依赖的插件请在已启用依赖的开发副本联调。
-3. `pack` 将只读数据包的清单和映射文件写入新的 ZIP，同时生成 API 2 安装器所需的空入口。宿主仅运行内置读取器。代码扩展直接把清单、入口和所需依赖放到 ZIP 根目录。用「安装本地插件包」验证后，按[插件仓库说明](plugin-management.md)登记同一个 ZIP、版本和摘要。升级数据时同时递增插件版本和来源版本。
+3. `pack` 支持只读数据包和单入口代码模板。数据包会带上清单、映射文件和 API 2 安装器所需的空入口，宿主仅运行内置读取器。含其他依赖的代码扩展请自行把清单、入口和依赖打成 ZIP，再用 `index` 读取该包。打包和生成索引时只做静态校验。
+4. 将 `pack` 输出的 `repository` 对象或 `index` 的整条输出加入[插件仓库](plugin-management.md)索引的 `packages` 数组，把同一个 ZIP 放在索引旁。刷新插件管理，检查抽取类型、支持的操作、版本和申请的权限。升级数据时同时递增插件版本和来源版本，重新生成条目。
 
 ### 接入第二个包
 

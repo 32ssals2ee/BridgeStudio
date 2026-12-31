@@ -29,6 +29,21 @@ def name(kind, key):
     return f'draw.{kind}.{key}'
 
 
+def declaration_name(row):
+    """清单与仓库共用的声明校验。仓库可以展示更高的协议版本。"""
+    if not isinstance(row, dict):
+        raise ManifestError('抽取声明需要对象')
+    cap = name(row.get('kind'), row.get('id'))
+    if (type(row.get('protocol')) is not int or row['protocol'] < 1
+            or not isinstance(row.get('version'), str) or not _VERSION.fullmatch(row['version'])):
+        raise ManifestError('抽取版本或协议无效')
+    supports = row.get('supports')
+    if (not _strings(supports, 32, 64) or len(set(supports)) != len(supports)
+            or not all(_ID.fullmatch(key) for key in supports)):
+        raise ManifestError('抽取 supports 无效')
+    return cap
+
+
 def data_only(manifest):
     rows = manifest.get('draw')
     return isinstance(rows, list) and bool(rows) and all(isinstance(r, dict) and 'data' in r for r in rows)
@@ -55,20 +70,15 @@ def validate(manifest):
         raise ManifestError('draw 需要 SDK 1、独立进程和 1..32 项声明')
     names = set()
     for row in rows:
-        if not isinstance(row, dict) or row.keys() - {'kind', 'id', 'version', 'protocol', 'input', 'output',
-                                                       'fields', 'supports', 'title', 'data', 'options', 'provider'}:
+        cap = declaration_name(row)
+        if row.keys() - {'kind', 'id', 'version', 'protocol', 'input', 'output', 'fields', 'supports',
+                         'title', 'data', 'options', 'provider'}:
             raise ManifestError('draw 声明字段无效')
-        cap = name(row.get('kind'), row.get('id'))
         if (cap in names or manifest['provides'].get(cap) != 1 or row.get('provider', manifest['id']) != manifest['id']
-                or type(row.get('protocol')) is not int or row['protocol'] != 1
-                or not isinstance(row.get('version'), str) or not _VERSION.fullmatch(row['version'])
+                or row['protocol'] != 1 or not _text(row.get('title', row['id']), 60)
                 or (row.get('input'), row.get('output')) != TYPES[row['kind']]):
-            raise ManifestError('请核对 draw 提供者、版本、输入输出和 provides 声明')
+            raise ManifestError('请核对 draw 提供者、标题、版本、输入输出和 provides 声明')
         names.add(cap)
-        supports = row.get('supports')
-        if (not _strings(supports, 32, 64) or len(set(supports)) != len(supports)
-                or not all(_ID.fullmatch(key) for key in supports) or not _text(row.get('title', row['id']), 60)):
-            raise ManifestError('draw 标题或 supports 无效')
         fields = _fields(row.get('fields'))
         if 'options' in row:
             from .plugin_settings import validate_schema
