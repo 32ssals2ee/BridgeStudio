@@ -40,7 +40,7 @@ from agentbridge import __version__, config, downloads, gitmirror, instances, pa
 from agentbridge import tray as tray_mod  # noqa: E402
 from agentbridge.comfy import ComfyClient  # noqa: E402
 from agentbridge.output import CliError  # noqa: E402
-from agentbridge.services import queue_memory, run_api, update  # noqa: E402
+from agentbridge.services import batch, batch_worker, queue_memory, run_api, update  # noqa: E402
 from agentbridge.services.gallery import IMG_EXT, MEDIA_EXT, VIDEO_EXT, media_files  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -86,6 +86,7 @@ from agentbridge.web_access import (
 
 # 这些 GET 只回给 admin：日志、令牌、路径、设置详情都属于管理面
 ADMIN_ONLY_GET = {
+    "/api/batches",
     "/api/qr",
     "/api/logs",
     "/api/dev/status",
@@ -1110,6 +1111,42 @@ def api_instances_post(q, body):
 api_instances_post.local_browser_only = True
 
 
+def _batch_response(handler, payload):
+    try:
+        status, headers, data = ok(handler(payload))
+    except CliError as exc:
+        status, headers, data = err(exc.code, exc.message, exc.hint, run_api.http_status(exc.code))
+    return status, {**headers, 'Cache-Control': 'private, no-store'}, data
+
+
+@route('GET', '/api/batches')
+def api_batches(q):
+    if not q:
+        return _batch_response(batch.list_recent, {})
+    if set(q) != {'operation_id'} or len(q['operation_id']) != 1:
+        raise CliError('bad_param', '请指定一个操作 ID')
+    return _batch_response(batch.detail, {'operation_id': q['operation_id'][0]})
+
+
+@route('POST', '/api/batches')
+def api_batches_accept(q, body):
+    if q:
+        raise CliError('bad_param', '请在请求体中提供批次')
+    return _batch_response(batch.accept, body)
+
+
+@route('POST', '/api/batches/control')
+def api_batches_control(q, body):
+    if q:
+        raise CliError('bad_param', '请在请求体中提供控制参数')
+    return _batch_response(batch.control, body)
+
+
+api_batches.local_browser_only = True
+api_batches_accept.local_browser_only = True
+api_batches_control.local_browser_only = True
+
+
 @route("GET", "/api/tasks")
 def api_tasks(q):
     include_done = _first(q, "include_done") not in ("0", "false")
@@ -1932,7 +1969,8 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str, body: dict | None = None):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=(path == '/api/job/file'))
+        keep_blanks = path in ('/api/job/file', '/api/batches', '/api/batches/control')
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=keep_blanks)
         role = None
 
         # 配对码兑换是唯一的匿名 API 入口：自己校验一次性码，不经过 /api/* 会话守卫。
@@ -2420,6 +2458,18 @@ class Handler(BaseHTTPRequestHandler):
                     or body != {'confirm': 'exit-bridge-studio'}):
                 self._send(err('forbidden', '仅限本机管理员确认退出。', status=403))
                 return
+            from agentbridge.services import web
+            request_exit = getattr(web, 'request_desktop_exit', None)
+            if callable(request_exit):
+                try:
+                    pending = request_exit()
+                except Exception as exc:
+                    print(f'[web] 桌面退出确认失败：{type(exc).__name__}', file=sys.stderr)
+                    self._send(err('desktop_confirmation_failed', '无法请求主窗口确认退出，请稍后重试', status=503))
+                    return
+                if pending is not False:
+                    self._send(err('desktop_confirmation_required', '请在主窗口确认退出', status=409))
+                    return
             self._send(ok({'stopping': True}))
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
@@ -2580,10 +2630,12 @@ def main(host: str | None = None, port: int | None = None, open_browser: bool = 
             pass
 
     try:
+        batch_worker.start()
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n已退出")
     finally:
+        batch_worker.stop()
         try:
             queue_memory.stop()
         except Exception:

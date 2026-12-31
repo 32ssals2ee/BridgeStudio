@@ -104,6 +104,17 @@ Agent 标准流协议 v1
 2. call 指定提供方、能力名和声明允许的 payload。策略白名单控制具体组合，返回值按字段过滤。写入 write、提交 submit、取消 cancel 和外发 outbound 都要求逐条在请求顶层设置布尔值 "confirm":true。权限和授权范围仍由实际调用决定。
 3. 收到响应先匹配 id。成功时 ok=true、error=null，核对 data.provider、data.name 和 data.result。预检继续看 valid、errors 与 warnings，提交继续查任务编号。失败读取 error.code 和 error.hint。
 
+后台批次接管与查询
+
+可信本机程序通过独立标准流调用 batch.accept。先确认整批有序任务，分配一个可持久保存的 operation_id，将 target 填为当前回环实例的 ID。下例假设实例为 local，已注册的 moss 工作流支持 seed。每个任务提供 workflow、params，可附 draw 抽取结果。引用已保存草稿时一起填写 draft_id 和 revision。执行图由宿主根据已注册的工作流构建。
+
+{"id":"submit","op":"call","provider":"batch","name":"batch.accept","confirm":true,"payload":{"operation_id":"op1","target":"local","items":[{"workflow":"moss","params":{"seed":101}}]}}
+{"id":"check","op":"call","provider":"batch","name":"batch.get","payload":{"operation_id":"op1"}}
+
+accepted 表示整批已持久化，后台服务运行时负责投递。标准流进程退出后，仍可凭原 operation_id 在原实例查询。data.result 返回批次标识、状态、暂停及取消请求、结束标志、状态计数、progress.total 与 progress.done，以及每项的 job_id、状态、取消请求和已知的 prompt_id。receipt_unknown 表示回执待核对，保留原批次，避免再次投递。
+
+接管响应丢失时先调用 batch.get。核实需要重试后，沿用原操作 ID 和完整输入可取回同一批次。batch_busy 时稍后再查，batch_not_found 时核对操作 ID，operation_conflict 时核对原输入。每次调用都会重新校验实例和上游地址，遇到 target_changed 请切回原实例及地址。旧 batch.list 查询旧批量出图记录。
+
 受限会话与风格迭代
 
 在本机「创作 → 出图参数」选固定种子，打开「风格迭代与 Agent」，也可由测试中心带入已选工作流、测试草稿和一张风格参考图。从测试中心顶部启动时，请填写画面描述。反向提示词留空会清空工作流对应字段，批次或历史中省略的参数沿用工作流默认值。打开后先核对实例、工作流版本、模型、参考图和种子，评分用的参考图可在本机预览或更换。
