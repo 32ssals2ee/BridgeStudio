@@ -65,8 +65,9 @@ function applyDraft(data){
   if(data.loraDrafts && state.loraDrafts && state.loraDetail===state.detail){
     for(const [key,dr] of Object.entries(data.loraDrafts)){
       if(!Object.hasOwn(state.loraDrafts,key) || !dr || !Array.isArray(dr.stack)) continue;
-      state.loraDrafts[key].stack=structuredClone(dr.stack);
-      state.loraDrafts[key].dirty=!!dr.dirty;
+      // 让未知组扩展跟随工作流缓存和撤销；节点映射只取当前编辑器。
+      const group=state.loraDrafts[key];
+      state.loraDrafts[key]={...loraExtensions(group),...structuredClone(dr),target:group.target,dirty:!!dr.dirty};
     }
     const visible=typeof visibleLoraFields==='function' ? visibleLoraFields(state.detail) : [];
     const want=visible.find(f=>f.key===data.loraActiveKey) || visible[0];
@@ -252,7 +253,8 @@ window.MimiDraft=(()=>{
     const groups={...previous.loraDrafts};
     for(const [key,group] of Object.entries(local.loraDrafts||{})){
       checkedLoraStack(group.stack);
-      groups[key]={...groups[key],...group};
+      // 旧文档保留未知扩展，但替换来源或撤销时不能把上次保存的版本和组开关带回来。
+      groups[key]={...loraExtensions(groups[key]),...group};
     }
     return {...base,workflow:wf,fingerprint:workflowFingerprint,params,
       copies:local.copies,seedPlan:local.seedPlan,fixed:local.fixed,sampler:local.sampler,
@@ -307,6 +309,7 @@ window.MimiDraft=(()=>{
     for(const [key,group] of Object.entries(content.loraDrafts||{})){
       if(!Object.hasOwn(local.loraDrafts||{},key)) throw Error('工作流缺少原 LoRA 组，已保留草稿');
       checkedLoraStack(group?.stack);
+      loraGroupMetadata(group);
       for(const item of group.stack){
         const t=item.trigger;
         if(t && ![t.words,t.disabled].every(a=>Array.isArray(a)&&a.every(word=>typeof word==='string'))){
@@ -498,7 +501,7 @@ window.MimiDraft=(()=>{
     if(mode && Object.hasOwn(params,mode) && String(params[mode])!==variant){
       throw Error('请先切换工作流模式，再重新预览 LoRA 组');
     }
-    const targets=new Set(), editable=new Set();
+    const targets=new Set(), editable=new Map();
     for(const field of visibleLoraFields(detail)){
       const target=loraTarget(field,variant);
       // 变体可能把不同字段重定向到同一个节点输入，落点判重不能包含字段键。
@@ -507,18 +510,28 @@ window.MimiDraft=(()=>{
       targets.add(slot);
       if(!field.hidden && !loraFieldError(detail,{...field,node,input}) &&
          !detail.fields.some(other=>other!==field && other.key===key) && state.loraDrafts?.[key]?.target===target){
-        editable.add(key);
+        editable.set(key,field);
       }
     }
     const updates={};
     for(const [key,group] of entries){
       if(!editable.has(key)) throw Error('当前 LoRA 组不可用或映射已变化，请重新预览');
-      if(!isMap(group) || !Object.hasOwn(group,'stack') || Object.keys(group).length!==1) throw Error('LoRA 组格式无效');
+      if(!isMap(group) || !Object.hasOwn(group,'stack') ||
+         Object.keys(group).some(name=>name!=='stack' && !loraMetadataKeys.includes(name))) throw Error('LoRA 组格式无效');
       const stack=checkedLoraStack(group.stack);
-      if(group.stack.some(row=>Object.hasOwn(row,'trigger') || unsafeNumber(row.strength) || unsafeNumber(row.clipStrength))){
-        throw Error('LoRA 回填只接受名称、可保存的双权重和启用状态');
+      const metadata=loraGroupMetadata(group);
+      // 旧作品只保存了执行栈，仍可按原目标恢复。跨组档案需要能编辑双权重的目标。
+      if(editable.get(key).lora_model_only && stack.length &&
+         (Object.keys(metadata).length || group.stack.some(row=>Object.hasOwn(row,'version')))){
+        throw Error('目标 LoRA 组无法调节 CLIP 权重，请保留原档并选择双路加载器');
       }
-      updates[key]={stack,dirty:true};
+      for(const [index,row] of group.stack.entries()){
+        if(Object.hasOwn(row,'trigger') || unsafeNumber(row.strength) || unsafeNumber(row.clipStrength)){
+          throw Error('LoRA 回填只接受名称、可保存的双权重、启用状态和版本');
+        }
+        if(Object.hasOwn(row,'version')) stack[index].version=row.version;
+      }
+      updates[key]={...metadata,stack,dirty:true};
     }
     return updates;
   }
@@ -564,7 +577,8 @@ window.MimiDraft=(()=>{
     }
     return snapshot();
   }
-  return Object.freeze({ready,save:()=>save(),snapshot,apply});
+  const groups=typeof loraParams==='function'?{loraGroups:1,loraParams}:{};
+  return Object.freeze({ready,save:()=>save(),snapshot,apply,...groups});
 })();
 
 async function globalAction(op,question){

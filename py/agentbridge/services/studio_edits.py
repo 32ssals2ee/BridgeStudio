@@ -159,11 +159,22 @@ def merge_words(spec, params):
 
 
 def _check_stack(group):
-    require(isinstance(group, dict) and set(group) == {'stack', 'dirty'} and type(group['dirty']) is bool)
+    require(isinstance(group, dict) and set(group) - {'active', 'order', 'stage', 'version'} == {'stack', 'dirty'})
+    require(type(group['dirty']) is bool)
+    if 'active' in group:
+        require(type(group['active']) is bool)
+    if 'order' in group:
+        require(type(group['order']) is int and 0 <= group['order'] < 2**53)
+    for key in ('stage', 'version'):
+        if key in group:
+            require(_text(group[key], 512) and group[key].strip())
     stack = group['stack']
     require(isinstance(stack, list) and len(stack) <= 128)
     for item in stack:
-        require(isinstance(item, dict) and not set(item) - {'name', 'strength', 'clipStrength', 'active', 'trigger'})
+        require(isinstance(item, dict) and set(item) <= {
+            'name', 'strength', 'clipStrength', 'active', 'trigger', 'version'})
+        if 'version' in item:
+            require(_text(item['version'], 512) and item['version'].strip())
         require(_text(item.get('name'), 512) and item['name'] and type(item.get('active')) is bool)
         for k in ('strength', 'clipStrength'):
             require(type(item.get(k)) in (int, float), '请填完 LoRA 权重再保存')
