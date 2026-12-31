@@ -2087,14 +2087,14 @@ Get-Content -LiteralPath $sums</code></pre>
 <h3 id="build-6">Windows 安装器</h3>
 <p><code>--setup</code> 可选。编译器只内嵌刚从公开白名单和运行时锁生成的完整 ZIP。<code>--verify</code> 离线核对内嵌 ZIP 与逐文件摘要，退出码应为 0。它无法证明安装器来源，上传前还需独立核对发行文件。使用 <code>BridgeStudio-v版本号-win64-setup.exe</code> 命名，并与 ZIP 一起列入 <code>SHA256SUMS</code>。设置页只优先选择匹配发布标签、名称和下载地址的安装器。</p>
 <p>发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 <code>BridgeStudio/MANIFEST.json</code> 的原始字节 SHA-256，按 ZIP 文件名加入 <code>companions/desktop/portable-manifests.json</code>。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。</p>
-<p>使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。</p>
+<p>使用独立空目录运行安装回归。末尾须传入至少一份已核实的旧版 Windows ZIP，可追加多份。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。</p>
 <div class="lang">powershell</div><pre><code>$previous = Read-Host &#x27;已核实的旧版便携 ZIP 路径&#x27;
 $setupTests = Join-Path $out &#x27;setup-tests&#x27;
 New-Item -ItemType Directory -Path $setupTests -ErrorAction Stop | Out-Null
 &amp; $py -I -B -X utf8 tests/installer_smoke.py $setup $portableZip $setupTests $previous
 if ($LASTEXITCODE) { throw &#x27;安装器验收失败&#x27; }</code></pre>
 <h4>新装身份与旧便携转换验收</h4>
-<p><code>installer_smoke.py</code> 在临时目录和进程私有注册表中调用确认按钮使用的计划，不写真实安装登记。最后一个参数至少传入一份已核对 ZIP 摘要、已列入 <code>portable-manifests.json</code> 的正式旧便携包；省略旧包不会覆盖转换路径。</p>
+<p><code>installer_smoke.py</code> 在临时目录和进程私有注册表中调用确认按钮使用的计划，不写真实安装登记。请先核对旧包 ZIP 摘要，确认其原始清单摘要已列入 <code>portable-manifests.json</code>。</p>
 <ul>
 <li><strong>新装与并存</strong>：确认默认独立安装目录为 <code>%LOCALAPPDATA%\Programs\MIMI Studio</code>，登记为 <code>LeafOwO.MIMIStudio</code>，快捷方式为 <code>MIMI Studio.lnk</code>，显示名为 <code>MIMI Studio</code>。同一账户已有 <code>LeafOwO.BridgeStudio</code> 时不得改动其登记、目录或快捷方式，新装选择重叠目录须拒绝。可执行文件 <code>Bridge Studio.exe</code>、卸载器 <code>卸载 Bridge Studio.exe</code> 及历史目录和协议名保持兼容。</li>
 <li><strong>旧便携转换</strong>：只能对手选、明确确认且清单命中锁定官方摘要的备份副本执行。转换后核对程序清单，并确认 <code>config.json</code>、<code>.state</code>、其他实例、显式 <code>data_dir</code>、独立安装或显式卸载的可选插件状态及同目录个人文件保留。取消确认、非官方便携包、损坏清单、重叠目录和本地修改冲突都须停止且不覆盖原文件。</li>
@@ -2178,7 +2178,7 @@ if ($LASTEXITCODE) { throw &#x27;升级预演失败&#x27; }</code></pre>
 if ($LASTEXITCODE) { throw &#x27;可选包升级失败&#x27; }
 &amp; $py -I -B -X utf8 tools/plugin_package.py verify --plugin anima_tags --target $upgradeTarget
 if ($LASTEXITCODE) { throw &#x27;升级后校验失败&#x27; }</code></pre>
-<p>实际升级或同版重装会留下工具管理的备份。回滚默认取最新匹配备份，也可用 <code>--to-version</code> 指定版本；首次安装没有回退点，预演不会创建备份。备份校验失败或与当前宿主不兼容时应停止。</p>
+<p>实际升级或同版重装会留下工具管理的备份。若结果显示 <code>repair=true</code>，工具会另存损坏的原件，回滚列表会跳过这份备份。回滚默认取最新匹配备份，也可用 <code>--to-version</code> 指定版本；首次安装没有回退点，预演不会创建备份。备份校验失败或与当前宿主不兼容时应停止。</p>
 <div class="lang">powershell</div><pre><code>&amp; $py -I -B -X utf8 tools/plugin_package.py rollback --plugin anima_tags --target $upgradeTarget --dry-run
 if ($LASTEXITCODE) { throw &#x27;回退预演失败&#x27; }
 &amp; $py -I -B -X utf8 tools/plugin_package.py rollback --plugin anima_tags --target $upgradeTarget
@@ -2188,6 +2188,7 @@ if ($LASTEXITCODE) { throw &#x27;回退后校验失败&#x27; }</code></pre>
 <p>回滚只切换插件程序，不还原插件私有资料，也不检查宿主管理页登记的 <code>data_version</code>。升级或回滚前另存当前资料，核对目标版本的数据格式；不兼容时恢复配套快照。宿主管理页的升级、回滚和最近三次备份属于另一套登记，仍按<a href="#plugin-manage">插件管理</a>操作。</p>
 <h4>源码目录原位升级边界</h4>
 <p><code>tools/upgrade.py --from-zip</code> 只适用于相同白名单的源码包，不是便携版迁移器；便携版转换走 Windows 安装器的显式手选与确认流程。升级前应核对独立 <code>SHA256SUMS</code> 并用 <code>--expect-sha256</code> 传入摘要。本地 <code>--source</code> 目录必须带 <code>MANIFEST.json</code>，否则需显式 <code>--allow-unverified</code>（不推荐）。白名单发生变化时使用新目录。</p>
+<p>在隔离的 Windows 便携副本分别测试清单完整、清单缺失、缺少 <code>profile</code> 和 JSON 截断的情况。用同一份已核验的源码包分别预演（<code>--dry-run</code>）、正常升级及带 <code>--force</code> 升级，均应在备份和写入前拒绝。核对原文件摘要、配置、私有资料和目录列表。另用无清单的旧源码副本确认预演无写入、实际升级可完成。</p>
 <h3 id="build-9">记录验收结果</h3>
 <ul>
 <li>两个 profile 的最终行与预期相符且没有跳过；分别验证本机直连、LAN 和反代边界、图库与 Civitai 联合加载、前端和维护夹具。缺条件就明确列为未执行。</li>

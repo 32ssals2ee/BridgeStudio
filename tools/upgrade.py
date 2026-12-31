@@ -265,16 +265,22 @@ def looks_like_install(target: Path) -> bool:
     return (target / 'py' / 'agentbridge').is_dir() and (target / 'web' / 'server.py').is_file()
 
 
+def _looks_like_portable(target: Path) -> bool:
+    # 便携清单可能缺失或已被旧工具覆盖。单个启动器或自备 Python 也可能出现在源码目录。
+    markers = ('Bridge Studio.exe', '卸载 Bridge Studio.exe', 'runtime/python.exe', 'desktop/desktop_host.py')
+    return sum((target / name).is_file() for name in markers) >= 2
+
+
 def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool = True,
             prune: bool = True, force: bool = False) -> dict:
     source = source.resolve(strict=True)
     target = target.resolve(strict=True)
     if not looks_like_install(target) and not force:
         raise SystemExit(f'目标不像 agent-bridge 安装目录：{target}')
-    allowed = _source_names()
     old_manifest = load_manifest(target)
-    if old_manifest and old_manifest.get('profile') == 'portable-win':
+    if (old_manifest or {}).get('profile') == 'portable-win' or _looks_like_portable(target):
         raise ValueError('便携版请解压到新目录，不支持源码覆盖升级')
+    allowed = _source_names()
     new_manifest = load_manifest(source)
     if new_manifest:
         new_manifest = _verify_source(source, allowed)

@@ -225,6 +225,66 @@ class SourceTests(unittest.TestCase):
         self.assertEqual((target / 'config.json').read_text(), '{}')
         self.assertEqual((target / 'README.md').read_text(), 'new')
 
+    @patch.object(upgrade, '_source_names', return_value={'README.md'})
+    def test_upgrade_distinguishes_portable_layout_from_unmanifested_source(self, _names):
+        source = HOME / 'upgrade-bundle'
+        source.mkdir()
+        (source / 'README.md').write_bytes(b'replacement\n')
+        manifest = {'version': '0.33.1', 'profile': 'source',
+                    'files': {'README.md': upgrade.sha256(source / 'README.md')}}
+        (source / upgrade.MANIFEST).write_bytes(json.dumps(manifest).encode())
+        portable_files = ('Bridge Studio.exe', '卸载 Bridge Studio.exe', 'runtime/python.exe',
+                          'runtime/python314.dll', 'desktop/desktop_host.py', 'desktop/WebView2Loader.dll')
+
+        def make_target(name, files):
+            target = HOME / name
+            (target / 'py/agentbridge').mkdir(parents=True)
+            (target / 'web').mkdir()
+            (target / 'web/server.py').write_bytes(b'old server\n')
+            (target / 'README.md').write_bytes(b'original\n')
+            (target / 'config.json').write_bytes(b'{"web_port":8197}')
+            (target / '.state').mkdir()
+            (target / '.state/user.txt').write_bytes(b'keep\n')
+            (target / '启动面板.cmd').write_bytes(b'launcher script')
+            for relative in files:
+                path = target / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'marker')
+            return target
+
+        def snapshot(root):
+            return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+                    for path in root.rglob('*')}
+
+        modes = (('dry-run', {'dry_run': True}), ('normal', {}), ('force', {'force': True}))
+        for state in ('missing', 'no-profile', 'overwritten', 'partial'):
+            files = ('runtime/python.exe', 'desktop/desktop_host.py') if state == 'partial' else portable_files
+            target = make_target(f'portable-{state}', files)
+            if state == 'no-profile':
+                (target / upgrade.MANIFEST).write_bytes(b'{"files": {}, "runtime": "3.14.7"}')
+            elif state == 'overwritten':
+                (target / upgrade.MANIFEST).write_bytes((source / upgrade.MANIFEST).read_bytes())
+            before = snapshot(target)
+            for mode, options in modes:
+                with self.subTest(layout='portable', manifest=state, mode=mode):
+                    with self.assertRaisesRegex(ValueError, '便携版'):
+                        upgrade.upgrade(source, target, **options)
+                    self.assertEqual(snapshot(target), before)
+
+        for index, files in enumerate(((), ('runtime/python.exe',), ('Bridge Studio.exe',))):
+            for mode, options in modes:
+                target = make_target(f'source-missing-manifest-{index}-{mode}', files)
+                before = snapshot(target)
+                with self.subTest(layout='source', files=files, mode=mode):
+                    result = upgrade.upgrade(source, target, **options)
+                    self.assertEqual(result['dry_run'], mode == 'dry-run')
+                    if mode == 'dry-run':
+                        self.assertEqual(snapshot(target), before)
+                    else:
+                        self.assertEqual((target / 'README.md').read_bytes(), b'replacement\n')
+                        self.assertEqual((target / 'config.json').read_bytes(), b'{"web_port":8197}')
+                        self.assertEqual((target / '.state/user.txt').read_bytes(), b'keep\n')
+
     def test_upgrade_validates_all_paths_before_mutation(self):
         source, target = HOME / 'next', HOME / 'current'
         source.mkdir()

@@ -91,7 +91,7 @@ Get-Content -LiteralPath $sums
 
 发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 `BridgeStudio/MANIFEST.json` 的原始字节 SHA-256，按 ZIP 文件名加入 `companions/desktop/portable-manifests.json`。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。
 
-使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
+使用独立空目录运行安装回归。末尾须传入至少一份已核实的旧版 Windows ZIP，可追加多份。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
 
 ```powershell
 $previous = Read-Host '已核实的旧版便携 ZIP 路径'
@@ -103,7 +103,7 @@ if ($LASTEXITCODE) { throw '安装器验收失败' }
 
 ### 新装身份与旧便携转换验收
 
-`installer_smoke.py` 在临时目录和进程私有注册表中调用确认按钮使用的计划，不写真实安装登记。最后一个参数至少传入一份已核对 ZIP 摘要、已列入 `portable-manifests.json` 的正式旧便携包；省略旧包不会覆盖转换路径。
+`installer_smoke.py` 在临时目录和进程私有注册表中调用确认按钮使用的计划，不写真实安装登记。请先核对旧包 ZIP 摘要，确认其原始清单摘要已列入 `portable-manifests.json`。
 
 - **新装与并存**：确认默认独立安装目录为 `%LOCALAPPDATA%\Programs\MIMI Studio`，登记为 `LeafOwO.MIMIStudio`，快捷方式为 `MIMI Studio.lnk`，显示名为 `MIMI Studio`。同一账户已有 `LeafOwO.BridgeStudio` 时不得改动其登记、目录或快捷方式，新装选择重叠目录须拒绝。可执行文件 `Bridge Studio.exe`、卸载器 `卸载 Bridge Studio.exe` 及历史目录和协议名保持兼容。
 - **旧便携转换**：只能对手选、明确确认且清单命中锁定官方摘要的备份副本执行。转换后核对程序清单，并确认 `config.json`、`.state`、其他实例、显式 `data_dir`、独立安装或显式卸载的可选插件状态及同目录个人文件保留。取消确认、非官方便携包、损坏清单、重叠目录和本地修改冲突都须停止且不覆盖原文件。
@@ -217,7 +217,7 @@ if ($LASTEXITCODE) { throw '可选包升级失败' }
 if ($LASTEXITCODE) { throw '升级后校验失败' }
 ```
 
-实际升级或同版重装会留下工具管理的备份。回滚默认取最新匹配备份，也可用 `--to-version` 指定版本；首次安装没有回退点，预演不会创建备份。备份校验失败或与当前宿主不兼容时应停止。
+实际升级或同版重装会留下工具管理的备份。若结果显示 `repair=true`，工具会另存损坏的原件，回滚列表会跳过这份备份。回滚默认取最新匹配备份，也可用 `--to-version` 指定版本；首次安装没有回退点，预演不会创建备份。备份校验失败或与当前宿主不兼容时应停止。
 
 ```powershell
 & $py -I -B -X utf8 tools/plugin_package.py rollback --plugin anima_tags --target $upgradeTarget --dry-run
@@ -233,6 +233,8 @@ if ($LASTEXITCODE) { throw '回退后校验失败' }
 ### 源码目录原位升级边界
 
 `tools/upgrade.py --from-zip` 只适用于相同白名单的源码包，不是便携版迁移器；便携版转换走 Windows 安装器的显式手选与确认流程。升级前应核对独立 `SHA256SUMS` 并用 `--expect-sha256` 传入摘要。本地 `--source` 目录必须带 `MANIFEST.json`，否则需显式 `--allow-unverified`（不推荐）。白名单发生变化时使用新目录。
+
+在隔离的 Windows 便携副本分别测试清单完整、清单缺失、缺少 `profile` 和 JSON 截断的情况。用同一份已核验的源码包分别预演（`--dry-run`）、正常升级及带 `--force` 升级，均应在备份和写入前拒绝。核对原文件摘要、配置、私有资料和目录列表。另用无清单的旧源码副本确认预演无写入、实际升级可完成。
 
 ## 记录验收结果
 
