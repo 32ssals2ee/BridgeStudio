@@ -187,6 +187,10 @@ byId('asset-prev').onclick=()=>{assetPage=Math.max(0,assetPage-1);loadAssets();}
 byId('asset-next').onclick=()=>{assetPage++;loadAssets();};
 byId('asset-trash').onchange=()=>{assetPage=0;loadAssets();};
 function selectTab(name) {
+  if (MODE === 'embedded' && styleCheckBusy) {
+    if (styleCheckState.resolve) closeStyleCheck({action:'cancel'});
+    document.querySelector('dialog.archive-preview[open]')?.close();
+  }
   const title = {prompts:'提示词库', styles:'画风库', assets:'资源库', ingest:'素材入库'};
   byId('material-title').textContent = title[name] || '素材';
   if (parent !== window && (name === 'styles' || name === 'prompts')) {

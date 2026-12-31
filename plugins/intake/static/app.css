@@ -754,6 +754,9 @@ input[type="number"]:focus { border-color: var(--accent); }
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
 .modal-card .check { margin-top: 6px; }
+.archive-preview { overflow-wrap: anywhere; }
+.archive-preview .dedupe-pre { max-height: 10em; overflow: auto; }
+.archive-preview .recipe-fields { margin-block: 10px; }
 
 /* ---------- 弹窗（画风本地资源检查） ---------- */
 .style-check-card { max-width: 680px; }

@@ -84,6 +84,9 @@ function indexedStyleCard(item) {
 }
 function styleCard(item) {
   if (item.scope) return indexedStyleCard(item);
+  const embedded = MODE === 'embedded';
+  const original = item;
+  item = LOGIC.archiveStyle(item);
   var card = el('details', 'style-card');
   var summary = el('summary', '');
 
@@ -140,20 +143,23 @@ function styleCard(item) {
   groups.forEach(function (group, index) {
     var box = el('div', 'group');
     var groupHead = el('div', 'group-head');
-    groupHead.appendChild(el('span', 'group-stage', stageLabel(group && group.stage)));
+    const stage = group.stage && group.stage !== 'unknown' ? stageLabel(group.stage) : '阶段待确认';
+    groupHead.appendChild(el('span', 'group-stage', stage + (group.active === false ? ' · 整组停用' : '')));
     var groupActions = el('div', 'group-actions');
     groupActions.appendChild(copyButton('复制 LoRA 串', group && group.loras_text, 'LoRA 串', 'btn tiny'));
     groupActions.appendChild(copyButton('复制行列表', group && group.loras_rows, '行列表', 'btn tiny'));
-    if (!IS_STANDALONE && separate) {
-      const label = group.stage.toUpperCase();
-      const save = el('button', 'btn tiny', '生成 ' + label + ' 配方');
-      save.type = 'button';
-      const choice = choices[index];
-      save.addEventListener('click', () => styleToRecipe({title: choice.title, all_loras: group.loras}, save));
-      groupActions.appendChild(save);
+    if (!IS_STANDALONE && (separate || embedded && groups.length > 1)) {
+      const label = separate ? group.stage.toUpperCase() : '第 ' + (index + 1) + ' 组';
+      const choice = separate ? choices[index] : LOGIC.stageChoice(item,index);
+      if (separate) {
+        const save = el('button', 'btn tiny', '生成 ' + label + ' 配方');
+        save.type = 'button';
+        save.addEventListener('click', () => styleToRecipe({title:choice.title, all_loras:group.loras, groups:[group]}, save));
+        groupActions.appendChild(save);
+      }
       const use = el('button', 'btn tiny', '载入 ' + label);
       use.type = 'button';
-      use.addEventListener('click', () => styleToGen(choice));
+      use.addEventListener('click', () => styleToGen(choice, use));
       groupActions.appendChild(use);
     }
     groupHead.appendChild(groupActions);
@@ -191,10 +197,10 @@ function styleCard(item) {
   exportBtn.addEventListener('click', function () { exportStyleMd(item); });
   actions.appendChild(exportBtn);
 
-  if (!separate) {
-    var genBtn = el('button', 'btn' + (IS_STANDALONE ? ' ghost' : ''), '用于生图');
+  if (!separate || embedded) {
+    var genBtn = el('button', 'btn' + (IS_STANDALONE ? ' ghost' : ''), separate ? '载入两组' : '用于生图');
     genBtn.type = 'button';
-    genBtn.addEventListener('click', function () { styleToGen(item); });
+    genBtn.addEventListener('click', function () { styleToGen(item, genBtn); });
     actions.appendChild(genBtn);
   }
 
@@ -203,11 +209,11 @@ function styleCard(item) {
     recipeBtn.type = 'button';
     recipeBtn.title = '把这条画风档案存为当前默认工作流的工作流配方（参数快照）';
     recipeBtn.addEventListener('click', function () {
-      const source = tagsOnly ? {title: item.title || item.file, all_loras: groups[0].loras} : item;
+      const source = tagsOnly ? {title:item.title || item.file, all_loras:groups[0].loras, groups} : item;
       return styleToRecipe(source, recipeBtn);
     });
     actions.appendChild(recipeBtn);
-    if (window.parent !== window) actions.append(workflowStyleButton(item));
+    if (window.parent !== window) actions.append(workflowStyleButton(original));
   }
   if (item?.library_id && item.file) notes?.mount(actions,{type:'intake-style',
     id:notes.key(item.library_id,item.file),title:item.title||item.file,getText:()=>words(item)});
@@ -243,6 +249,12 @@ async function pinStyle(item, button) {
 
 async function styleToRecipe(item, button) {
   if (!item) return;
+  if (item.groups?.some(group => group.active === false)) {
+    return toast('单栈配方无法保留整组停用状态，请在工作台载入档案。','warn');
+  }
+  if (item.archive_status === 'complete' && item.groups.length === 1) {
+    item = {...item, all_loras:item.groups[0].loras};
+  }
   button.disabled = true;
   try {
     var loras = (item.all_loras || []).map(function (row) {

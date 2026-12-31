@@ -59,9 +59,11 @@
   var ui = null, commands = [], filtered = [], index = 0;
 
   function close() {
-    if (!ui) return;
-    ui.style.display = 'none';
-    if (ui.input) ui.input.value = '';
+    if (!ui || ui.overlay.style.display === 'none') return;
+    ui.overlay.style.display = 'none';
+    ui.input.value = '';
+    ui.previousFocus?.focus({preventScroll:true});
+    ui.previousFocus = null;
   }
   function renderList() {
     if (!ui) return;
@@ -119,9 +121,12 @@
     list.setAttribute('role', 'listbox');
     box.append(input, list);
     overlay.append(box);
-    overlay.addEventListener('mousedown', function (ev) { if (ev.target === overlay) close(); });
+    overlay.addEventListener('mousedown', function (ev) {
+      if (ev.target === overlay) { ev.preventDefault(); close(); }
+    });
     input.addEventListener('input', refilter);
     input.addEventListener('keydown', function (ev) {
+      if (ev.isComposing) return;
       if (ev.key === 'ArrowDown') { ev.preventDefault(); index = Math.min(filtered.length - 1, index + 1); renderList(); }
       else if (ev.key === 'ArrowUp') { ev.preventDefault(); index = Math.max(0, index - 1); renderList(); }
       else if (ev.key === 'Enter') { ev.preventDefault(); runCommand(index); }
@@ -133,11 +138,13 @@
   }
   function open() {
     if (ensureUI() === null) return;
+    if (ui.overlay.style.display === 'none') ui.previousFocus = doc.activeElement;
     commands = staticCommands();
+    const session = commands;
     if (typeof fetch === 'function') {
       fetch('/api/instances', { credentials: 'same-origin', cache: 'no-store' }).then(function (res) { return res.json(); }).then(function (payload) {
         var data = payload && payload.data ? payload.data : null;
-        if (!data || !Array.isArray(data.instances)) return;
+        if (session !== commands || ui.overlay.style.display === 'none' || !Array.isArray(data?.instances)) return;
         data.instances.forEach(function (inst) {
           if (!inst || !inst.id) return;
           commands.push({
@@ -152,7 +159,8 @@
             }
           });
         });
-        if (ui && ui.overlay.style.display !== 'none') refilter();
+        filtered = filterCommands(commands, ui.input.value);
+        renderList();
       }).catch(function () { /* 忽略：仅静态命令可用 */ });
     }
     ui.overlay.style.display = 'flex';
@@ -167,7 +175,7 @@
       if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.key.toLowerCase() !== 'k') return;
       var target = ev.target;
       var tag = target && target.tagName ? String(target.tagName).toUpperCase() : '';
-      if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(tag) >= 0)) return;
+      if (target && target !== ui?.input && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(tag) >= 0)) return;
       if (root.matchMedia && root.matchMedia('(max-width: 720px)').matches) return;
       ev.preventDefault();
       if (ui && ui.overlay.style.display !== 'none') close(); else open();

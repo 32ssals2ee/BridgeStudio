@@ -47,6 +47,41 @@ test('command palette static commands cover navigation and tools', () => {
   }
 });
 
+test('command palette returns focus on dismiss and routes Enter and clicks once after reopening', () => {
+  const tabs = [];
+  const node = tagName => ({
+    tagName, style:{}, children:[], value:'',
+    setAttribute() {}, addEventListener(type, handler) { this[type] = handler; },
+    append(...items) { this.children.push(...items); },
+    replaceChildren() { this.children = []; },
+    focus() { doc.activeElement = this; },
+  });
+  const origin = node('button');
+  const doc = Object.assign(node('document'), {
+    body:node('body'), activeElement:origin, createElement:node, querySelectorAll:()=>[],
+    querySelector:selector=>selector === '[data-tab="gal"]' ? {click:()=>tabs.push('gal')} : null,
+  });
+  loadPalette(doc);
+  const shortcut = () => doc.keydown({ctrlKey:true, key:'k', target:doc.activeElement, preventDefault() {}});
+  shortcut();
+  const [overlay] = doc.body.children;
+  const [input, list] = overlay.children[0].children;
+  for (const action of ['Escape', 'Enter', 'click', 'toggle']) {
+    assert.equal(doc.activeElement, input);
+    assert.equal(input.value, '');
+    input.value = '打开图库';
+    input.input();
+    if (action === 'click') list.children[0].onclick();
+    else if (action === 'toggle') shortcut();
+    else input.keydown({key:action, preventDefault() {}});
+    assert.equal(overlay.style.display, 'none');
+    assert.equal(doc.activeElement, origin);
+    if (action !== 'toggle') shortcut();
+  }
+  assert.deepEqual(tabs, ['gal', 'gal']);
+  assert.equal(doc.body.children.length, 1);
+});
+
 test('index wires new host scripts, styles and UI containers', () => {
   const html = readFileSync(join(root, 'web/static/index.html'), 'utf8');
   for (const token of [

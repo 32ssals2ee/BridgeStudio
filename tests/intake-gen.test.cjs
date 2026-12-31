@@ -103,7 +103,7 @@ test('intake keeps stage-only imports separate through scan, archive and generat
   const {context}=harness();
   const LOGIC=require('../plugins/intake/static/logic.js');
   const copied=[],posted=[];
-  Object.assign(context,{LOGIC,IS_STANDALONE:false,stageLabel:g=>g,
+  Object.assign(context,{LOGIC,IS_STANDALONE:false,MODE:'embedded',stageLabel:g=>g,
     api:async(path, options)=>{posted.push({path,...options.body});return {};},
     copyButton:(name,value)=>{
       const button=context.el('button','',name);
@@ -121,6 +121,9 @@ test('intake keeps stage-only imports separate through scan, archive and generat
   assert.deepEqual(copied,['<lora:ink:-0.3333:0> <lora:ink:-0.3333:0>']);
   const item={groups,title:'test'};
   const card=context.styleCard(item);
+  assert.equal(card.buttons('载入两组').length,1);
+  assert.equal(card.buttons('载入 MOSS').length,1);
+  assert.equal(card.buttons('载入 K2').length,1);
   assert.equal(card.buttons('生成配方').length,0);
   await card.buttons('生成 K2 配方')[0].listeners.click[0]();
   assert.equal(posted[0].path,'/api/style/from_archive');
