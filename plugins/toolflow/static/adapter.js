@@ -89,6 +89,7 @@
     return state.defaults[key];
   }
   function edit(key, val) {
+    delete state.draftInfo?.['recipe/' + key];
     state.draft[key] = val;
     scenes?.draft.changed();
     $('run').replaceChildren();
@@ -318,6 +319,13 @@
     title.title = f.key;
     const heading = el('div', 'ac-field-label');
     heading.append(title);
+    const recipe = state.draftInfo?.['recipe/' + f.key]?.source;
+    if (recipe?.version) {
+      const source = el('small', '', '配方 ' + recipe.version.slice(0, 10));
+      source.title = [recipe.scope, recipe.recipe_id, recipe.version].join(' / ');
+      heading.append(source);
+      item.addEventListener('input', () => source.remove(), {once:true});
+    }
     const help = window.BridgeHelp.field(f, state.current.kind);
     if (help) heading.append(help);
     item.append(heading);
@@ -677,6 +685,7 @@
         if (request.stamp === await draftStamp()) {
           for (const [key, used] of Object.entries(result.seeds)) {
             const delta = {increment:1, decrement:-1}[value(key + '.action')] || 0;
+            delete state.draftInfo?.['recipe/' + key];
             state.draft[key] = BigInt.asUintN(64, BigInt(used) + BigInt(delta)).toString();
           }
           render();

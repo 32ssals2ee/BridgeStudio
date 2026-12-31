@@ -1,7 +1,10 @@
 (() => {
   'use strict';
   const stages = [['unknown','阶段待确认'], ['moss','MOSS'], ['k2','K2']];
-  const stageOf = stage => stage === 'krea' ? 'k2' : ['moss','k2'].includes(stage) ? stage : 'unknown';
+  function stageOf(stage) {
+    const key = String(stage).toLowerCase();
+    return key === 'krea' ? 'k2' : ['moss','k2'].includes(key) ? key : 'unknown';
+  }
   function sourceFields(source, fields) {
     return Object.fromEntries(fields.filter(key => typeof source[key] === 'string').map(key => [key,source[key]]));
   }
@@ -95,6 +98,18 @@
       const owner = field || managers().find(f => f.key === (slot?.bank === 'layer' ? key : slot?.bank));
       const active = owner ? visible(owner) && (!!field || selected(owner) === key) : undefined;
       return {stage:stageOf(owner?.stage), active, version:state.current.version, rows};
+    }
+    async function exportGroups(fields) {
+      const slots = fields.map(field => field.type === 'slot' ? selected(field) : '');
+      const stacks = await read(slots);
+      const groups = fields.map((field,i) => {
+        const rows = slots[i] ? stacks[i] : clone(value(field.key));
+        return {manager:field.key, selection:selected(field), name:field.label, ...managerGroup(rows, field, slots[i])};
+      });
+      // An archive can be ordered K2 then MOSS even when the form renders MOSS first.
+      const ordered = groups.filter(group => Number.isInteger(group.order)).sort((a,b) => a.order - b.order);
+      let next = 0;
+      return groups.map(group => Number.isInteger(group.order) ? ordered[next++] : group);
     }
     async function apply(field, key) {
       if (field.type === 'slot') edit(field.key, key);
@@ -218,7 +233,7 @@
     async function editStyle(field, key, customRows) {
       const preset = style(key);
       const saved = draftGroup(field);
-      if (saved && selected(field) === key && !customRows) {
+      if (saved && (selected(field) || '') === (key || '') && !customRows) {
         return review([structuredClone(saved)], preset?.name || field.label, {field});
       }
       const rows = customRows || (key ? (await read([key]))[0] : field?.type === 'loras' ? value(field.key) : []);
@@ -242,8 +257,8 @@
       const workflow = select([...$('select').options].map(o => [o.value, o.text]), state.id, '目标工作流');
       workflow.onchange = guard(async () => {
         await load(workflow.value);
-        if (!state.current) throw Error($('status').textContent);
-        importRows(stack, name.value, {...meta, mode:mode.value});
+        if (!state.current || state.id !== workflow.value) throw Error($('status').textContent || '目标工作流已变化');
+        importRows(stack, name.value, {...meta, check:meta.guardDraft?.(), mode:mode.value});
       });
       const persist = button('保存并设为默认', () => save('target'), 'ac-primary');
       const draft = button('仅本次应用', () => save('draft'));
@@ -269,10 +284,18 @@
           !confirm('替换「' + to.label + '」中的 LoRA 并设为默认？')) return;
         actions.inert = true;
         try {
+          if (meta.verify) await meta.verify();
           const base = !append ? [] : slot ? (await read([slot]))[0] : value(to.field.key) || [];
+          if (meta.check) {
+            if (!modal.open || !actions.isConnected) return;
+            meta.check();
+          }
           const combined = [...base, ...stack];
           validate(combined);
           if (action === 'draft') {
+            if (meta.check && meta.group && !append) {
+              return applyGroups([{field:manage, group:{...meta.group, rows:combined}}], name.value, meta);
+            }
             applyDraft(manage, combined, name.value);
             render();
           } else {
@@ -330,6 +353,10 @@
         const version = el('small', '', '来源版本 · ' + group.version);
         version.title = group.version;
         block.append(version);
+      }
+      if (group.source?.recipe_id) {
+        const {scope, recipe_id, version} = group.source;
+        block.append(el('small', '', '配方 · ' + [scope, recipe_id, version].join(' / ')));
       }
       block.append(fold('组内开关 · ' + counts(stats(group.rows)), preview(group.rows)));
       return block;
@@ -438,44 +465,77 @@
       paint();
       order();
     }
-    function applyGroups(assignments, name) {
-      if (!assignments.length) throw Error('请选择要载入的组和目标管理器');
-      const keys = new Set();
-      for (const {field, group} of assignments) {
-        if (!field || !visible(field)) throw Error('请逐组确认目标管理器，或选择跳过');
-        if (keys.has(field.key)) throw Error('同一管理器只能接收一组，请调整目标或明确合并为单栈');
-        if (field.stage && group.stage !== 'unknown' && field.stage !== group.stage) throw Error('阶段与目标不一致，请核对后调整阶段');
-        if (group.active == null) throw Error('请先确认组开关');
-        validate(group.rows);
-        keys.add(field.key);
-      }
-      const current = state.current, revision = current.revision;
-      const changes = [];
-      for (const key of keys) {
-        for (const prop of ['draft','picked','draftStyles','draftInfo']) {
-          const id = prop === 'draft' || prop === 'picked' ? key : 'draft_' + key;
-          changes.push({prop, id, before:state[prop][id]});
+    const undoKey = 'workshop/undo';
+    function stamp(changes) {
+      return JSON.stringify(changes.map(({prop,id}) => state[prop][id]));
+    }
+    function restoreUndo(record = state.draftInfo[undoKey]) {
+      if (!record || !Array.isArray(record.changes)) return;
+      const {changes, applied, revision} = record;
+      const current = state.current;
+      const allowed = new Set();
+      for (const field of current.fields) {
+        allowed.add('draft/' + field.key);
+        allowed.add('draftInfo/recipe/' + field.key);
+        if (field.type === 'slot' || field.type === 'loras') {
+          allowed.add('picked/' + field.key);
+          allowed.add('draftStyles/draft_' + field.key);
+          allowed.add('draftInfo/draft_' + field.key);
         }
       }
-      for (const {field, group} of assignments) applyDraft(field, group.rows, name, structuredClone(group));
-      const stamp = () => JSON.stringify(changes.map(({prop,id}) => state[prop][id]));
-      const applied = stamp();
+      if (changes.some(change => !['draft','draftInfo','draftStyles','picked'].includes(change?.prop) ||
+          !allowed.has(change.prop + '/' + change.id))) return;
+      if (revision !== current.revision || applied !== stamp(changes)) return;
       undo = () => {
-        if (current !== state.current || current.revision !== revision || applied !== stamp()) {
+        if (current !== state.current || current.revision !== revision || applied !== stamp(changes)) {
           throw Error('管理器已变化，已保留当前编辑');
         }
         for (const {prop,id,before} of changes) {
           if (before === undefined) delete state[prop][id];
           else state[prop][id] = before;
         }
+        delete state.draftInfo[undoKey];
         $('run').replaceChildren();
         helpers.changed();
         render();
       };
       $('undo-styles').hidden = false;
+    }
+    function applyGroups(assignments, name, meta) {
+      const edits = meta.edits?.() || {}, recipe = meta.recipe;
+      if (!assignments.length && !Object.keys(edits).length) throw Error('请选择要载入的组或回填字段');
+      const keys = new Set();
+      for (const {field, group} of assignments) {
+        if (!field || !visible(field)) throw Error('请逐组确认目标管理器，或选择跳过');
+        if (keys.has(field.key)) throw Error('同一管理器只能接收一组，请调整目标或明确合并为单栈');
+        if (field.stage && group.stage !== 'unknown' && stageOf(field.stage) !== group.stage) throw Error('阶段与目标不一致，请核对后调整阶段');
+        if (group.active == null) throw Error('请先确认组开关');
+        validate(group.rows);
+        keys.add(field.key);
+      }
+      const changes = [];
+      for (const key of Object.keys(edits)) {
+        changes.push({prop:'draft', id:key, before:state.draft[key]});
+        changes.push({prop:'draftInfo', id:'recipe/'+key, before:state.draftInfo['recipe/'+key]});
+      }
+      for (const key of keys) {
+        for (const prop of ['draft','picked','draftStyles','draftInfo']) {
+          const id = prop === 'draft' || prop === 'picked' ? key : 'draft_' + key;
+          changes.push({prop, id, before:state[prop][id]});
+        }
+      }
+      for (const [key,next] of Object.entries(edits)) {
+        edit(key, next);
+        state.draftInfo['recipe/'+key] = {source:recipe};
+      }
+      for (const {field, group} of assignments) applyDraft(field, group.rows, name, structuredClone(group));
+      const record = {changes, applied:stamp(changes), revision:state.current.revision};
+      delete state.draftInfo[undoKey];
+      if (meta.check) state.draftInfo[undoKey] = record;
+      restoreUndo(record);
       modal.close();
       render();
-      notify('已临时载入 ' + assignments.length + ' 组画风');
+      notify('已临时载入 ' + assignments.length + ' 组画风' + (recipe ? ' · 配方版本 ' + recipe.version : ''));
     }
     $('undo-styles').onclick = guard(() => {
       undo();
@@ -483,26 +543,30 @@
       $('undo-styles').hidden = true;
     });
     function review(groups, name, meta) {
-      const available = managers().filter(field => visible(field));
+      const available = managers().filter(field => visible(field) && (!meta.fields || meta.fields.has(field.key)));
       const uniqueStages = new Set(groups.map(group => group.stage));
       for (const stage of uniqueStages) {
         if (groups.filter(group => group.stage === stage).length > 1) uniqueStages.delete(stage);
       }
       const targets = groups.map((group,i) => {
-        const matches = available.filter(f => f.stage === group.stage && f.bank !== 'layer');
-        const unique = uniqueStages.has(group.stage) && matches.length === 1;
-        const target = groups.length === 1 && meta.field ? meta.field : unique ? matches[0] : null;
-        return select([['','请选择管理器'], ['skip','跳过'], ...available.map(f => [f.key, f.label])],
+        const matches = available.filter(f => stageOf(f.stage) === group.stage && f.bank !== 'layer');
+        const unique = group.stage !== 'unknown' && uniqueStages.has(group.stage) && matches.length === 1;
+        const original = available.find(f => f.key === meta.managers?.[i]);
+        const target = original || (groups.length === 1 && meta.field ? meta.field : unique ? matches[0] : null);
+        return select([['','请选择管理器'], ['skip','跳过'], ...available.map(f => [f.key, f.label + ' · ' + f.key])],
           target?.key || '', '目标管理器 · ' + (i + 1));
       });
       const single = select([['','选择单栈导入方式'], ...groups.map((g,i) => [i,'仅第 ' + (i+1) + ' 组']),
         ...(groups.length > 1 ? [['all','合并全部管理器']] : [])], '', '导入分组');
       function useSingle() {
+        meta.check?.();
         if (!single.value) throw Error('请选择一组或明确合并');
         const chosen = single.value === 'all' ? groups : [groups[Number(single.value)]];
+        if (meta.check && chosen.some(g => g.active == null)) throw Error('请先确认组开关');
         if (chosen.some(g => g.active === false)) throw Error('单栈无法保留整组停用，请按组载入或先明确启用');
         const group = chosen.length === 1 ? chosen[0] : undefined;
-        editor(chosen.flatMap(g => g.rows), name, {field:meta.field, incoming:true, meta:{group}});
+        editor(chosen.flatMap(g => g.rows), name, {field:meta.field, incoming:true,
+          meta:{group, check:meta.check, guardDraft:meta.guardDraft, verify:meta.verify, recipe:meta.recipe}});
       }
       function show() {
         const list = el('div','ac-list');
@@ -511,20 +575,31 @@
           block.append(line(el('small','','替换到'), targets[i]));
           list.append(block);
         });
-        const apply = button('按组临时载入', () => {
+        function commit() {
+          meta.check?.();
           const selected = groups.flatMap((group,i) => targets[i].value === 'skip' ? [] :
             [{group, field:available.find(f => f.key === targets[i].value)}]);
-          applyGroups(selected, name);
-        }, 'ac-primary');
+          applyGroups(selected, name, meta);
+        }
+        async function verifyAndApply() {
+          if (apply.disabled) return;
+          apply.disabled = true;
+          try {
+            await meta.verify();
+            if (modal.open && apply.isConnected) commit();
+          } finally { apply.disabled = false; }
+        }
+        const apply = button(meta.check ? '仅本次应用' : '按组临时载入', meta.verify ? verifyAndApply : commit, 'ac-primary');
         const hint = meta.uncertain ? '旧档案不完整或已变更，停用行的原阶段和顺序待确认。请核对分组。' :
           '逐组选择当前分支的管理器，跳过的组不改动目标。';
-        dialog(name, el('small',meta.uncertain ? 'bad' : '', hint), list,
-          line(apply, button('另存到画风库', () => collect(groups, name, {...meta, back:show}))),
-          line(single, button('选择目标管理器', useSingle)));
+        const actions = line(apply);
+        if (groups.length) actions.append(button('另存到画风库', () => collect(groups, name, {...meta, back:show})));
+        dialog(name, ...(meta.details || []), ...(groups.length ? [el('small',meta.uncertain ? 'bad' : '', hint), list] : []),
+          actions, ...(groups.length ? [line(single, button('选择目标管理器', useSingle))] : []));
       }
       show();
     }
-    async function importArchive(item, field) {
+    async function importArchive(item, field, meta = {}) {
       const current = state.current, revision = current.revision;
       const params = new URLSearchParams({id:item.id, scope:item.scope});
       if (item.resource_id && item.version) {
@@ -541,12 +616,13 @@
       const version = resource?.version || style.archive_version;
       groups.forEach((group, order) => {
         group.order = order;
-        group.source = {scope:item.scope, resource_id:resource?.resource_id, version,
+        const source = meta.recipe || {scope:item.scope, resource_id:resource?.resource_id, version};
+        group.source = {...source,
           ...sourceFields(style,['model','model_version'])};
-        if (!group.version && version) group.version = version;
+        if (!group.version && version && !meta.recipe) group.version = version;
       });
       review(groups, style.slug || style.title || style.file || '画风',
-        {field, uncertain, ...sourceFields(style,['model','model_version'])});
+        {field, uncertain, ...sourceFields(style,['model','model_version']), ...meta});
     }
     async function browse(field = null) {
       const query = input('', '搜索画风或 LoRA', 'search');
@@ -610,7 +686,7 @@
     $('import').onclick = guard(() => browse());
     $('collect').onclick = selectManagers;
     return {widget, style, label, applyDraft, read, editorRows:loras.editor, editStyle, importRows, importArchive,
-      collect, preview, tags:loras.tags, reset, receive, refresh:loras.refresh};
+      collect, preview, exportGroups, review, restoreUndo, tags:loras.tags, reset, receive, refresh:loras.refresh};
   }
   window.ToolflowStyles = {connect};
 })();

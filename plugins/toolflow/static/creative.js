@@ -128,10 +128,25 @@
   function connect({state, styles, $, edit, render, value, activeFields:fields, recipeKeys, references,
       el, select, dialog, modal, button, guard, line, code, input, notify}) {
     const workflowName = () => $('select').selectedOptions[0]?.text || state.id;
+    function origin() {
+      const {version, revision, target, kind, variant} = state.current;
+      const branch = kind === 'mimi' ? value('mode') : variant ? value(variant) : null;
+      return {workflow:state.id, version, revision, target, branch};
+    }
+    function guardDraft() {
+      const current = state.current;
+      const stamp = () => JSON.stringify([origin(),state.draft,state.draftStyles,state.draftInfo,state.picked,state.preview]);
+      const before = stamp();
+      return () => {
+        if (!available() || state.loading || state.busy || state.scenePending || state.current !== current || before !== stamp()) {
+          throw Error('工作流、分支或草稿已变化，请重新发送');
+        }
+      };
+    }
     function snapshot() {
       const current = state.current;
       if (!current || state.loading) return null;
-      const draft = {version:current.version, revision:current.revision, edits:state.draft,
+      const draft = {version:current.version, revision:current.revision, target:current.target, edits:state.draft,
         styles:state.draftStyles, info:state.draftInfo, picked:state.picked, preview:state.preview,
         uploads:current.uploads, thumbnails:current.thumbnails, imageUndo:current.imageUndo};
       return {workflow:state.id, draft};
@@ -150,18 +165,20 @@
       const positive = main && value(main.key);
       const options = negatives.filter(f => (!f.zero || !value(f.zero)) && value(f.key));
       const negative = select(options.map(f => [f.key, f.label]), options[0]?.key, '随稿带入的负向提示词');
-      const params = {}, groups = [];
+      const check = guardDraft();
+      const params = {}, managers = [];
       for (const f of visibleFields) {
         const name = f.input || f.key;
         if (controls.has(name)) params[f.key] = {name, label:[f.section, f.label].join(' · '), value:value(f.key)};
-        if (f.type === 'loras' && value(f.key)?.length) groups.push({name:f.label, rows:value(f.key)});
+        if (f.type === 'loras' && value(f.key)?.length) managers.push(f);
       }
-      const stacks = [];
       if (state.current.kind === 'mimi') {
         for (const [side, name] of [['m','MOSS'], ['k','K2']]) {
           if (value('mode') !== '双采' && value('mode') !== name + ' 单采') continue;
-          const keys = recipeKeys(side).map(value).filter(Boolean);
-          if (keys.length) stacks.push({name, keys});
+          for (const key of recipeKeys(side)) {
+            const field = visibleFields.find(f => f.key === key && f.type === 'slot');
+            if (field && value(key)) managers.push(field);
+          }
         }
       }
       const include = input('', '附带画风', 'checkbox');
@@ -173,28 +190,29 @@
         negative.onchange = () => { preview.textContent = value(negative.value); };
         sections.push(line(negative), preview);
       }
-      if (stacks.length || groups.length) {
+      if (managers.length) {
         const label = el('label', 'ac-line');
-        label.append(include, '附带画风与 LoRA · ' + [...groups,...stacks].map(x => x.name).join('、'));
+        label.append(include, '附带画风与 LoRA · ' + managers.map(f => f.label).join('、'));
         sections.push(label);
       }
       const current = state.current;
       const deliver = button('送往创作中心', async () => {
         deliver.disabled = true;
         try {
-          const stylesToSend = include.checked ? [...groups] : [];
-          if (include.checked) {
-            for (const {name, keys} of stacks) stylesToSend.push({name, rows:(await styles.read(keys)).flat()});
-          }
+          const groups = include.checked ? await styles.exportGroups(managers) : [];
           if (!modal.open || !deliver.isConnected || state.current !== current) return;
-          send({positive, negative:negative.value ? value(negative.value) : '', params, groups:stylesToSend});
+          check();
+          send({positive, negative:negative.value ? value(negative.value) : '', params, groups, origin:origin()});
         } finally { deliver.disabled = false; }
       }, 'ac-primary');
       dialog('创作中心 · ' + workflowName(), ...sections, line(deliver, button('只打开创作中心', () => send({open:true}))));
     }
 
-    function previewDraft(data) {
-      const {changes, notes} = review(state.current, fields(), value, data);
+    async function previewDraft(data) {
+      const check = guardDraft();
+      const visible = fields();
+      const {changes, notes} = review(state.current, visible, value, data);
+      if (data.recipe) for (const change of changes) change.checked = false;
       const previews = [];
       const items = changes.map(item => {
         const box = input('', item.label, 'checkbox');
@@ -216,7 +234,41 @@
         block.append(label, preview);
         return block;
       });
+      if (data.recipe || data.groups) {
+        const meta = {check, guardDraft, fields:new Set(visible.map(f => f.key)),
+          details:[...notes.map(note => el('small', '', note)), ...items]};
+        if (data.recipe) {
+          const {scope, recipe_id, version, revision} = data.recipe;
+          meta.recipe = data.recipe;
+          meta.verify = async () => {
+            const query = new URLSearchParams({view:'recipe', scope, recipe_id, version});
+            const latest = await window.BridgeSDK.api('/api/intake/recipes?' + query);
+            if (latest.scope !== scope || latest.revision !== revision || latest.item?.scope !== scope ||
+                latest.item.recipe_id !== recipe_id || latest.item.version !== version) {
+              throw Error('配方来源或版本已变化，请重新选择');
+            }
+          };
+          meta.details.unshift(el('small', '', '配方 · ' + [scope, recipe_id, version].join(' / ')));
+          meta.edits = () => Object.assign({}, ...changes.filter(item => item.checked).map(item => item.edits));
+          if (data.archive) return styles.importArchive(data.archive, null, meta);
+          return styles.review([], data.title, meta);
+        }
+        if (data.origin.workflow === state.id) {
+          const current = origin();
+          if (Object.keys(current).some(key => current[key] !== data.origin[key]) ||
+              data.groups.some(group => !meta.fields.has(group.manager))) {
+            throw Error('原工作流、分支或画风已变化，请重新发送');
+          }
+          meta.managers = data.groups.map(group => group.manager);
+          const live = await styles.exportGroups(meta.managers.map(key => visible.find(f => f.key === key)));
+          check();
+          if (JSON.stringify(live) !== JSON.stringify(data.groups)) throw Error('原画风已变化，请重新发送');
+        }
+        const groups = data.groups.map(({name,manager,selection,...group}) => group);
+        return styles.review(groups, data.title, meta);
+      }
       const apply = button('应用所选项', () => {
+        check();
         const selected = changes.filter(x => x.checked);
         if (!selected.length) throw Error('请先勾选要应用的内容');
         for (const item of selected) for (const [key, next] of Object.entries(item.edits)) edit(key, next);
@@ -233,7 +285,8 @@
       const transferred = link?.restore(document, state.id);
       const saved = previous || transferred;
       if (saved) {
-        if (state.current.version === saved.version && state.current.revision === saved.revision) {
+        if (state.current.version === saved.version && state.current.revision === saved.revision &&
+            (saved.target === undefined || state.current.target === saved.target)) {
           Object.assign(state.draft, saved.edits);
           Object.assign(state.draftStyles, saved.styles);
           Object.assign(state.draftInfo, saved.info);
@@ -242,6 +295,7 @@
           state.current.uploads = saved.uploads;
           state.current.thumbnails = saved.thumbnails;
           state.current.imageUndo = saved.imageUndo;
+          styles.restoreUndo();
           render();
           notify('已恢复离开前的工作流草稿');
         } else notify('工作流版本或画风已更新，旧草稿未自动恢复', true);
@@ -251,10 +305,11 @@
       incoming = null;
       if (data.workflow !== state.id) return notify('目标工作流已不可用，请回创作中心重新选择', true);
       if (data.open) return;
-      if (data.archive) return guard(() => styles.importArchive(data.archive))();
+      if (state.busy || state.loading || state.scenePending) return notify('工作流正忙，请稍后重新发送', true);
+      if (data.archive && !data.recipe) return guard(() => styles.importArchive(data.archive))();
       if (data.items) return styles.importRows(data.items, data.title);
       if (data.file) return data.reference ? references.review([data.file]) : images.inspect([data.file], true);
-      previewDraft(data);
+      return guard(() => previewDraft(data))();
     }
 
     $('creative').onclick = guard(exportDraft);

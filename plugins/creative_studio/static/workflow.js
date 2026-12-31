@@ -10,7 +10,7 @@ function workflowPage(){
   return {title:S.p.title,positive:layout?M.positive(S.s,S.p):output(),negative:S.p.negative,layout,params};
 }
 
-async function workflowDestination(data){
+async function workflowDestination(data,verify){
   if(S.task)throw Error('请先等 AI 对话结束或停止对话');
   const page=S.p,mode=S.mode;
   const {items}=await BridgeSDK.api('/api/toolflow/v1/adapt',{method:'POST',body:JSON.stringify({op:'list'})});
@@ -20,25 +20,41 @@ async function workflowDestination(data){
   data??=workflowPage();
   const target=select([['','请选择工作流'],...items.map(x=>[x.id,x.name+' · '+x.id])],requested,()=>{},'目标工作流');
   if(!target.value)target.value='';
-  const send=async(button,open=false)=>{
+  const send=async(button,payload)=>{
+    if(target.disabled)return;
     if(!target.value)throw Error('请选择目标工作流');
     const workflow=target.value;
     button.disabled=target.disabled=true;
     try{
       await flush();
-      if(!modal.open||!target.isConnected||page!==S.p||mode!==S.mode||S.task)throw Error('页面已切换，请重新发送');
-      workflowLink.send(document,open?{workflow,open:true}:{...data,workflow}, {page:S.p.id,mode:S.mode});
+      if(verify&&!payload.open)await verify();
+      if(!modal.open||!target.isConnected||page!==S.p||mode!==S.mode||S.task||conflict)throw Error('页面已切换或版本冲突，请重新发送');
+      workflowLink.send(document,{...payload,workflow}, {page:S.p.id,mode:S.mode});
       modal.close();
     }finally{button.disabled=target.disabled=false;}
   };
-  const next=btn(data.file?(data.reference?'选择参考图输入':'打开工作流反查'):data.items||data.archive?'选择画风管理器':'预览回填',()=>send(next),'primary');
-  const back=btn('仅打开控制台',()=>send(back,true));
+  const groupedRecipe=data.recipe&&data.archive;
+  const action=(text,payload,cls='')=>{
+    const button=btn(text,()=>send(button,payload),cls);
+    return button;
+  };
+  const actions=row();
+  if(groupedRecipe){
+    const {title,archive,recipe}=data;
+    actions.append(action('仅发送画风分组',{title,archive,recipe},'primary'));
+    if(data.positive||data.negative||Object.keys(data.params||{}).length)actions.append(action('预览整稿与画风',data));
+  }else if(!data.open){
+    const label=data.file?(data.reference?'选择参考图输入':'打开工作流反查'):
+      data.items||data.archive||data.groups?'选择画风管理器':'预览回填';
+    actions.append(action(label,data,'primary'));
+  }
+  actions.append(action(data.open?'返回原稿':'仅打开控制台',{open:true}));
   const detail=data.file?data.file.name:[data.positive,data.negative].filter(Boolean).join('\n');
   const help=window.BridgeHelp.button('控制台按当前分支匹配正负提示词、画幅和首轮采样参数。空白提示词会跳过。区域可送往支持 MOSS 构图的工作流。预览后勾选需要的内容，再应用到草稿。','发送到工作流');
-  const actions=row(next,back);
   if(S.consoleDraft)actions.append(btn('查看带入的内容',()=>reviewWorkflow(S.consoleDraft)));
   dialog('发到工作流',row(el('strong','','目标工作流'),help),target,hint(data.title||''),
-    detail?el('pre','',detail):null,actions);
+    ...(groupedRecipe?[hint('仅发送画风分组会保留目标正文和参数。整稿预览中可逐项勾选。')]:[]),
+    ...(detail?[el('pre','',detail)]:[]),actions);
 }
 
 function workflowImage(file,reference=false,workflow){
@@ -92,13 +108,18 @@ function reviewWorkflow(data){
     sections.push(el('pre','',display),actions);
   }
   if(summary)sections.push(el('details','',el('summary','','画幅与采样参数'),el('pre','',summary)));
+  const sendGroups=chosen=>workflowDestination({title:chosen.length===1?chosen[0].name:title,
+    groups:chosen,origin:data.origin,workflow:data.workflow});
   for(const group of groups){
-    const lines=group.rows.map(item=>(item.active===false?'已停用 · ':'')+item.name+' · '+item.strength+' / '+(item.clipStrength??item.strength));
-    sections.push(el('details','',el('summary','',group.name+' · '+group.rows.length+' 条 LoRA'),
-      el('pre','',lines.join('\n')),row(btn('发回工作流编辑',()=>workflowDestination({title:group.name,items:group.rows,workflow:data.workflow})),
-        btn('在创作台编辑',()=>workflowPicker(group.rows)))));
+    const lines=group.rows.map(item=>[item.active===false?'已停用':'',item.name,item.version,
+      item.strength+' / '+(item.clipStrength??item.strength)].filter(Boolean).join(' · '));
+    const label=[group.name,group.active===false?'整组停用':'',group.version,group.rows.length+' 条 LoRA'].filter(Boolean).join(' · ');
+    const edit=()=>data.origin?sendGroups([group]):workflowDestination({title:group.name,items:group.rows,workflow:data.workflow});
+    sections.push(el('details','',el('summary','',label),el('pre','',lines.join('\n')),
+      row(btn('发回工作流编辑',edit),btn('在创作台编辑',()=>workflowPicker(group.rows)))));
   }
   const actions=row(btn('返回工作流',()=>workflowDestination({workflow:data.workflow,open:true,title})));
+  if(data.origin&&groups.length>1)actions.prepend(btn('发回全部分组',()=>sendGroups(groups)));
   if(display||summary||groups.length)actions.prepend(btn('作为 AI 附件',()=>{
     const text=JSON.stringify({positive,negative,params,groups},null,2);
     if(text.length>40000)throw Error('附件超过 4 万字，请减少画风条目后再试');

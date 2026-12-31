@@ -1,7 +1,7 @@
 /* Same-origin request channel for the active workshop only. */
 (function(){
   'use strict';
-  let ticket='', snapshot='', generation=-1;
+  let ticket='', snapshot='', generation=-1, stackPreview;
   const activeFrame=()=>document.getElementById('panelFrame');
   // A replaced workflow document needs a snapshot. A parked one still owns its live draft.
   const drafts=new Map();
@@ -86,6 +86,7 @@
         if(!bus.openTab('queue'))throw Error('任务中心暂不可用，请检查队列插件');
         return reply({ok:true});
       }
+      if(!bus.localAdmin?.())throw Error('请在本机管理员窗口重新打开面板');
       if(m.action==='creative.current')return reply({workflow:state.wf});
       if(state.loading||state.sending)throw Error('当前工作流正忙，请稍候');
       if(m.action==='creative.choose'){
@@ -103,24 +104,50 @@
         document.getElementById('positive').disabled) throw Error('请先在创作台选择有正向输入的工作流');
       const params=collectParams(), current=JSON.stringify([state.wf,params]);
       if(m.action==='creative.inspect'){
+        const stack=state.loraStack?checkedLoraStack(state.loraStack):null;
+        stackPreview=m.editStack ? window.MimiDraft.snapshot() : null;
+        stack?.forEach((row,i)=>{
+          const {version}=state.loraStack[i];
+          if(version)row.version=version;
+        });
         ticket=crypto.randomUUID();snapshot=current;generation=bus.generation();
         return reply({ticket,workflow:state.wf,slot,params,online:typeof launcher!=='undefined'&&launcher.online,negative:!document.getElementById('negative').hidden,
-          stack:state.loraStack?checkedLoraStack(state.loraStack):null,stackName:state.loraActiveKey});
+          stack,stackName:state.loraActiveKey});
       }
       if(!ticket || m.ticket!==ticket || snapshot!==current || generation!==bus.generation()) throw Error('创作台草稿有变化，请重新确认');
-      ticket='';
       if(m.action==='creative.lora'){
-        const f=visibleLoraFields(state.detail).find(x=>x.key===state.loraActiveKey);
-        if(!f||!Array.isArray(state.loraStack)||state.loraTarget!==loraTarget(f,currentVariant(state.detail)))
+        window.MimiDraft.checkPreview(stackPreview);
+        const fields=visibleLoraFields(state.detail),variant=currentVariant(state.detail);
+        const f=fields.find(x=>x.key===state.loraActiveKey);
+        if(!f||f.hidden||state.loraDetail!==state.detail||!Array.isArray(state.loraStack)||state.loraTarget!==loraTarget(f,variant))
           throw Error('当前变体没有可编辑的 LoRA 栈');
+        const [,node,inputName]=JSON.parse(state.loraTarget);
+        if(loraFieldError(state.detail,{...f,node,input:inputName})||fields.some(other=>{
+          const [,otherNode,otherInput]=JSON.parse(loraTarget(other,variant));
+          return other!==f&&otherNode===node&&otherInput===inputName;
+        }))throw Error('LoRA 映射重复或不可用，请核对当前变体');
         const entries=checkedLoraStack(m.items);
-        for(const item of entries){
-          const old=state.loraStack.find(x=>x.name===item.name);
-          if(old?.trigger)item.trigger=structuredClone(old.trigger);
-        }
+        if(!Array.isArray(m.origins)||m.origins.length!==entries.length)throw Error('请重新读取 LoRA 栈');
+        // Indices refer to the inspected stack, before deletions. New and renamed rows have no origin.
+        const used=new Set();
+        entries.forEach((item,i)=>{
+          const index=m.origins[i], version=m.items[i].version;
+          if(index===null){
+            if(version)item.version=version;
+            return;
+          }
+          const old=state.loraStack[index];
+          if(!Number.isInteger(index)||used.has(index)||old?.name!==item.name||old.version!==version)
+            throw Error('LoRA 来源有变化，请重新读取');
+          used.add(index);
+          if(old.version)item.version=old.version;
+          if(old.trigger)item.trigger=structuredClone(old.trigger);
+        });
+        ticket='';stackPreview=null;
         saveUndo();state.loraStack=entries;state.loraDirty=true;
         renderLoraEditor();keepDraft();return reply({ok:true});
       }
+      ticket='';stackPreview=null;
       if(typeof m.text!=='string'||typeof m.negative!=='string') throw Error('提示词格式无效');
       saveUndo();
       document.getElementById('positive').value=m.text;
