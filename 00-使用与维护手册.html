@@ -50,7 +50,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 <h3 id="start-3">确认打开的是哪一份 Studio</h3>
 <ul>
 <li>默认网页地址为 <code>http://127.0.0.1:8196/</code>。改过端口时以 <code>config.json</code> 的 <code>web_port</code>、前台启动终端或桌面服务状态中的 <code>port=</code> 为准。桌面窗口本身不显示端口。</li>
-<li>在 Windows 包根的 PowerShell 运行 <code>&amp; &#x27;.\Bridge Studio.exe&#x27; --status | Out-Host</code> 检查桌面服务。关闭窗口会收到托盘，右键图标可打开程序所在目录或「退出后台服务」。<a href="#desktop">桌面服务和托盘</a></li>
+<li>在 Windows 包根的 PowerShell 运行 <code>&amp; &#x27;.\Bridge Studio.exe&#x27; --status | Out-Host</code> 检查桌面服务。首次关窗会询问并记住选择。右键托盘图标可修改关窗行为、恢复询问或退出后台服务。<a href="#desktop">桌面服务和托盘</a></li>
 <li>浏览器可直接打开包根 <code>00-使用与维护手册.html</code>。想先体验本地功能，请把一张保留参数的测试图拖进「图库」，打开详情，核对后关闭。确认需要保存时再选库入库。<a href="#use">从一张图开始</a></li>
 </ul>
 <h3 id="start-4">第一次连接 ComfyUI</h3>
@@ -480,24 +480,33 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>原图/缩略图/原始数据的版权归原作者 ギア（@giaaibusi，<code>https://ai-pose-gallery.pages.dev/</code>），中文版由 Anhao 维护；<strong>非商业使用，再分发/转载/再售以原作者条款为准</strong>。本插件与上游无隶属或背书关系。</li>
 <li>当前版本参考库仅做浏览、复制参考信息与设为 3D 参考底图（仅当前会话），不写入工程 JSON，也不把 2D 参考图自动转成 3D 关节角度。</li>
 </ul>
-<p><a href="#previz">工程格式、CLI 参数和接口权限</a> · <a href="#creative-studio">创作中心的区域与分镜</a></p></section><section id="desktop"><a class="back" href="#home">回到首页 ↑</a><h2>Windows x64 桌面与后台</h2><div class="toc"><a href="#desktop-1">选择启动方式</a><a href="#desktop-2">查状态和端口</a><a href="#desktop-3">打开 ComfyUI 与拖出图片</a><a href="#desktop-4">维护程序与构建</a></div><p>Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。直接双击 <code>Bridge Studio.exe</code> 打开工作台，渲染异常可退出后用 <code>--cpu</code> 尝试软件渲染。</p>
+<p><a href="#previz">工程格式、CLI 参数和接口权限</a> · <a href="#creative-studio">创作中心的区域与分镜</a></p></section><section id="desktop"><a class="back" href="#home">回到首页 ↑</a><h2>Windows x64 桌面与后台</h2><div class="toc"><a href="#desktop-1">选择启动方式</a><a href="#desktop-2">关闭主窗口</a><a href="#desktop-3">查状态和端口</a><a href="#desktop-4">打开 ComfyUI 与拖出图片</a><a href="#desktop-5">维护程序与构建</a></div><p>Windows 包自带 Python 运行时。桌面主程序使用 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。直接双击 <code>Bridge Studio.exe</code> 打开工作台，渲染异常可退出后用 <code>--cpu</code> 尝试软件渲染。</p>
 <h3 id="desktop-1">选择启动方式</h3>
 <table>
 <tr><th>启动方式</th><th>重新打开</th><th>退出</th></tr>
-<tr><td>开始菜单或 <code>Bridge Studio.exe</code></td><td>关窗转入托盘，单击图标或再次打开主程序恢复窗口</td><td>托盘右键或「设置 → 维护 → 退出后台服务」</td></tr>
-<tr><td><code>Bridge Studio.exe --start</code></td><td>独立后台在通知区域显示图标，单击或双击用默认浏览器打开</td><td>托盘右键或确认是 <code>background</code> 后使用 <code>--stop</code></td></tr>
+<tr><td>开始菜单或 <code>Bridge Studio.exe</code></td><td>单击托盘图标或再次打开主程序，恢复窗口或连接原后台</td><td>托盘右键或「设置 → 维护 → 退出后台服务」</td></tr>
+<tr><td><code>Bridge Studio.exe --start</code></td><td>仅启动后台，单击托盘图标打开桌面工作台</td><td>托盘右键或确认是 <code>background</code> 后使用 <code>--stop</code></td></tr>
 <tr><td><code>启动面板.cmd</code> 或 <code>bin\comfyctl-web.cmd</code></td><td>默认带 <code>--tray</code>，在终端核对地址</td><td>回到启动终端或使用托盘菜单</td></tr>
 </table>
 <p>桌面固定回环监听，网页脚本遵循 <code>config.json</code> 的 <code>web_host</code>。手动运行 <code>py/main.py web</code> 时可加 <code>--tray</code>。托盘仅在 Windows 生效，后台图标可在任务栏设置中显示，图标初始化失败时可从浏览器访问实际端口。右键「打开程序所在目录」可确认副本。</p>
-<h3 id="desktop-2">查状态和端口</h3>
+<h3 id="desktop-2">关闭主窗口</h3>
+<p>第一次点 × 时选择并记住关窗行为。右键托盘图标，在「关闭主窗口时」里可以改选或选择「恢复询问（默认）」。取消会保留窗口和原设置。最小化只收起窗口到任务栏。</p>
+<ul>
+<li>挂起到托盘会隐藏窗口，保留页面以便快速恢复。</li>
+<li>纯后台会释放主窗口、工具窗口和嵌入页。单击托盘图标重新连接同一个服务，工作台会恢复草稿和任务记录。</li>
+<li>完全退出会停止后台服务。有未结束任务时还需确认。停止派发后，已交给 ComfyUI 的任务仍可能继续执行。</li>
+<li>智能判断会在有未结束任务时进入纯后台，空闲时完全退出。</li>
+</ul>
+<p>工作台先保存草稿并确认后台已接管提交。保存失败、接管未确认或超时会保留窗口，请核对任务记录后重试。后台已接管的待核对回执可在恢复窗口后查看。托盘菜单可查看任务进度、暂停后续派发或恢复派发。</p>
+<h3 id="desktop-3">查状态和端口</h3>
 <p>在 Windows 包根打开 PowerShell，运行只读查询。</p>
 <div class="lang">powershell</div><pre><code>&amp; &#x27;.\Bridge Studio.exe&#x27; --status | Out-Host
 $LASTEXITCODE</code></pre>
 <p><code>desktop</code> 或 <code>background</code> 会带进程号和端口。<code>stopped</code>（3）时还需检查前台脚本，<code>conflict</code>（4）时核实服务归属和权限。模型生成任务由 ComfyUI 执行，停机前先核对队列。<a href="#care">停机和备份</a></p>
-<h3 id="desktop-3">打开 ComfyUI 与拖出图片</h3>
+<h3 id="desktop-4">打开 ComfyUI 与拖出图片</h3>
 <p>在顶栏选择本机实例，点「ComfyUI」打开独立页签。启动中可按批次查看日志，服务就绪后重新检测。切回工作台会保留画布，关闭页签后服务继续运行。网页版或远程实例使用浏览器打开。</p>
 <p>在图库按 Alt 拖动或长按约 0.45 秒拖出文件。选择原图、无数据副本或 BridgeShare 后，等副本就绪再松手。多选拖出最多 64 项。<a href="#use">图库操作</a></p>
-<h3 id="desktop-4">维护程序与构建</h3>
+<h3 id="desktop-5">维护程序与构建</h3>
 <p>包根的 <code>卸载 Bridge Studio.exe</code> 是独立 x64 .NET Framework 4.8 WinForms 工具，可离线运行，无需 Python、WebView 或提权。安装版从「已安装的应用」卸载，重新运行安装器可修复。便携版可预览后移走或恢复已核验程序文件。<a href="#restore">卸载、恢复与票据用法</a></p>
 <p>在独立 Windows x64 构建目录使用 .NET Framework 4.8 编译器。<code>tools/portable.py</code> 先准备公开源码和桌面组件，再由 <code>companions/desktop/build_removal.py</code> 绑定清单并编译卸载器。用可信渠道的 <code>SHA256SUMS</code> 核验发布附件。<a href="#build">构建、测试与发行</a></p></section><section id="care"><a class="back" href="#home">回到首页 ↑</a><h2>停机、备份与迁移</h2><div class="toc"><a href="#care-1">认准正在使用的实例</a><a href="#care-2">停止写入并退出后台</a><a href="#care-3">确认数据根与外置目录</a><a href="#care-4">做一份可验证的备份</a><a href="#care-5">用副本试还原或迁移</a><a href="#care-6">工作流缺节点或依赖安装后仍报错</a><a href="#care-7">快照只恢复了一部分怎么办？</a><a href="#care-8">日常检查和交接</a></div><p>升级前请准备一份能独立还原的用户资料副本。安装器处理程序文件，便携版的 <code>.bridge-undo-</code> 只保存移走的程序文件。外部图库、工作流和数据库需要单独备份。</p>
 <h3 id="care-1">认准正在使用的实例</h3>
@@ -516,7 +525,7 @@ $LASTEXITCODE</code></pre>
 <h3 id="care-2">停止写入并退出后台</h3>
 <ol>
 <li>暂停新提交、下载和导入。记下任务号，保存草稿，处理 AstrBot 采集箱中的待审候选。任务记忆会随框架重启清空。ComfyUI 已收到的任务仍可继续，请核对输出目录是否还在写入。</li>
-<li><strong>桌面窗口</strong>点 X 会转入托盘。从托盘右键菜单或「设置 → 维护」选「退出后台服务」。<strong>网页前台</strong>请回到对应终端停止，或用该实例的托盘或本机维护页退出。单独关闭浏览器不会停止程序。</li>
+<li><strong>桌面窗口</strong>首次点 × 会询问关窗行为，挂起到托盘和纯后台都会保留服务。从托盘右键菜单或「设置 → 维护」选「退出后台服务」。<strong>网页前台</strong>请回到对应终端停止，或用该实例的托盘或本机维护页退出。单独关闭浏览器不会停止程序。</li>
 <li>确认模式为 <code>background</code> 且目标为该实例时，可用下列命令停止独立后台。随后再次查询状态，核对终端和文件占用。发现冲突时回到原启动入口处理。</li>
 </ol>
 <div class="lang">powershell</div><pre><code>&amp; &#x27;.\Bridge Studio.exe&#x27; --stop | Out-Host

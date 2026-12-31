@@ -63,7 +63,8 @@ def build(sdk, out):
     subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/debug-', '/codepage:65001',
                     '/out:' + str(payload / EXE), '/win32manifest:' + str(HERE / 'app.manifest'),
                     '/win32icon:' + str(ico), *('/reference:' + x for x in refs),
-                    str(HERE / 'Desktop.cs'), str(HERE / 'Service.cs')], cwd=HERE, check=True)
+                    '/resource:' + str(HERE / 'before-close.js') + ',before-close.js',
+                    str(HERE / 'Desktop.cs'), str(HERE / 'CloseRequest.cs'), str(HERE / 'Service.cs')], cwd=HERE, check=True)
     pe = (payload / EXE).read_bytes()
     offset = struct.unpack_from('<I', pe, 0x3c)[0]
     if struct.unpack_from('<H', pe, offset + 24 + 68)[0] != 2:

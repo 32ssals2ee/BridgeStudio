@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,16 +94,86 @@ class DesktopContract(unittest.TestCase):
 # Exercise the actual LocalService class in a process with no UI or WebView references.
 # A private stdin marker lets tests close the simulated form, or exit without Dispose.
 HARNESS = '''using System;
+using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using BridgeDesktop;
 class Session {
-    static int Main() {
+    static void Check(bool condition) {
+        if (!condition) throw new InvalidOperationException("Close contract failed");
+    }
+
+    static async Task CheckClose(string path) {
+        Check(ClosePreference.Read(path) == "ask");
+        foreach (string value in ClosePreference.Choices) {
+            ClosePreference.Remember(path, value);
+            Check(ClosePreference.Read(path) == value);
+            ClosePreference.Remember(path, "tray");
+            Check(ClosePreference.Read(path) == value);
+            File.WriteAllText(path, "ask");
+        }
+        File.WriteAllText(path, "unknown");
+        Check(ClosePreference.Read(path) == "ask");
+        Check(ClosePreference.Resolve("smart", true) == "background");
+        Check(ClosePreference.Resolve("smart", false) == "exit");
+        Check(ClosePreference.Resolve("tray", true) == "tray");
+
+        const string url = "http://127.0.0.1:49123/";
+        var request = new CloseRequest("doc", url);
+        string prefix = "close-result " + request.Challenge + " ";
+        var result = request.WaitAsync(Task.CompletedTask, 2000);
+        request.Reply("other", url, prefix + "idle");
+        request.Reply("doc", url + "plugin/", prefix + "idle");
+        request.Reply("doc", url, "close-result wrong idle");
+        Check(!result.IsCompleted);
+        request.Reply("doc", url, prefix + "active");
+        request.Reply("doc", url, prefix + "idle");
+        Check(await result);
+
+        var denied = new CloseRequest("doc", url);
+        denied.Reply("doc", url, "close-result " + denied.Challenge + " failed");
+        try { await denied.WaitAsync(Task.CompletedTask, 2000); Check(false); }
+        catch (OperationCanceledException) { }
+        var expired = new CloseRequest("doc", url);
+        try { await expired.WaitAsync(Task.CompletedTask, 10); Check(false); }
+        catch (TimeoutException) { }
+        var retry = new CloseRequest("doc", url);
+        retry.Reply("doc", url, "close-result " + expired.Challenge + " active");
+        retry.Reply("doc", url, "close-result " + retry.Challenge + " idle");
+        Check(!await retry.WaitAsync(Task.CompletedTask, 2000));
+    }
+
+    static int Main(string[] args) {
+        if (args.Length == 1) {
+            CheckClose(args[0]).GetAwaiter().GetResult();
+            return 0;
+        }
         SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
         using (var local = new LocalService()) {
             local.Stopped += delegate { Console.WriteLine("exited"); };
             local.Start(CancellationToken.None).GetAwaiter().GetResult();
             Console.WriteLine(local.OwnsPort ? "ready" : "failed");
-            if (Console.ReadLine() == "crash") Environment.Exit(0);
+            string action = Console.ReadLine();
+            if (action == "crash") Environment.Exit(0);
+            if (action == "detach-retry") {
+                try { local.Detach(); return 1; } catch (System.IO.IOException) { }
+                if (!local.OwnsPort) return 1;
+                local.Detach();
+            }
+            if (action == "detach" || action == "detach-crash") {
+                local.Detach();
+                if (action == "detach-crash") Environment.Exit(0);
+                local.Detach();
+                if (!local.OwnsPort) return 1;
+            }
+            if (action == "exit") {
+                local.Exit();
+                if (!local.CleanExit) return 1;
+            }
+            if (action == "stale") {
+                try { local.Detach(); return 1; } catch (Conflict) { }
+                try { local.Exit(); return 1; } catch (Conflict) { }
+            }
         }
         return 0;
     }
@@ -146,11 +217,40 @@ class DesktopLifecycle(unittest.TestCase):
             dest = cls.root / f.relative_to(ROOT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dest)
+        # The isolated Python host runs outside offline.py's network guard.
+        # Stub external update checks and the actual notification-area window.
+        (cls.root / 'py/agentbridge/services/update.py').write_text('def start_check(): return {}\n')
+        # Inject a single lost acknowledgement after the host has committed the transfer.
+        with (cls.root / 'py/agentbridge/__init__.py').open('a', encoding='utf-8') as package:
+            package.write('''
+import _winapi
+from pathlib import Path
+_write = _winapi.WriteFile
+def write_reply(handle, data, *args):
+    marker = Path('drop-ack')
+    if data.startswith(b'DETACHED ') and marker.exists():
+        marker.unlink()
+        raise BrokenPipeError()
+    return _write(handle, data, *args)
+_winapi.WriteFile = write_reply
+''')
+        with (cls.root / 'py/agentbridge/tray.py').open('a', encoding='utf-8') as tray:
+            tray.write('''
+def record_icon(self):
+    from agentbridge.services import web
+    wired = (callable(self._desktop_open) and callable(self._desktop_exit)
+             and self._desktop_exit is web.request_desktop_exit)
+    with (self.root_dir / 'icons.txt').open('a', encoding='ascii') as out:
+        print(os.getpid(), wired, file=out)
+    return True
+TrayIcon.start = record_icon
+''')
         (work / 'Session.cs').write_text(HARNESS, encoding='utf-8')
         cls.session = cls.root / 'Session.exe'
         csc = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         subprocess.run([csc, '/nologo', '/platform:x64', '/codepage:65001', '/out:' + str(cls.session),
-                        work / 'Session.cs', SOURCE / 'Service.cs'], check=True, cwd=work, env=cls.env)
+                        work / 'Session.cs', SOURCE / 'Service.cs', SOURCE / 'CloseRequest.cs'],
+                       check=True, cwd=work, env=cls.env)
 
     def setUp(self):
         with reserve() as s:
@@ -177,6 +277,9 @@ class DesktopLifecycle(unittest.TestCase):
         for path, digest in manifest.items():
             self.assertEqual(hashlib.sha256((self.root / path).read_bytes()).hexdigest(), digest)
         pe = (self.root / EXE).read_bytes()
+        self.assertIn((SOURCE / 'before-close.js').read_bytes(), pe)
+        subprocess.run([self.session, self.root.parent / 'prefs/close-action'], cwd=self.root.parent,
+                       env=self.env, timeout=10, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(struct.unpack_from('<H', pe, struct.unpack_from('<I', pe, 60)[0] + 92)[0], 2)
         with self.assertRaises(FileExistsError):
             BUILD['install'](self.build, self.root)
@@ -222,13 +325,16 @@ class DesktopLifecycle(unittest.TestCase):
         finally:
             version.write_bytes(original)
 
-    def test_abandoned_client(self):
-        import _winapi as win
-        identity = self.command('--start')
+    def instance_name(self):
         sid = subprocess.check_output([str(Path(os.environ['SystemRoot']) / 'System32' / 'whoami.exe'),
                                        '/user', '/fo', 'csv', '/nh']).strip().rsplit(b',', 1)[1].strip(b'"')
         key = hashlib.sha256((str(self.root) + '\\').upper().encode('utf-8') + b'|' + sid).hexdigest().upper()
-        pipe = '\\\\.\\pipe\\BridgeStudio-' + key
+        return 'BridgeStudio-' + key
+
+    def test_abandoned_client(self):
+        import _winapi as win
+        identity = self.command('--start')
+        pipe = '\\\\.\\pipe\\' + self.instance_name()
         win.WaitNamedPipe(pipe, 3000)
         handle = win.CreateFile(pipe, 0xc0000000, 0, 0, 3, 0, 0)
         try:
@@ -270,7 +376,7 @@ class DesktopLifecycle(unittest.TestCase):
             time.sleep(0.05)
         self.fail('Session did not report its lifecycle event in time')
 
-    def session_case(self, attached=False, crash=False, stop=False):
+    def session_case(self, attached=False, action='close', stop=False):
         if attached:
             identity = self.command('--start')
         with subprocess.Popen([self.session], cwd=self.root.parent, env=self.env, stdin=subprocess.PIPE,
@@ -282,35 +388,94 @@ class DesktopLifecycle(unittest.TestCase):
                     if stop:
                         self.command('--stop')
                         self.assertEqual(self.session_line(p, 55), b'exited')
+                        if action == 'stale':
+                            identity = self.command('--start')
                 else:
-                    self.assertRegex(self.command('--status'), rf'^desktop pid=\d+ port={self.port}$')
+                    identity = self.command('--status')
+                    self.assertRegex(identity, rf'^desktop pid=\d+ port={self.port}$')
                     self.command('--start', expected=(4,))
                     self.command('--stop', expected=(4,))
             finally:
-                _, errors = p.communicate(b'crash\n' if crash else b'close\n', timeout=15)
+                _, errors = p.communicate((action + '\n').encode('ascii'), timeout=15)
             self.assertEqual(p.returncode, 0, errors[:120])
-        if attached and not stop:
+        if action.startswith('detach'):
+            identity = identity.replace('desktop', 'background')
+            self.assertEqual(self.command('--status'), identity)
+        elif action == 'stale' or (attached and not stop and action != 'exit'):
             self.assertEqual(self.command('--status'), identity)
         else:
-            if crash:
+            if action == 'crash':
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     if self.command('--status', expected=(0, 1, 3, 4)) == 'stopped':
                         break
                     time.sleep(0.1)
             self.command('--status', expected=(3,))
+        return identity
 
     def test_owned(self):
         self.session_case()
+        self.session_case(action='exit')
 
     def test_owner_crash(self):
-        self.session_case(crash=True)
+        self.session_case(action='crash')
+        self.session_case(action='detach-crash')
+        self.command('--stop')
+        marker = self.root / 'drop-ack'
+        marker.touch()
+        self.addCleanup(marker.unlink, missing_ok=True)
+        self.session_case(action='detach-retry')
+        self.assertFalse(marker.exists())
 
     def test_attach_and_close(self):
         self.session_case(attached=True)
+        self.command('--stop')
+        icons = self.root / 'icons.txt'
+        icons.unlink(missing_ok=True)
+        identity = self.session_case(action='detach')
+        self.assertEqual(self.session_case(attached=True, action='detach'), identity)
+        self.check_window_events(identity)
+        pid = identity.split()[1].split('=')[1]
+        self.assertEqual(icons.read_text(encoding='ascii').splitlines(), [pid + ' True'])
+        self.assertFalse((self.root / '.state/desktop/WebView2').exists())
+
+    def check_window_events(self, identity):
+        import _winapi as win
+        host = runpy.run_path(str(SOURCE / 'desktop_host.py'))
+        name = self.instance_name()
+        wake = 'Local\\' + name + '-activate'
+        self.assertFalse(host['_request_exit'](name))
+        with patch('os.startfile') as launch:
+            self.assertFalse(host['_activate_window'](name))
+            launch.assert_not_called()
+            host['_open_panel'](name, self.root)
+            launch.assert_called_once_with(self.root / EXE, cwd=self.root)
+        wrong_type = win.CreateMutexW(0, False, wake)
+        try:
+            with self.assertRaises(OSError):
+                host['_request_exit'](name)
+            self.command('--stop', expected=(4,))
+        finally:
+            win.CloseHandle(wrong_type)
+        activate = win.CreateEventW(0, False, False, wake)
+        try:
+            with self.assertRaises(OSError):
+                host['_request_exit'](name)
+            self.command('--stop', expected=(4,))
+            request = win.CreateEventW(0, False, False, 'Local\\' + name + '-exit-request')
+            try:
+                self.assertTrue(host['_request_exit'](name))
+                self.assertEqual(win.WaitForSingleObject(request, 100), win.WAIT_OBJECT_0)
+                self.assertEqual(self.command('--status'), identity)
+                self.assertEqual(self.session_case(attached=True, action='exit'), identity)
+            finally:
+                win.CloseHandle(request)
+        finally:
+            win.CloseHandle(activate)
 
     def test_exit_notification(self):
         self.session_case(attached=True, stop=True)
+        self.session_case(attached=True, stop=True, action='stale')
 
 
 if __name__ == '__main__':

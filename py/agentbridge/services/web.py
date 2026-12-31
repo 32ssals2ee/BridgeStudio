@@ -10,6 +10,7 @@ from .. import config
 
 # Installed only by the Windows companion. A standalone web server has no window.
 activate_desktop = None
+request_desktop_exit = None
 
 
 def register(sub, root):
