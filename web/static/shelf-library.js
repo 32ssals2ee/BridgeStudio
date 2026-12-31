@@ -37,7 +37,8 @@
   const assets = '/api/intake/assets';
   const indexed = () => picker.value === 'indexed';
   const statusNames = {offline:'原图离线', missing:'原图缺失', modified:'原图已修改', moved:'原图已移动', denied:'原图无访问权限'};
-  let request, renderTimer, resumeAt;
+  let request, renderTimer, resumeAt, first, suspended, instance;
+  const comparisons = new Map();
   let scope, cursor, total, items = [], legacy = [], retry = false;
   const dropped = [];
   const say = value => { message.textContent = value; };
@@ -59,6 +60,8 @@
   }
   function closeLibrary() {
     cancelReads();
+    suspended = null;
+    first = null;
     resumeAt = null;
     view.clear();
     items = [];
@@ -67,9 +70,50 @@
   }
   ui.addEventListener('cancel', closeLibrary);
   ui.addEventListener('close', () => { if (!ui.open) closeLibrary(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) closeLibrary(); });
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) {
+      cancelReads();
+      detailRequest?.abort();
+      if (ui.open) {
+        suspended ||= {focus:document.activeElement?.closest?.('.library-card')?.dataset.index};
+        resumeAt ??= view.anchor() ?? grid.scrollTop;
+        view.clear();
+        picker.disabled = query.disabled = more.disabled = true;
+      }
+      for (const item of dropped) {
+        if (item.url) URL.revokeObjectURL(item.url);
+        item.url = '';
+      }
+      return;
+    }
+    if (!suspended || !ui.open || !visible()) return;
+    const {signal} = request = new AbortController();
+    try {
+      const [host, registry] = await Promise.all([api('/api/instances', {signal}), api('/api/plugins', {signal})]);
+      if (signal.aborted || !visible()) return;
+      const enabled = new Set(registry.plugins.map(p => p.id));
+      const expected = instance || $('#instanceSel')?.value;
+      if ((expected && expected !== host.active) || !registry.local_admin || !enabled.has('gallery') ||
+          (picker.value !== 'temporary' && !enabled.has('intake'))) {
+        closeLibrary();
+        return;
+      }
+      const {focus} = suspended;
+      instance = host.active;
+      suspended = request = null;
+      picker.disabled = query.disabled = more.disabled = false;
+      if (!items.length) return refresh();
+      resumeLibrary();
+      if (focus != null) grid.querySelector('[data-index="' + focus + '"] .library-detail')?.focus({preventScroll:true});
+    } catch (error) {
+      if (!signal.aborted) {
+        request = null;
+        say('暂时无法核对实例，请切回重试。' + error.message);
+      }
+    }
+  });
   function resumeLibrary() {
-    if (resumeAt == null || !ui.open || !visible()) return;
+    if (suspended || resumeAt == null || !ui.open || !visible()) return;
     const anchor = resumeAt;
     resumeAt = null;
     view.set(items, anchor);
@@ -172,8 +216,68 @@
     const [scope,relative] = jump.parts;
     return readItem({source:jump.type, scope, relative});
   };
-  function createCard(item) {
+  // Object URLs on mounted thumbnails expire when the virtual window moves.
+  // Keep the filtered group's source identities for paging and comparison.
+  function previewRow(item) {
+    const row = {external:true, previewOnly:true, kind:'image', source:'preview',
+      name:item.name, relative:item.name, url:item.url};
+    if (item.source === 'asset') {
+      const ref = reference(item);
+      row.preview = assets + '/preview?' + ref + '&size=640';
+      row.url = assets + '/original?' + ref;
+    } else if (local(item)) {
+      item.url ||= URL.createObjectURL(item.file);
+      row.url = item.url;
+    } else {
+      row.checkSource = signal => locate(item, signal);
+    }
+    return row;
+  }
+  function quickView(item) {
+    const index = items.indexOf(item);
+    if (index < 0 || !ui.open || lightbox.open) return;
+    cancelReads();
+    showCount();
+    const rows = items.map(previewRow);
+    return shelf().open(rows[index], rows);
+  }
+  function paintChoice(button, item) {
+    const text = !first ? '对比' : first === item ? '取消 A' : '对比 B';
+    button.textContent = text;
+    button.setAttribute('aria-label', (first ? text : '选为对比 A') + ' · ' + item.name);
+    button.setAttribute('aria-pressed', String(first === item));
+  }
+  function compare(item) {
+    if (!ui.open || lightbox.open || !items.includes(item)) return;
+    const a = first;
+    first = a ? null : item;
+    comparisons.forEach(paintChoice);
+    if (first) return say('已选 A · ' + item.name + '，请选择另一张图片');
+    showCount();
+    if (a === item) return;
+    cancelReads();
+    shelf().compareImages([previewRow(a), previewRow(item)]);
+  }
+  ui.addEventListener('keydown', event => {
+    if (event.isComposing || event.defaultPrevented || lightbox.open) return;
+    if (event.key === 'Escape' && first) {
+      event.preventDefault();
+      compare(first);
+    } else if (event.key === 'Enter' && event.altKey && !event.ctrlKey && !event.metaKey) {
+      const card = event.target.closest('.library-card') || grid.querySelector('.library-card:hover');
+      if (!card) return;
+      event.preventDefault();
+      if (!event.repeat) card.querySelector('.library-preview').click();
+    }
+  });
+  function createCard(item, index) {
+    const card = document.createElement('div');
+    card.className = 'library-card';
+    card.setAttribute('data-index', String(index));
+    if (local(item) && !item.url) item.url = URL.createObjectURL(item.file);
     const btn = action('', () => readItem(item));
+    btn.className = 'library-detail';
+    btn.setAttribute('aria-keyshortcuts', 'Alt+Enter');
     const img = new Image();
     img.alt = '';
     img.onerror = () => {
@@ -189,11 +293,30 @@
     btn.append(img, label);
     const url = item.source === 'asset' ? assets + '/preview?' + reference(item) + '&size=320' : item.url;
     window.ShelfGrid.image(img, url);
-    return btn;
+    const preview = document.createElement('button');
+    preview.type = 'button';
+    preview.textContent = '预览';
+    preview.onclick = () => quickView(item);
+    preview.className = 'library-preview';
+    preview.title = '预览（Alt+Enter）';
+    preview.setAttribute('aria-label', '预览 · ' + item.name);
+    const pair = document.createElement('button');
+    pair.type = 'button';
+    pair.onclick = () => compare(item);
+    comparisons.set(item, pair);
+    paintChoice(pair, item);
+    const tools = document.createElement('div');
+    tools.className = 'library-tools';
+    tools.append(preview, pair);
+    card.append(btn, tools);
+    return card;
   }
   const more = action('加载更多', fetchPage);
   const view = window.ShelfGrid({grid, scroller:grid, create:createCard,
-    dispose:card => window.ShelfGrid.release(card.firstElementChild),
+    dispose:(card, item) => {
+      comparisons.delete(item);
+      window.ShelfGrid.release(card.firstElementChild.firstElementChild);
+    },
     nearEnd:() => {
       if (indexed() && !more.hidden && !retry) fetchPage();
     }
@@ -278,6 +401,8 @@
   }
   function refresh(delay = false) {
     cancelReads();
+    suspended = null;
+    first = null;
     resumeAt = null;
     more.hidden = true;
     retry = false;
@@ -296,6 +421,8 @@
     else return load();
   }
   function browse(temporary=false) {
+    instance = $('#instanceSel')?.value;
+    picker.disabled = query.disabled = more.disabled = false;
     if (!ui.open) ui.showModal();
     picker.value = temporary ? 'temporary' : 'indexed';
     query.value = '';
@@ -310,6 +437,7 @@
   };
   query.oninput = () => refresh(true);
   ui.querySelector('[data-bottom]').append(more, action('清空临时图片', () => {
+    if (suspended) return;
     for (const item of dropped) URL.revokeObjectURL(item.url);
     dropped.length = 0;
     if (picker.value === 'temporary') refresh();
