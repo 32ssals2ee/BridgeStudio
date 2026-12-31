@@ -28,8 +28,21 @@ TRUSTED_BUILTINS = frozenset((
     "toolflow", "web", "workflow",
 ))
 
+# 发行版持有执行身份。新官方插件可同进程执行，门面仍按各自的声明授权。
+OFFICIAL_PLUGINS = TRUSTED_BUILTINS | {"console", "webui", "node_manager", "model_hub", "env_manager"}
+CORE_PLUGINS = frozenset((
+    "web", "meta", "setup", "status", "workflow", "toolflow", "run", "queue", "batch",
+    "studio", "image", "models", "lora", "prompt", "preset", "style", "gallery", "annotations", "intake",
+))
+
+# 只开放经审查的只读接口。调用仍要通过原始会话的能力检查。
+SDK_CAPABILITIES = frozenset({
+    ("workflow", "workflow.meta"), ("gallery", "gallery.list"), ("intake", "asset.libraries"),
+    ("intake", "asset.source"),
+})
+
 BOOL_KEYS = ("git", "python", "shell", "storage", "system", "metrics", "gallery")
-ALLOWED_KEYS = frozenset(("fs", "http") + BOOL_KEYS)
+ALLOWED_KEYS = frozenset(("fs", "http", "capabilities") + BOOL_KEYS)
 _FS_MODES = frozenset(("read", "write"))
 _REPAIR_HINT = "可用字段：fs（read/write 列表）、http（来源白名单）、git、python、shell、storage、system、metrics、gallery（布尔）。"
 
@@ -113,6 +126,12 @@ def validate_permissions(raw) -> dict | None:
         raise ManifestError(
             "清单 permissions 含未知字段：" + ", ".join(sorted(unknown)[:5]) + "。" + _REPAIR_HINT)
     out: dict = {}
+    if "capabilities" in raw:
+        calls = raw["capabilities"]
+        if (not isinstance(calls, list) or len(calls) > 64 or
+                any(not isinstance(key, str) or tuple(key.split(":")) not in SDK_CAPABILITIES for key in calls)):
+            raise ManifestError("清单 permissions.capabilities 只能申请宿主开放的 provider:capability")
+        out["capabilities"] = sorted(set(calls))
     if "fs" in raw:
         value = raw["fs"]
         if isinstance(value, str):
@@ -185,8 +204,8 @@ class PluginFacade:
         return is_trusted(self._ctx.plugin_id)
 
     def declared(self) -> dict:
-        perms = getattr(self._ctx, "permissions", None)
-        return perms if isinstance(perms, dict) else {}
+        perms = self._ctx.permissions or {}
+        return {key: list(value) if isinstance(value, list) else value for key, value in perms.items()}
 
     def has(self, name: str, mode: str | None = None) -> bool:
         if self.trusted:
@@ -199,12 +218,15 @@ class PluginFacade:
         return bool(perms.get(name))
 
     def deny(self, permission: str, message: str, target: str = ""):
+        self._ctx._permission_denied = True
         from . import plugin_logs
         plugin_logs.log(self._ctx.plugin_id, "warning", message,
                         category="permission", detail=f"permission={permission} target={target}")
         raise PluginPermissionDenied(message, permission=permission, target=target)
 
     def _require_fs(self, mode: str, path: Path):
+        if self._ctx._private_root is not None and mode == 'write' and not self._ctx.can_write():
+            self.deny('fs.write', '只读会话不能写文件')
         if not self.has("fs", mode):
             self.deny("fs." + mode, f"插件 {self._ctx.plugin_id} 未声明 fs:{mode} 权限")
         roots = self.write_roots() if mode == "write" else self.read_roots()
@@ -218,6 +240,11 @@ class PluginFacade:
         return self._roots(write=True)
 
     def _roots(self, *, write: bool) -> list[Path]:
+        if self._ctx._private_root is not None:
+            roots = [self._ctx.state_dir()]
+            if not write:
+                roots.append(self._ctx.root)
+            return roots
         # 整轮检查使用同一实例的配置，避免切换实例时混用不同目录。
         cfg = config.load()
         state = config.state_dir(cfg=cfg)
@@ -250,7 +277,7 @@ class PluginFacade:
         except (TypeError, ValueError):
             self.deny("fs." + mode, "路径不合法")
         if not path.is_absolute():
-            path = Path(config.state_dir()) / path
+            path = self._ctx.state_dir() / path
         try:
             resolved = Path(os.path.realpath(str(path)))
         except (OSError, ValueError):
@@ -320,11 +347,12 @@ class PluginFacade:
     def http_request(self, url: str, *, method: str = "GET", headers: dict | None = None,
                      data: bytes | None = None, timeout: float = 10.0,
                      max_bytes: int = 2 * 1024 * 1024) -> dict:
-        from . import plugin_logs
         origin = self._require_http(str(url))
         method = str(method or "GET").upper()
         if method not in ("GET", "HEAD", "POST"):
             raise CliError("bad_param", "门面只支持 GET/HEAD/POST")
+        if self._ctx._private_root is not None and method == 'POST' and not self._ctx.can_write():
+            self.deny('http', '只读会话不能提交 HTTP 请求')
         timeout = max(0.2, min(float(timeout), 30.0))
         max_bytes = max(1, min(int(max_bytes), 8 * 1024 * 1024))
         allow_origins = set(self.declared().get("http") or [])
@@ -333,13 +361,10 @@ class PluginFacade:
             def redirect_request(self, req, fp, code, msg, hdrs, newurl):
                 new_origin = url_origin(newurl)
                 if new_origin not in allow_origins:
-                    plugin_logs.log(self_ctx.plugin_id, "warning",
-                                    f"HTTP 重定向超出白名单：{new_origin}", category="permission")
-                    raise PluginPermissionDenied("HTTP 重定向来源不在白名单", permission="http.http",
-                                                 target=str(new_origin))
+                    facade.deny("http", "HTTP 重定向来源不在白名单")
                 return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
-        self_ctx = self._ctx
+        facade = self
         safe_headers = {}
         for k, v in (headers or {}).items():
             if str(k).lower() not in ("accept", "authorization", "content-type", "user-agent", "range"):

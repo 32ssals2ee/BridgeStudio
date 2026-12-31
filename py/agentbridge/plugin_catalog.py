@@ -5,7 +5,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from . import permissions
+from . import permissions, plugin_contract
 
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -88,10 +88,6 @@ def _public_error(text):
     return value[:200] if value else "插件加载失败"
 
 
-def _plugin_group(manifest):
-    return "core" if isinstance(manifest, dict) and manifest.get("group") == "core" else "extension"
-
-
 def _safe_int(value, default=1, lo=0, hi=9999):
     if isinstance(value, bool) or not isinstance(value, int):
         return default
@@ -108,7 +104,7 @@ def _metadata(pid, manifest):
         "version": _clean_text(manifest.get("version"), 32, scrub=True),
         "api": _safe_int(manifest.get("api")),
         "description": _clean_text(manifest.get("description"), 300, scrub=True),
-        "group": _plugin_group(manifest),
+        "group": "core" if pid in permissions.CORE_PLUGINS else "extension",
     }
 
 
@@ -196,11 +192,11 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
                     manifest_err = "插件 id 与目录名不一致"
         err_entry = errs.get(pid)
         kind = err_entry.get("kind") if isinstance(err_entry, dict) else ""
-        if pid in disabled and ctx is None:
+        if (pid in disabled or kind == 'worker_disabled') and ctx is None:
             status = "disabled"
             fallback = False
             close_failed = False
-            error_text = ""
+            error_text = err_entry['error'] if kind == 'worker_disabled' else ""
         elif ctx is not None:
             status = "loaded"
             fallback = kind == "reload_fallback"
@@ -243,7 +239,8 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             "author": _short_text(meta.get("author")),
             "homepage": _safe_homepage(meta.get("homepage")),
             "min_framework_version": _clean_text(meta.get("min_framework_version"), 24, "", scrub=True),
-            "execution": "process" if meta.get("execution") == "process" else "inprocess",
+            "execution": "process" if pid not in permissions.OFFICIAL_PLUGINS or meta.get("execution") == "process" else "inprocess",
+            "official": pid in permissions.OFFICIAL_PLUGINS,
             "status": status,
             "enabled": status != "disabled",
             "loaded": ctx is not None,
@@ -265,8 +262,16 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             "impacts": impacts.get(pid, []),
             "dependencies": [],
         })
+        if kind == 'worker_disabled':
+            item['fault'] = {k: err_entry[k] for k in ('stage', 'code')}
         if ctx is not None:
+            if meta.get('sdk') == 1:
+                item.update({key: meta[key] for key in ('sdk', 'data_version', 'health', 'cleanup')})
             item["dependencies"] = _dependencies(pid, meta.get("uses"), provided, valid_id, valid_capability)
+            for key in ('requires', 'optional'):
+                for ref in meta.get(key, ()):
+                    item["dependencies"].append(dict(ref, required=key == 'requires', operation=ref['capability'],
+                                                     available=plugin_contract.available(ref, loaded)))
             for dep in item["dependencies"]:
                 if dep["available"]:
                     impacts[dep["provider"]].append(dict(plugin=pid, name=item["name"],

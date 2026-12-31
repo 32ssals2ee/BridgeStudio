@@ -1,6 +1,8 @@
 # 插件开发与回归验证
 
-新插件使用 API 2。在独立开发副本创建 `plugins/textsize/`，将下方清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。已有 API 1 行为用随包的 [hello 示例](../plugins/hello/README.md)验证。
+第三方插件使用 API 2 和 [进程 SDK 1](workers.md)。直接复制[最小调用示例](../examples/plugins/sdk_demo/plugin.py)及其[清单](../examples/plugins/sdk_demo/manifest.json)即可读取已授权的工作流整理信息。
+
+以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 `plugins/textsize/`，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。已有 API 1 行为用随包的 [hello 示例](../plugins/hello/README.md)验证。
 
 ## 修改既有功能前
 
@@ -26,7 +28,7 @@
 
 - `id` 只能使用小写字母、数字、下划线和连字符，且必须等于目录名。
 - `api` 大于宿主支持版本或 `min_framework_version` 高于当前版本时插件拒绝加载。
-- 需要独立进程时声明 `"execution": "process"`，并在 `worker` 中配置 `startup_timeout`、`timeout`、`max_concurrency`、`max_failures`；进程插件只支持 JSON 能力与路由，示例见 `plugins/hello/wordstats/manifest.json`。
+- 宿主将第三方入口放入独立进程。进程插件通过 JSON 能力与路由通信，旧清单省略 execution 时同样生效。需要跨插件调用时按 SDK 1 声明依赖和权限。
 
 ## 入口 `plugins/textsize/plugin.py`
 
@@ -56,7 +58,7 @@ def setup(ctx):
 
 启动开发副本，在已登录的浏览器中访问同源的 `/api/textsize/status`，检查返回的 `online` 是否为 `true`。在其他插件的处理函数中调用 `plugins.call_capability("textsize.count", {"text": " 雨夜 "}, plugin="textsize")["result"]`，结果应为 `{"chars": 2}`。使用前先 `from agentbridge import plugins`。
 
-## 可选的工作台面板
+## 随包同进程模块的工作台面板
 
 如需面板，先创建 `plugins/textsize/static/index.html`，再把下面两行加到 `setup(ctx)` 末尾。只提供能力和路由的插件可跳过此步。
 
@@ -106,7 +108,7 @@ node --test tests/plugin-manage-ui.test.cjs
 
 - `description`：功能简介字符串；列表显示前 80 字符摘要，详情显示最多 300 字符；非字符串按空处理。
 - `homepage`：插件库或项目页链接；仅允许 `http://` 或 `https://`、不含用户名密码、无空白和控制字符、长度不超过 300，否则忽略。
-- `group`：分组字段；精确等于 `core` 时归入「核心底座模块」，缺省或其它值归入「扩展工作台」。
+- `group` 为历史字段。核心分组与执行身份由宿主发行清单决定。
 - `author`：可选作者名，最多 80 字符。
 
 ## 声明跨插件联动
@@ -128,7 +130,9 @@ node --test tests/plugin-manage-ui.test.cjs
 
 调用时仍须指定提供方。遇到 `capability_not_found` 时，提示用户启用对应插件，保留其他操作。验证联动时，先关闭提供方，再启用并重载，检查功能能否恢复、同名能力是否仍选中指定提供方，以及路由和按钮是否只出现一次。
 
-## 设置、任务、事件与诊断
+## 随包同进程模块的设置、任务、事件与诊断
+
+以下为受信任同进程模块的宿主接口。第三方进程可用的子集及其权限见[进程 SDK](workers.md)。
 
 - **声明式设置（K-08）**：`manifest.json` 可选 `settings` 数组；每项字段 `id/label/type/default/description/placeholder/options/min/max/step/integer/order/required/optional/warning/showWhen`，`type` 支持 `boolean/string/number/select/path/text/port`。设置保存在 `.state/plugin_settings/<id>.json`（不写 `config.json`）；插件内用 `ctx.settings.get(key)` / `get_all()` / `set(values)` / `on_change(fn)`。非法 schema 在加载时拒绝并进入诊断。
 - **权限声明与门面（K-09）**：可选 `permissions` 字段；支持 `fs`（`read`/`write` 列表）、`http`（`https://host[:port]` 精确来源白名单）、`git`、`python`、`shell`、`storage`、`system`、`metrics`、`gallery`。新插件与第三方插件应显式声明，并通过 `ctx.facade.fs_read_bytes/fs_write/http_request/http_get_json/python_run/git/metrics/open_terminal/open_folder` 调用受控能力；未声明时高风险门面被拒绝并记入日志。兼容范围以 `permissions.py` 的 `TRUSTED_BUILTINS` 为准。门面只校验经它发起的调用。

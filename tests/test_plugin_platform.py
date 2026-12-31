@@ -116,6 +116,15 @@ def setUpModule():
     from agentbridge import config, permissions, plugin_logs, plugin_packages, plugin_settings, plugins
     from agentbridge.output import CliError
     import server
+    # 合成官方模块测试同进程服务与门面，其余 ZIP 均走真实第三方路径。
+    stack.enter_context(patch.object(permissions, 'OFFICIAL_PLUGINS',
+                                     permissions.OFFICIAL_PLUGINS | {'alpha', 'beta', 'gamma'}))
+
+    def retire():
+        for ctx in plugins.discover():
+            plugins._retire(ctx)
+
+    stack.callback(retire)
 
 
 def _route(ctx, method, path):
@@ -565,7 +574,7 @@ def setup(ctx):
                 ("manifest.json", json.dumps(dict(manifest, version=version))),
                 ("plugin.py", code),
             ])
-        good_code = "def setup(ctx):\n    pass\n"
+        good_code = "def setup(ctx):\n    ctx.register_capability('multi.ready', lambda: True)\n"
         for minor in range(4):
             plugin_packages.install_local(pack(f"1.{minor}.0", good_code), confirm=True, upgrade=True)
         record = plugin_packages.registry_snapshot()["packages"]["multi"]
@@ -581,7 +590,7 @@ def setup(ctx):
             self.assertEqual(ex.exception.code, "plugin_error")
             nested = "def setup(ctx):\n    from agentbridge import plugins\n    plugins.set_enabled(ctx.plugin_id, False)"
             body["archive_base64"] = base64.b64encode(pack("1.4.0", nested)).decode()
-            with self.assertRaisesRegex(CliError, "不能修改插件状态"):
+            with self.assertRaisesRegex(CliError, "worker_init"):
                 server.api_plugins_install_local({}, body)
             self.assertNotIn("multi", plugins._disabled_ids())
             with patch.object(plugin_packages, "_registry_save", side_effect=OSError("full")):

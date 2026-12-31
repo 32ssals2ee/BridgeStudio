@@ -90,6 +90,10 @@ class PluginManageTests(unittest.TestCase):
         self.stack.enter_context(patch.object(self.config, '_active_path', None))
         self.stack.enter_context(patch.object(self.config, 'CONFIG_PATH', self.home / 'config.json'))
         self.stack.enter_context(patch.object(self.plugins, 'plugins_root', return_value=self.pdir))
+        # 面板、退役回调和同进程服务由合成发行清单中的官方模块提供。
+        policy = self.plugins.permissions
+        self.stack.enter_context(patch.object(policy, 'OFFICIAL_PLUGINS',
+                                             policy.OFFICIAL_PLUGINS | {'alpha', 'beta', 'later'}))
         self.stack.enter_context(patch.object(self.plugins, '_loaded', None, create=True))
         self.stack.enter_context(patch.object(self.plugins, '_capability_index', (None, {})))
         self.stack.enter_context(patch.object(self.plugins, '_errors', [], create=True))

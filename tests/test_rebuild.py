@@ -294,8 +294,13 @@ class Rebuild(unittest.TestCase):
         self.assertIs(second.api, second.capabilities.core)
         self.assertIsNot(second.libraries, first.libraries)
         self.assertIs(second.libraries, second.capabilities.libs)
-        self.addCleanup(self.plugins.set_enabled, 'intake', True)
-        self.plugins.set_enabled('intake', False)
+        with self.assertRaises(self.plugins.CliError) as denied:
+            self.plugins.set_enabled('intake', False)
+        self.assertEqual(denied.exception.code, 'forbidden')
+        policy = self.plugins.permissions
+        with patch.object(policy, 'CORE_PLUGINS', policy.CORE_PLUGINS - {'intake'}):
+            self.addCleanup(self.plugins.set_enabled, 'intake', True)
+            self.plugins.set_enabled('intake', False)
         self.assertNotIn('agentbridge_plugin_intake.intake_core.api', sys.modules)
         self.assertFalse(any(path.startswith('/api/intake/') for _, path, _ in self.plugins.all_routes()))
 

@@ -4,7 +4,7 @@
 
 ## 临时关闭和恢复
 
-1. 在详情中检查受影响的操作。例如关闭 `run` 后创作中心仍能写稿，但出图入口不可用。关闭 `intake` 会影响图库读图与入库、测试中心、LoRA 中心、Civitai 和采集器的部分操作。影响列表依据已加载插件的 `uses` 声明，动态调用还需自行核对。
+1. 在详情中检查受影响的操作。宿主保护生图、资源与系统核心，拒绝关闭、卸载或用第三方 ZIP 覆盖。扩展的影响列表来自已加载插件的 `uses`、`requires` 和 `optional` 声明。
 2. 点「关闭」后观察面板和目标操作，确认无关插件仍可用。关闭状态写入 `config.json` 的 `disabled_plugins`，重启仍生效。要恢复时点「启用」，再从原入口重复一次只读操作。
 3. 「加载失败」先核对清单、依赖和入口，修正后点「重试」。显示「旧版运行中」时旧上下文仍在提供服务，修复后点「重试加载」。若显示「停止失败」，先查占用，再点「重试关闭」。
 
@@ -54,8 +54,8 @@
 | `web/server.py` | `GET /api/plugins` 目录投影、管理 POST 路由、错误体/权限/413 文案 |
 | `web/static/plugin-manage.js` | 设置页插件管理卡片、详情弹窗、动作与请求序列控制 |
 | `web/static/panel.js` | 面板列表稳健刷新（`refresh()` / `ready()` 导出、旧入口清理、空列表处理） |
-| `web/static/settings.js`、`web/static/desk.js` | 按 manifest `group` 分组；面板未加载入口提示；旧字段编辑器入口检查 |
-| `plugins/*/manifest.json` | 15 个核心底座模块声明 `"group": "core"`；其余默认扩展工作台 |
+| `web/static/settings.js`、`web/static/desk.js` | 按宿主目录分组，显示面板与操作入口 |
+| `py/agentbridge/permissions.py` | CORE_PLUGINS 保护核心，OFFICIAL_PLUGINS 决定同进程资格，TRUSTED_BUILTINS 保留旧门面权限 |
 | 测试 | `tests/test_plugin_management.py`、`tests/plugin-manage-ui.test.cjs` 与既有回归套件 |
 
 ## Manifest 可选字段
@@ -64,10 +64,10 @@
 |---|---|---|
 | `description` | string | 插件简介；管理页列表截取前 80 字符作摘要，详情显示最多 300 字符；非字符串按空处理 |
 | `homepage` | string | 可选插件库或项目页，仅允许 http 或 https、无用户名密码、无空白和控制字符、长度不超过 300；非法值按空忽略 |
-| `group` | string | 精确等于 `core` 归核心底座模块；其余或缺省归扩展工作台 |
+| `group` | string | 历史分组提示，第三方 ZIP 声明核心会被拒绝 |
 | `author` | string | 可选作者名，最多 80 字符；非字符串按空处理 |
 | `uses` | array | 调用方按操作声明 `provider` 与 `operation`，通过能力联动时填写 `capability`。直接依赖插件路由可省略能力名。详见[插件开发说明](plugin-dev.md) |
-| `permissions` | object | 可选权限声明：`fs`（`read`/`write` 列表）、`http`（精确来源白名单）、`git`/`python`/`shell`/`storage`/`system`/`metrics`/`gallery` 布尔；未知字段拒绝加载 |
+| `permissions` | object | 进程 SDK 支持 `capabilities`、`fs`、`http` 与 `storage`，详见[授权范围](workers.md) |
 | `settings` | array | 可选声明式设置 schema（字段见 `docs/plugin-dev.md`）；非法 schema 在加载时报错并进入诊断 |
 | `ui` | object | 可选 UI 贡献点：`titlebar` / `status` 数组，每项 `{id,label,url,title?,order?}`，`url` 限本插件 `/plugin/<id>/` |
 
@@ -116,7 +116,7 @@
 | 旧版运行中（重载失败） | 旧上下文继续服务 | 旧能力保留 | 查看、重试加载、关闭、卸载、插件库 |
 | 停止失败 | 旧上下文保留，错误标记 close_failed | 旧能力可能降级 | 查看、重试关闭、卸载、插件库 |
 
-停用或卸载只影响目标上下文。无关插件的初始化计数和独立进程 PID 应保持稳定。关闭 `run` 期间旧接口 `POST /api/run` 返回 503。关闭 `annotations` 后图库标记可能显示为空，相关静态资源请求可能返回 404。启用后用原入口检查恢复情况和重复按钮。
+强依赖离线时，宿主同时撤销依赖它的入口。恢复提供方后再启用依赖方。弱依赖在目录标为不可用，无关插件继续工作。第三方故障显示为已关闭，查看详情的错误阶段和错误码，修复后点「启用」。[故障演练与恢复](workers.md)
 
 ## 测试与回归命令
 
