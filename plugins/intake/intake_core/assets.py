@@ -25,6 +25,9 @@ from .resource_schema import install_v2
 _APP_ID = int.from_bytes(b'ABAS', 'big')
 _VERSION = 2
 _STORAGE = "CASE WHEN d.external_path IS NULL THEN 'managed' ELSE 'external' END AS storage"
+_CAPTION = """substr(coalesce(nullif(p.positive,''),nullif(s.positive,''),nullif(p.negative,''),
+    nullif(s.negative,''),json_extract(coalesce(s.extra,p.extra),'$.groups[0].loras[0].name'),''),
+    1,180) AS caption"""
 _MIME = {'png': 'image/png', 'jpg': 'image/jpeg', 'webp': 'image/webp'}
 _SCHEMA = (
     """CREATE TABLE assets (
@@ -68,14 +71,19 @@ _SCHEMA = (
 )
 
 
+def _normalized(value, *, fold=True):
+    name = unicodedata.normalize('NFC', value.strip()) if isinstance(value, str) else ''
+    return name.casefold() if fold else name
+
+
 def _names(values, *, tags=False):
     if isinstance(values, (str, bytes)):
         raise CliError('bad_param', '集合和标签需要名称列表。')
     for value in values:
-        if not isinstance(value, str) or not value.strip():
+        name = _normalized(value, fold=tags)
+        if not name:
             raise CliError('bad_param', '名称不能为空。')
-        name = unicodedata.normalize('NFC', value.strip())
-        yield name.casefold() if tags else name
+        yield name
 
 
 def _fields(data, keys):
@@ -151,6 +159,13 @@ def _describe(item, original, preview):
     item['preview_ready'] = preview is not None and preview != original
     item['canonical_role'] = 'original' if original else ('preview' if preview else None)
     return item
+
+
+def _change_rows(db, after, limit):
+    """共用变更流，允许同库消费者在同一事务中读取快照和推进游标。"""
+    return db.execute(f'''SELECT a.id,a.resource_id,a.version,{_STORAGE},a.change_seq,
+        a.last_status,a.deleted_at FROM assets a LEFT JOIN dedupe d ON d.sha256=a.version
+        WHERE change_seq>? ORDER BY change_seq LIMIT ?''', (after, limit))
 
 
 def _record(db, asset_id, role):
@@ -557,9 +572,7 @@ class AssetIndex:
         args.extend((max(1, min(int(limit), 200)), max(0, int(offset))))
         with self._transaction() as db:
             rows = db.execute(f'''SELECT a.*,{_STORAGE},o.sha256,v.sha256 AS preview_sha256,
-                substr(coalesce(nullif(p.positive,''),nullif(s.positive,''),nullif(p.negative,''),
-                    nullif(s.negative,''),json_extract(coalesce(s.extra,p.extra),'$.groups[0].loras[0].name'),''),
-                    1,180) AS caption,s.slug,
+                {_CAPTION},s.slug,
                 p.asset_id IS NOT NULL AS has_prompt,s.asset_id IS NOT NULL AS has_style
                 FROM assets a LEFT JOIN variants o ON o.asset_id=a.id AND o.role='original'
                 LEFT JOIN dedupe d ON d.sha256=o.sha256
@@ -635,10 +648,7 @@ class AssetIndex:
         if after < 0 or not 1 <= limit <= 200:
             raise CliError('bad_param', '变更游标或分页大小无效。')
         with self._transaction() as db:
-            rows = db.execute(f'''SELECT a.id,a.resource_id,a.version,{_STORAGE},a.change_seq,
-                a.last_status,a.deleted_at FROM assets a LEFT JOIN dedupe d ON d.sha256=a.version
-                WHERE change_seq>? ORDER BY change_seq LIMIT ?''', (after, limit))
-            items = [dict(row) for row in rows]
+            items = [dict(row) for row in _change_rows(db, after, limit)]
         return {'items': items, 'next_cursor': items[-1]['change_seq'] if items else after}
 
     def collection(self, asset_id, name, *, attach):
@@ -696,9 +706,11 @@ class AssetIndex:
         except OSError:
             raise CliError('not_found', '外部原图不可用。') from None
 
-    def relocate(self, asset_id, path, root):
+    def relocate(self, asset_id, path, root, *, expected_path=None):
         with _lib_lock(self.database):
             obj = self._original(asset_id)
+            if expected_path is not None and obj['external_path'] != str(expected_path):
+                raise CliError('asset_conflict', '原位置已更新，请重新核对。')
             if not obj['external_path']:
                 raise CliError('bad_param', '仅外部原图可重新定位。')
             self._verify_location(obj, path, root)
