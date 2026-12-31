@@ -1271,6 +1271,16 @@ def api_plugins_reload(q, body):
 api_plugins_reload.local_browser_only = True
 
 
+def _refresh_installed_plugin(pid):
+    with plugins.request_context(None, None):
+        contexts = plugins.discover(refresh=True)
+        error = next((e for e in plugins.errors()
+                      if e.get("dir") == pid or e.get("kind") == "scan_failed"), None)
+        if error:
+            raise CliError("plugin_error", plugins._public_error(error.get("error")))
+        return any(ctx.plugin_id == pid for ctx in contexts)
+
+
 @route("POST", "/api/plugins/install-local")
 def api_plugins_install_local(q, body):
     _require_local_admin()
@@ -1288,28 +1298,47 @@ def api_plugins_install_local(q, body):
     except (binascii.Error, ValueError):
         raise CliError("bad_param", "archive_base64 不是合法 base64") from None
     upgrade = body.get("upgrade") is True
+    # 同一宿主上的管理操作不可穿插到安装、激活和补偿之间。
+    with plugins._manage_lock:
+        return _install_and_refresh(data, upgrade)
+
+
+def _install_and_refresh(data, upgrade):
     result = plugin_packages.install_local(data, confirm=True, upgrade=upgrade)
+    prior_record = result.pop("_prior_record", None)
     pid = result["id"]
-    with plugins.request_context(None, None):
-        plugins.discover(refresh=True)
-        err = next((e for e in plugins.errors() if e.get("dir") == pid), None)
-    if err:
-        # 加载失败不留半成品：新装直接移除，升级时回滚到上一版备份。
-        msg = plugins._public_error(err.get("error"))
-        try:
-            if upgrade and result.get("backup"):
-                plugin_packages.rollback_local(pid, confirm=True)
-                with plugins.request_context(None, None):
-                    plugins.discover(refresh=True)
-            else:
-                plugin_packages.discard_install(pid)
-                with plugins.request_context(None, None):
-                    plugins.discover(refresh=True)
-        except Exception:
-            pass
+    try:
+        result["loaded"] = _refresh_installed_plugin(pid)
+        if not result["loaded"] and pid not in plugins._disabled_ids():
+            raise CliError("plugin_error", "未发现已安装的插件")
+    except Exception as primary:
+        msg = plugins._public_error(str(primary))
         plugin_logs.log("host", "error", f"本地插件安装后加载失败：{pid}：{msg}", category="plugin_manage")
-        raise CliError("plugin_error", f"插件加载失败，已撤销安装：{msg}")
-    result["loaded"] = True
+        restore = bool(result.get("backup"))
+        try:
+            if restore:
+                undo = plugin_packages.rollback_local(pid, confirm=True, expected=result["generation"],
+                                                      prior_record=prior_record)
+                if undo.get("rolled_back") is not True:
+                    raise CliError("plugin_error", "未能恢复旧版本")
+            else:
+                undo = plugin_packages.discard_install(pid, expected=result["generation"])
+                if undo.get("discarded") is not True:
+                    raise CliError("plugin_error", "安装记录未移除")
+        except Exception as exc:
+            detail = plugins._public_error(str(exc))
+            raise CliError("plugin_error", f"插件加载失败，且撤销失败：{msg}；恢复阶段：{detail}") from exc
+        notice = f"插件加载失败，已撤销安装：{msg}"
+        if undo.get("warnings"):
+            notice += "；临时目录待清理"
+        try:
+            active = _refresh_installed_plugin(pid)
+            if active != (restore and pid not in plugins._disabled_ids()):
+                raise CliError("plugin_error", "插件运行状态与撤销结果不一致")
+        except Exception as exc:
+            detail = plugins._public_error(str(exc))
+            raise CliError("plugin_error", f"{notice}；重新扫描失败：{detail}") from exc
+        raise CliError("plugin_error", notice) from primary
     plugin_logs.log("host", "info", f"已安装本地插件 {pid} v{result.get('version')}", category="plugin_manage")
     return ok(result)
 

@@ -17,10 +17,11 @@ import stat
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__, config, permissions, plugin_settings
-from .filelock import atomic_write_json
+from .filelock import FileLock, atomic_write_json
 from .output import CliError
 
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
@@ -44,17 +45,44 @@ def _registry_path() -> Path:
     return _state_root() / "plugin_registry.json"
 
 
+@contextmanager
+def _registry_lock():
+    try:
+        lock = FileLock(_state_root() / "plugin_registry.lock", timeout=3, required=True)
+        lock.acquire()
+    except OSError as exc:
+        raise CliError("plugin_error", f"无法锁定插件登记表：{type(exc).__name__}") from exc
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _registry_load() -> dict:
     path = _registry_path()
-    if not path.exists():
-        return {"packages": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except Exception:
+    except FileNotFoundError:
         return {"packages": {}}
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise CliError("plugin_error", f"插件登记表不可读：{type(exc).__name__}") from None
     if not isinstance(data, dict) or not isinstance(data.get("packages"), dict):
-        return {"packages": {}}
+        raise CliError("plugin_error", "插件登记表格式无效")
     return data
+
+
+def _package_record(registry, pid):
+    if pid not in registry["packages"]:
+        return None
+    record = registry["packages"][pid]
+    if (not isinstance(record, dict) or not isinstance(record.get("version"), str)
+            or not record["version"] or not isinstance(record.get("previous"), list)):
+        raise CliError("plugin_error", "插件登记记录格式无效")
+    for item in record["previous"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("version"), str)
+                or not isinstance(item.get("backup"), str) or not item["backup"].strip()):
+            raise CliError("plugin_error", "插件登记历史格式无效")
+    return record
 
 
 def _registry_save(data: dict) -> None:
@@ -63,6 +91,42 @@ def _registry_save(data: dict) -> None:
 
 def _plugins_root() -> Path:
     return Path(config.load()["_root"]) / "plugins"
+
+
+def _hidden_swap(target: Path, label: str) -> Path:
+    return target.with_name(f".{target.name}.{label}-{uuid.uuid4().hex[:8]}")
+
+
+def _publish_tree(source: Path, target: Path, registry: dict, warnings: list) -> None:
+    # 先在目标卷完成复制；登记提交前，旧目录始终可用同卷改名恢复。
+    staged = _hidden_swap(target, "staging")
+    old = _hidden_swap(target, "previous") if target.exists() else None
+    moved = published = False
+    try:
+        shutil.copytree(source, staged, symlinks=False)
+        if old is not None:
+            os.replace(target, old)
+            moved = True
+        os.replace(staged, target)
+        published = True
+        _registry_save(registry)
+    except BaseException as primary:
+        try:
+            if published:
+                os.replace(target, staged)
+            if moved:
+                os.replace(old, target)
+            if staged.exists():
+                shutil.rmtree(staged)
+        except OSError as recovery:
+            raise CliError("plugin_error", f"插件换代失败（{type(primary).__name__}），"
+                           f"恢复或清理失败：{type(recovery).__name__}") from primary
+        raise
+    if moved:
+        try:
+            shutil.rmtree(old)
+        except OSError as exc:
+            warnings.append(f"旧版本交换目录清理失败：{type(exc).__name__}")
 
 
 def _validate_entry(info: zipfile.ZipInfo, names_seen: set[str]) -> str:
@@ -235,7 +299,7 @@ def _validate_package_manifest(staging: Path) -> dict:
     return manifest
 
 
-def install_local(data: bytes, *, confirm: bool = False, upgrade: bool = False) -> dict:
+def _install_local_unlocked(data: bytes, *, confirm: bool = False, upgrade: bool = False) -> dict:
     if confirm is not True:
         raise _bad("安装本地插件包需要 confirm: true")
     if not isinstance(data, (bytes, bytearray)):
@@ -257,7 +321,7 @@ def install_local(data: bytes, *, confirm: bool = False, upgrade: bool = False) 
                            hint="内置插件即使已卸载也保留原 id，请使用新的插件 id。")
         target = _plugins_root() / pid
         registry = _registry_load()
-        managed = registry["packages"].get(pid) if isinstance(registry["packages"].get(pid), dict) else None
+        managed = _package_record(registry, pid)
         warnings = []
         if manifest.get("permissions") is None:
             warnings.append("未声明 permissions：门面能力按最严格处理（高风险能力会被拒绝）")
@@ -283,48 +347,49 @@ def install_local(data: bytes, *, confirm: bool = False, upgrade: bool = False) 
             _check_tree_no_links(target)
             shutil.copytree(target, bdir, symlinks=False)
             backup_rel = str(bdir)
-        # 移动到 plugins/<id>；升级时先移走旧目录，失败再还原
-        old_swap = None
-        if target.exists():
-            old_swap = target.with_name(target.name + ".installing-" + uuid.uuid4().hex[:6])
-            os.replace(target, old_swap)
-        try:
-            shutil.move(str(staging), str(target))
-        except Exception:
-            if old_swap is not None and old_swap.exists() and not target.exists():
-                os.replace(old_swap, target)
-            raise
-        if old_swap is not None:
-            shutil.rmtree(old_swap, ignore_errors=True)
-        previous = managed.get("previous") if isinstance(managed, dict) and isinstance(managed.get("previous"), list) else []
+        previous = list(managed["previous"]) if managed else []
         if backup_rel:
             previous.append({"version": version_old or "", "backup": backup_rel,
                              "archived_at": time.time()})
+        generation = uuid.uuid4().hex
         registry["packages"][pid] = {
+            "generation": generation,
             "version": manifest["version"],
             "installed_at": time.time(),
             "previous": previous[-3:],
         }
-        _registry_save(registry)
-        return {"id": pid, "version": manifest["version"], "installed": True,
+        _publish_tree(staging, target, registry, warnings)
+        return {"id": pid, "version": manifest["version"], "installed": True, "generation": generation,
+                "_prior_record": managed,
                 "upgraded": bool(backup_rel), "backup": backup_rel, "files": len(names),
                 "warnings": warnings}
     except CliError:
         raise
     except OSError as exc:
-        raise CliError("plugin_error", f"安装失败：{type(exc).__name__}: {exc}") from None
+        raise CliError("plugin_error", f"安装失败：{type(exc).__name__}") from exc
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def rollback_local(plugin_id: str, *, confirm: bool = False) -> dict:
+def install_local(data: bytes, *, confirm: bool = False, upgrade: bool = False) -> dict:
+    with _registry_lock():
+        return _install_local_unlocked(data, confirm=confirm, upgrade=upgrade)
+
+
+def _check_generation(record, expected):
+    if expected is not None and (not isinstance(record, dict) or record.get("generation") != expected):
+        raise CliError("plugin_error", "插件登记已变更，拒绝撤销其他安装")
+
+
+def _rollback_local_unlocked(plugin_id: str, *, confirm: bool, expected: str | None, prior_record) -> dict:
     if confirm is not True:
         raise _bad("回滚插件需要 confirm: true")
     if not isinstance(plugin_id, str) or not re.match(r"^[a-z0-9][a-z0-9_-]{0,40}\Z", plugin_id):
         raise _bad("插件 ID 不合法")
     registry = _registry_load()
-    record = registry["packages"].get(plugin_id)
+    record = _package_record(registry, plugin_id)
+    _check_generation(record, expected)
     if not isinstance(record, dict) or not record.get("previous"):
         raise CliError("not_found", f"插件 {plugin_id} 没有可回滚的历史版本")
     prev = record["previous"][-1]
@@ -348,57 +413,62 @@ def rollback_local(plugin_id: str, *, confirm: bool = False) -> dict:
     current_backup = _state_root() / "plugin_backups" / plugin_id / f"{stamp}-rollback-{uuid.uuid4().hex[:4]}"
     current_backup.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(target, current_backup, symlinks=False)
-    swap = target.with_name(target.name + ".rolling-" + uuid.uuid4().hex[:6])
-    os.replace(target, swap)
-    try:
-        shutil.copytree(backup_real, target, symlinks=False)
-    except Exception:
-        shutil.rmtree(target, ignore_errors=True)
-        os.replace(swap, target)
-        raise
-    shutil.rmtree(swap, ignore_errors=True)
     previous = list(record.get("previous") or [])
     previous.pop()
     record["version"] = str(prev.get("version") or "")
     record["previous"] = previous
+    record["generation"] = uuid.uuid4().hex
     record["rolled_back_at"] = time.time()
+    # 失败升级的补偿应精确还原原登记，不能丢掉发布时被三条上限挤出的历史。
+    if expected is not None and prior_record is not None:
+        record = prior_record
     registry["packages"][plugin_id] = record
-    _registry_save(registry)
+    warnings = []
+    _publish_tree(backup_real, target, registry, warnings)
     return {"id": plugin_id, "version": record["version"], "rolled_back": True,
-            "backup": str(current_backup)}
+            "backup": str(current_backup), "warnings": warnings}
+
+
+def rollback_local(plugin_id: str, *, confirm: bool = False, expected: str | None = None, prior_record=None) -> dict:
+    with _registry_lock():
+        return _rollback_local_unlocked(plugin_id, confirm=confirm, expected=expected, prior_record=prior_record)
 
 
 def registry_snapshot() -> dict:
-    registry = _registry_load()
-    return {"packages": registry.get("packages") or {}}
+    # 原子替换保证读者只看到完整版本；只读诊断不创建锁文件。
+    return {"packages": _registry_load()["packages"]}
 
 
-def discard_install(plugin_id: str) -> dict:
-    """撤销刚装入但加载失败的新插件：删除目录与注册记录（仅当无历史版本）。"""
-    registry = _registry_load()
-    record = registry["packages"].get(plugin_id)
-    if not isinstance(record, dict):
-        return {"id": plugin_id, "discarded": False}
-    if record.get("previous"):
-        return {"id": plugin_id, "discarded": False, "reason": "has_previous"}
-    target = _plugins_root() / plugin_id
-    if target.is_dir():
-        shutil.rmtree(target, ignore_errors=True)
-    registry["packages"].pop(plugin_id, None)
-    _registry_save(registry)
-    return {"id": plugin_id, "discarded": True}
-
-
-def discard_registry_previous(plugin_id: str) -> dict:
-    """升级失败已回滚后，清掉刚写入的上一版本记录（避免重复回滚）。"""
-    registry = _registry_load()
-    record = registry["packages"].get(plugin_id)
-    if not isinstance(record, dict):
-        return {"id": plugin_id, "cleaned": False}
-    prev = list(record.get("previous") or [])
-    if prev:
-        prev.pop()
-        record["previous"] = prev
-        registry["packages"][plugin_id] = record
-        _registry_save(registry)
-    return {"id": plugin_id, "cleaned": True}
+def discard_install(plugin_id: str, *, expected: str | None = None) -> dict:
+    """撤销刚装入但加载失败的新插件：隔离目录后再提交登记。"""
+    with _registry_lock():
+        registry = _registry_load()
+        record = _package_record(registry, plugin_id)
+        _check_generation(record, expected)
+        if not isinstance(record, dict):
+            return {"id": plugin_id, "discarded": False}
+        if record.get("previous"):
+            return {"id": plugin_id, "discarded": False, "reason": "has_previous"}
+        target = _plugins_root() / plugin_id
+        quarantine = _hidden_swap(target, "discarding")
+        if target.is_dir():
+            os.replace(target, quarantine)
+        next_registry = dict(registry)
+        next_registry["packages"] = dict(registry["packages"])
+        next_registry["packages"].pop(plugin_id, None)
+        try:
+            _registry_save(next_registry)
+        except BaseException:
+            if quarantine.exists() and not target.exists():
+                os.replace(quarantine, target)
+            raise
+        warnings = []
+        if quarantine.exists():
+            try:
+                shutil.rmtree(quarantine)
+            except OSError as exc:
+                warnings.append(f"撤销目录清理失败：{type(exc).__name__}")
+        result = {"id": plugin_id, "discarded": True}
+        if warnings:
+            result["warnings"] = warnings
+        return result

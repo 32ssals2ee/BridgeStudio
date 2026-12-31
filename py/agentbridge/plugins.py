@@ -266,13 +266,15 @@ def _path_safe_dir(path):
     return st
 
 
-def _plugins_root_state(root=None):
+def _plugins_root_state(root=None, *, strict=False):
     base = Path(root) if root is not None else plugins_root()
     try:
         st = os.lstat(base)
     except FileNotFoundError:
         return "absent", base
     except OSError:
+        if strict:
+            raise
         return "unsafe", base
     if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
         return "unsafe", base
@@ -281,12 +283,14 @@ def _plugins_root_state(root=None):
     return "ok", base
 
 
-def _dir_entry_safe(entry):
+def _dir_entry_safe(entry, *, strict=False):
     try:
         if entry.is_symlink():
             return False
         st = entry.stat(follow_symlinks=False)
     except OSError:
+        if strict:
+            raise
         return False
     return not _is_reparse(st) and stat.S_ISDIR(st.st_mode)
 
@@ -1198,43 +1202,49 @@ def discover(refresh: bool = False) -> list[PluginContext]:
         errors: list[dict] = []
         preserved: dict = {}
         try:
-            state, base = _plugins_root_state()
-            if state == "unsafe":
-                print("[plugins] 插件目录不可信，跳过扫描", file=sys.stderr)
             disabled = set(_disabled_ids())
             close_failed_dirs = {
                 e.get("dir") for e in _errors
                 if isinstance(e, dict) and e.get("kind") == "close_failed"
             }
-            if state == "ok":
-                for pid, old in previous.items():
-                    if pid in close_failed_dirs:
-                        preserved[pid] = old
-            entries = []
-            if state == "ok":
-                try:
+            directories = []
+            try:
+                state, base = _plugins_root_state(strict=True)
+                if state == "unsafe":
+                    print("[plugins] 插件目录不可信，跳过扫描", file=sys.stderr)
+                if state == "ok":
+                    # 完成整轮目录核对后才激活，避免扫描到一半失败时已启动部分新实例。
                     with os.scandir(base) as it:
-                        entries = sorted(it, key=lambda e: e.name)
-                except OSError:
-                    entries = []
-            for entry in entries:
-                if entry.name.startswith(("_", ".")):
-                    continue
-                if not _dir_entry_safe(entry):
-                    continue
-                if entry.name in disabled or entry.name in preserved:
-                    continue
-                d = Path(entry.path)
-                if not (d / "manifest.json").exists():
-                    continue
-                ctx, error = _activate_context(d, publish=False, previous=previous.get(entry.name))
+                        for entry in sorted(it, key=lambda e: e.name):
+                            if entry.name.startswith(("_", ".")) or entry.name in disabled or entry.name in close_failed_dirs:
+                                continue
+                            if not _dir_entry_safe(entry, strict=True):
+                                continue
+                            directory = Path(entry.path)
+                            try:
+                                (directory / "manifest.json").stat()
+                            except FileNotFoundError:
+                                continue
+                            directories.append(directory)
+                    preserved = {pid: ctx for pid, ctx in previous.items() if pid in close_failed_dirs}
+            except OSError as scan_error:
+                directories.clear()
+                preserved = {pid: ctx for pid, ctx in previous.items() if pid in close_failed_dirs}
+                error_text = f"无法读取插件目录：{type(scan_error).__name__}"
+                errors.append({"dir": "", "error": error_text, "trace": "", "kind": "scan_failed",
+                               "category": "filesystem"})
+                # 未关停的实例由下方统一保留，连同禁止再次启动的诊断一起发布。
+                loaded = [ctx for pid, ctx in previous.items() if pid not in disabled and pid not in preserved]
+                print(f"[plugins] {error_text}，保留当前插件实例", file=sys.stderr)
+            for d in directories:
+                ctx, error = _activate_context(d, publish=False, previous=previous.get(d.name))
                 if ctx is not None:
                     loaded.append(ctx)
                 if error is not None:
                     error["trace"] = error["trace"][-800:]
                     errors.append(error)
                     action = "刷新失败，保留旧版" if ctx is not None else "跳过"
-                    print(f"[plugins] {action} {entry.name}: {error['error']}", file=sys.stderr)
+                    print(f"[plugins] {action} {d.name}: {error['error']}", file=sys.stderr)
             for pid, old in preserved.items():
                 loaded.append(old)
                 old_err = next(

@@ -446,6 +446,11 @@ def setup(ctx):
             with self.assertRaises(self.CliError) as err2:
                 self.plugins.set_enabled('heavy', True)
             self.assertEqual(err2.exception.code, 'plugin_error')
+            with patch('os.scandir', side_effect=PermissionError('busy')):
+                self.plugins.discover(refresh=True)
+            self.assertEqual({e['kind'] for e in self.plugins.errors()}, {'scan_failed', 'close_failed'})
+            with self.assertRaises(self.CliError):
+                self.plugins.set_enabled('heavy', True)
             # refresh must preserve the close_failed context/error and not spawn a replacement
             with contextlib.redirect_stderr(__import__('io').StringIO()):
                 self.plugins.discover(refresh=True)
@@ -674,6 +679,76 @@ def setup(ctx):
         self.assertIn('OLD-TAIL', row['trace'])
         self.assertIn('NEW', row['trace'])
 
+
+    def test_status_offline(self):
+        with patch.object(self.server, '_comfy_probe', return_value={'up': False}), \
+                patch.object(self.server, '_comfy_counts', return_value={}):
+            status, response, _ = self._decode(self.server.api_status({}))
+        self.assertEqual(status, 200)
+        self.assertFalse(response['data']['comfy_up'])
+        self.assertIn('instance', response['data'])
+
+    def test_install_outcomes(self):
+        packages = self.server.plugin_packages
+        body = {'archive_base64': 'YQ==', 'confirm': True}
+        with self.plugins.request_context('admin', '127.0.0.1'), \
+                patch.object(packages, 'install_local', return_value={'id': 'absent', 'generation': 'test'}), \
+                patch.object(packages, 'discard_install', return_value={'discarded': False, 'reason': 'has_previous'}) as undo, \
+                patch.object(self.plugins, 'discover', return_value=[]):
+            with patch.object(self.plugins, '_disabled_ids', return_value=['absent']):
+                _, response, _ = self._decode(self.server.api_plugins_install_local({}, body))
+                self.assertFalse(response['data']['loaded'])
+                undo.assert_not_called()
+            with self.assertRaisesRegex(self.CliError, '撤销失败'):
+                self.server.api_plugins_install_local({}, body)
+            undo.assert_called_once_with('absent', expected='test')
+            undo.return_value = {'discarded': True}
+            with patch.object(self.plugins, 'errors', return_value=[{'dir': '', 'kind': 'scan_failed', 'error': 'busy'}]):
+                with self.assertRaisesRegex(self.CliError, '已撤销安装.*重新扫描失败'):
+                    self.server.api_plugins_install_local({}, body)
+            undo.side_effect = OSError(str(self.home / 'private' / 'example.txt'))
+            with self.assertRaisesRegex(self.CliError, '撤销失败') as exc:
+                self.server.api_plugins_install_local({}, body)
+            self.assertNotIn('private', str(exc.exception))
+
+    def test_scan_failure_preserves_loaded_context(self):
+        old = {c.plugin_id: c for c in self.plugins.discover()}['alpha']
+        with patch('os.scandir', side_effect=PermissionError('synthetic-scan')):
+            with contextlib.redirect_stderr(__import__('io').StringIO()):
+                found = self.plugins.discover(refresh=True)
+        self.assertIs(next(c for c in found if c.plugin_id == 'alpha'), old)
+        self.assertTrue(any(e.get('kind') == 'scan_failed' for e in self.plugins.errors()))
+        self.assertIn('alpha.echo', {x['name'] for x in self.plugins.capabilities()})
+
+    def test_incomplete_scan_never_partially_replaces_plugins(self):
+        original = list(self.plugins.discover())
+        lstat, stat = os.lstat, Path.stat
+
+        def deny_root(path, *args, **kwargs):
+            if path == self.pdir:
+                raise PermissionError('root')
+            return lstat(path, *args, **kwargs)
+
+        def deny_manifest(path, *args, **kwargs):
+            if path == self.pdir / 'heavy' / 'manifest.json':
+                raise PermissionError('manifest')
+            return stat(path, *args, **kwargs)
+
+        with os.scandir(self.pdir) as it:
+            entries = sorted(it, key=lambda entry: entry.name)
+        from unittest.mock import Mock
+        broken = Mock(wraps=entries[-1])
+        broken.name = entries[-1].name
+        broken.stat.side_effect = PermissionError('entry')
+        entries[-1] = broken
+        for fault in (patch.object(os, 'lstat', deny_root), patch.object(Path, 'stat', deny_manifest),
+                      patch.object(os, 'scandir', return_value=contextlib.nullcontext(entries))):
+            with self.subTest(fault=fault), fault, patch.object(self.plugins, '_activate_context') as activate:
+                self.assertEqual(self.plugins.discover(refresh=True), original)
+                activate.assert_not_called()
+                self.assertIn('scan_failed', {e.get('kind') for e in self.plugins.errors()})
+        self.plugins.discover(refresh=True)
+        self.assertFalse(self.plugins.errors())
 
     def test_first_bad_manifest_does_not_crash_discover_or_catalog(self):
         bad = self.pdir / 'aaa_bad'

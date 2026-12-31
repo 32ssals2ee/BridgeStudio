@@ -521,6 +521,174 @@ class PluginPlatformTests(unittest.TestCase):
         self.assertFalse(ok.get("fallback", False))
         self.assertFalse(any(e.get("dir") == "alpha" for e in plugins.errors()))
 
+    def test_reinstall_disabled_and_refused_compensation(self):
+        pid = 'reinstallcase'
+
+        def package(version, code='def setup(ctx): pass'):
+            manifest = {'id': pid, 'name': 'Case', 'version': version, 'api': 2,
+                        'entry': 'plugin.py', 'min_framework_version': '0.21.8'}
+            return _zip_bytes([('manifest.json', json.dumps(manifest)), ('plugin.py', code)])
+
+        def web_install(data):
+            with plugins.request_context('admin', '127.0.0.1'):
+                return server.api_plugins_install_local({}, {'confirm': True,
+                    'archive_base64': base64.b64encode(data).decode('ascii')})
+
+        plugin_packages.install_local(package('1.0.0'), confirm=True)
+        plugin_packages.install_local(package('2.0.0'), confirm=True, upgrade=True)
+        plugins.discover(refresh=True)
+        plugins.uninstall(pid)
+        response = web_install(package('3.0.0'))
+        self.assertFalse(json.loads(response[-1])['data']['loaded'])
+        self.assertNotIn(pid, {ctx.plugin_id for ctx in plugins.discover()})
+        self.assertIn(pid, plugins._disabled_ids())
+        plugins.set_enabled(pid, True)
+        # 模拟目录已移走、登记仍有历史：不能把拒绝撤销报告成已撤销。
+        folder = APP / 'plugins' / pid
+        folder.rename(folder.with_name('.saved-reinstallcase'))
+        with self.assertRaisesRegex(CliError, '撤销失败'):
+            web_install(package('4.0.0', 'def setup(ctx): raise RuntimeError("bad")'))
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(plugin_packages.registry_snapshot()['packages'][pid]['version'], '4.0.0')
+        plugins.uninstall(pid)
+
+    def test_stale_install_cannot_undo_newer_upgrade(self):
+        pid = 'txnconflict'
+
+        def package(version):
+            manifest = {'id': pid, 'name': 'Conflict', 'version': version, 'api': 2,
+                        'entry': 'plugin.py', 'min_framework_version': '0.21.8'}
+            return _zip_bytes([('manifest.json', json.dumps(manifest)), ('plugin.py', 'def setup(ctx): pass')])
+
+        def interleave(_pid):
+            plugin_packages.install_local(package('3.0.0'), confirm=True, upgrade=True)
+            raise OSError('scan failed')
+
+        plugin_packages.install_local(package('1.0.0'), confirm=True)
+        body = {'archive_base64': base64.b64encode(package('2.0.0')).decode(), 'confirm': True, 'upgrade': True}
+        with plugins.request_context('admin', '127.0.0.1'), patch.object(server, '_refresh_installed_plugin', interleave):
+            with self.assertRaisesRegex(CliError, '登记已变更'):
+                server.api_plugins_install_local({}, body)
+        record = plugin_packages.registry_snapshot()['packages'][pid]
+        self.assertEqual(record['version'], '3.0.0')
+        self.assertEqual([p['version'] for p in record['previous']], ['1.0.0', '2.0.0'])
+        self.assertEqual(json.loads((APP / 'plugins' / pid / 'manifest.json').read_bytes())['version'], '3.0.0')
+
+    def test_registry_diagnostics_and_lock_failure(self):
+        with patch.object(plugin_packages.FileLock, 'acquire', side_effect=TimeoutError('busy')):
+            self.assertIn('packages', plugin_packages.registry_snapshot())
+            with self.assertRaises(CliError) as err:
+                plugin_packages.discard_install('missing')
+            self.assertIsInstance(err.exception.__cause__, TimeoutError)
+        with patch.object(plugin_packages, '_registry_path') as path:
+            path.return_value.read_text.side_effect = PermissionError('denied')
+            with self.assertRaises(CliError):
+                plugin_packages.registry_snapshot()
+
+    def test_package_publication_and_cleanup_failures(self):
+        pid = 'txncase'
+        target = APP / 'plugins' / pid
+
+        def install(version):
+            manifest = {'id': pid, 'name': 'Txn', 'version': version, 'api': 2, 'entry': 'plugin.py',
+                        'min_framework_version': '0.21.8', 'permissions': {'storage': True}}
+            data = _zip_bytes([('manifest.json', json.dumps(manifest)), ('plugin.py', 'def setup(ctx): pass')])
+            return plugin_packages.install_local(data, confirm=True, upgrade=True)
+
+        def check(version):
+            self.assertEqual(json.loads((target / 'manifest.json').read_text('utf-8'))['version'], version)
+            self.assertTrue((target / 'plugin.py').is_file())
+            self.assertEqual(plugin_packages.registry_snapshot()['packages'][pid]['version'], version)
+            self.assertFalse(any(p.name.startswith(pid + '.') for p in target.parent.iterdir()))
+
+        copy = shutil.copytree
+
+        def partial(src, dst, *args, **kwargs):
+            if Path(dst).parent == target.parent:
+                self.assertTrue(Path(dst).name.startswith('.'))
+                Path(dst).mkdir()
+                shutil.copyfile(Path(src) / 'manifest.json', Path(dst) / 'manifest.json')
+                raise shutil.Error('partial copy')
+            return copy(src, dst, *args, **kwargs)
+
+        install('1.0.0')
+        with patch.object(shutil, 'copytree', side_effect=partial):
+            with self.assertRaises(CliError):
+                install('2.0.0')
+        check('1.0.0')
+        with patch.object(plugin_packages, '_registry_save', side_effect=OSError('registry')):
+            with self.assertRaises(CliError):
+                install('2.0.0')
+        check('1.0.0')
+        remove = shutil.rmtree
+
+        def busy(path, *args, **kwargs):
+            if Path(path).parent == target.parent and Path(path).name.startswith('.'):
+                raise PermissionError('cleanup')
+            return remove(path, *args, **kwargs)
+
+        with patch.object(shutil, 'rmtree', side_effect=busy):
+            self.assertTrue(install('2.0.0')['warnings'])
+            check('2.0.0')
+            result = plugin_packages.rollback_local(pid, confirm=True)
+            self.assertTrue(result['rolled_back'] and result['warnings'])
+            check('1.0.0')
+            result = plugin_packages.discard_install(pid)
+            self.assertTrue(result['discarded'] and result['warnings'])
+        self.assertNotIn(pid, plugin_packages.registry_snapshot()['packages'])
+        self.assertFalse(target.exists())
+        self.assertFalse(any(p.name.startswith(pid + '.') for p in target.parent.iterdir()))
+
+    def test_nested_failed_upgrade_restores_original_generation(self):
+        pid = 'nestedfailure'
+
+        def package(version, code):
+            manifest = {'id': pid, 'name': 'Nested', 'version': version, 'api': 2,
+                        'entry': 'plugin.py', 'min_framework_version': '0.21.8'}
+            return _zip_bytes([('manifest.json', json.dumps(manifest)), ('plugin.py', code)])
+
+        def upgrade(version):
+            data = package(version, 'def setup(ctx): raise RuntimeError("bad")')
+            with plugins.request_context('admin', '127.0.0.1'):
+                return server.api_plugins_install_local({}, {'confirm': True, 'upgrade': True,
+                    'archive_base64': base64.b64encode(data).decode()})
+
+        plugin_packages.install_local(package('1.0.0', 'def setup(ctx): pass'), confirm=True)
+        original = plugin_packages.registry_snapshot()['packages'][pid]
+        refresh = server._refresh_installed_plugin
+
+        def nested(plugin_id):
+            with patch.object(server, '_refresh_installed_plugin', refresh):
+                with self.assertRaisesRegex(CliError, '已撤销安装'):
+                    upgrade('3.0.0')
+            return refresh(plugin_id)
+
+        with patch.object(server, '_refresh_installed_plugin') as hook:
+            def first_only(plugin_id):
+                hook.side_effect = refresh
+                return nested(plugin_id)
+            hook.side_effect = first_only
+            with self.assertRaisesRegex(CliError, '已撤销安装'):
+                upgrade('2.0.0')
+        self.assertEqual(plugin_packages.registry_snapshot()['packages'][pid], original)
+        self.assertIn(pid, {ctx.plugin_id for ctx in plugins.discover()})
+        self.assertEqual(json.loads((APP / 'plugins' / pid / 'manifest.json').read_bytes())['version'], '1.0.0')
+
+    def test_upgrade_rejects_corrupt_history(self):
+        manifest = {'id': 'brokenhistory', 'name': 'Broken', 'version': '1.0.0', 'api': 2,
+                    'entry': 'plugin.py', 'min_framework_version': '0.21.8'}
+        data = _zip_bytes([('manifest.json', json.dumps(manifest)), ('plugin.py', 'def setup(ctx): pass')])
+        plugin_packages.install_local(data, confirm=True)
+        for history in ('broken', [None], [{'version': '1.0.0', 'backup': ''}]):
+            registry = {'packages': {'brokenhistory': {'version': '1.0.0', 'previous': history}}}
+            with patch.object(plugin_packages, '_registry_load', return_value=registry), \
+                    patch.object(plugin_packages, '_registry_save') as save:
+                with self.assertRaisesRegex(CliError, '登记'):
+                    plugin_packages.install_local(data, confirm=True, upgrade=True)
+                with self.assertRaisesRegex(CliError, '登记'):
+                    plugin_packages.rollback_local('brokenhistory', confirm=True)
+                save.assert_not_called()
+
     def test_upgrade_failure_rollback_keeps_earlier_history(self):
         manifest = {"id": "multi", "name": "Multi", "version": "1.0.0", "api": 2,
                     "min_framework_version": "0.21.8", "entry": "plugin.py",
@@ -549,6 +717,16 @@ class PluginPlatformTests(unittest.TestCase):
         self.assertEqual(snap["version"], "1.1.0")
         self.assertEqual([p["version"] for p in snap["previous"]], ["1.0.0"])
         self.assertIn("pass", (APP / "plugins" / "multi" / "plugin.py").read_text(encoding="utf-8"))
+        for version in ('1.2.0', '1.3.0'):
+            plugin_packages.install_local(pack(version, good_code), confirm=True, upgrade=True)
+        before = plugin_packages.registry_snapshot()['packages']['multi']
+        self.assertEqual(len(before['previous']), 3)
+        with plugins.request_context('admin', '127.0.0.1'):
+            with self.assertRaisesRegex(CliError, '已撤销安装'):
+                server.api_plugins_install_local({}, body)
+        after = plugin_packages.registry_snapshot()['packages']['multi']
+        self.assertEqual(after['previous'], before['previous'])
+        self.assertEqual(after['version'], before['version'])
 
 
 if __name__ == "__main__":
