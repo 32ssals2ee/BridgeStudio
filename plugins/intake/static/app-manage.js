@@ -22,8 +22,21 @@ function assetActions(item, trash, dialog, body) {
   row.append(copyButton('复制完整 JSON', JSON.stringify(item, null, 2), '资源 JSON'));
   body.append(row);
   if (trash) return;
-  if (MODE === 'embedded' && (item.prompt || item.style)) {
-    const send = el('button', 'btn primary', '送回创作台');
+  const example = item.style?.example_image || item.prompt?.example_image;
+  const withImage = (item.preview_ready || example) && item.resource_id && item.version;
+  if (withImage && canSupplement()) {
+    row.append(promptAction('用此例图另存补录', () => {
+      dialog.close();
+      supplementImage(item);
+    }));
+    if (item.style || item.prompt?.groups?.length) row.append(promptAction('查看关联画风', () => {
+      dialog.close();
+      selectTab('styles', example || item);
+    }));
+  }
+  const manualStyle = item.style?.source === 'text' && (item.style.style_words || item.style.groups?.length);
+  if (MODE === 'embedded' && (item.prompt || item.style) && (!manualStyle || item.style.positive || item.style.negative)) {
+    const send = el('button', 'btn primary', manualStyle ? '只送回提示词' : '送回创作台');
     send.onclick = () => {
       const ticket = window.parent.beginBridgeEdit?.(document);
       if (!ticket) return;
@@ -94,6 +107,7 @@ function assetFields(item, body) {
     body.append(dedupeBlock(label, text, label));
   }
   const params = el('div', 'asset-params');
+  if (item.style?.style_words) params.append(dedupeBlock('画风词', item.style.style_words, '画风词'));
   const settings = LOGIC.studioMessage(item).settings;
   const original = item.variants.find(v => v.role === 'original');
   for (const [label,value] of [['种子 Seed',settings.seed], ['模型',data.model], ['CLIP',data.clip], ['VAE',data.vae],
@@ -132,7 +146,14 @@ async function showAsset(id, trash, scope='') {
       body.append(workflowStyleButton(item));
     }
     if (!trash && item.scope) notes?.mount(body,assetTools(item));
-    if (!item.has_original) {
+    const example = item.style?.example_image || item.prompt?.example_image;
+    if (!trash && example) {
+      const photo = el('img');
+      photo.alt = '关联例图';
+      photo.src = withToken('/api/intake/assets/preview?' + new URLSearchParams({...example,size:320}));
+      photo.onerror = () => photo.replaceWith(el('p','hint','关联例图已变化或不可用。'));
+      body.append(el('p','hint','引用已有例图版本，原件保留在来源处。'), photo);
+    } else if (!item.has_original) {
       body.append(el('p', 'hint', item.preview_ready ? '仅保存微型预览，未保存原图。' : '纯文字资源，无原图。'));
     }
     if (item.preview_ready && !trash) body.append(mini(id,item.scope));
@@ -186,9 +207,15 @@ byId('asset-search').onsubmit=e=>{e.preventDefault();assetPage=0;loadAssets();};
 byId('asset-prev').onclick=()=>{assetPage=Math.max(0,assetPage-1);loadAssets();};
 byId('asset-next').onclick=()=>{assetPage++;loadAssets();};
 byId('asset-trash').onchange=()=>{assetPage=0;loadAssets();};
-function selectTab(name) {
-  if (MODE === 'embedded' && styleCheckBusy) {
-    if (styleCheckState.resolve) closeStyleCheck({action:'cancel'});
+function selectTab(name, image) {
+  if (byId('asset-info').open) byId('asset-info').close();
+  if (name !== 'prompts') {
+    for (const dialog of [byId('prompt-reader'), promptEditor]) {
+      if (dialog.open) dialog.close();
+    }
+  }
+  if (MODE === 'embedded') {
+    if (styleCheckBusy && styleCheckState.resolve) closeStyleCheck({action:'cancel'});
     document.querySelector('dialog.archive-preview[open]')?.close();
   }
   const title = {prompts:'提示词库', styles:'画风库', assets:'资源库', ingest:'素材入库'};
@@ -208,7 +235,9 @@ function selectTab(name) {
     panel.classList.toggle('active', panel.id === 'panel-' + name);
   });
   if (name === 'styles') {
-    if (styleMode === 'dedupe') {
+    if (image) {
+      RecipeBrowser.openImage(image);
+    } else if (styleMode === 'dedupe') {
       if (!dedupeState.loaded) loadDedupe();
     } else if (!stylesLoaded) {
       loadStyles();
@@ -339,12 +368,18 @@ function wire() {
   if (libraryAdd) libraryAdd.addEventListener('click', addLibraryFromForm);
   for (const [sel, key] of [[targetPromptLib,'intake.target.prompt'], [targetStyleLib,'intake.target.style']]) {
     sel.addEventListener('change', () => {
+      if (scanState.handoff?.select === sel) {
+        delete scanState.handoff;
+        setStatus(byId('manual-status'), '');
+      }
       sel.dataset.manual = sel.value;
       storeSet(key, sel.value);
       describeTargets();
     });
   }
   byId('follow-defaults').onclick = () => {
+    if (scanState.handoff) setStatus(byId('manual-status'), '');
+    delete scanState.handoff;
     targetPromptLib.dataset.manual = targetStyleLib.dataset.manual = '';
     storeSet('intake.target.prompt', '');
     storeSet('intake.target.style', '');
