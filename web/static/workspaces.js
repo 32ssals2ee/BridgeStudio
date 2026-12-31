@@ -6,7 +6,7 @@
     ['创作','gen',['gen','creative_studio','extractor','previz']],
     ['素材','lora',['presets','tag_library','intake','prompts','style','lora_hub','lora']],
     ['成品','gal',['gal','activity']],
-    ['管理','gear',['set','stat','model_hub','civitai_hub']],
+    ['管理','gear',['set','stat','gallery','model_hub','civitai_hub']],
     ['炼制','panel',[]]
   ];
   const categories=new Map();
@@ -255,7 +255,7 @@
     options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim(),button:b}));
     options.push({key:'set',tab:'set',title:'设置'});
     for(const p of panels){
-      if(p.id==='creative_studio'&&!local)continue;
+      if((p.id==='creative_studio'||p.id==='gallery')&&!local)continue;
       options.push({key:p.id,title:p.title});
       if(p.id==='intake')options.push({key:'prompts',title:'提示词库'});
     }
