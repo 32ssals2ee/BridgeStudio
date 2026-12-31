@@ -91,7 +91,7 @@ Get-Content -LiteralPath $sums
 
 发布下一版前，把已正式发布且核对过 ZIP 摘要的旧 Windows 包中 `BridgeStudio/MANIFEST.json` 的原始字节 SHA-256，按 ZIP 文件名加入 `companions/desktop/portable-manifests.json`。只登记可信的官方包，不从用户目录取清单。安装版另用当前账户上次安装时写入的摘要识别，单靠本地登记不能移除新清单以外的旧文件。不要把本次构建的摘要写回本次源码。
 
-使用独立空目录运行安装回归。最后一个参数可列出多份已核实的旧版 Windows ZIP。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
+使用独立空目录运行安装回归。末尾须传入至少一份已核实的旧版 Windows ZIP，可追加多份。测试在临时目录和进程私有注册表中调用确认按钮使用的计划，检查双版本并存、同名冲突、占用、降级、中断重试、升级、卸载与重装。验收机上另用干净的 Windows 账户检查界面、高 DPI、开始菜单和系统卸载入口。
 
 ```powershell
 $previous = Read-Host '已核实的旧版便携 ZIP 路径'
@@ -100,6 +100,14 @@ New-Item -ItemType Directory -Path $setupTests -ErrorAction Stop | Out-Null
 & $py -I -B -X utf8 tests/installer_smoke.py $setup $portableZip $setupTests $previous
 if ($LASTEXITCODE) { throw '安装器验收失败' }
 ```
+
+### 新装身份与旧便携转换验收
+
+`installer_smoke.py` 在临时目录和进程私有注册表中调用确认按钮使用的计划，不写真实安装登记。请先核对旧包 ZIP 摘要，确认其原始清单摘要已列入 `portable-manifests.json`。
+
+- **新装与并存**：确认默认独立安装目录为 `%LOCALAPPDATA%\Programs\MIMI Studio`，登记为 `LeafOwO.MIMIStudio`，快捷方式为 `MIMI Studio.lnk`，显示名为 `MIMI Studio`。同一账户已有 `LeafOwO.BridgeStudio` 时不得改动其登记、目录或快捷方式，新装选择重叠目录须拒绝。可执行文件 `Bridge Studio.exe`、卸载器 `卸载 Bridge Studio.exe` 及历史目录和协议名保持兼容。
+- **旧便携转换**：只能对手选、明确确认且清单命中锁定官方摘要的备份副本执行。转换后核对程序清单，并确认 `config.json`、`.state`、其他实例、显式 `data_dir`、独立安装或显式卸载的可选插件状态及同目录个人文件保留。取消确认、非官方便携包、损坏清单、重叠目录和本地修改冲突都须停止且不覆盖原文件。
+- **维护路径**：检查升级或修复、占用与中断重试、失败回滚、卸载和重装，以及两套登记各自的卸载入口。自动回归全通过后，再在干净的 Windows 账户实际检查标题为「MIMI Studio 安装程序」的界面、高 DPI、开始菜单、应用列表和卸载入口；私有注册表回归不能代替这项实机检查。不要在真实资料或已登记安装上做实验。
 
 ## 在两个新解包目录验收
 
@@ -139,21 +147,98 @@ if ($LASTEXITCODE) { throw '维护夹具失败' }
 
 ## 单插件维护与回退
 
-先确认插件 ID、宿主 API、插件版本和来源。停止目标副本写入，保存插件源码及其配置、KV、数据库和外部数据。下例只验证和预演，目标使用测试副本。普通整包 ZIP 不是单插件包。
+`tools/plugin_package.py` 用于已停机副本的官方单插件文件维护。开始前退出目标后台，备份插件目录、`.state/plugin_registry.json`、`config.json` 和相关私有资料。它不迁移配置、KV、数据库或外部资料，也不替代宿主管理页的安装登记。普通整包 ZIP 不是单插件包；核心组件随主程序维护。以下沿用构建节的 `$py` 和 `$out`，目标使用隔离副本。
+
+### 构建独立可选 anima_tags 包
+
+官方可选 `anima_tags` 包放进 `$out\optional`。三个必发附件仍是 `BridgeStudio-v0.33.1-source.zip`、`BridgeStudio-v0.33.1-win64.zip`、`BridgeStudio-v0.33.1-win64-setup.exe`，原附件名和主 `SHA256SUMS` 的三项范围不变。构建器只收集公开白名单内的 `plugins/anima_tags/`，并生成 `PLUGIN_PACKAGE.json` 收据。
 
 ```powershell
-$package = Read-Host '可信的单插件包文件'
+$optional = Join-Path $out 'optional'
+if (Test-Path -LiteralPath $optional) { throw '请选新的独立可选包目录' }
+New-Item -ItemType Directory -Path $optional -ErrorAction Stop | Out-Null
+$package = Join-Path $optional 'BridgeStudio-v0.33.1-anima_tags.zip'
+& $py -I -B -X utf8 tools/plugin_package.py build --plugin anima_tags --out $package
+if ($LASTEXITCODE) { throw '可选包构建失败' }
+$digest = Get-FileHash -LiteralPath $package -Algorithm SHA256 -ErrorAction Stop
+$optionalSums = Join-Path $optional 'anima_tags-SHA256SUMS'
+if (Test-Path -LiteralPath $optionalSums) { throw '独立校验和已存在' }
+$digest.Hash.ToLowerInvariant() + ' *' + (Split-Path -Leaf $digest.Path) | Set-Content -LiteralPath $optionalSums -Encoding ascii -ErrorAction Stop
+$recorded = (Get-Content -LiteralPath $optionalSums -Raw -Encoding ascii -ErrorAction Stop).Trim()
+if ($recorded -ne ($digest.Hash.ToLowerInvariant() + ' *' + (Split-Path -Leaf $package))) {
+    throw '可选包摘要不一致'
+}
+Get-Content -LiteralPath $optionalSums
+```
+
+把这份 ZIP 与独立的 `anima_tags-SHA256SUMS` 一起交付和核对，不写入只含三个必发附件的 `$out\SHA256SUMS`。收据只证明包内清单与公开发行规则一致，不能单独证明来源。
+
+### 校验、装入与宿主装回
+
+包校验核对公开清单、收据、逐文件摘要和宿主兼容性。先停机并准备隔离目标，再验证预演和实际结果。
+
+```powershell
 $target = Read-Host '隔离目标 Studio 根目录'
 & $py -I -B -X utf8 tools/plugin_package.py verify --package $package --target $target
 if ($LASTEXITCODE) { throw '插件校验失败' }
-& $py -I -B -X utf8 tools/plugin_package.py upgrade --package $package --target $target --dry-run
+& $py -I -B -X utf8 tools/plugin_package.py install --package $package --target $target --dry-run
+if ($LASTEXITCODE) { throw '安装预演失败' }
+& $py -I -B -X utf8 tools/plugin_package.py install --package $package --target $target
+if ($LASTEXITCODE) { throw '可选包装入失败' }
+& $py -I -B -X utf8 tools/plugin_package.py verify --plugin anima_tags --target $target
+if ($LASTEXITCODE) { throw '已安装可选包校验失败' }
 ```
 
-若已存在可用回退点，可在相同环境通过 `tools/plugin_package.py rollback` 的 `--plugin`、`--target`、`--dry-run` 参数核对回退计划。预演不是实施，版本不兼容或数据格式不可回退时改用匹配快照。`tools/upgrade.py --from-zip` 只适用于相同白名单的源码包，不是便携版迁移器；升级前应核对独立 `SHA256SUMS` 并用 `--expect-sha256` 传入摘要。本地 `--source` 目录必须带 `MANIFEST.json`，否则需显式 `--allow-unverified`（不推荐）。白名单发生变化时使用新目录。
+`install` 在目录缺失时装入文件，在已有同版副本上先备份再同版重装；归属明确的改动文件会修复，清单外文件、目录链接或无法验证的收据会拒绝且不自动清理。同版调用 `upgrade` 会以退出码 2 拒绝。`verify --plugin` 校验已写入收据的安装目录，因此适用于经本工具安装、重装或升级后的副本；主程序随包带出的插件目录不含该收据。
+
+宿主管理页的「装回」是另一条路径。需要先在「管理 → 设置 → 插件与账号 → 插件管理」确认停用影响，开启开发者模式后卸载；再从「已卸载」点「装回」，核对归档和版本。装回后保持关闭，须在「已安装」点「启用」。本地标签、人工校对、收藏、已接受资料与配方属于 `tag_library` 的私有资料，来源关闭、卸载、装回、升级或回滚后应继续从原离线入口读取，在线按钮则随来源状态显示。`tools/plugin_package.py` 不修改 `.state/plugin_registry.json`、`config.json` 的 `disabled_plugins` 或宿主维护的 `plugin_backups`，不能代替这条装回流程，也不能读取宿主管理页留下的回滚备份。[插件管理](plugin-management.md)
+
+### 从已核验旧版升级与回滚
+
+`upgrade` 只接受比目标当前版本更高的可信包。先准备一份正式发布并核对过摘要的旧版 `anima_tags` 包，以及已装入该旧版、已停机的隔离副本；不能改当前清单版本冒充旧包。下面先验证两份包和升级预演。
+
+```powershell
+$oldPackage = Read-Host '可信且版本较旧的 anima_tags 包'
+$upgradeTarget = Read-Host '已装该旧版、已停机的隔离 Studio 根目录'
+& $py -I -B -X utf8 tools/plugin_package.py verify --package $oldPackage --target $upgradeTarget
+if ($LASTEXITCODE) { throw '旧版包校验失败' }
+& $py -I -B -X utf8 tools/plugin_package.py verify --package $package --target $upgradeTarget
+if ($LASTEXITCODE) { throw '可选包校验失败' }
+& $py -I -B -X utf8 tools/plugin_package.py upgrade --package $package --target $upgradeTarget --dry-run
+if ($LASTEXITCODE) { throw '升级预演失败' }
+```
+
+确认预演中的 `from_version`、`to_version` 和兼容性后执行升级，再核对安装目录：
+
+```powershell
+& $py -I -B -X utf8 tools/plugin_package.py upgrade --package $package --target $upgradeTarget
+if ($LASTEXITCODE) { throw '可选包升级失败' }
+& $py -I -B -X utf8 tools/plugin_package.py verify --plugin anima_tags --target $upgradeTarget
+if ($LASTEXITCODE) { throw '升级后校验失败' }
+```
+
+实际升级或同版重装会留下工具管理的备份。若结果显示 `repair=true`，工具会另存损坏的原件，回滚列表会跳过这份备份。回滚默认取最新匹配备份，也可用 `--to-version` 指定版本；首次安装没有回退点，预演不会创建备份。备份校验失败或与当前宿主不兼容时应停止。
+
+```powershell
+& $py -I -B -X utf8 tools/plugin_package.py rollback --plugin anima_tags --target $upgradeTarget --dry-run
+if ($LASTEXITCODE) { throw '回退预演失败' }
+& $py -I -B -X utf8 tools/plugin_package.py rollback --plugin anima_tags --target $upgradeTarget
+if ($LASTEXITCODE) { throw '可选包回退失败' }
+& $py -I -B -X utf8 tools/plugin_package.py verify --plugin anima_tags --target $upgradeTarget
+if ($LASTEXITCODE) { throw '回退后校验失败' }
+```
+
+回滚只切换插件程序，不还原插件私有资料，也不检查宿主管理页登记的 `data_version`。升级或回滚前另存当前资料，核对目标版本的数据格式；不兼容时恢复配套快照。宿主管理页的升级、回滚和最近三次备份属于另一套登记，仍按[插件管理](plugin-management.md)操作。
+
+### 源码目录原位升级边界
+
+`tools/upgrade.py --from-zip` 只适用于相同白名单的源码包，不是便携版迁移器；便携版转换走 Windows 安装器的显式手选与确认流程。升级前应核对独立 `SHA256SUMS` 并用 `--expect-sha256` 传入摘要。本地 `--source` 目录必须带 `MANIFEST.json`，否则需显式 `--allow-unverified`（不推荐）。白名单发生变化时使用新目录。
+
+在隔离的 Windows 便携副本分别测试清单完整、清单缺失、缺少 `profile` 和 JSON 截断的情况。用同一份已核验的源码包分别预演（`--dry-run`）、正常升级及带 `--force` 升级，均应在备份和写入前拒绝。核对原文件摘要、配置、私有资料和目录列表。另用无清单的旧源码副本确认预演无写入、实际升级可完成。
 
 ## 记录验收结果
 
 - 两个 profile 的最终行与预期相符且没有跳过；分别验证本机直连、LAN 和反代边界、图库与 Civitai 联合加载、前端和维护夹具。缺条件就明确列为未执行。
 - 两个包无重复成员、路径逃逸、链接条目、用户数据或内部记录。校验 CRC、清单、逐件摘要和两包共有源码。断网打开根目录中文手册，检查目录跳转、AI 示例和许可证入口。
 - 从解出的源码再构建源码归档，逐字节比较。Windows 重新编译可能改变 .NET 模块标识和绑定它的清单；逐件比较差异，不宣称 Windows ZIP 一定逐字节可复现。
-- 独立保存并分发 `SHA256SUMS`，核对第三方许可。保留旧包作为回退点，不把工作日志、临时目录或实际的配置混入 ZIP。以上测试不代表真实的外部账号或站点可用。
+- 独立保存并分发只含三个必发附件的 `SHA256SUMS`，核对第三方许可。若交付 `anima_tags` 可选包，另行保存和分发其 ZIP 与 `anima_tags-SHA256SUMS`，不混入主附件范围。保留旧包作为回退点，不把工作日志、临时目录或实际的配置混入 ZIP。以上测试不代表真实的外部账号、站点或标签 CDN 可用。
