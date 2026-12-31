@@ -75,7 +75,7 @@ class TaskHandle:
     def _notify(callback) -> None:
         try:
             callback()
-        except Exception as exc:
+        except BaseException as exc:
             print(f"[tasks] 取消回调失败：{type(exc).__name__}", file=sys.stderr)
 
     def on_cancel(self, callback) -> None:
@@ -116,7 +116,10 @@ def _remove_done_locked(plugin_id: str | None = None, *, keep: int = 0) -> int:
 def _public(task: dict) -> dict:
     out = {k: v for k, v in task.items() if not k.startswith("_")}
     if out["cancel_requested"]:
-        out["detail"] = "任务已取消" if out["status"] == "cancelled" else "正在取消…"
+        if out["status"] == "cancelled":
+            out["detail"] = "任务已取消"
+        elif out["status"] == "running":
+            out["detail"] = "正在取消…"
     return out
 
 
@@ -157,9 +160,14 @@ def start(title: str, fn, *, subtitle: str = "", plugin: str = "", cancellable: 
         _remove_done_locked(keep=HISTORY_KEEP)
 
     def finish_locked(status, **fields):
-        finished = time.time()
+        try:
+            finished = time.time()
+        except (OSError, OverflowError):
+            finished = task["updated_at"]
+            fields["timestamp_error"] = "无法读取完成时间，沿用最后更新时间"
         task.update(status=status, updated_at=finished, finished_at=finished, **fields)
-        del task["_handle"], task["_owner"]
+        task.pop("_handle", None)
+        task.pop("_owner", None)
 
     def runner():
         with _lock:
@@ -168,26 +176,34 @@ def start(title: str, fn, *, subtitle: str = "", plugin: str = "", cancellable: 
         try:
             handle.check_cancel()
             result = fn(handle)
+            fields = {"result": result}
             try:
-                json.dumps(result)
-            except (TypeError, ValueError):
-                result = None
+                json.dumps(result, allow_nan=False)
+            except (TypeError, ValueError, RecursionError) as exc:
+                # 工作已完成；丢失的是结果表示，不能暗示需要重做。
+                fields = {"result": None, "result_error": f"结果无法表示为 JSON：{type(exc).__name__}"}
             with _lock:
                 handle.check_cancel()
-                finish_locked("done", result=result)
+                finish_locked("done", **fields)
         except CancelledError:
             with _lock:
                 finish_locked("cancelled", cancel_requested=True)
         except BaseException as exc:  # 任务失败只落状态
-            trace = traceback.format_exc()[-1500:]
+            try:
+                trace = traceback.format_exc()[-1500:]
+            except BaseException:
+                trace = f"{type(exc).__name__}: traceback 不可读取"
+            try:
+                message = str(exc)[:800]
+            except BaseException:
+                message = f"{type(exc).__name__}（异常消息不可读取）"
             with _lock:
-                finish_locked("cancelled" if handle.cancelled else "failed",
-                              error=str(exc)[:800], error_type=type(exc).__name__, _trace=trace)
+                finish_locked("failed", error=message, error_type=type(exc).__name__, _trace=trace)
             try:
                 from . import plugin_logs
-                plugin_logs.log(plugin or "host", "error", f"任务失败：{title}：{type(exc).__name__}: {exc}",
+                plugin_logs.log(plugin or "host", "error", f"任务失败：{title}：{type(exc).__name__}: {message}",
                                 category="task", detail=trace)
-            except Exception as log_error:
+            except BaseException as log_error:
                 print(f"[tasks] 写入错误日志失败：{type(log_error).__name__}", file=sys.stderr)
 
     try:

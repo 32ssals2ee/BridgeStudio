@@ -389,6 +389,92 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(tasks.wait(second["id"], 3)["status"], "done")
         self.assertCountEqual(callbacks, ["registered", "late"])
 
+    def test_exception_string_failure_still_finishes(self):
+        class BadStringError(RuntimeError):
+            def __str__(self):
+                raise RuntimeError("cannot format")
+
+        row = tasks.start("坏异常", lambda h: (_ for _ in ()).throw(BadStringError()), plugin="bad")
+        done = tasks.wait(row["id"], 5)
+        self.assertEqual(done["status"], "failed")
+        self.assertEqual(done["error_type"], "BadStringError")
+        self.assertIn("异常消息不可读取", done["error"])
+        tasks.clear_done()
+
+    def test_traceback_injection_still_finishes_failed(self):
+        with patch.object(tasks.traceback, "format_exc", side_effect=SystemExit(9)) as formatter:
+            row = tasks.start("traceback 注入", lambda h: 1 / 0, plugin="trace")
+            done = tasks.wait(row["id"], 5)
+        formatter.assert_called_once()
+        self.assertEqual(done["status"], "failed")
+        self.assertEqual(done["error_type"], "ZeroDivisionError")
+        self.assertIsNotNone(done["finished_at"])
+        self.assertNotIn("_handle", tasks._tasks[row["id"]])
+
+    def test_cancel_callback_systemexit_does_not_skip_following_callbacks(self):
+        seen = []
+        ready = threading.Event()
+
+        def work(handle):
+            handle.on_cancel(lambda: (_ for _ in ()).throw(SystemExit(43)))
+            handle.on_cancel(lambda: seen.append("second"))
+            ready.set()
+            handle.wait(5)
+
+        row = tasks.start("回调隔离", work, plugin="callbacks")
+        self.assertTrue(ready.wait(2))
+        tasks.cancel(row["id"])
+        self.assertEqual(seen, ["second"])
+        self.assertEqual(tasks.wait(row["id"], 5)["status"], "cancelled")
+
+    def test_cancel_finishes_when_clock_fails(self):
+        ready, release = threading.Event(), threading.Event()
+
+        def work(handle):
+            ready.set()
+            release.wait(5)
+            handle.check_cancel()
+
+        row = tasks.start("取消完成时间", work)
+        self.assertTrue(ready.wait(2))
+        tasks.cancel(row["id"])
+        with patch.object(tasks, 'time', wraps=tasks.time) as clock:
+            clock.time.side_effect = OSError('clock')
+            release.set()
+            done = tasks.wait(row['id'], 5)
+        self.assertEqual(done['status'], 'cancelled')
+        self.assertTrue(done['timestamp_error'])
+        self.assertNotIn('_handle', tasks._tasks[row['id']])
+
+    def test_failure_during_cancellation_is_not_cancelled(self):
+        ready = threading.Event()
+
+        def work(handle):
+            ready.set()
+            handle.wait(5)
+            raise OSError("rollback failed")
+
+        row = tasks.start("取消时回滚失败", work)
+        self.assertTrue(ready.wait(2))
+        tasks.cancel(row["id"])
+        done = tasks.wait(row["id"], 5)
+        self.assertTrue(done["cancel_requested"])
+        self.assertEqual(done["status"], "failed")
+        self.assertEqual(done["error"], "rollback failed")
+        self.assertNotIn("正在取消", done["detail"])
+
+    def test_invalid_result_reports_serialization_without_retrying_work(self):
+        for value in (float("nan"), float("inf"), float("-inf"), object()):
+            with self.subTest(value=value):
+                row = tasks.start("结果不可表示", lambda h: {"value": value})
+                done = tasks.wait(row["id"], 5)
+                self.assertEqual(done["status"], "done")
+                self.assertIsNone(done["result"])
+                self.assertIn("JSON", done.get("result_error", ""))
+                json.dumps(done, allow_nan=False)
+        row = tasks.start("合法空结果", lambda h: None)
+        self.assertNotIn("result_error", tasks.wait(row["id"], 5))
+
     def test_task_cancel_and_failure_and_plugin_cleanup(self):
         started = threading.Event()
 
