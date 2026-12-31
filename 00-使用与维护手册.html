@@ -1916,6 +1916,9 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip</code></pre>
 <li>其余映射与 <code>fields</code> 一一对应，每个字段含 <code>key</code>、<code>type: text</code> 和可选 <code>label</code>。可同时映射 <code>outfit</code> 和 <code>demo.weather</code> 等最多 32 个字段。同一行共用条目标识，空白字段跳过。单条正文最多 8192 字符。JSON 文件最多 8 MiB，CSV 和 TXT 各 64 MiB，单源最多 25 万条候选。ZIP 另受安装器压缩后 8 MiB、解压后合计 64 MiB 限制。</li>
 <li>来源按查询构建临时 SQLite 索引，单页候选正文及元数据合计至多 512 KiB。文件变化会重建，旧游标失效。进程退出时回收索引。提交到历史的内容使用保存的文本和来源版本。</li>
 </ul>
+<h4>从单包试抽到跨库重抽</h4>
+<p>在源码包根目录打开 <code>docs/draw-service.md</code> 的「双来源示例 · 保留角色，只换服装」。按示例从同一清单制作 CSV 角色包与 JSON 服装包，安装后用本机工作台的浏览器会话完成两次预览和一次确认。</p>
+<p>清单的 <code>data.mapping</code> 将来源字段对应到原始列，如 <code>{&quot;role&quot;:&quot;hero&quot;}</code>。预览请求的 <code>sources[].mapping</code> 将来源字段对应到结果字段，如 <code>{&quot;role&quot;:&quot;character&quot;}</code>。锁定时填写结果字段 <code>character</code>。两个包可以有同名来源和同号条目，排除旧服装时请带上提供者、来源和条目标识。</p>
 <h4>注册代码扩展</h4>
 <p>复制<a href="examples/plugins/draw_pick/manifest.json">策略清单</a>和<a href="examples/plugins/draw_pick/plugin.py">策略入口</a>，或<a href="examples/plugins/draw_outfits/manifest.json">引擎清单</a>和<a href="examples/plugins/draw_outfits/plugin.py">引擎入口</a>。清单 <code>draw</code> 每项指定 <code>kind</code>、<code>id</code>、<code>protocol: 1</code>、独立的 <code>version</code> 字符串、<code>input</code>、<code>output</code>、<code>fields</code> 和 <code>supports</code>。能力名为 <code>draw.&lt;kind&gt;.&lt;id&gt;</code>，在 <code>provides</code> 声明版本 1。ID 以小写字母开头，后接小写字母、数字或下划线，最多 64 字符。宿主按插件 ID 绑定提供者。可选 <code>options</code> 用插件 settings 的表单描述。只登记实际支持的动作。</p>
 <table>
@@ -1926,6 +1929,7 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip</code></pre>
 </table>
 <p>来源接收 <code>q</code>、<code>scope</code>、<code>filters</code>、<code>exclude</code>、<code>cursor</code> 和 <code>limit</code>。内置读取器支持正文搜索、分类精确匹配和全部标签匹配。排除项已按提供者和来源缩减为条目 ID。声明 <code>sample</code> 后可接收 <code>draw_seed</code>，用于稳定选择遍历起点，分页时保留种子和筛选条件。每次只传一页，游标按原值回传。</p>
 <p>策略和引擎按<a href="docs/contracts-v1.json">公共请求样例</a>接收抽取种子、数量、范围、锁定、筛选和草稿修订等参数。策略每次最多接收 100 条已获准的候选。每项包含 <code>provider</code>、<code>source_id</code>、<code>source_version</code>、<code>entry_id</code>、<code>field</code> 和 <code>text</code>。来源和引擎只需提供后三项，宿主补齐前三项。可选 <code>resource</code> 仅含字符串 <code>scope</code>、<code>resource_id</code>、<code>version</code>，实际读取仍需授权。结果可带 <code>warnings</code>、<code>draw_seed</code> 和 <code>message</code>。无候选、用户取消、条件冲突分别返回空 items 和 <code>status</code> 值 <code>empty</code>、<code>cancelled</code>、<code>conflict</code>。非法回包在提交私有变更前触发故障停用。</p>
+<p>外部策略请求超过 1 MiB 单帧上限时，宿主按候选原序分组，用独立的确定性子种子调用同一策略，再用原种子交给该策略复选。一次预览可能多次调用插件，每次只能从当次 <code>candidates</code> 中选择。依赖全体候选的算法可能得出与单轮不同的结果，预览的 <code>result.warnings</code> 会提示分组复选。确认时直接返回预览中最终选定的条目。</p>
 <p>宿主本机管理员或本地 CLI 用 <code>plugins.draw_providers(kind=None)</code> 查看当前声明。示例调用为 <code>plugins.call_draw(&#x27;source&#x27;, &#x27;styles&#x27;, {&#x27;limit&#x27;: 10}, provider=&#x27;draw_pack&#x27;, version=&#x27;1.0&#x27;)</code>。同名时必须指定提供者，版本不符返回 <code>draw_version_conflict</code>，关闭或卸载后返回 <code>capability_not_found</code>。第三方入口通过公开 SDK 注册，候选由调用方分页授权后随请求发送。</p>
 <h3 id="workers-2">第一次调用</h3>
 <ol>
