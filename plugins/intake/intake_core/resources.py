@@ -89,6 +89,9 @@ def prompt_data(meta):
                 size=meta.get('size') or [], clip=str(model.get('clip') or ''), vae=str(model.get('vae') or ''))
     if data['sampler'].get('seed') is not None:
         data['sampler'] = dict(data['sampler'], seed_text=str(data['sampler']['seed']))
+    if 'bridge_style' in meta:
+        # 记录器另存含固定节点的原始加载串，不能由可复用画风组反推。
+        data['bridge_style'] = meta['bridge_style']
     return data
 
 
@@ -239,20 +242,25 @@ def _key(index, request, *, require_reference=False):
     return _number(request.get('id'))
 
 
+def _page_params(p):
+    p.pop('t', None)  # 认证由宿主处理，游标只绑定查询条件。
+    if 'filters' in p:
+        try:
+            p['filters'] = json.loads(p['filters'])
+        except (ValueError, RecursionError):
+            raise CliError('bad_param', '筛选条件需要有效的 JSON 对象。') from None
+    if 'limit' in p:
+        if not re.fullmatch(r'[1-9][0-9]{0,2}', p['limit']):
+            raise CliError('bad_param', '每页数量需为 1 至 200 的整数。')
+        p['limit'] = int(p['limit'])
+    return p
+
+
 def get(query):
     from .api import truthy
     p = _params(query)
     if _CATALOG_PARAMS.intersection(p):
-        p.pop('t', None)  # 认证由宿主处理，游标只绑定查询条件。
-        if 'filters' in p:
-            try:
-                p['filters'] = json.loads(p['filters'])
-            except (ValueError, RecursionError):
-                raise CliError('bad_param', '筛选条件需要有效的 JSON 对象。') from None
-        if 'limit' in p:
-            if not re.fullmatch(r'[1-9][0-9]{0,2}', p['limit']):
-                raise CliError('bad_param', '每页数量需为 1 至 200 的整数。')
-            p['limit'] = int(p['limit'])
+        _page_params(p)
         return list_items(p)
     if not p.get('id') and 'resource_id' not in p and 'version' not in p:
         return list_items(p)
@@ -425,6 +433,9 @@ def _local_admin_route(fn):
 
 
 def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
+    from . import recipes
+    ctx.register_route('GET', '/api/intake/recipes', local_route(recipes.get))
+    ctx.register_route('POST', '/api/intake/recipes', local_route(recipes.post))
     ctx.register_route('GET', '/api/intake/locate', local_route(lambda q: locate(q, ctx)))
     ctx.register_route('GET', '/api/intake/assets/scope', local_route(lambda: {'scope': index_scope(open_index().database)}))
     ctx.register_route('GET', '/api/intake/assets', local_route(get))
