@@ -1,6 +1,9 @@
 """Offline workflow editor, adapter and execution boundary tests."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import os
 import sys
@@ -10,7 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'py'), str(ROOT / 'plugins' / 'toolflow')]
+sys.path[:0] = [str(ROOT / 'py'), str(ROOT / 'plugins' / 'toolflow'), str(ROOT / 'plugins' / 'intake')]
 TEMP = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(TEMP.cleanup)
 for key in list(os.environ):
@@ -20,7 +23,7 @@ os.environ.update(AGENT_BRIDGE_HOME=TEMP.name, AGENT_BRIDGE_ROOT=TEMP.name)
 
 from agentbridge import registry
 from agentbridge.output import CliError
-from agentbridge.services import lora, run_api
+from agentbridge.services import batch, draft, lora, run_api, workflow_fields
 from toolflow_core import adapter, api, assets, controls, importer, mimi
 
 INFO = {
@@ -135,6 +138,112 @@ class WorkflowAdapter(unittest.TestCase):
         self.assertEqual(registry.apply_values(graph, spec, {'denoise': '.35'})['sample']['inputs']['denoise'], .35)
         graph['sample']['inputs']['denoise'] = ['opaque', 0]
         self.assertNotIn('denoise', registry.field_map(auto_fields(graph)))
+
+    def test_active_scene_ports(self):
+        def node(cls, **inputs):
+            return dict(class_type=cls, inputs=inputs)
+
+        graph = {'a': node('LoadImage', image='a.png'), 'b': node('LoadImage', image='b.png'),
+                 'off': node('LoadImage', image='unused.png'), 'scale': node('ImageScale', image=['b', 0]),
+                 'net': node('ControlNetLoader', control_net_name='depth.safetensors'),
+                 'line': node('LineArtPreprocessor', image=['a', 0]),
+                 'apply': node('ControlNetApplyAdvanced', image=['scale', 0], control_net=['net', 0],
+                               positive=['pos', 0], negative=['neg', 0]),
+                 'apply2': node('ControlNetApply', image=['line', 0], conditioning=['apply', 0]),
+                 'pos': node('CLIPTextEncode', text='positive'), 'neg': node('CLIPTextEncode', text='negative'),
+                 'l': node('EmptyLatentImage', width=512, height=768),
+                 'sampler': node('KSampler', latent_image=['l', 0], positive=['apply2', 0], negative=['apply', 1]),
+                 'save': node('SaveImage', images=['sampler', 0])}
+        active = workflow_fields.active_nodes(graph)
+        self.assertIsInstance(active, tuple)
+        self.assertNotIn('off', active)
+        data = self.load(graph)
+        tools = data['input_tools'][0]
+        images = {slot['node']: slot for slot in tools['images']}
+        self.assertEqual(set(images), {'a', 'b'})
+        self.assertEqual(images['a']['controls'][0]['preprocessor'], 'LineArtPreprocessor')
+        control = images['b']['controls'][0]
+        self.assertEqual(control['name'], 'depth.safetensors')
+        self.assertIn(control['key'], {f['key'] for f in data['fields']})
+        self.assertEqual([slot['node'] for slot in tools['prompts']], ['pos'])
+        self.assertEqual([size['node'] for size in tools['sizes']], ['l'])
+
+    def test_png_registration_and_target_bound_upload(self):
+        from intake_core import api as intake, resources
+        from PIL import Image
+
+        data = self.load()
+        ctx = Mock()
+        resources.routes(ctx)
+        cap = next(c for c in ctx.register_capability.call_args_list if c.args[0] == 'asset.register_png')
+        self.assertTrue(cap.kwargs['admin_only'])
+        self.assertEqual(cap.kwargs['scope'], 'local')
+
+        def register(name, payload, plugin):
+            self.assertEqual((plugin, name), ('intake', 'asset.register_png'))
+            return {'result': cap.args[1](payload)}
+
+        def png(side):
+            image = io.BytesIO()
+            Image.new('RGB', (side, 32), 'red').save(image, format='PNG', dpi=(96, 96))
+            return base64.b64encode(image.getvalue()).decode('ascii')
+
+        home = Path(TEMP.name) / self.ident
+        home.mkdir()
+        with patch.multiple(intake, _STATE_DIR=home, _VAULT_ROOT=home, _STANDALONE=True), \
+                patch.object(adapter.plugins, 'call_capability', side_effect=register):
+            scope = resources.index_scope(resources.open_index().database)
+            args = dict(mode='depth', scope=scope, png=png(32), target=data['target'])
+            for changed in (dict(target='other'), dict(scope='other'), dict(mode='mask'), dict(png='bad'),
+                            dict(png=png(15)), dict(version='stale')):
+                with self.assertRaises(CliError):
+                    self.call('scene_upload', **{**args, **changed})
+            self.client.upload_image.assert_not_called()
+            self.client.upload_image.return_value = dict(type='input', ref='scene.png')
+            result = self.call('scene_upload', **args)
+            self.assertEqual(result, self.call('scene_upload', **args))
+            ref = result['resource']
+            self.assertEqual(set(ref), {'scope', 'resource_id', 'version'})
+            self.assertEqual(ref['version'], hashlib.sha256(base64.b64decode(args['png'])).hexdigest())
+            item = resources.source(ref)
+            self.assertFalse(item['prompt'] or item['style'] or item['collections'])
+            with self.assertRaises(CliError):
+                resources.source(dict(ref, version='0' * 64))
+
+    def test_scene_cas_and_prepared_batch(self):
+        data = self.load()
+        target = data['target']
+        doc_id = 'toolflow.' + data['version']
+        content = dict(workflow=self.ident, version=data['version'], revision=data['revision'], target=target,
+                       edits={}, draft_styles={}, scene={'routes': {'camera': 'text'}}, pending=self.ident)
+        document = dict(draft_id=doc_id, format_version=1, revision=0, content=content)
+        with patch.object(adapter.plugins, 'is_local_admin_context', return_value=True), \
+                patch.object(batch.batch_worker, 'wake') as wake:
+            self.assertEqual(self.call('scene_save', target=target, document=document)['revision'], 1)
+            with self.assertRaises(CliError) as conflict:
+                self.call('scene_save', target=target, document=document)
+            self.assertEqual(conflict.exception.code, 'draft_conflict')
+            submit = dict(target=target, draft_id=doc_id, draft_revision=1, operation_id=self.ident)
+            for bad in (dict(graph={}), dict(draft_revision=0), dict(target='other'), dict(operation_id='other')):
+                with self.assertRaises(CliError):
+                    self.call('scene_submit', **{**submit, **bad})
+            with patch.object(run_api, '_preflight', side_effect=CliError('bad_param', 'invalid')):
+                with self.assertRaises(CliError):
+                    self.call('scene_submit', **submit)
+            wake.assert_not_called()
+            result = self.call('scene_submit', **submit)
+            self.assertEqual(result['status'], 'accepted')
+            with patch.object(run_api, '_preflight', side_effect=AssertionError('重复展开')):
+                self.assertEqual(result, self.call('scene_submit', **submit))
+            wake.assert_called_once()
+            self.assertEqual(batch.get(self.ident), result)
+            self.assertEqual(draft.get(doc_id)['content'], content)
+            draft.save(dict(document, revision=1, content=dict(content, pending=None)))
+            self.assertEqual(self.call('scene_submit', **submit), result)
+            with self.assertRaises(CliError) as duplicate:
+                self.call('scene_submit', **dict(submit, draft_revision=2))
+            self.assertEqual(duplicate.exception.code, 'operation_conflict')
+            self.client.submit.assert_not_called()
 
     def test_unmapped_images_and_denoise_in_legacy_graph(self):
         graph = {'a': dict(class_type='LoadImage', inputs=dict(image='a.png')),

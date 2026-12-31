@@ -1,18 +1,20 @@
 """工作流适配、界面方案和画风预设。本地持久化与当前实例隔离。"""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import secrets
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from agentbridge import config, registry
+from agentbridge import config, plugins, registry
 from agentbridge.comfy import ComfyClient
 from agentbridge.filelock import FileLock, atomic_write_json
 from agentbridge.output import CliError
-from agentbridge.services import lora, run_api
+from agentbridge.services import batch as batches, draft, lora, run_api
 from agentbridge.services.lora import manager_inventory as _inventory, resolve_manager_rows as _resolve_rows
 from . import assets, controls, mimi
 from .controls import require
@@ -355,7 +357,7 @@ def _prepare_layouts(plan, variant, params):
                 require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), 'KJ 布局需要对象数组')
 
 
-def _execute(spec, plan, state, payload, target, client):
+def _execute(spec, plan, state, payload, target, client, *, request=None):
     edits = payload.get('edits', {})
     if isinstance(edits, dict):
         if plan.get('variant'):
@@ -365,7 +367,7 @@ def _execute(spec, plan, state, payload, target, client):
         _refresh_image_options(plan, edits, client)
     fields = _fields(plan, state)
     values = controls.values_for(fields, edits)
-    submit = payload['op'] == 'submit'
+    submit = payload['op'] == 'submit' or request is not None
     seeds = {}
     provider = plan['provider']
     if provider:
@@ -396,6 +398,10 @@ def _execute(spec, plan, state, payload, target, client):
     lora.check_managers(graph, client, remap=_remap_manager)
     run_api._preflight(graph, client=client)
     require(_stamp(spec, _source(spec)) == plan['stamp'], '工作流已被修改，请刷新')
+    if request is not None:
+        require(target == run_api.submission_target(), '实例已切换，请重新加载')
+        require(draft.get(request['draft_id'])['revision'] == request['revision'], '草稿已更新，请重新核对')
+        return batches.accept_prepared(request, prepared)
     if submit:
         return _submit_once(prepared, payload, seeds, target, client)
     return dict(nodes=len(graph), seeds=seeds, graph=json.dumps(graph, ensure_ascii=False, indent=2))
@@ -435,10 +441,73 @@ def _submit_once(prepared, payload, seeds, target, client):
     return response
 
 
+def _scene_upload(payload, target, client):
+    require(payload.get('mode') in ('standard', 'depth', 'lineart', 'normal', 'bbox'), '未知构图通道')
+    image = payload.get('png')
+    resource = plugins.call_capability('asset.register_png', dict(scope=payload.get('scope'), image_b64=image),
+                                       plugin='intake')['result']
+    raw = base64.b64decode(image, validate=True)
+    require(resource['version'] == hashlib.sha256(raw).hexdigest(), '登记的图片版本不匹配')
+    require(target == run_api.submission_target(), '实例已切换，请重新加载')
+    with tempfile.TemporaryDirectory(prefix='toolflow-') as folder:
+        path = Path(folder) / ('scene-' + secrets.token_hex(12) + '.png')
+        path.write_bytes(raw)
+        uploaded = client.upload_image(path, overwrite=False, require_receipt=True)
+    require(target == run_api.submission_target(), '实例已切换，请重新加载')
+    require(uploaded['type'] == 'input' and registry.valid_input_ref(uploaded['ref']), '图片上传回执无效')
+    return dict(ref=uploaded['ref'], resource=resource)
+
+
+def _scene_content(document, payload):
+    require(isinstance(document, dict) and document.get('draft_id') == 'toolflow.' + payload['version'],
+            '请核对工作流草稿')
+    content = document.get('content')
+    require(isinstance(content, dict) and content.get('workflow') == payload['id'] and
+            all(content.get(key) == payload[key] for key in ('version', 'revision', 'target')),
+            '草稿与当前工作流不匹配')
+    return content
+
+
+def _existing_scene(payload):
+    require(payload.keys() == {'op', 'id', 'version', 'revision', 'target', 'operation_id', 'draft_id',
+                               'draft_revision'}, '构图提交只接受已保存的草稿标识')
+    # A confirmed operation outlives the editable draft and its pending marker.
+    try:
+        previous = batches.get(payload['operation_id'], include_inputs=True)['request']
+    except CliError as exc:
+        if exc.code == batches.BATCH_NOT_FOUND:
+            return None
+        raise
+    item = previous['items'][0]
+    if (previous['target'] != payload['target'] or previous.get('draft_id') != payload['draft_id']
+            or previous.get('revision') != payload['draft_revision'] or item['workflow'] != payload['id']
+            or item.get('version') != payload['version'] or item.get('adapter_revision') != payload['revision']):
+        raise CliError('operation_conflict', '此操作编号已用于其他输入')
+    return batches.detail({'operation_id': payload['operation_id']})
+
+
+def _scene_submission(payload):
+    operation = payload['operation_id']
+    document = draft.get(payload['draft_id'])
+    content = _scene_content(document, payload)
+    require(type(payload['draft_revision']) is int and document['revision'] == payload['draft_revision'] and
+            content.get('pending') == operation and isinstance(content.get('scene'), dict),
+            '待接管的构图草稿已变化')
+    item = dict(workflow=payload['id'], params=content.get('edits'), scene=content['scene'],
+                draft_styles=content.get('draft_styles', {}), version=payload['version'],
+                adapter_revision=payload['revision'])
+    request = dict(operation_id=operation, target=payload['target'], draft_id=document['draft_id'],
+                   revision=document['revision'], items=[item])
+    return request, dict(op='scene_submit', edits=item['params'], draft_styles=item['draft_styles'])
+
+
 def dispatch(payload):
     require(isinstance(payload, dict), '请求格式错误')
     op = payload.get('op')
     target = run_api.submission_target()
+    scene = op in ('scene_upload', 'scene_save', 'scene_submit')
+    if scene:
+        require(payload.get('target') == target[0], '实例已切换，请重新加载')
     if op == 'receipt':
         with _GUARD:
             return _receipt(_token(payload, target))
@@ -462,8 +531,18 @@ def dispatch(payload):
         state = (json.loads(path.read_text('utf8')) if path.exists() else
                  dict(revision=0, styles={}, layout={'version': 1, 'fields': []}, history=[]))
         if op == 'open':
-            return _public(plan, state)
+            return dict(_public(plan, state), target=target[0])
         require(type(payload.get('revision')) is int and state['revision'] == payload['revision'], '另一窗口已保存更改，请刷新后重试')
+        if op == 'scene_save':
+            document = payload.get('document')
+            _scene_content(document, payload)
+            return draft.save(document)
+        if op == 'scene_submit':
+            previous = _existing_scene(payload)
+            if previous:
+                return previous
+            request, frozen = _scene_submission(payload)
+            return _execute(spec, plan, state, frozen, target, client, request=request)
         if op == 'brief':
             return brief(plan)
         if op == 'stacks':
@@ -482,9 +561,11 @@ def dispatch(payload):
             return dict(rows=rows, name=library[key]['name'], **_resolve_rows(rows, plan['available']))
         if op == 'check':
             return dict(layout=check_layout(plan, payload.get('layout')))
-        if op not in ('preview', 'submit'):
+        if op not in ('preview', 'submit', 'scene_upload'):
             changed = _save(plan, state, payload)
             state['revision'] += 1
             atomic_write_json(path, state, sync=True)
             return {**changed, **_styles(plan, state)}
+    if op == 'scene_upload':
+        return _scene_upload(payload, target, client)
     return _execute(spec, plan, state, payload, target, client)

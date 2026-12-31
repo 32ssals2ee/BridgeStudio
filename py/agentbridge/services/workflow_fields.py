@@ -204,6 +204,11 @@ def _ordered_nodes(graph):
     return order
 
 
+def active_nodes(graph: dict) -> tuple[str, ...]:
+    """按工作流输入的回溯顺序返回活动节点 ID 的只读快照。"""
+    return tuple(nid for nid, _ in _ordered_nodes(graph))
+
+
 def _image_uses(ordered):
     """Trace known ports upstream. A VAE encode may feed either a sampler or a reference."""
     if not any(node.get('class_type') == 'LoadImage' for _, node in ordered):

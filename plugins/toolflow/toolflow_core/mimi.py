@@ -178,6 +178,7 @@ def describe(ui, client):
 
     def widgets(nid, group, when=None, *, label=None, advanced=True, skip=()):
         node = nodes[nid]
+        start = len(fields)
         values = iter(node['widgets_values'])
         for item in node['inputs']:
             if not item.get('widget'):
@@ -197,6 +198,7 @@ def describe(ui, client):
             if name in ('seed', 'noise_seed'):
                 add(key + '.action', '种子策略', group, next(values), when=when, advanced=advanced,
                     options=['fixed', 'randomize', 'increment', 'decrement'])
+        return fields[start:]
 
     require(sum(active(n) for n in (dual, single, 563)) == 1 and active(dual) == active(276),
             '双采和单采开关不一致，请核对画布')
@@ -217,8 +219,8 @@ def describe(ui, client):
             key = side.upper() + bank
             add(key, name + ' · ' + bank, '画风库', selected[key], kind='slot', bank=key,
                 when={'mode': STAGES[side], side + '_source': [bank]})
-    widgets(76, '提示词', label='主提示词', advanced=False)
-    widgets(19, '画面', advanced=False)
+    main_fields = widgets(76, '提示词', label='主提示词', advanced=False)
+    resolution = widgets(19, '画面', advanced=False)
     widgets(22, '画面', advanced=False, skip=('width', 'height'))
     widgets(293, '提示词与触发词', label='质量前缀')
     for nid, title in [(305, '手动触发词'), (467, '清晰度触发词')]:
@@ -277,9 +279,17 @@ def describe(ui, client):
     recorders = _recorders(nodes, ui['links'], luts, notes)
     topology = [[n['id'], n['type'], [l[1] for l in ui['links'] if l[3] == n['id']]]
                 for n in nodes.values() if n['type'] in classes]
-    tools = []
+    # These ports were verified by _check_wiring for this provider only.
+    prompts = [dict(key=f['key'], node=f['node'], title=f['label']) for f in main_fields if f['input'] == 'value']
+    ports = {f['input']: f['key'] for f in resolution}
+    sizes = []
+    if 'aspect_ratio' in ports and 'megapixels' in ports:
+        sizes.append(dict(node=resolution[0]['node'], ratio=ports['aspect_ratio'], megapixels=ports['megapixels'],
+                          multiple=ports.get('multiple')))
+    layouts = []
     if any(f['key'] == 'layout_json' for f in fields):
-        tools.append(dict(variant=None, images=[], layouts=[dict(kind='moss', key='layout_json', node='428')]))
+        layouts.append(dict(kind='moss', key='layout_json', node='428'))
+    tools = [dict(variant=None, images=[], layouts=layouts, prompts=prompts, sizes=sizes)]
     return dict(kind='mimi', fields=fields, slots=slots, notes=notes, topology=topology, input_tools=tools,
                 nodes=nodes, luts=luts, shift=shift, flux=flux, dual=dual, single=single, recorders=recorders)
 

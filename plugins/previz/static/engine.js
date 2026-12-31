@@ -1640,7 +1640,7 @@
     return Math.round(a);
   }
 
-  function compileMossLayout(width, height) {
+  function compileMossLayout(width, height, includeSources = false) {
     const cx0 = width * 0.5;
     const cy0 = height * 0.5;
     const scale = getScaleFactor(width, height);
@@ -1804,6 +1804,7 @@
         entry.head_pitch_deg = Math.round((j.headPitch || 0) + (j.torsoPitch || 0) * 0.4);
       }
 
+      if (includeSources) entry.sourceId = obj.id;
       objMetaByLabel.set(entry.label, { obj, handles, projPolys, entry });
       compiledObjs.push(entry);
     });
@@ -2006,6 +2007,21 @@
           clamp(Math.round(b.nx2 * width), 0, width)
         ]
       }));
+      if (includeSources) {
+        // 旧工程允许 2D 框缺少 ID，且 2D 与 3D 各自独立判重。
+        const objectIds = new Set(state.sceneObjects.map(o => o.id));
+        const reserved = new Set([...objectIds, ...state.layout2dBoxes.map(b => b.id)]);
+        let next = 1;
+        out.layout_boxes.forEach((box, index) => {
+          const { id, text } = state.layout2dBoxes[index];
+          box.text = text;
+          if (id && !objectIds.has(id)) box.sourceId = id;
+          else {
+            while (reserved.has('l2d_' + next)) next++;
+            box.sourceId = 'l2d_' + next++;
+          }
+        });
+      }
     }
 
     // Complete 1-sentence composition summary at the very end of the MOSS Layout JSON
@@ -2442,8 +2458,8 @@
     return clamp(Math.round(v / 16) * 16, 0, maxV);
   }
 
-  function compileMossWithDiagnostics(width, height) {
-    const base = compileMossLayout(width, height);
+  function compileMossWithDiagnostics(width, height, { includeSources = false } = {}) {
+    const base = compileMossLayout(width, height, includeSources);
     const warnings = [];
     const humans = base.objects.filter(o => o.kind === 'mannequin');
 
@@ -2562,6 +2578,7 @@
         ],
         caption: ""
       };
+      if (includeSources) item.sourceId = b.sourceId;
       if (isText) item.text = b.text || b.label;
       return item;
     };
@@ -2574,6 +2591,7 @@
       const sx2 = Math.max(sx1 + 16, snap16(x2, width));
       const sy2 = Math.max(sy1 + 16, snap16(y2, height));
       return {
+        ...(includeSources ? { sourceId: o.sourceId, number: o.z_order } : {}),
         label: o.kind === 'mannequin' ? 'character' : 'object',
         name: o.label,
         depth_m: o.depth_m,
@@ -3136,7 +3154,7 @@
     return `[Camera & Perspective Reference] Projection: ${pA.name}, FOV ${state.fov}° (${eqMm}), ${angleDesc}${tiltDesc}, camera yaw ${Math.round(state.yaw)}° / pitch ${Math.round(state.pitch)}°. Scene composition: ${humanDesc} ${boxDesc}. Follow the exact spatial perspective and proportions shown in the reference map.`;
   }
   function compileLayout(width, height) { return compileMossLayout(width, height); }
-  function compile(width, height) { return compileMossWithDiagnostics(width, height); }
+  function compile(width, height, options) { return compileMossWithDiagnostics(width, height, options); }
   function renderDataURL(opts = {}) {
     const w = opts.width || 1280, h = opts.height || 896;
     if (!engine._offCanvas) engine._offCanvas = makeCanvas();
