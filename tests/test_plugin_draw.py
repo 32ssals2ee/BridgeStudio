@@ -76,6 +76,8 @@ class DrawHost(unittest.TestCase):
         original = (first / 'styles.csv').read_bytes()
         rows = plugins.draw_providers('source')
         self.assertEqual([row['provider'] for row in rows], ['draw_pack', 'other_pack'])
+        workers = {ctx.plugin_id: ctx._worker for ctx in plugins.discover()}
+        self.assertFalse(any(w._children for w in workers.values()))
         self.assertNotIn('data', rows[0])
         rows[0]['fields'].clear()
         self.assertTrue(plugins.draw_providers()[0]['fields'])
@@ -83,12 +85,15 @@ class DrawHost(unittest.TestCase):
             plugins.call_draw('source', 'styles', {})
         with self.error('draw_version_conflict'):
             plugins.call_draw('source', 'styles', {}, provider='other_pack', version='2.0')
+        self.assertFalse(any(w._children for w in workers.values()))
         query = dict(limit=1, scope=['style'], filters={'category': '冷色'})
         first_page = plugins.call_draw('source', 'styles', query, provider='draw_pack')
         second_page = plugins.call_draw('source', 'styles', dict(query, cursor=first_page['next_cursor']),
                                         provider='draw_pack')
         self.assertEqual([p['items'][0]['entry_id'] for p in (first_page, second_page)], ['s42', 's43'])
         self.assertEqual(second_page['next_cursor'], '')
+        self.assertEqual(len(workers['draw_pack'].idle), 1)
+        self.assertFalse(workers['other_pack']._children)
         with self.error('bad_param'):
             plugins.call_draw('source', 'styles', dict(query, q='other', cursor=first_page['next_cursor']),
                               provider='draw_pack')
@@ -113,6 +118,8 @@ class DrawHost(unittest.TestCase):
         self.assertEqual(plugins.call_draw('strategy', 'weighted', request), selected)
         empty = plugins.call_draw('strategy', 'weighted', dict(request, candidates=[]))
         self.assertEqual(empty['status'], 'empty')
+        outfits = next(c for c in plugins.discover() if c.plugin_id == 'draw_outfits')
+        self.assertFalse(outfits._worker._children)
         engine = plugins.call_draw('engine', 'outfits', dict(draw_seed=15, count=4))
         self.assertEqual(engine['status'], 'conflict')
         self.assertEqual(len(plugins.draw_providers()), 3)

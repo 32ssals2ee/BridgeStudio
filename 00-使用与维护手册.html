@@ -1848,7 +1848,7 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <li>Python：<code>tests/test_instances.py</code>、<code>test_gitmirror.py</code>、<code>test_tasks_downloads.py</code>、<code>test_plugin_platform.py</code>、<code>test_workflow_gallery_extra.py</code>、<code>test_console_webui.py</code>、<code>test_update_notes.py</code>、<code>test_env_ops.py</code>、<code>test_node_ops.py</code>、<code>test_model_hub.py</code></li>
 <li>JavaScript：<code>tests/kano-ui.test.cjs</code></li>
 </ul>
-<p>完整回归：<code>python -I -B -X utf8 tests/run_release.py</code>；源码白名单校验：<code>python -I -B -X utf8 tools/source_release.py --check</code>。</p></section><section id="workers"><a class="back" href="#home">回到首页 ↑</a><h2>独立进程插件与公开 SDK 1</h2><div class="toc"><a href="#workers-1">抽取扩展接入指南</a><a href="#workers-2">第一次调用</a><a href="#workers-3">读取选定资源</a><a href="#workers-4">运行词频示例</a><a href="#workers-5">设置 worker 上限</a><a href="#workers-6">恢复与对账</a></div><p>第三方插件仍使用 API 2，由宿主在独立进程里导入、执行 setup 和处理请求。宿主仅允许发行清单中的官方模块使用同进程入口。目录名和清单 ID 要完全一致，填写 <code>group</code>、<code>trusted</code> 或 <code>execution: inprocess</code> 无法获得同进程权限。只加载已核实来源的 Python 代码。进程隔离用于回收故障，原生代码和直接系统调用仍拥有当前系统用户权限。</p>
+<p>完整回归：<code>python -I -B -X utf8 tests/run_release.py</code>；源码白名单校验：<code>python -I -B -X utf8 tools/source_release.py --check</code>。</p></section><section id="workers"><a class="back" href="#home">回到首页 ↑</a><h2>独立进程插件与公开 SDK 1</h2><div class="toc"><a href="#workers-1">抽取扩展接入指南</a><a href="#workers-2">第一次调用</a><a href="#workers-3">按需启动与外部工具适配</a><a href="#workers-4">读取选定资源</a><a href="#workers-5">运行词频示例</a><a href="#workers-6">设置 worker 上限</a><a href="#workers-7">恢复与对账</a></div><p>第三方插件仍使用 API 2，由宿主在独立进程里导入、执行 setup 和处理请求。宿主仅允许发行清单中的官方模块使用同进程入口。目录名和清单 ID 要完全一致，填写 <code>group</code>、<code>trusted</code> 或 <code>execution: inprocess</code> 无法获得同进程权限。只加载已核实来源的 Python 代码。进程隔离用于回收故障，原生代码和直接系统调用仍拥有当前系统用户权限。</p>
 <h3 id="workers-1">抽取扩展接入指南</h3>
 <p>静态词库只需清单和数据文件。新算法可以单独提供策略。已有搭配引擎可以用一个函数转换请求和结果。在源码包根目录运行以下命令。工具用临时实例装载指定扩展，结束后回收进程和调试数据。</p>
 <div class="lang">powershell</div><pre><code>python -I -B -X utf8 tools/draw_author.py check examples/plugins/draw_pack
@@ -1905,26 +1905,34 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip</code></pre>
 </table>
 <p>处理器调用 <code>ctx.call_capability(&#x27;workflow.meta&#x27;, {}, plugin=&#x27;workflow&#x27;)</code>，返回 <code>{plugin, name, result}</code>。使用稳定资源 ID 和版本、分页小对象或已提交的任务 ID。设置通过 <code>ctx.settings.get</code> 和 <code>get_all</code> 读取。临时文件写到 <code>ctx.temp_dir()</code>，每次请求结束清理。私有文件用 <code>ctx.facade.fs_write</code> 等门面管理，相对目录为实例下的 <code>.state/plugin_data/&lt;id&gt;</code>。门面文件和外部服务的成功写入独立提交。用户资源由资源服务管理。</p>
 <p>旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。老版本 API 1 的随包 hello 仍由官方入口加载。</p>
-<h3 id="workers-3">读取选定资源</h3>
+<h3 id="workers-3">按需启动与外部工具适配</h3>
+<p>在开发副本把 <code>examples/plugins/tag_report</code> 复制到空缺的 <code>plugins/tag_report</code> 并启用。在插件设置中切换「只统计收藏的工作流」。本机管理员或本地脚本调用 <code>plugins.call_capability(&#x27;tag_report.top&#x27;, {}, plugin=&#x27;tag_report&#x27;)[&#x27;result&#x27;]</code>，得到最多十个标签及次数。空白实例返回 <code>[]</code>。示例把已授权的 <code>workflow.meta</code> 结果转换为计数器输入。接入已有工具时，可在处理器内导入工具并转换参数与结果，设置由工作台渲染。<a href="examples/plugins/tag_report/manifest.json">适配清单</a> · <a href="examples/plugins/tag_report/plugin.py">适配入口</a></p>
+<ul>
+<li>纯数据抽取包自动按需启动。仅提供固定能力的 SDK 1 进程插件可声明 <code>&quot;worker&quot;: {&quot;on_demand&quot;: true}</code>。宿主从清单登记能力、依赖、设置和 UI 槽位。首次获准调用才启动进程，并在并发槽内复用。首次调用耗时包含启动和实际处理两部分。</li>
+<li>每项 <code>provides</code> 用相同名称和版本调用 <code>ctx.register_capability</code>，指定 <code>scope=&#x27;local&#x27;, admin_only=True</code>，其他元数据用默认值。抽取扩展使用 <code>ctx.register_draw</code>，见<a href="examples/plugins/draw_outfits/manifest.json">搭配引擎</a>。需要动态路由、自定义能力说明或启动写入时，沿用 <code>sdk_demo</code> 的启动登记方式。</li>
+<li>安装或更新并激活、手动重载和故障重试会先试运行并回收验证进程。每个新进程的登记都要与清单一致。额外路由、登记差异或 <code>setup</code> 提交私有存储变更会触发 <code>worker_changed</code>。升级验证失败保留原版，运行时故障停用对应插件。</li>
+</ul>
+<h3 id="workers-4">读取选定资源</h3>
 <p>在开发副本把 <code>examples/plugins/resource_demo</code> 复制到空缺的 <code>plugins/resource_demo</code> 并启用。示例在 <code>requires</code> 声明提供者 <code>intake</code>、能力 <code>asset.source</code> 和能力版本 1，在 <code>permissions.capabilities</code> 申请 <code>intake:asset.source</code>。<a href="examples/plugins/resource_demo/manifest.json">示例清单</a> · <a href="examples/plugins/resource_demo/plugin.py">读取入口</a></p>
 <p>本机管理员从当前库选中一条记录，把该记录的 <code>scope</code>、<code>resource_id</code> 和内容版本 <code>version</code> 三个字符串组成 <code>handle</code>。宿主调用 <code>plugins.call_capability(&#x27;resource_demo.read&#x27;, handle, plugin=&#x27;resource_demo&#x27;)</code>。插件调用 <code>ctx.call_capability(&#x27;asset.source&#x27;, handle, plugin=&#x27;intake&#x27;)[&#x27;result&#x27;]</code>。宿主按本次能力参数或路由 JSON 正文的顶层三字段核对选择，回调只接受原样传回的三字段。每次读取都要通过当前实例、会话、来源、依赖和权限检查。</p>
 <p>结果包含原句柄、<code>storage</code>、<code>collections</code>、<code>tags</code>、<code>preview_ready</code> 以及脱敏的 <code>prompt</code> 和 <code>style</code> 元数据。内容版本陈旧返回 <code>asset_conflict</code>，库不匹配或记录不存在返回 <code>not_found</code>，句柄缺项返回 <code>bad_param</code>。调用者可重新选择后再提交。进程擅自换项、按整数编号或候选条件查询、附加文件路径均按越权处理。停用示例后，原记录仍可由资源服务读取。</p>
-<h3 id="workers-4">运行词频示例</h3>
+<h3 id="workers-5">运行词频示例</h3>
 <ol>
 <li>在独立开发副本中，把 <code>plugins/hello/wordstats/</code> 复制到空缺的 <code>plugins/wordstats/</code>。确认清单的 <code>id</code> 与顶层目录同名。<a href="plugins/hello/wordstats/manifest.json">示例清单</a></li>
 <li>启动该副本，打开「设置 → 插件管理」，确认 <code>wordstats</code> 已加载。在已登录的同源上下文向 <code>POST /api/wordstats/count</code> 发送下方 JSON，或由插件调用 <code>wordstats.count</code> 并指定提供方 <code>wordstats</code>。</li>
 <li>检查结果中 <code>total</code> 为 3、<code>unique</code> 为 2，<code>top</code> 中 <code>rain</code> 出现两次。此示例按中英文逗号和换行拆分，合并大小写与连续空白。<code>limit</code> 默认为 20，允许 1 至 100 的整数。</li>
 </ol>
 <div class="lang">json</div><pre><code>{&quot;text&quot;:&quot;Rain，rain, night&quot;, &quot;limit&quot;:2}</code></pre>
-<h3 id="workers-5">设置 worker 上限</h3>
+<h3 id="workers-6">设置 worker 上限</h3>
 <table>
 <tr><th><code>worker</code> 字段</th><th>默认值和范围</th><th>示例值</th></tr>
+<tr><td><code>on_demand</code></td><td>SDK 1 固定能力可设为 true，纯数据包自动按需启动</td><td>true</td></tr>
 <tr><td><code>startup_timeout</code></td><td>启动 5 秒，可设 0.05 至 60 秒</td><td>5</td></tr>
 <tr><td><code>timeout</code></td><td>单次调用 30 秒，可设 0.05 至 3,600 秒</td><td>3</td></tr>
 <tr><td><code>max_concurrency</code></td><td>并发槽默认 1 个，范围 1 至 16</td><td>2</td></tr>
 <tr><td><code>max_failures</code></td><td>兼容旧清单的 1 至 100，进程故障首次即停用</td><td>3</td></tr>
 </table>
-<h3 id="workers-6">恢复与对账</h3>
+<h3 id="workers-7">恢复与对账</h3>
 <ul>
 <li>消息协议 v1 使用 UTF-8 单行 JSON，每帧上限 1 MiB，包含请求序号、私有快照及必要上下文。每次处理最多八次只读宿主调用，计入总时限。输入无效返回 bad_param，并发槽满返回 worker_busy。业务参数错误或取消用 <code>PluginError(&#x27;cancelled&#x27;, &#x27;用户取消&#x27;)</code> 等明确表示，空候选可正常返回空数组。越权和协议错误会停用插件。</li>
 <li>在临时实例复制<a href="examples/plugins/fault_demo/manifest.json">故障清单</a>和<a href="examples/plugins/fault_demo/plugin.py">故障入口</a>到 <code>plugins/fault_demo</code>。用同源本机管理员会话向 <code>POST /api/fault_demo/run</code> 发送 <code>{&quot;mode&quot;:&quot;exception&quot;}</code>。可分别换成 timeout、crash、invalid、oversize、denied。每轮故障后先核对目录及日志，显式启用后再测下一项。发送空对象恢复正常调用，cancel 验证业务取消。</li>
