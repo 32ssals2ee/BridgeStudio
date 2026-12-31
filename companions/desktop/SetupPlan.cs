@@ -141,11 +141,11 @@ namespace BridgeRemoval
                 {
                     report("正在核对原目录和程序文件…");
                     EnsureDirectory(fs, root);
-                    var pending = Apply(fs, root, stage, gate, report);
+                    var pending = Apply(fs, root, stage, gate, report, ref warning);
                     try { Registration.Install(root, Version.ToString(), digest); }
                     catch (Exception ex) { registrationError = ex; }
                     if (registrationError == null && !TryDiscard(fs, pending, Path.Combine(root, Pending)))
-                        warning = "登记已完成，但安装标记未清理，请用同一安装包重试。\r\n";
+                        warning += "登记已完成，但安装标记未清理，请用同一安装包重试。\r\n";
                 }
                 try { Directory.Delete(stage, false); }
                 catch (IOException) { warning += "有程序暂存文件保留在 " + stage; }
@@ -182,7 +182,7 @@ namespace BridgeRemoval
             return true;
         }
 
-        Change Apply(RemovalFiles fs, string root, string stage, MaintenanceGate gate, Action<string> report)
+        Change Apply(RemovalFiles fs, string root, string stage, MaintenanceGate gate, Action<string> report, ref string warning)
         {
             string control = Path.Combine(root, Manifest);
             string marker = Path.Combine(root, Pending);
@@ -199,6 +199,7 @@ namespace BridgeRemoval
                   Regex.IsMatch(Path.GetFileName(path), @"\A\.bridge-setup-[a-f0-9]{32}\.tmp\z") && File.Exists(path)),
                   "请选择空目录，或选择旧版 Bridge Studio.exe 和 MANIFEST.json 所在的目录。");
             var previous = old == null ? new Dictionary<string, string>() : Previous(old, root);
+            var removed = old == null && pending == null ? new string[0] : SetupPlugins.Removed(fs, ref warning);
             var outgoing = new List<Change>();
             var needed = new List<string>();
             var names = previous.Keys.Union(incoming.Keys, StringComparer.OrdinalIgnoreCase);
@@ -219,6 +220,8 @@ namespace BridgeRemoval
                     live.To = Path.Combine(stage, "old-" + outgoing.Count);
                     outgoing.Add(live);
                 }
+                // A removal only suppresses a missing file. Existing files still require the usual hashes.
+                else if (wanted && removed.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal))) continue;
                 if (wanted) needed.Add(name);
             }
             // Stage on the same volume. A pending manifest permits a retry after power loss.
