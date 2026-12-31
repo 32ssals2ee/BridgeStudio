@@ -76,7 +76,7 @@ def trigger_words(meta):
     if not isinstance(meta, dict):
         return []
     civitai = meta.get('civitai')
-    raw = (meta.get('trained_words') or meta.get('trainedWords') or meta.get('trigger_words')
+    raw = (meta.get('trained_words') or meta.get('trainedWords') or meta.get('trigger_words') or meta.get('triggerWords')
            or (civitai.get('trainedWords') if isinstance(civitai, dict) else None))
     result, seen = [], set()
     for line in raw if isinstance(raw, list) else [raw]:
@@ -96,34 +96,39 @@ def trigger_words(meta):
 META_SUFFIXES = ('.metadata.json', '.civitai.info', '.json')
 
 
-def _read_meta(p: Path, *, suffixes=META_SUFFIXES, strict=False) -> dict:
-    """读 ComfyUI 风格的 `.metadata.json` 边车文件。"""
-    d, words = {}, []
-    for suffix in suffixes:
+def metadata_files(p: Path, *, suffixes=None, strict=False):
+    for suffix in META_SUFFIXES if suffixes is None else suffixes:
         mp = p.with_suffix(suffix)
         try:
             if mp.stat().st_size > 4*1024*1024 or not mp.is_file() or mp.resolve().parent != p.parent.resolve():
                 continue
             meta = json.loads(mp.read_text(encoding='utf-8-sig'))
-        except OSError:
-            if strict:
+        except OSError as exc:
+            if strict and (suffixes is not None or not isinstance(exc, FileNotFoundError)):
                 raise
             continue
         except (ValueError, RecursionError, RuntimeError):
             continue
-        if not isinstance(meta, dict):
-            continue
-        if suffix == '.metadata.json':
-            d = meta
-        words = trigger_words(meta)
-        if words:
+        if isinstance(meta, dict):
+            yield suffix, meta
+
+
+def _read_meta(p: Path, *, suffixes=META_SUFFIXES, strict=False) -> dict:
+    result = dict(model_name=None, base_model=None, tags=[], trigger_words=[])
+    for _, meta in metadata_files(p, suffixes=suffixes, strict=strict):
+        civ = meta.get('civitai') if isinstance(meta.get('civitai'), dict) else meta
+        model = civ.get('model') if isinstance(civ.get('model'), dict) else {}
+        result['model_name'] = result['model_name'] or meta.get('model_name') or model.get('name')
+        result['base_model'] = result['base_model'] or meta.get('base_model') or civ.get('baseModel')
+        result['tags'] = result['tags'] or meta.get('tags') or model.get('tags') or []
+        result['trigger_words'] = result['trigger_words'] or trigger_words(meta)
+        if 'model_id' not in result and type(civ.get('modelId')) is int and 0 < civ['modelId'] < 2**53:
+            result['model_id'] = civ['modelId']
+            if type(civ.get('id')) is int and 0 < civ['id'] < 2**53:
+                result['version_id'] = civ['id']
+        if result['trigger_words'] and result['base_model'] and result.get('model_id'):
             break
-    return {
-        "model_name": d.get("model_name"),
-        "base_model": d.get("base_model"),
-        "tags": d.get("tags") or [],
-        "trigger_words": words,
-    }
+    return result
 
 
 LM_PREFIX = "/api/lm"
