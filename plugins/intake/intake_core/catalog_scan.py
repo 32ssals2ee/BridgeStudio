@@ -75,11 +75,13 @@ def _regular(path):
     return info
 
 
-def _begin(index, target, full, offline, folder):
+def _begin(index, target, full, offline, folder, background):
     with index._transaction(write=True) as db:
         for statement in _SCHEMA:
             db.execute(statement)
         job = db.execute('SELECT * FROM catalog_scan_jobs WHERE target=?', (target,)).fetchone()
+        if job and job['full'] and background and not full:
+            raise CliError('version_conflict', '此目录有未完成的全量核对，请手动继续。')
         if job and job['offline'] == offline and (job['full'] or not full):
             return job
         # 重新连接时丢弃中断的离线核对队列，保留最近的文件指纹和全部资源记录。
@@ -267,9 +269,11 @@ def _verify(index, job, root, folder, excluded, limit, result):
 def scan(index, state, settings, body):
     limit = body.get('limit', 40)
     full = body.get('full', False)
-    if (set(body) - {'action', 'scope', 'root', 'library', 'limit', 'full'} or type(full) is not bool
+    background = body.get('background', False)
+    if (set(body) - {'action', 'scope', 'instance', 'root', 'library', 'limit', 'full', 'background'}
+            or type(full) is not bool or type(background) is not bool
             or type(limit) is not int or not 1 <= limit <= 200):
-        raise CliError('bad_param', '请指定扫描目标、布尔值 full 和 1 至 200 的整数批量。')
+        raise CliError('bad_param', '请指定扫描目标、布尔值 full 和 background 以及 1 至 200 的整数批量。')
     root, folder = _target(state, settings, body)
     paths = resources.paths(state, settings)
     excluded = (paths['original_image_dir'], paths['preview_dir'], index.database, state / 'uploads', state / 'thumbs')
@@ -280,7 +284,7 @@ def scan(index, state, settings, body):
         raise CliError('path_denied', '扫描目录不在当前实例的授权范围。')
     target = resources.index_scope(root) + ':' + resources.index_scope(folder)
     with _lib_lock(index.database.with_name(index.database.name + '.scan')):
-        job = _begin(index, target, full, offline, folder)
+        job = _begin(index, target, full, offline, folder, background)
         result = dict(scope=body['scope'], full=bool(job['full']), offline=offline, done=False, errors={},
                       processed=0, imported=0, unchanged=0, duplicates=0, relocated=0, skipped=0, checked=0)
         if not job['checking']:

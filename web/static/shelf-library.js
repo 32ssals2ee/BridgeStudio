@@ -7,7 +7,7 @@
   const scanHint = '超过 8 MiB 的图片仅显示本地缩略图，无法反查。';
   const shelf = () => window.MediaShelf;
   const notes = window.BridgeAnnotations;
-  let detailRequest;
+  let detailRequest, scans;
   const active = (signal, node) => !signal.aborted && node.isConnected &&
     (!node.closest || !node.closest('dialog') || node.closest('dialog').open) && visible();
   const action = (name, fn, signal) => {
@@ -57,6 +57,7 @@
     clearTimeout(renderTimer);
     request?.abort();
     request = null;
+    scans?.schedule();
   }
   function closeLibrary() {
     cancelReads();
@@ -104,10 +105,12 @@
       picker.disabled = query.disabled = more.disabled = false;
       if (!items.length) return refresh();
       resumeLibrary();
+      scans?.schedule();
       if (focus != null) grid.querySelector('[data-index="' + focus + '"] .library-detail')?.focus({preventScroll:true});
     } catch (error) {
       if (!signal.aborted) {
         request = null;
+        scans?.schedule();
         say('暂时无法核对实例，请切回重试。' + error.message);
       }
     }
@@ -208,7 +211,10 @@
         toast(error.message);
       }
     } finally {
-      if (!signal.aborted) request = null;
+      if (!signal.aborted) {
+        request = null;
+        scans?.schedule();
+      }
     }
   }
   window.openShelfNote = jump => {
@@ -396,7 +402,10 @@
         say(error.message);
       }
     } finally {
-      if (!signal.aborted) request = null;
+      if (!signal.aborted) {
+        request = null;
+        scans?.schedule();
+      }
     }
   }
   function refresh(delay = false) {
@@ -467,6 +476,26 @@
   }
   const libraryTools = $('#shelfLibraryTools');
   if (libraryTools) libraryTools.append(action('库内图片',()=>browse()),action('临时查看',()=>input.click()));
+  const manageIndex = async () => {
+    const {mountScans} = await import('/static/shelf-scans.js');
+    if (!visible()) return;
+    if (!scans) {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'shelf-scans';
+      dialog.setAttribute('aria-labelledby','scanTitle');
+      dialog.innerHTML = `<h2 id="scanTitle">索引管理</h2>
+        <select aria-label="扫描目录"></select>
+        <label><input type="checkbox"> 本次会话在生成结束或图库发现输出目录变化时增量更新</label>
+        <p role="status"></p>
+        <div><button data-start>增量扫描 / 续扫</button><button data-pause>暂停</button><button data-full>全量核对</button></div>
+        <div><button data-show>查看已索引图片</button><button data-close>关闭</button></div>`;
+      document.body.append(dialog);
+      scans = mountScans({api, dialog, browse, visible, reading:() => !!request});
+    }
+    return scans.open();
+  };
+  libraryTools?.append(action('索引管理', manageIndex));
+  ui.querySelector('[data-bottom]').append(action('索引管理', manageIndex));
   const dataFor = item => ({positive:item.positive || '',negative:item.negative || '',settings:item.settings || {},
     model:item.auto?.model || '',loras:item.auto?.loras || []});
   function save(item, json) {
@@ -492,27 +521,61 @@
     warning.textContent = warning.hidden ? '' : '本地缺少 LoRA：' + names.join('、');
   }
   async function chooseLibrary(item,box,signal,warning) {
+    const host = $('#instanceSel')?.value;
+    const current = () => active(signal,box) && host === $('#instanceSel')?.value;
     const {libraries,defaults}=await api('/api/intake/libraries',{signal});
-    if (!active(signal,box)) return;
+    if (!current()) return;
     const choices=document.createElement('select');choices.setAttribute('aria-label','选择入库目标');
+    const targets = new Map();
     for (const lib of libraries) {
       if(lib.enabled===false || !['prompt-json','style-md'].includes(lib.type)) continue;
       const type=lib.type==='prompt-json'?'提示词':'画风';
+      targets.set(lib.id, lib.type === 'prompt-json' ? 'prompt' : 'style');
       choices.add(new Option(`${type} · ${lib.name||lib.id}${defaults?.[lib.type]===lib.id?'（默认）':''}`,lib.id));
     }
     if(!choices.options.length) throw new Error('请先在图片入库工作台启用提示词库或画风库。');
-    const send=action('确认入库',async()=>{
-      const target=choices.value;
-      if(!target || !active(signal,box)) return;
+    const submit = (label, fn) => action(label, async () => {
+      const id = choices.value;
+      if (choices.disabled || !targets.has(id) || !current()) return;
+      choices.disabled = true;
+      try { await fn(id); }
+      finally { choices.disabled = false; }
+    }, signal);
+    const send=submit('确认入库',async target=>{
       const source=await importSource(item,signal);
-      if(!active(signal,box) || target!==choices.value) return;
+      if(!current() || target!==choices.value) return;
       const result=await post('/api/intake/import',{...source,targets:[target]});
       if (active(signal,box) && result.lora_checked) showMissingLoras(warning, result.missing_loras);
       const first=result.results?.[0];
       toast(first?.duplicate?'目标库已有该图片':first?.ok?'已导入所选库':first?.error||'入库未完成，请检查目标库');
-    },signal);
+    });
     const info=document.createElement('small'); info.textContent='导入原图及内嵌参数，图库补录不会改写原图。';
     box.replaceChildren(choices,send,info);
+    if (item.external || item.trash_id != null || !item.version || !item.scope || !item.relative ||
+        !/[.](png|jpe?g|webp)$/i.test(item.name) || typeof sendToPanel !== 'function') return;
+    const {scope, relative, version} = item;
+    const params = new URLSearchParams({scope,relative,version});
+    box.insertBefore(submit('带补录去素材页确认', async id => {
+      const manual = {...shelf().manualFor(item)};
+      if (!Object.keys(manual).length) throw Error('请先勾选要带入的正向或负向补录。');
+      if (item.size > scanLimit) throw Error('素材页仅支持 8 MiB 以内的图片。');
+      const response = await fetch('/api/gallery/file?' + params, {cache:'no-store',mode:'same-origin',redirect:'error',signal});
+      if (!response.ok) throw Error('图片已变更或移除，请刷新。');
+      const blob = await response.blob();
+      if (!current()) return;
+      if (item.scope !== scope || item.relative !== relative || item.version !== version || id !== choices.value ||
+          JSON.stringify(manual) !== JSON.stringify(shelf().manualFor(item))) throw Error('作品、补录或目标已变化，请重新确认。');
+      if (!blob.size || blob.size > scanLimit || blob.size !== item.size || !['image/png','image/jpeg','image/webp'].includes(blob.type)) {
+        throw Error('无法核对原图，请刷新后重试。');
+      }
+      const file = new File([blob],item.name,{type:blob.type});
+      const panels = window.agentBridgePanels;
+      if (!panels?.ready() || !panels.localAdmin() || !panels.list().some(panel => panel.id === 'intake')) {
+        throw Error('请在本机管理员工作台启用图片入库。');
+      }
+      shelf().close();
+      sendToPanel('intake','dropzone',{type:'bridge.material',file,target:targets.get(id),library_id:id,manual});
+    }),info);
   }
   async function useAsInput(item, element, signal) {
     const slots = activeImageSlots();
