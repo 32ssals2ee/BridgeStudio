@@ -140,6 +140,7 @@ def _parse_lora_items(node: dict) -> list[dict]:
                 "strength": float(strength) if strength is not None else 1.0,
                 "clip_strength": float(clip) if clip is not None else 1.0,
                 "active": bool(e.get("active", True)),
+                **{key: e[key] for key in ('version', 'origin') if isinstance(e.get(key), str)},
                 "local": False,
                 "candidates": [],
                 "status": "missing",
@@ -205,38 +206,11 @@ def _items_from_text(text: str) -> list[dict]:
 
 
 def _bypass_lora_items(raw: dict) -> list[dict]:
-    items: list[dict] = []
-    wv = raw.get("widgets_values")
-    if isinstance(wv, list):
-        for v in wv:
-            if isinstance(v, str):
-                items.extend(_items_from_text(v))
-            elif isinstance(v, dict):
-                if isinstance(v.get("loras"), list):
-                    for e in v["loras"]:
-                        if isinstance(e, dict) and e.get("name"):
-                            items.append({
-                                "name": str(e["name"]),
-                                "strength": float(e.get("strength", 1.0)),
-                                "clip_strength": float(e.get("clipStrength", e.get("strength", 1.0))),
-                                "active": bool(e.get("active", True)),
-                                "local": False,
-                                "candidates": [],
-                                "status": "missing",
-                            })
-                elif isinstance(v.get("__value__"), list):
-                    for e in v["__value__"]:
-                        if isinstance(e, dict) and e.get("name"):
-                            items.append({
-                                "name": str(e["name"]),
-                                "strength": float(e.get("strength", 1.0)),
-                                "clip_strength": float(e.get("clipStrength", e.get("strength", 1.0))),
-                                "active": bool(e.get("active", True)),
-                                "local": False,
-                                "candidates": [],
-                                "status": "missing",
-                            })
-    return items
+    # Serialized rows include disabled entries and CLIP weights missing from the text mirror.
+    if raw.get('loras') is not None:
+        return _parse_lora_items({'inputs': {'loras': raw['loras']}})
+    widgets = raw.get('widgets_values') or []
+    return [item for value in widgets if isinstance(value, str) for item in _items_from_text(value)]
 
 
 def _walk_model(api: dict, link, out: list[str], seen: set[str]):
@@ -263,7 +237,7 @@ def _walk_model(api: dict, link, out: list[str], seen: set[str]):
                 _walk_model(api, value, out, seen)
 
 
-def _stage_for(api: dict, sampler_id: str, stack_node: str) -> str:
+def _stage_for(api: dict, sampler_id: str) -> str:
     """从采样器标题或上游 UNET/Checkpoint 文件名判断 MOSS / K2（Krea）阶段。"""
     sampler = api.get(sampler_id) or {}
     tag = _stage_tag(_title(sampler))
@@ -292,6 +266,21 @@ def _stage_for(api: dict, sampler_id: str, stack_node: str) -> str:
                 if _is_link_value(value):
                     queue.append(str(value[0]))
     return "main"
+
+
+def manager_stages(api: dict) -> dict[str, str]:
+    """Only a single, known sampling stage can identify a manager's destination."""
+    stages = {}
+    for sid, sampler in api.items():
+        if sampler.get('class_type') not in SAMPLERS:
+            continue
+        chain = []
+        _walk_model(api, _inputs(sampler).get('model'), chain, set())
+        if chain:
+            stage = _stage_for(api, sid)
+            for node in chain:
+                stages.setdefault(node, set()).add(stage)
+    return {node: next(iter(tags)) for node, tags in stages.items() if len(tags) == 1 and 'main' not in tags}
 
 
 def cur_id(node: dict) -> str:
@@ -911,7 +900,7 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
                 "id": f"node:{head}", "node": head, "nodes": nodes_group,
                 "class_type": "LoraLoader chain",
                 "format": "chain", "bypassed": False,
-                "stage": _stage_for(api, stage_sid, head),
+                "stage": _stage_for(api, stage_sid),
                 "samplers": [stage_sid], "items": items,
             }
 
@@ -929,7 +918,7 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
                         "class_type": cls,
                         "format": "manager" if "LoraManager" in cls else "power",
                         "bypassed": False,
-                        "stage": _stage_for(api, sid, nid),
+                        "stage": _stage_for(api, sid),
                         "samplers": [sid],
                         "items": _parse_lora_items(node),
                     }
@@ -950,7 +939,9 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
                 "bypassed": nid in bypass_ids, "stage": "main", "samplers": [],
                 "items": _parse_lora_items(node),
             }
-    for raw in bypass_nodes or []:
+    disabled = list(bypass_nodes or [])
+    disabled.extend(node for node in muted_nodes or [] if 'loras' in node)
+    for raw in sorted(disabled, key=lambda item: item.get('order', 0)):
         cls = str(raw.get("class_type") or "")
         if cls in LORA_CLASSES or "Lora" in cls:
             nid = str(raw.get("node"))
@@ -999,6 +990,7 @@ def analyze(api_graph: dict, ui_graph: dict | None = None,
         node.pop("_nid", None)
     return {
         "schema_version": 1,
+        "manager_archive": 1,
         "generated_at": int(time.time()),
         "status": "ok",
         "prompts": prompts,

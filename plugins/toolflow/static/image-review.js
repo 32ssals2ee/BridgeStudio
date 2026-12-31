@@ -6,9 +6,11 @@
   function groupsOf(meta) {
     const groups = meta.groups?.length ? meta.groups : [{loras:meta.loras}];
     return groups.map(group => ({
-      stage:group.stage, unet:group.unet,
+      stage:group.stage, unet:group.unet, active:group.active, version:group.version,
       rows:(group.loras || []).map(row => ({
         name:row.name, strength:row.model_weight ?? 1,
+        ...(typeof row.version === 'string' ? {version:row.version} : {}),
+        ...(typeof row.origin === 'string' ? {origin:row.origin} : {}),
         clipStrength:row.clip_weight ?? row.model_weight ?? 1, active:row.active !== false
       }))
     }));
@@ -328,13 +330,13 @@
             modal.close();
           }, 'ac-primary');
           dialog('编辑图片画风 · ' + stage, ...styles.editorRows(draft), done);
-        }), control('存为预设', () => styles.importRows(group.rows, name, snapshot())));
+        }), control('存为预设', () => styles.importRows(group.rows, name, {...snapshot(), group})));
         block.append(list, tools);
         host.append(block);
       }
       if (hasStyles) host.append(control('保存到画风库', () => {
-        const active = groups.filter(g => g.rows.length && g.target !== 'skip').map(g => g.rows);
-        return styles.collect(active.flat(), name, {...snapshot(), groups:active});
+        const selected = groups.filter(g => g.target !== 'skip');
+        return styles.collect(structuredClone(selected), name, snapshot());
       }));
       if (params.childElementCount) {
         host.append(el('strong','','生成参数'), params, control('应用匹配的参数', () => apply('parameters')));

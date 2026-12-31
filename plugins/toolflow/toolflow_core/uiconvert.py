@@ -508,7 +508,13 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
 
     # bypass：输出槽 → 同类型输入槽（只认 linked / const，widget-only 不 pass）
     bypass_map: dict[tuple[int, int], object] = {}
-    for nid, n in nodes.items():
+    for order, (nid, n) in enumerate(nodes.items()):
+        if n.get("mode") == MODE_MUTED:
+            muted = {"node": str(nid), "class_type": n.get("type")}
+            if n.get('type') in MANAGER_STACKS:
+                muted.update(order=order, loras=_bypass_loras(n), widgets_values=n.get('widgets_values'))
+            muted_nodes.append(muted)
+            stats["muted"] += 1
         if n.get("mode") != MODE_BYPASS:
             continue
         out_slots = n.get("outputs") or []
@@ -528,16 +534,12 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
                 "title": n.get("title") or "",
                 "inputs": n.get("inputs") or [],
                 "outputs": out_slots,
+                "order": order,
                 "widgets_values": n.get("widgets_values"),
                 "loras": _bypass_loras(n),
             }
         )
         stats["bypassed"] += 1
-
-    for nid, n in nodes.items():
-        if n.get("mode") == MODE_MUTED:
-            muted_nodes.append({"node": str(nid), "class_type": n.get("type")})
-            stats["muted"] += 1
 
     context_cache: dict[int, dict] = {}
     context_warned: set[tuple[int, str]] = set()
@@ -864,11 +866,20 @@ def convert(ui: dict, object_info: dict, *, strict: bool = True) -> dict:
     }
 
 
-def _bypass_loras(node: dict) -> list[dict]:
+def _bypass_loras(node: dict) -> list[dict] | None:
+    if node.get('type') in MANAGER_STACKS:
+        widgets = _manager_widgets(node)
+        rows = widgets.get('loras') if isinstance(widgets, dict) else None
+        if isinstance(widgets, list) and widgets:
+            rows = widgets[-1]
+        if isinstance(rows, list):
+            return rows
+        if isinstance(rows, dict) and isinstance(rows.get('__value__'), list):
+            return rows['__value__']
     wv = node.get("widgets_values") or []
     for item in wv if isinstance(wv, list) else []:
         if isinstance(item, dict) and isinstance(item.get("loras"), list):
             return item["loras"]
         if isinstance(item, dict) and "__value__" in item and isinstance(item["__value__"], list):
             return item["__value__"]
-    return []
+    return None

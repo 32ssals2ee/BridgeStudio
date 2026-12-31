@@ -9,6 +9,143 @@ const text = key => ({key, type:'textarea'});
 const slot = key => ({key, type:'slot'});
 const manager = key => ({key, type:'loras'});
 const batch = {key:'batch', type:'int', input:'batch_size', min:1, max:8};
+
+function workflowStyles() {
+  const window = {addEventListener() {}, BridgeHelp:{button() { return {}; }},
+    ToolflowLoras:{connect:() => ({preview:rows => ({rows}), editor:rows => [{rows}]})}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../plugins/toolflow/static/styles.js'),'utf8'),
+    {window, structuredClone, URLSearchParams});
+  function el(tag, cls, textContent) {
+    return {tag, textContent, children:[], append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = nodes; }};
+  }
+  const line = (...nodes) => ({children:nodes});
+  const controls = {}, archives = [];
+  const $ = id => controls[id] ||= el(id);
+  const state = {id:'example', current:{kind:'mimi', version:'workflow-1', revision:2, bindings:{},
+    fields:[{...slot('MB'),bank:'MB',stage:'moss',label:'MOSS'}, {...slot('KB'),bank:'KB',stage:'k2',label:'K2'}],
+    styles:['MB03','KB08','MB04'].map(id => ({id, name:id, bank:id.slice(0,2), count:16, active:12}))},
+    draft:{}, defaults:{MB:'MB03', KB:'KB08'}};
+  const rows = Array.from({length:16},(_,i) => ({name:'wash', strength:.5 + i*1e-8,
+    clipStrength:i%2 ? 0 : -1e-12, active:i%4 !== 1, version:String(i)}));
+  const sdk = {async api(url) {
+    if (url.endsWith('/libraries')) return {libraries:[{id:'s', type:'style-md', enabled:true, name:'Styles'}]};
+    if (url.endsWith('/scope')) return {scope:'scope'};
+    const params = new URLSearchParams(url.split('?')[1]);
+    if (params.get('version') !== 'v1') throw Error('资源版本冲突');
+    return {style:archives[0], version:'v1'};
+  }};
+  let dialog;
+  const styles = window.ToolflowStyles.connect({state, $, sdk, el, line, guard:fn => fn, notify() {},
+    input:(value,title,type) => ({value,title,type}), button:(textContent,onclick) => ({textContent,onclick}),
+    select:(options,current,title) => ({options,value:String(current),title,selectedOptions:[{text:'Styles'}]}),
+    dialog:(title,...nodes) => { dialog = line(...nodes); }, fold:(title,node) => line(node), modal:{close() {}},
+    value:key => state.draft[key] ?? state.defaults[key], edit:(k,v) => { state.draft[k] = v; },
+    visible:() => true, render() {}, changed() {}, call:async (op,data) => ({rows:data.styles.map(() => rows)}),
+    post:async (url,body) => { assert.equal(url,'intake/assets/style'); archives.push(structuredClone(body)); return {id:1}; }});
+  styles.reset();
+  function nodes(node = dialog) { return [node, ...(node.children || []).flatMap(nodes)]; }
+  const find = title => nodes().find(n => n.textContent === title || n.title === title);
+  const click = title => find(title).onclick();
+  return {state, styles, archives, $, nodes, find, click, rows};
+}
+
+async function collectPair(h, indices = [1,2]) {
+  h.$('collect').onclick();
+  const boxes = h.nodes().filter(n => n.type === 'checkbox');
+  for (const i of indices) { boxes[i].checked = true; boxes[i].onchange(); }
+  await h.click('下一步 · 已选 2 组');
+  h.find('画风名称').value = 'Pair';
+  await h.click('保存到画风库');
+}
+
+test('manager collection preserves selection order, spare slots and independent row flags', async () => {
+  const h = workflowStyles();
+  await collectPair(h);
+  const [first, second] = h.archives[0].groups;
+  assert.deepEqual([first.stage, first.active, second.stage, second.active], ['k2',true,'moss',false]);
+  assert.equal(second.version,'workflow-1');
+  for (const group of [first,second]) assert.deepEqual(group.loras, h.rows.map(r => ({name:r.name,
+    active:r.active, model_weight:r.strength, clip_weight:r.clipStrength, version:r.version})));
+});
+
+test('import by version, edit one side, save a variant, reopen and undo both targets', async () => {
+  const h = workflowStyles();
+  await collectPair(h);
+  const original = structuredClone(h.archives[0]);
+  const resource = {scope:'scope', id:1, resource_id:'pair', version:'v1'};
+  await assert.rejects(h.styles.importArchive({...resource,version:'v0'}), /版本冲突/);
+  await h.styles.importArchive(resource);
+  assert.equal(h.find('目标管理器 · 1').value, 'KB');
+  assert.equal(h.find('目标管理器 · 2').value, 'MB');
+  h.click('编辑第 1 组');
+  h.nodes().find(node => node.rows).rows[1].clipStrength = '-0.123456789';
+  h.click('更新分组');
+  h.click('按组临时载入');
+  const {draftStyles, draftInfo} = h.state;
+  assert.ok(draftStyles.draft_MB.every(r => !r.active));
+  assert.equal(draftInfo.draft_MB.group.rows[0].active,true);
+  assert.equal(draftInfo.draft_MB.group.source.version,'v1');
+  assert.equal(draftInfo.draft_KB.group.order,0);
+  await collectPair(h, [1,0]);
+  const expected = structuredClone(original.groups);
+  expected[0].loras[1].clip_weight = -0.123456789;
+  assert.deepEqual(h.archives[1].groups,expected);
+  assert.deepEqual(h.archives[0],original);
+  h.$('undo-styles').onclick();
+  assert.deepEqual(h.state.draft,{});
+  assert.equal(Object.keys(draftStyles).length,0);
+  const complete = {archive_status:'complete', archive_version:'v2', archive_groups:expected,
+    groups:[original.groups[0]], inactive:[{name:'duplicate'}]};
+  await h.styles.importArchive(complete);
+  assert.equal(h.find('目标管理器 · 3'),undefined);
+  h.find('目标管理器 · 2').value = 'skip';
+  h.click('按组临时载入');
+  assert.deepEqual(h.state.draft,{KB:'draft_KB'});
+  assert.equal(draftStyles.draft_KB[1].clipStrength,-0.123456789);
+  assert.deepEqual(complete.archive_groups,expected);
+});
+
+test('ambiguous groups and legacy inactive rows require review before any draft edit', async () => {
+  const h = workflowStyles();
+  await h.styles.importArchive({archive_status:'conflict', archive_version:'stale',
+    archive_groups:[{stage:'moss', active:true,loras:[{name:'ignore'}]}],
+    groups:[{stage:'k2',loras:[{name:'one'}]}], inactive:[{name:'two',model_weight:0}]});
+  assert.ok(h.nodes().some(n => n.textContent?.includes('顺序待确认')));
+  assert.equal(h.find('阶段 · 2').value,'unknown');
+  assert.equal(h.find('目标管理器 · 2').value,'');
+  assert.throws(() => h.click('按组临时载入'),/确认组开关/);
+  const toggle = h.find('组开关 · 1');
+  toggle.value = 'on';
+  toggle.onchange();
+  h.find('目标管理器 · 2').value = 'KB';
+  assert.throws(() => h.click('按组临时载入'),/只能接收一组/);
+  assert.deepEqual(h.state.draft,{});
+});
+
+test('a restored draft can enable a group without reactivating its disabled rows', async () => {
+  const first = workflowStyles();
+  await collectPair(first);
+  await first.styles.importArchive({archive_status:'complete',archive_version:'archive-2',model_version:'base-v2',
+    archive_groups:first.archives[0].groups});
+  first.click('按组临时载入');
+  const next = workflowStyles();
+  for (const key of ['draft','draftInfo','draftStyles','picked']) {
+    next.state[key] = JSON.parse(JSON.stringify(first.state[key]));
+  }
+  await next.styles.editStyle(next.state.current.fields[0], 'draft_MB');
+  const enabled = next.find('组开关 · 1');
+  assert.equal(enabled.value,'off');
+  enabled.value = 'on';
+  enabled.onchange();
+  next.click('按组临时载入');
+  assert.deepEqual(next.state.draftStyles.draft_MB.map(r => r.active),next.rows.map(r => r.active));
+  await collectPair(next, [1,0]);
+  assert.equal(next.archives[0].model_version,'base-v2');
+  next.$('undo-styles').onclick();
+  assert.deepEqual(next.state.draftStyles.draft_MB,structuredClone(first.state.draftStyles.draft_MB));
+});
+
 const mimi = {kind:'mimi', fields:[
   ...['76.value','293.value','26.text','454.text'].map(text), slot('MB'), slot('KB'),
   ...['on305','on467','on475','on474','use_layout','save302','compare'].map(key => ({key, type:'bool'})),
