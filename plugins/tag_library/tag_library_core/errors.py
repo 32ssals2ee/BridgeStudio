@@ -13,6 +13,7 @@ STATUS_BY_CODE = {
     "busy": 409,
     "limit_exceeded": 413,
     "extractor_unavailable": 503,
+    "source_unavailable": 503,
     "extractor_failed": 502,
     "write_failed": 500,
     "internal_error": 500,

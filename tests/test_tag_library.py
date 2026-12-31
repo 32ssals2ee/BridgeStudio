@@ -230,7 +230,7 @@ class CoreTests(unittest.TestCase):
             "".join(["ANIMA", "提示词", "生成器"]),
         )
         for name, data in files.items():
-            if not name.startswith("plugins/tag_library/") and not name.startswith("tests/"):
+            if not name.startswith(("plugins/tag_library/", "plugins/anima_tags/", "tests/")):
                 continue
             text = data.decode("utf-8-sig", "replace")
             for needle in needles:
@@ -962,6 +962,102 @@ class HfTagsTests(Base):
         self.addCleanup(fixture.stop)
         self.apply_snapshot([dict(id=2,name="old",category=4,post_count=5)])
 
+    def test_online_source_redirect_permission_and_disable(self):
+        import requests
+        pid = 'anima_tags'
+        source = CTX.consume_service('anima_tags.snapshot.v1', provider_plugin=pid)
+        route = TAG_ROUTES['POST', '/api/tag_library/v1/anima-tags']
+        self.assertTrue(route.local_browser_only)
+        self.assertFalse(source.facade.trusted)
+        catalog = {item['id']: item for item in plugins.catalog()}
+        self.assertEqual(catalog[pid]['group'], 'extension')
+        self.assertTrue(any(dep['provider'] == pid and dep['available']
+                            for dep in catalog['tag_library']['dependencies']))
+        for kwargs in (dict(role='viewer'), dict(remote='203.0.113.2')):
+            self.assertFalse(parse_response(call_route('GET', 'status', **kwargs))[2]['data']['hf_online'])
+        with patch.object(source.facade, 'has', return_value=False):
+            self.assertFalse(parse_response(call_route('GET', 'anima-tags'))[2]['data']['hf_online'])
+            self.assertEqual(call_route('POST', 'anima-tags')[0], 503)
+        with plugins.request_context('viewer', 'localhost'), self.assertRaises(CliError):
+            source.open(hf_tags.REVISION, None)
+
+        self.apply_snapshot(
+            [dict(id=3, name='personal', category=0, post_count=4)],
+            translations={'personal': dict(translated='校对词', category='hair', classification_revision=1,
+                                           classification_decision_id='kept')},
+            decisions_list=[dict(id='kept', tag_name='personal', status='adopted', rules_version=3,
+                                 reason='manual', evidence_fingerprint='ev-x', created_at=1, resolved_at=2)])
+
+        def reply(location=None):
+            response = requests.Response()
+            response.status_code = 302 if location else 200
+            if location:
+                response.headers['Location'] = location
+            response._content = self.path.read_bytes()
+            response._content_consumed = True
+            return response
+
+        def download():
+            result = parse_response(call_route('POST', 'anima-tags', body={'proxy_port': 7890}))[2]
+            return wait_job(self.svc, result['data']['job_id'])
+
+        with patch.object(requests.Session, 'get', return_value=reply('https://unlisted.hf.co/f')) as get:
+            self.assertEqual(download()['error']['code'], 'permission_denied')
+            self.assertEqual(get.call_count, 1)
+        cdn = 'https://cas-bridge.xethub.hf.co/snapshot'
+        with patch.object(requests.Session, 'get', autospec=True, side_effect=[reply(cdn), reply()]) as get:
+            self.assertEqual(download()['result']['new_tags'], 1)
+            session, address = get.call_args.args
+            self.assertEqual(address, cdn)
+            self.assertFalse(session.trust_env)
+            self.assertEqual(session.proxies, {'https': 'http://127.0.0.1:7890'})
+            self.assertFalse(get.call_args.kwargs['allow_redirects'])
+        self.addCleanup(plugins.set_enabled, pid, True)
+        self.assertFalse(plugins.set_enabled(pid, False)['loaded'])
+        self.assertFalse(source.available(hf_tags.REVISION))
+        self.assertFalse(parse_response(call_route('GET', 'anima-tags'))[2]['data']['hf_online'])
+        self.assertEqual(call_route('POST', 'anima-tags')[0], 503)
+        self.assertTrue(self.svc.status()['hf_ready'])
+        self.assertEqual(self.svc.cli_search('new')['items'][0]['name'], 'new_artist')
+        self.assertEqual(self.svc.cli_search('personal')['items'][0]['translated'], '校对词')
+        decision = parse_response(call_route('GET', 'decision', q={'id': ['kept']}))[2]['data']['decision']
+        self.assertEqual((decision['status'], decision['reason']), ('adopted', 'manual'))
+        offline = parse_response(call_route('POST', 'anima-tags', body={'path': str(self.path)}))[2]
+        self.assertEqual(wait_job(self.svc, offline['data']['job_id'])['result']['new_tags'], 0)
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
+        self.assertTrue(parse_response(call_route('GET', 'status'))[2]['data']['hf_online'])
+        with patch.object(requests.Session, 'get', return_value=reply()):
+            self.assertEqual(download()['result']['new_tags'], 0)
+
+    def test_retired_source_rolls_back_during_indexing(self):
+        pid = 'anima_tags'
+        source = CTX.consume_service('anima_tags.snapshot.v1', provider_plugin=pid)
+        entered, release = threading.Event(), threading.Event()
+        rebuild = dbmod.rebuild_fts
+
+        def pause(conn):
+            rebuild(conn)
+            entered.set()
+            self.assertTrue(release.wait(10))
+
+        def snapshot(port):
+            yield self.path.read_bytes()
+
+        with patch.object(source, '_stream', snapshot), \
+                patch.object(dbmod, 'rebuild_fts', pause):
+            job = parse_response(call_route('POST', 'anima-tags'))[2]['data']
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(call_route('POST', 'anima-tags')[0], 409)
+                self.assertTrue(plugins.reload_plugin(pid)['loaded'])
+            finally:
+                release.set()
+            self.assertEqual(wait_job(self.svc, job['job_id'])['status'], 'cancelled')
+        self.assertFalse(self.svc.status()['hf_ready'])
+        self.assertEqual(self.svc.status()['total_tags'], 1)
+        self.assertFalse(source.available(hf_tags.REVISION))
+        self.assertTrue(parse_response(call_route('GET', 'anima-tags'))[2]['data']['hf_online'])
+
     def test_merge_keeps_existing_and_repeating_is_safe(self):
         for added in (1, 0):
             job = hf_tags.start(self.svc, {"path":str(self.path)})
@@ -1002,8 +1098,11 @@ class HfTagsTests(Base):
             self.assertEqual(call_route("POST","anima-tags",**extra)[0], 403)
         for body in ({"url":"https://example.org"}, {"proxy_port": -1}):
             self.assertEqual(call_route("POST","anima-tags",body=body)[0], 400)
-        with self.assertRaises(TagLibraryError):
-            hf_tags._checked_url("https://other.example.org/tags.sqlite")
+        source = CTX.consume_service("anima_tags.snapshot.v1", provider_plugin="anima_tags")
+        for url in ('https://other.example.org/tags.sqlite', 'http://huggingface.co/tags.sqlite',
+                    'https://user@huggingface.co/f', 'https://huggingface.co:444/f'):
+            with self.subTest(url=url), self.assertRaises(CliError):
+                source._checked_url(url)
         with patch.object(hf_tags, "SHA256", "0"*64):
             job = hf_tags.start(self.svc, {"path":str(self.path)})
             self.assertEqual(wait_job(self.svc, job["job_id"])["status"], "error")
@@ -1421,6 +1520,12 @@ class HttpTests(Base):
         admin_data = json.loads(raw)["data"]
         self.assertTrue(admin_data["can_write"])
         self.assertTrue(admin_data["local_admin"])
+        self.assertTrue(admin_data['hf_online'])
+        endpoint = '/api/tag_library/v1/anima-tags'
+        status, _, raw = self.request('GET', endpoint, role='viewer')
+        self.assertFalse(json.loads(raw)['data']['hf_online'])
+        self.assertEqual(self.request('POST', endpoint, role='viewer', body={})[0], 403)
+        self.assertEqual(self.request('POST', endpoint, body={'url': 'blocked'})[0], 400)
         # viewer POST forbidden
         status, headers, raw = self.request("POST", "/api/tag_library/v1/import", role="viewer", body={"text": "a", "dry_run": True})
         self.assertEqual(status, 403)

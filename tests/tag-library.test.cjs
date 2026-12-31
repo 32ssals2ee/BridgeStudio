@@ -108,6 +108,63 @@ test('pool filter and category badge/count formulas', () => {
   assert.equal(logic.formatPostCount(42), '42');
 });
 
+test('Anima source visibility follows the active provider without losing local choices', async () => {
+  const nodes = new Map();
+  function node(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {});
+    return nodes.get(selector);
+  }
+  const storage = new Map();
+  const localStorage = {getItem:key=>storage.get(key), setItem:(key,value)=>storage.set(key,value)};
+  const ctx = {window:{TagLibraryLogic:logic}, document:{readyState:'loading', addEventListener(){}, querySelector:node},
+    localStorage, sessionStorage:localStorage};
+  vm.runInNewContext(read('tag_library/static/app.js'),ctx);
+  const status = ctx.S.status = {local_admin:true,can_write:true,instance:'sample',hf_ready:true,hf_online:true};
+  const tag = {key:'tag:coat',label:'外套',value:'coat'};
+  ctx.S.favorites.set(tag.key,tag);
+  ctx.saveList('favorites');
+  ctx.S.selected.set(tag.key,tag);
+  ctx.renderAnimaSource();
+  assert.equal(node('#hfFetch').hidden,false);
+  let finish;
+  ctx.api = () => new Promise(resolve=>{ finish=resolve; });
+  const stale = ctx.refreshAnimaSource();
+  ctx.api = async path=>{ assert.equal(path,'anima-tags'); return {hf_online:false}; };
+  await ctx.refreshAnimaSource();
+  finish({hf_online:true});
+  await stale;
+  for (const key of ['#hfFetch','#hfProxy','#hfDownload','#hfShortcut']) assert.equal(node(key).hidden,true);
+  assert.equal(node('#hfNetwork').open,true);
+  assert.equal(node('[data-pane="hfPanel"]').hidden,false);
+  assert.equal(node('[data-pane="hfPanel"]').textContent,'Anima 离线');
+  assert.equal(status.hf_ready,true);
+  ctx.S.favorites.clear();
+  ctx.loadLists();
+  assert.equal(ctx.S.favorites.get(tag.key).value,'coat');
+  assert.equal(ctx.S.selected.get(tag.key),tag);
+  node('#hfPath').value = 'local.sqlite';
+  let calls=0;
+  ctx.api = async (path,options)=>{
+    assert.equal(path,'anima-tags');
+    assert.deepEqual(Object.keys(options.body),['path']);
+    assert.equal(options.body.path,'local.sqlite');
+    calls++;
+    return {job_id:'offline'};
+  };
+  ctx.startJobPolling = id=>{ assert.equal(id,'offline'); };
+  await ctx.importHf(false);
+  await ctx.importHf(true);
+  assert.equal(calls,1);
+  ctx.api = async ()=>({hf_online:true});
+  await ctx.refreshAnimaSource();
+  assert.equal(node('#hfFetch').hidden,false);
+  assert.equal(node('#hfShortcut').hidden,false);
+  status.can_write=false;
+  ctx.renderAnimaSource();
+  assert.equal(node('#hfFetch').hidden,true);
+  assert.equal(node('[data-pane="hfPanel"]').hidden,true);
+});
+
 test('Anima cards toggle by click and keyboard and clear only the selected field', () => {
   const ctx = {window:{TagLibraryLogic:logic},document:{readyState:'loading',addEventListener(){}}};
   vm.runInNewContext(read('tag_library/static/app.js'),ctx);

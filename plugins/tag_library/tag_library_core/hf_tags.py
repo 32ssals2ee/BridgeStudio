@@ -7,15 +7,14 @@ import sqlite3
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
 
-from agentbridge import sqlite_util
+from agentbridge import plugins, sqlite_util
+from agentbridge.output import CliError
 
 from . import db, importers
 from .errors import TagLibraryError
 
 REVISION = "3819f8341e6675df3b0034bcdab37b0de9f6c56e"
-URL = f"https://huggingface.co/datasets/freedumb2000/anima-tagger-artifacts/resolve/{REVISION}/tags.sqlite"
 SIZE = 31_338_496
 SHA256 = "4ec8f9a7e70956b00d892a8105bf421a519d9b86e8fb17ce333010b69dedebd4"
 TOTAL = 273_009
@@ -23,37 +22,14 @@ CHUNK = 128 * 1024
 META = "anima_hf_revision"
 
 
-def _checked_url(url):
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if (parts.scheme != "https" or parts.username is not None or parts.password is not None
-            or parts.port not in (None, 443) or not (host == "huggingface.co" or
-            host.endswith(".huggingface.co") or host.endswith(".hf.co"))):
-        raise TagLibraryError("bad_file", "词库下载地址异常，已中止")
-    return url
-
-
-def _stream(port):
-    import requests
-    url = URL
-    with requests.Session() as session:
-        # Don't send saved credentials to a public dataset or its signed CDN links.
-        session.trust_env = False
-        if port:
-            session.proxies = {"https": f"http://127.0.0.1:{port}"}
-        else:
-            session.proxies = requests.utils.get_environ_proxies(url)
-        for _ in range(6):
-            with session.get(_checked_url(url), stream=True, timeout=(12, 25), allow_redirects=False,
-                             headers={"Accept-Encoding": "identity"}) as response:
-                if response.is_redirect:
-                    url = urljoin(url, response.headers["Location"])
-                    continue
-                if response.status_code != 200:
-                    raise TagLibraryError("bad_file", f"Hugging Face 下载失败（HTTP {response.status_code}）", 502)
-                yield from response.iter_content(CHUNK)
-                return
-    raise TagLibraryError("bad_file", "词库下载跳转次数过多", 502)
+def online_source(ctx):
+    if not plugins.is_local_admin_context() or not ctx.can_write() or plugins.browser_session_revoked():
+        return None
+    try:
+        source = ctx.consume_service("anima_tags.snapshot.v1", provider_plugin="anima_tags")
+    except KeyError:
+        return None
+    return source if source.available(REVISION) else None
 
 
 def _verified_copy(path, chunks, progress, check):
@@ -117,6 +93,12 @@ def start(svc, body):
     if port is not None and (type(port) is not int or not 1 <= port <= 65535):
         raise TagLibraryError("bad_param", "请填写有效的本机 HTTP 代理端口")
     source = svc._validate_import_path(body["path"]) if "path" in body else None
+    online = None
+    if source is None:
+        online = online_source(svc.ctx)
+        if online is None:
+            raise TagLibraryError("source_unavailable", "请启用 Anima 在线标签来源，或选择离线文件", 503)
+        stream = online.open(REVISION, port)
     svc._prepare()
 
     def runner(job):
@@ -124,10 +106,11 @@ def start(svc, body):
             svc._job_progress(job, *args)
 
         def check():
-            if job["cancel"].is_set():
+            if job["cancel"].is_set() or (online is not None and not online.available(REVISION)):
                 raise importers.CancelledError()
 
-        with tempfile.TemporaryDirectory(dir=svc.home(), prefix="anima-") as temp:
+        check()
+        with tempfile.TemporaryDirectory(prefix="anima-") as temp:
             path = Path(temp) / "tags.sqlite"
             progress("downloading", 0, SIZE)
             try:
@@ -135,10 +118,13 @@ def start(svc, body):
                     with source.open("rb") as data:
                         _verified_copy(path, iter(lambda: data.read(CHUNK), b""), progress, check)
                 else:
-                    with contextlib.closing(_stream(port)) as chunks:
+                    with contextlib.closing(stream) as chunks:
                         _verified_copy(path, chunks, progress, check)
             except (TagLibraryError, importers.CancelledError):
                 raise
+            except CliError as exc:
+                check()
+                raise TagLibraryError(exc.code, exc.message, 502) from None
             except Exception:
                 check()
                 raise TagLibraryError("bad_file", "读取失败，请检查文件、网络或本机 HTTP 代理端口", 502) from None

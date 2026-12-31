@@ -138,6 +138,8 @@ def setup(ctx):
 
     ctx.register_route("GET", "/api/tag_library/v1/status", route(get_status))
     ctx.register_route("GET", "/api/tag_library/v1/search", route(get_search))
+    ctx.register_route("GET", "/api/tag_library/v1/anima-tags",
+                       route(lambda q, b: {"hf_online": hf_tags.online_source(ctx) is not None}))
     ctx.register_route("POST", "/api/tag_library/v1/anima-tags",
                        route(lambda q, b: hf_tags.start(svc, b), admin=True, local=True))
     ctx.register_route("GET", "/api/tag_library/v1/structure", route(get_structure))

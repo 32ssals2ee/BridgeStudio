@@ -364,6 +364,7 @@ class TagLibraryService:
             "local_admin": role == "admin" and self.ctx.is_loopback(),
             "anima_imported": anima_imported,
             "hf_ready": hf_ready,
+            "hf_online": hf_tags.online_source(self.ctx) is not None,
             "hf_job": self._current_hf_job() if role == "admin" and self.ctx.is_loopback() else None,
         }
 
