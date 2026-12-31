@@ -181,6 +181,8 @@
     checked();
     if (result.workflow !== preview.content.workflow || result.workflow !== item.workflow) throw Error('工作流已变化，请重新核对');
     if (!confirm([...(result.warnings || []), '将这份作品的参数填入当前草稿？可撤销。'].join('\n'))) return message('已取消恢复');
+    // 已删除的来源也使用作品冻结的正文和引用。无抽取记录的作品清除上一份搭配。
+    result.patch.draw = item.draw?.items?.length ? item.draw : null;
     draft.apply(result.patch, preview);
     dialog.close();
     if ($('#shelfLightbox').open) window.MediaShelf.close();

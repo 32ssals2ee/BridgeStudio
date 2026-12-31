@@ -21,6 +21,7 @@
     </div>
     <nav id="centerViews" hidden aria-label="测试中心页面">
       <button type="button" class="btn" id="mixOpen" data-view="mixBox">随机搭配</button>
+      <button type="button" class="btn" id="drawOpen" data-view="drawBox" hidden>跨库抽取</button>
       <button type="button" class="btn" data-view="layout">提取器与词条</button>
       <button type="button" class="btn" data-view="mixRecords">草稿与历史</button>
     </nav>
@@ -32,6 +33,30 @@
       <button type="button" class="btn" data-act="open-settings">设置</button>
     </div>
   </header>
+
+  <section id="drawBox" class="mix-workbench" hidden aria-label="跨库抽取">
+    <section class="mix-card">
+      <div class="rowline"><h2>来源与策略</h2><button class="btn" id="drawReload" type="button">刷新来源</button></div>
+      <div id="drawControls"></div>
+      <div class="mix-grid">
+        <label>候选搭配数<input id="drawCount" type="number" min="1" max="50" value="1"></label>
+        <label>抽取种子<input id="drawSeed" inputmode="numeric" placeholder="随机，与生图种子独立"></label>
+      </div>
+      <label><input id="drawUnique" type="checkbox" checked> 同一字段跨行去重</label>
+      <details id="drawRules">
+        <summary>排除与互斥</summary>
+        <p class="hint">每项填写 提供者/来源/条目，换行分组。也可从预览添加。</p>
+        <label>排除条目，每行一项<textarea rows="2" id="drawExclude"></textarea></label>
+        <label>同一搭配只能选一项，组内用逗号分隔<textarea rows="2" id="drawExclusive"></textarea></label>
+      </details>
+      <button class="btn btn-primary" type="button" id="drawPreview" disabled>预览搭配</button>
+    </section>
+    <section class="mix-card">
+      <h2>搭配预览</h2>
+      <p id="drawStatus" role="status" class="hint"></p>
+      <div id="drawResults"></div>
+    </section>
+  </section>
 
   <section id="mixBox" hidden aria-label="随机搭配">
     <div class="mix-tools" id="experimentTools" hidden>
@@ -372,6 +397,8 @@
 <script src="app-pick.js"></script>
 <script src="app-wardrobe.js"></script>
 <script src="app-native.js"></script>
+<script src="draw-controls.js"></script>
+<script src="app-draw.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
