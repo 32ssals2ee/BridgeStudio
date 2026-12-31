@@ -17,6 +17,11 @@ class Node {
     this.children = [];
   }
   showModal() { this.open = true; }
+  addEventListener() {}
+  add(option) { this.append(option); }
+  appendChild(node) { this.append(node); return node; }
+  get firstChild() { return this.children[0]; }
+  removeChild(node) { this.children.splice(this.children.indexOf(node), 1); }
   scrollIntoView() {}
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) {
@@ -237,7 +242,7 @@ test('unsynced index falls back to original-bearing library rows, retaining the 
 });
 
 test('snapshot is independent of the editing form and displays the installed collection', async () => {
-  const {nodes, calls, api, data} = await panel({jobs:[{operation_id:'job', name:'set', revision:1,
+  const {nodes, calls, api, data, state} = await panel({jobs:[{operation_id:'job', name:'set', revision:1,
     created:1, state:'completed', registered:'output.safetensors', collection:'source set'}]});
   api.snapshot = () => data;
   nodes.name.value = '未保存';
@@ -247,6 +252,48 @@ test('snapshot is independent of the editing form and displays the installed col
   assert.ok(nodes.snapshot.find('人工草稿'));
   assert.ok(nodes.snapshot.find('lib · r1 · v2'));
   assert.equal(nodes.name.value, '未保存');
+  api.register = () => { state.jobs[0].recorded = true; return state.jobs[0]; };
+  await nodes.jobs.find('补登记到素材库').onclick();
+  assert.deepEqual(calls.at(-2).body, {operation_id:'job', instance:'demo', confirm:true});
+  assert.equal(nodes.jobs.find('补登记到素材库'), undefined);
+});
+
+test('resource collection and picture show frozen results without the training panel', async () => {
+  const nodes = new Map();
+  function byId(id) {
+    if (!nodes.has(id)) nodes.set(id, new Node('div'));
+    return nodes.get(id);
+  }
+  const context = vm.createContext({URL, URLSearchParams, location:{pathname:'/'},
+    document:{body:new Node('body'), createElement:tag => new Node(tag), getElementById:byId, querySelectorAll:() => []},
+    Option:class extends Node { constructor(label, value) { super('option', label, value); } }});
+  context.window = context.parent = context;
+  for (const name of ['logic', 'app-core', 'app-styles', 'app-manage']) {
+    const file = require.resolve('../plugins/intake/static/' + name + '.js');
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, {filename:file});
+  }
+  const registration = {operation_id:'op', count:2, collection:'sample', dataset:{id:'d', name:'study', revision:3, config},
+    result:{name:'trained.safetensors', version:'a'.repeat(64)}};
+  const asset = {...ref, id:4, tags:['manual'], collections:['sample'], has_original:true, variants:[{role:'original'}],
+    registrations:[{...registration, caption:'<night>', position:1, confirmed:true}]};
+  context.api = async path => {
+    assert.ok(path.startsWith('/api/intake/assets'));
+    if (path.endsWith('/facets')) return {collections:['sample']};
+    if (path.includes('id=4')) return asset;
+    return {items:[asset], registration:path.includes('collection=sample') ? registration : null};
+  };
+  byId('asset-collection').value = 'sample';
+  await context.loadAssets();
+  assert.ok(byId('asset-registration').find('炼制结果 · study · v3 · 训练时 2 张'));
+  assert.ok(byId('asset-list').firstChild, byId('asset-status').textContent);
+  await byId('asset-list').firstChild.onclick();
+  const body = byId('asset-body');
+  for (const label of ['炼制结果 · study · v3 · 第 1 / 2 张', '<night>', 'manual', 'trained.safetensors', 'a'.repeat(64)]) {
+    assert.ok(body.find(label), label + ' ' + byId('asset-feedback').textContent);
+  }
+  byId('asset-collection').value = '';
+  await context.loadAssets();
+  assert.equal(byId('asset-registration').children.length, 0);
 });
 
 test('changed instance and cancelled remote runs never store a suggestion', async () => {

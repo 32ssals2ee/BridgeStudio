@@ -126,8 +126,8 @@ def _number(value):
         raise CliError('bad_param', '资源 ID 或分页参数无效。') from None
 
 
-def read_item(index, key, deleted=False):
-    item = index.get(_number(key), include_deleted=deleted)
+def read_item(index, key, deleted=False, *, record_scope=None):
+    item = index.get(_number(key), include_deleted=deleted, record_scope=record_scope)
     if not item:
         raise CliError('not_found', '资源不存在或已移入回收站。')
     return item
@@ -182,7 +182,7 @@ def locate(query, ctx):
     return rows[0]
 
 
-def list_items(payload):
+def list_items(payload, *, records=False):
     from .api import truthy
     if not isinstance(payload, dict):
         raise CliError('bad_param', '资源查询需要参数对象。')
@@ -196,7 +196,13 @@ def list_items(payload):
     rows = index.search(str(payload.get('q') or ''), collection=payload.get('collection') or None,
                         tag=payload.get('tag') or None, deleted_only=trash, styles_only=payload.get('kind') == 'style',
                         limit=_number(payload.get('limit', 40)), offset=_number(payload.get('offset', 0)))
-    return {'scope': scope, 'items': [dict(row, scope=scope) for row in rows]}
+    page = {'scope': scope, 'items': [dict(row, scope=scope) for row in rows]}
+    if records and payload.get('collection'):
+        from . import collection_records
+        record = collection_records.summary(index, scope, payload['collection'])
+        if record:
+            page['registration'] = record
+    return page
 
 
 def source(payload):
@@ -256,18 +262,19 @@ def _page_params(p):
     return p
 
 
-def get(query):
+def get(query, *, records=False):
     from .api import truthy
     p = _params(query)
     if _CATALOG_PARAMS.intersection(p):
         _page_params(p)
         return list_items(p)
     if not p.get('id') and 'resource_id' not in p and 'version' not in p:
-        return list_items(p)
+        return list_items(p, records=records)
     index = open_index()
     scope = index_scope(index.database)
     _check_scope(index, query, query=True)
-    return dict(public(read_item(index, _key(index, p), truthy(p.get('trash')))), scope=scope)
+    item = read_item(index, _key(index, p), truthy(p.get('trash')), record_scope=scope if records else None)
+    return dict(public(item), scope=scope)
 
 
 def _image(query, role, *, index=None, expected=None):
@@ -365,9 +372,9 @@ def change(body):
 
 
 def _local_change(query, body):
-    """目录扫描与索引维护仅在宿主本机管理员路由提供。"""
+    """目录扫描、索引维护和集合登记仅在宿主本机管理员路由提供。"""
     action = body.get('action') if isinstance(body, dict) else None
-    if action not in ('scan', 'sync', 'rebuild'):
+    if action not in ('scan', 'sync', 'rebuild', 'register_collection'):
         return change(body)
     if set(query) - {'t'} or 'scope' not in body:
         raise CliError('bad_param', '请在请求体中指定当前资源索引范围。')
@@ -376,6 +383,9 @@ def _local_change(query, body):
     settings, _ = api.load_settings(state)
     index = open_index(state, settings)
     _check_scope(index, body)
+    if action == 'register_collection':
+        from . import collection_records
+        return collection_records.register(index, body)
     if action == 'scan':
         from . import catalog_scan
         result = catalog_scan.scan(index, state, settings, body)
@@ -438,7 +448,7 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     ctx.register_route('POST', '/api/intake/recipes', local_route(recipes.post))
     ctx.register_route('GET', '/api/intake/locate', local_route(lambda q: locate(q, ctx)))
     ctx.register_route('GET', '/api/intake/assets/scope', local_route(lambda: {'scope': index_scope(open_index().database)}))
-    ctx.register_route('GET', '/api/intake/assets', local_route(get))
+    ctx.register_route('GET', '/api/intake/assets', local_route(lambda query: get(query, records=True)))
     ctx.register_route('GET', '/api/intake/assets/preview', local_route(preview))
     ctx.register_route('GET', '/api/intake/assets/original', local_route(original))
     ctx.register_route('GET', '/api/intake/assets/facets', local_route(lambda: open_index().facets()))

@@ -84,6 +84,22 @@ function tagEditor(item, body, seq) {
   body.append(row);
 }
 
+function collectionRecord(record) {
+  const {dataset, result, position, count} = record;
+  const {base, arch, epochs, rank, learning_rate, resolution} = dataset.config;
+  const details = el('details');
+  const amount = position ? '第 ' + position + ' / ' + count + ' 张' : '训练时 ' + count + ' 张';
+  details.append(el('summary', '', '炼制结果 · ' + dataset.name + ' · v' + dataset.revision + ' · ' + amount));
+  if (position) details.append(dedupeBlock('本图已确认标签', record.caption, '已确认标签'));
+  details.append(dedupeBlock('登记模型', result.name, '模型名'),
+    dedupeBlock('结果 SHA-256', result.version, '结果 SHA-256'),
+    dedupeBlock('训练配置', [base, arch, epochs + ' 轮', 'Rank ' + rank, '学习率 ' + learning_rate,
+      resolution + ' px'].join(' · '), '训练配置'),
+    dedupeBlock('数据集编号', dataset.id, '数据集编号'),
+    dedupeBlock('任务编号', record.operation_id, '任务编号'));
+  return details;
+}
+
 function assetFields(item, body) {
   const data = item.prompt || item.style || {};
   const groups = data.groups || [];
@@ -137,6 +153,7 @@ async function showAsset(id, trash, scope='') {
     }
     if (item.preview_ready && !trash) body.append(mini(id,item.scope));
     if (!trash) tagEditor(item, body, seq);
+    for (const record of item.registrations || []) body.append(collectionRecord(record));
     assetFields(item, body);
     const change = el('button','btn',trash?'恢复资源':'移入回收站');
     body.append(change);
@@ -160,12 +177,15 @@ async function showAsset(id, trash, scope='') {
 async function loadAssets() {
   const seq=++assetSeq, grid=byId('asset-list'), status=byId('asset-status'), trash=byId('asset-trash').checked;
   const collection=byId('asset-collection');
+  const registration=byId('asset-registration');
+  clear(registration);
   const q=new URLSearchParams({q:byId('asset-query').value.trim(),tag:byId('asset-tag').value.trim(),
     collection:collection.value,trash:trash?'1':'0',limit:25,offset:assetPage*24});
   setStatus(status,'读取中…','busy'); clear(grid);
   try {
     const [data,facets]=await Promise.all([api('/api/intake/assets?'+q),api('/api/intake/assets/facets')]);
     if(seq!==assetSeq) return;
+    if (data.registration) registration.append(collectionRecord(data.registration));
     collection.replaceChildren(new Option('全部集合',''));
     for(const key of facets.collections) collection.add(new Option(key,key,false,key===q.get('collection')));
     for(const x of data.items.slice(0,24)) {

@@ -478,7 +478,7 @@ class AssetIndex:
             db.execute('INSERT INTO styles VALUES(?,?,?,?,?,?) ON CONFLICT(asset_id) DO NOTHING',
                        (asset_id, *_fields(style, ('slug', 'model', 'positive', 'negative'))))
 
-    def get(self, asset_id: int, *, include_deleted=False) -> dict | None:
+    def get(self, asset_id: int, *, include_deleted=False, record_scope=None) -> dict | None:
         with self._transaction() as db:
             row = db.execute(f'''SELECT a.*,{_STORAGE} FROM assets a LEFT JOIN dedupe d ON d.sha256=a.version
                                 WHERE a.id=?''', (asset_id,)).fetchone()
@@ -494,6 +494,11 @@ class AssetIndex:
                 JOIN asset_tags m ON m.tag_id=t.id WHERE m.asset_id=? ORDER BY t.name''', (asset_id,))]
             for key in ('prompt', 'style'):
                 item[key] = _record(db, asset_id, key)
+            if record_scope and item['collections']:
+                from . import collection_records
+                records = collection_records.for_asset(db, record_scope, item)
+                if records:
+                    item['registrations'] = records
             roles = {v['role']: v['sha256'] for v in item['variants']}
             return _describe(item, roles.get('original'), roles.get('preview'))
 
@@ -634,10 +639,14 @@ class AssetIndex:
         return data
 
     def resolve(self, resource_id, version):
+        with self._transaction() as db:
+            return self._resolve(db, resource_id, version)
+
+    @staticmethod
+    def _resolve(db, resource_id, version):
         if not isinstance(resource_id, str) or not resource_id or not isinstance(version, str) or not version:
             raise CliError('bad_param', '请提供资源 ID 和内容版本。')
-        with self._transaction() as db:
-            row = db.execute('SELECT id,version FROM assets WHERE resource_id=?', (resource_id,)).fetchone()
+        row = db.execute('SELECT id,version FROM assets WHERE resource_id=?', (resource_id,)).fetchone()
         if not row:
             raise CliError('not_found', '当前索引中没有此资源。')
         if version != row['version']:

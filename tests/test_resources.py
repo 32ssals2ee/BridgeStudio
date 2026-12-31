@@ -62,7 +62,112 @@ class Resources(unittest.TestCase):
         return self.routes['POST', '/api/intake/assets']({}, dict(fields, action=action))
 
     def get(self, suffix='', **params):
-        return self.routes['GET', '/api/intake/assets' + suffix]({k: [str(v)] for k, v in params.items()})
+        route = self.routes['GET', '/api/intake/assets' + suffix]
+        return plugins.call_route(route, {k: [str(v)] for k, v in params.items()})
+
+    def registration(self):
+        first = self.post('external', path=self.frame.name, collections=['favorites'], tags=['manual'])
+        second = resources.open_index().import_image(picture(10))
+        scope = first['scope']
+        config = dict(base='base.safetensors', arch='sd15', epochs=2, rank=16, learning_rate=.0001, resolution=512)
+        return dict(scope=scope, operation_id='a' * 32, collection='training v1',
+                    result=dict(name='training/test.safetensors', version='b' * 64),
+                    dataset=dict(id='c' * 32, revision=1, name='study', config=config),
+                    items=[dict(ref(row), scope=scope, caption=caption, confirmed=True)
+                           for row, caption in [(first, '  night, 星  '), (second, 'dawn')]])
+
+    def test_collection_record_atomic_retries_and_frozen_versions(self):
+        body = self.registration()
+        first, second = body['items']
+        cursor = self.get('/changes')['next_cursor']
+        original = assets.AssetIndex._touch
+
+        def interrupt(db, key):
+            original(db, key)
+            raise OSError('interrupted')
+
+        with patch.object(assets.AssetIndex, '_touch', side_effect=interrupt), self.assertRaises(OSError):
+            self.post('register_collection', **body)
+        self.assertEqual(self.get('/changes', scope=body['scope'], after=cursor)['items'], [])
+        self.assertNotIn(body['collection'], self.get('/facets')['collections'])
+
+        def register(_):
+            with plugins.request_context('admin', '127.0.0.1'):
+                return self.post('register_collection', **body)['changed']
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(register, range(2)), [True, False])
+        changes = self.get('/changes', scope=body['scope'], after=cursor)['items']
+        self.assertEqual(list(map(ref, changes)), [ref(first), ref(second)])
+        page = self.get(collection=body['collection'])
+        self.assertEqual(len(page['items']), 2)
+        self.assertEqual(page['registration']['dataset'], body['dataset'])
+        other = dict(body, operation_id='d' * 32, collection='another result')
+        changed = [dict(first, caption='updated'), second]
+        for conflict in (dict(body, result=dict(body['result'], version='e' * 64)), dict(other, items=changed),
+                         dict(body, collection='different'), dict(other, collection=body['collection'])):
+            with self.assertRaises(CliError) as error:
+                self.post('register_collection', **conflict)
+            self.assertEqual(error.exception.code, 'asset_conflict')
+        self.post('register_collection', **other)
+        self.post('register_collection', **dict(body, operation_id='f' * 32, collection='training v2',
+                                               dataset=dict(body['dataset'], revision=2), items=changed))
+        rows = self.get(**ref(first))['registrations']
+        self.assertEqual([r['caption'] for r in rows], ['updated', first['caption'], first['caption']])
+        self.assertEqual([r['dataset']['revision'] for r in rows], [2, 1, 1])
+        with closing(sqlite3.connect(resources.open_index().database)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM dataset_members').fetchone()[0], 4)
+
+    def test_collection_record_survives_offline_rebuild_and_detach(self):
+        body = self.registration()
+        first, second = body['items']
+        key = dict(ref(first), scope=body['scope'])
+        before = self.get(**key)
+        self.output.rename(self.home / 'offline')
+        self.assertEqual(self.post('status', **key)['status'], 'offline')
+        self.post('register_collection', **body)
+        self.post('rebuild', scope=body['scope'])
+        item = self.get(**key)
+        self.assertEqual(item['variants'], before['variants'])
+        self.assertEqual(item['tags'], ['manual'])
+        record, = item['registrations']
+        self.assertEqual(record['result'], body['result'])
+        self.assertEqual((record['position'], record['caption']), (1, first['caption']))
+        self.assertNotIn('registrations', self.caps['asset.source'](key))
+        self.assertNotIn('registration', self.caps['asset.list'](dict(collection=body['collection'])))
+        self.post('detach', **key, collection=body['collection'])
+        self.assertFalse(self.post('register_collection', **body)['changed'])
+        self.assertNotIn('registrations', self.get(**key))
+        self.assertEqual(self.get(**key)['collections'], ['favorites'])
+        self.assertEqual(self.get(**ref(second))['registrations'][0]['caption'], second['caption'])
+        self.assertEqual(self.get(collection=body['collection'])['registration']['count'], 2)
+        self.post('attach', **key, collection=body['collection'])
+        self.assertEqual(self.get(**key)['registrations'], [record])
+        self.assertFalse(list((self.state / 'originals').rglob('*.safetensors')))
+
+    def test_collection_record_rejects_unconfirmed_stale_and_unauthorized_inputs(self):
+        body = self.registration()
+        first, second = body['items']
+        for role, remote in [('admin', '203.0.113.8'), ('viewer', '127.0.0.1')]:
+            with plugins.request_context(role, remote):
+                with self.assertRaises(CliError):
+                    self.post('register_collection', **body)
+                with self.assertRaises(CliError):
+                    self.get(**ref(first))
+        text = resources.open_index().import_text(prompt={'positive': 'sample'})
+        for row in (dict(second, scope='another'), dict(second, version='stale'), dict(second, confirmed=False),
+                    dict(second, suggestion='pending'), dict(second, **ref(text)), first):
+            with self.assertRaises(CliError):
+                self.post('register_collection', **dict(body, items=[first, row]))
+        for changes in (dict(scope='another'), dict(result=dict(body['result'], name='../file')),
+                        dict(dataset=dict(body['dataset'], path='private')), dict(items=[])):
+            with self.assertRaises(CliError):
+                self.post('register_collection', **dict(body, **changes))
+        self.post('trash', **ref(second))
+        with self.assertRaises(CliError):
+            self.post('register_collection', **body)
+        self.assertNotIn(body['collection'], self.get('/facets')['collections'])
+        self.assertEqual(self.get(**ref(first))['collections'], ['favorites'])
 
     def test_path_import_offline_reconnect_relocate_and_manage(self):
         saved = api.import_images({'path': self.frame.name, 'targets': ['prompt']})['asset']
