@@ -1,4 +1,5 @@
 """隔离状态根的只读仓库测试，不调用插件加载器。"""
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -16,11 +17,14 @@ class RepositoryTests(unittest.TestCase):
     def setUpClass(cls):
         global repo, CliError
         root = Path(__file__).resolve().parents[1]
-        with (tempfile.TemporaryDirectory(prefix="plugin-import-") as home,
-              patch.dict(os.environ, AGENT_BRIDGE_HOME=home),
-              patch.object(sys, "path", [str(root / "py"), *sys.path]), patch.dict(sys.modules)):
-            from agentbridge import plugin_repository as repo
-            from agentbridge.output import CliError
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        home = stack.enter_context(tempfile.TemporaryDirectory(prefix="plugin-import-"))
+        stack.enter_context(patch.dict(os.environ, AGENT_BRIDGE_HOME=home))
+        stack.enter_context(patch.object(sys, 'path', [str(root / 'py'), *sys.path]))
+        stack.enter_context(patch.dict(sys.modules))
+        from agentbridge import plugin_repository as repo
+        from agentbridge.output import CliError
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="plugin-repository-")
@@ -61,6 +65,32 @@ class RepositoryTests(unittest.TestCase):
         self.assertFalse(removed["installed"] or removed["update"] or older["update"] or same["update"])
         self.assertFalse(repo.listing([])[0]["installed"])
         self.assertEqual(list(self.root.iterdir()), [self.index])
+
+    def test_draw_index_is_optional_and_incompatible_rows_cannot_install(self):
+        source = dict(kind='source', id='styles', version='1.0', protocol=1, supports=['search'])
+        row = dict(self.row, sdk=1, min_framework_version='0.33.1', permissions={}, draw=[source])
+        for change in [dict(sdk=2), dict(draw=[dict(source, protocol=2)]),
+                       dict(min_framework_version='999.0.0'), dict(api=3)]:
+            self.publish(dict(row, **change))
+            entry, = repo.listing([])
+            self.assertFalse(entry['compatible'])
+            self.assertIn('draw', entry)
+            with self.assertRaisesRegex(CliError, '不兼容'):
+                repo.read_package(*self.selection)
+        for change in [dict(permissions={'capabilities': ['run:run.submit']}), dict(draw=[source, source]),
+                       dict(draw=[dict(source, kind='unknown')]), dict(sdk=True), dict(permissions=None)]:
+            self.publish(dict(row, **change), dict(self.row, id='legacy'))
+            bad, old = repo.listing([])
+            self.assertTrue(old['compatible'])
+            self.assertNotIn('draw', old)
+            self.assertFalse(bad['compatible'])
+            self.assertIn('metadata_error', bad)
+            with self.assertRaisesRegex(CliError, '抽取声明'):
+                repo.read_package(*self.selection)
+        self.publish(row)
+        self.package.write_bytes(self.data)
+        with self.assertRaisesRegex(CliError, '清单没有 draw'):
+            repo.read_package(*self.selection)
 
     def test_exact_selection_and_changed_archive(self):
         self.publish(self.row)

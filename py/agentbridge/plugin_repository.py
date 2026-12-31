@@ -5,6 +5,8 @@ import hashlib
 import os
 import re
 import stat
+import tempfile
+import zipfile
 from pathlib import Path
 
 from . import __version__, config, pathsafe, permissions, plugin_contract, plugin_packages, plugins
@@ -52,6 +54,55 @@ def _valid_version(value) -> bool:
     return isinstance(value, str) and len(value) <= 64 and bool(plugin_contract.VERSION.fullmatch(value))
 
 
+def valid_filename(filename) -> bool:
+    return (isinstance(filename, str) and bool(_ZIP_NAME.fullmatch(filename))
+            and not plugin_packages._RESERVED.fullmatch(filename))
+
+
+def _draw_metadata(row):
+    """索引和实际清单共用的公开投影，不含文件映射、设置值或代码。"""
+    from . import draw_contract
+    rows = row['draw']
+    sdk = row.get('sdk')
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 32 or type(sdk) is not int or sdk < 1
+            or 'min_framework_version' not in row or not isinstance(row.get('permissions'), dict)):
+        raise ValueError('抽取索引缺少版本或权限')
+    entries = {}
+    for item in rows:
+        name = draw_contract.declaration_name(item)
+        if name in entries or item.get('provider', row['id']) != row['id']:
+            raise ValueError('抽取能力重复或提供者不符')
+        entries[name] = dict(kind=item['kind'], id=item['id'], version=item['version'],
+                             protocol=item['protocol'], supports=sorted(item['supports']))
+    return dict(api=row['api'], min_framework_version=row['min_framework_version'], sdk=sdk,
+                permissions=permissions.validate_permissions(row['permissions']),
+                draw=[entries[key] for key in sorted(entries)])
+
+
+def draw_package(data: bytes) -> dict:
+    """从已选择的 ZIP 提取实际声明。只走安装器的静态检查。"""
+    if not 0 < len(data) <= plugin_packages.MAX_ARCHIVE_BYTES:
+        raise CliError('bad_param', '抽取包为空或超过大小限制')
+    with tempfile.TemporaryDirectory(prefix='draw-package-') as temp:
+        folder = Path(temp)
+        try:
+            _, wrapped = plugin_packages._extract_zip(data, folder)
+        except zipfile.BadZipFile as exc:
+            raise CliError('bad_param', '抽取包 ZIP 损坏') from exc
+        if wrapped:
+            raise CliError('bad_param', '抽取索引需要第三方插件 ZIP')
+        manifest = plugin_packages._validate_package_manifest(folder)
+    if 'draw' not in manifest:
+        raise CliError('bad_param', '索引声明了抽取扩展，但插件清单没有 draw')
+    return dict(id=manifest['id'], version=manifest['version'], **_draw_metadata(manifest))
+
+
+def draw_entry(filename: str, data: bytes) -> dict:
+    row = dict(file=filename, sha256=hashlib.sha256(data).hexdigest(), **draw_package(data))
+    _entry(row)
+    return row
+
+
 def _entry(row) -> dict:
     if not isinstance(row, dict):
         raise CliError("bad_param", "插件索引条目需要对象")
@@ -66,14 +117,23 @@ def _entry(row) -> dict:
         raise CliError("bad_param", "插件索引版本或 API 不合法")
     if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
         raise CliError("bad_param", "插件索引 SHA-256 不合法")
-    if (not isinstance(filename, str) or not _ZIP_NAME.fullmatch(filename)
-            or plugin_packages._RESERVED.fullmatch(filename)):
+    if not valid_filename(filename):
         raise CliError("bad_param", "插件索引只接受同目录 ZIP 文件名")
     official = pid in permissions.OFFICIAL_PLUGINS
     api_ok = api <= plugins.API_VERSION if official else api == plugins.API_VERSION
     compatible = api_ok and plugins._version_tuple(minimum) <= plugins._version_tuple(__version__)
-    return dict(id=pid, version=version, sha256=digest.lower(), file=filename, compatible=compatible,
-                official=official)
+    entry = dict(id=pid, version=version, sha256=digest.lower(), file=filename, compatible=compatible,
+                 official=official)
+    if 'draw' in row:
+        try:
+            metadata = _draw_metadata(row)
+        except ValueError:
+            entry.update(compatible=False, metadata_error='抽取声明或权限无效，请用作者工具重新生成索引')
+        else:
+            entry.update(metadata)
+            entry['compatible'] = (compatible and not official and metadata['sdk'] == 1
+                                   and all(item['protocol'] == 1 for item in metadata['draw']))
+    return entry
 
 
 def _index(root: Path) -> list[dict]:
@@ -100,6 +160,8 @@ def listing(catalog) -> list[dict]:
     entries = _index(config.global_state_root() / "plugin_repository")
     for row in entries:
         del row["file"]
+        if 'draw' in row:
+            row['permissions'] = permissions.summary(row['permissions'], trusted=False)
         current = installed.get(row["id"])
         row["installed"] = row["id"] in installed
         row["update"] = (_valid_version(current)
@@ -112,10 +174,16 @@ def read_package(pid, version, sha256) -> bytes:
     for row in _index(root):
         if (row["id"], row["version"], row["sha256"]) != (pid, version, sha256):
             continue
+        if row.get('metadata_error'):
+            raise CliError('bad_param', row['metadata_error'])
         if not row["compatible"]:
             raise CliError("bad_param", "插件版本与当前宿主不兼容")
         data = _read(root / row["file"], plugin_packages.MAX_ARCHIVE_BYTES)
         if hashlib.sha256(data).hexdigest() != sha256:
             raise CliError("bad_param", "插件包 SHA-256 与索引不一致")
+        if 'draw' in row:
+            actual = draw_package(data)
+            if any(row[key] != value for key, value in actual.items()):
+                raise CliError('bad_param', '索引与包内清单的抽取能力、版本或权限不一致，请重新生成索引并刷新')
         return data
     raise CliError("not_found", "插件索引中没有匹配的 ID、版本和摘要，请刷新")

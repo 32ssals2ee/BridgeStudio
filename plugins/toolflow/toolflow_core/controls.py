@@ -7,6 +7,7 @@ from agentbridge.output import CliError
 from agentbridge.services import lora
 from agentbridge.services.workflow import _input_spec
 from agentbridge.services.workflow_fields import SAMPLERS, active_nodes, prompt_sources, workflow_inputs
+from . import analyzer
 
 MANAGER = 'Lora Loader (LoraManager)'
 
@@ -14,6 +15,19 @@ MANAGER = 'Lora Loader (LoraManager)'
 def require(test, message):
     if not test:
         raise CliError('bad_param', message)
+
+
+def editable_rows(entries, raw):
+    """Restore provenance only from the exact list that produced these entries."""
+    if isinstance(raw, dict):
+        raw = raw.get('__value__')
+    if isinstance(raw, list) and len(raw) == len(entries):
+        for entry, source in zip(entries, raw):
+            if isinstance(source, dict) and source.get('name') == entry['name']:
+                for key in ('version', 'origin'):
+                    if isinstance(source.get(key), str) and len(source[key]) <= 1024:
+                        entry[key] = source[key]
+    return entries
 
 
 def normalize_rows(raw):
@@ -313,6 +327,11 @@ def generic(spec, client):
             f['when'] = {variant_key: f['variants']}
         if f['type'] == 'loras':
             f['default'] = registry.parse_lora_specs(f.get('default_items', []))
+            vid = registry.variant_id(spec)
+            if registry.field_active(f, vid):
+                nid, inp = registry.field_target(f, vid)
+                raw = graphs[vid].get(nid, {}).get('inputs', {}).get(inp)
+                editable_rows(f['default'], spec.get('defaults', {}).get(f['key'], raw))
         if f.get('choices'):
             f['options'] = [item['value'] for item in f['choices']]
         if len(detail['fields']) > 10:
@@ -340,7 +359,7 @@ def generic(spec, client):
                 while key in keys:
                     key += '_'
                 if cls in registry.MANAGER_STACKS and name == 'loras':
-                    f = control(key, f'画风 #{nid}', '画风', registry.parse_lora_specs(val),
+                    f = control(key, f'画风 #{nid}', '画风', editable_rows(registry.parse_lora_specs(val), val),
                                 kind='loras', input=name, cls=cls, advanced=len(fields) >= 10)
                 elif type(val) in (int, float, str, bool):
                     f = literal(info, cls, name, val, key, name, f'{cls} · {nid}', advanced=True)
@@ -358,6 +377,14 @@ def generic(spec, client):
     if not any(k.startswith(lora.STUDIO_PREFIX) for k in keys):
         for vid, graph in graphs.items():
             _image_style_fields(graph, vid, variant_key, fields, occupied)
+    managers = [f for f in fields if f['type'] == 'loras']
+    if managers:
+        stages = {vid: analyzer.manager_stages(graph) for vid, graph in graphs.items()}
+        for field in managers:
+            tags = {mapping.get(registry.field_target(field, vid)[0]) for vid, mapping in stages.items()
+                    if registry.field_active(field, vid)}
+            if len(tags) == 1 and None not in tags:
+                field['stage'] = tags.pop()
     tools = [_input_tools(graph, vid, fields, extras, keys, variant_key) for vid, graph in graphs.items()]
     # The console uploads first. Legacy image fields must treat its result as an input reference too.
     registered = registry.field_map(spec)

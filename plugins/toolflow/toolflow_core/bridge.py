@@ -251,9 +251,32 @@ def save_prompt(wf_id: str, sink_plugin: str | None = None, library_id: str | No
     }
 
 
+def _archive_group(stack, version):
+    stage = stack.get('stage')
+    rows = []
+    for item in stack.get('items') or []:
+        weight = item.get('strength', 1)
+        rows.append(dict(name=item['name'], model_weight=weight, clip_weight=item.get('clip_strength', weight),
+                         active=item.get('active', True),
+                         **{k: item[k] for k in ('version', 'origin') if k in item}))
+    group = dict(stage=stage if stage in ('moss', 'k2') else 'unknown', loras=rows)
+    if 'bypassed' in stack:
+        group['active'] = not stack['bypassed']
+    if version:
+        group['version'] = version
+    return group
+
+
 def save_style(wf_id: str, sink_plugin: str | None = None, title: str | None = None,
                library_id: str | None = None) -> dict:
     analysis = importer.get_analysis(wf_id)
+    providers = style_sinks()
+    if not providers:
+        raise CliError("capability_not_found", "没有插件提供 style.save")
+    sink = sink_plugin or providers[0]["plugin"]
+    if sink == 'intake' and analysis.get('source_format') in ('api', 'ui') and not analysis.get('manager_archive'):
+        # Old reports can contain only the text mirror of a bypassed manager.
+        analysis = importer.get_analysis(wf_id, refresh=True)
     prompts = analysis.get("prompts") or {}
     model = ""
     for a in analysis.get("assets") or []:
@@ -261,7 +284,8 @@ def save_style(wf_id: str, sink_plugin: str | None = None, title: str | None = N
             model = str(a["value"])
             break
     loras = []
-    for st in (analysis.get("lora") or {}).get("stacks") or []:
+    stacks = (analysis.get("lora") or {}).get("stacks") or []
+    for st in stacks:
         if st.get("bypassed"):
             continue
         for it in st.get("items") or []:
@@ -273,10 +297,6 @@ def save_style(wf_id: str, sink_plugin: str | None = None, title: str | None = N
                 "active": True, "stage": st.get("stage") or "main",
                 "local": bool(it.get("local")),
             })
-    providers = style_sinks()
-    if not providers:
-        raise CliError("capability_not_found", "没有插件提供 style.save")
-    sink = sink_plugin or providers[0]["plugin"]
     payload = {
         "library_id": library_id,
         "title": title or f"toolflow · {wf_id}",
@@ -290,6 +310,9 @@ def save_style(wf_id: str, sink_plugin: str | None = None, title: str | None = N
         "sampler": analysis.get("sampler") or {},
         "loras": loras,
     }
+    # Other sinks still receive only their original effective-row contract.
+    if sink == 'intake':
+        payload['groups'] = [_archive_group(stack, analysis.get('api_sha256')) for stack in stacks]
     res = plugins.call_capability("style.save", payload, plugin=sink)
     return {"workflow": wf_id, "sink": sink, "loras": len(loras), "result": res.get("result")}
 

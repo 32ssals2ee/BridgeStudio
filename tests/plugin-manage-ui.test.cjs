@@ -306,6 +306,48 @@ test('repository binds install and upgrade to version and digest and recovers fr
   assert.equal(buttonFor(rowFor(box, 'tool'), '更新').disabled, true);
 });
 
+test('draw packages disclose compatibility and permissions before install or update', async () => {
+  const h = manageHarness();
+  const box = h.get('pluginManageBox');
+  const entries = ['draw_pack', 'draw_pick', 'draw_outfits'].map(id => {
+    const manifest = JSON.parse(readFileSync(join(root, 'examples/plugins', id, 'manifest.json'), 'utf8'));
+    const {version, api, sdk, min_framework_version, draw} = manifest;
+    return {id, version, api, sdk, min_framework_version, draw, compatible:true, sha256:'c'.repeat(64),
+      permissions:{declared:true, trusted:false, permissions:{}}};
+  });
+  const strategy = entries[1];
+  strategy.update = strategy.installed = true;
+  strategy.permissions.permissions = {storage:true, fs:['read'], http:['https://example.invalid'],
+    capabilities:['intake:asset.source']};
+  entries[2].compatible = false;
+  entries[2].sdk = 2;
+  entries.push({id:'bad', version:'1.0.0', compatible:false, metadata_error:'抽取声明或权限无效'});
+  h.setHandler(() => ({catalog:[], local_admin:true, repository:entries}));
+  await h.mgr.load();
+  buttonFor(box, '插件仓库（4）').click();
+  const source = rowFor(box, 'draw_pack');
+  assert.match(source.textContent, /抽取来源 styles v1.0.*协议 1.*搜索/);
+  assert.match(source.textContent, /所需权限 · 无特权/);
+  assert.match(rowFor(box, 'bad').textContent, /抽取声明或权限无效/);
+  const engine = rowFor(box, 'draw_outfits');
+  assert.match(engine.textContent, /不兼容.*抽取引擎 outfits.*SDK 2/);
+  assert.equal(buttonFor(engine, '安装'), undefined);
+  h.state.confirmResult = false;
+  buttonFor(source, '安装').click();
+  assert.match(h.state.confirmations.at(-1), /抽取来源 styles/);
+  buttonFor(box, '可用更新（1）').click();
+  const update = rowFor(box, 'draw_pick');
+  buttonFor(update, '更新').click();
+  for (const text of [update.textContent, h.state.confirmations.at(-1)]) {
+    assert.match(text, /抽取策略 weighted.*局部重抽/);
+    assert.ok(text.includes('宿主 ≥ 0.33.1 · API 2 · SDK 1'));
+    for (const grant of ['文件读取', '插件私有存储', 'https://example.invalid', 'intake:asset.source']) {
+      assert.ok(text.includes(grant));
+    }
+  }
+  assert.ok(!h.state.calls.some(call => call.body));
+});
+
 test('diagnostics shows fault codes, granted capabilities and rollback target', async () => {
   const h = manageHarness();
   const box = h.get('pluginManageBox');

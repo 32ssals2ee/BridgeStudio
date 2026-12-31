@@ -12,11 +12,23 @@ dialog.shelf-library::backdrop { background:#020910a8; backdrop-filter:blur(6px)
   display:grid; align-content:start; grid-template-columns:repeat(auto-fill,minmax(min(148px,100%),1fr)); gap:10px;
   overflow:auto; overflow-anchor:none; scrollbar-gutter:stable; overscroll-behavior:contain;
 }
-.shelf-library .library-grid button {
+.shelf-library .library-card { position:relative; min-width:0; height:170px; }
+.shelf-library .library-detail {
+  width:100%;
   display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:124px 22px; gap:8px;
   padding:5px 5px 9px; border:1px solid var(--line); background:var(--card); color:var(--fg); text-align:start; height:170px;
 }
 .shelf-library .library-grid button:hover { border-color:var(--accent); }
+.shelf-library .library-tools {
+  position:absolute; top:8px; right:8px; display:flex; gap:3px; opacity:0; pointer-events:none;
+}
+.shelf-library .library-card:is(:hover,:focus-within) .library-tools,
+.shelf-library .library-tools:has([aria-pressed=true]) { opacity:1; pointer-events:auto; }
+.shelf-library .library-tools button {
+  background:var(--panel); color:var(--fg); font-size:12px; padding:4px 7px; min-height:28px;
+}
+.shelf-library .library-tools button[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
+@media (hover:none) { .shelf-library .library-tools { opacity:1; pointer-events:auto; } }
 .shelf-library .library-grid img { width:100%; height:100%; object-fit:contain; background:var(--field); border-radius:var(--r-sm); }
 .shelf-library .library-grid small { text-align:center; color:var(--dim); }
 .shelf-library .library-grid span { padding-inline:5px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }

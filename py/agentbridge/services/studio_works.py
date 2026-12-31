@@ -1,10 +1,11 @@
 """Local work history. Summary queries never fetch graphs or the original batch payload."""
+from collections import Counter
 import json
 
 from .. import plugins, registry, sqlite_util
 from ..output import CliError
 from . import batch_ledger, batch_snapshot, work_assets, work_index
-from .studio_edits import require
+from .studio_edits import _text, require
 from .workflow_fields import _ordered_nodes
 
 
@@ -97,19 +98,21 @@ def _actual(work):
         inputs = graph.get(str(field.get('node')), {}).get('inputs', {})
         value = inputs.get(field.get('input'))
         if field.get('type') == 'loras':
-            stack = params.get(key)
-            if field.get('input') == 'loras' and isinstance(value, (dict, list)):
-                stack = value
+            # A manager stores its final stack on the node. Native chains and virtual
+            # groups instead have the effective parameters frozen before dispatch.
+            manager = field['input'] == 'loras' and not field.get('virtual') and spec.get('lora_backend') != 'chain'
+            stack = value if manager else params.get(key)
             if stack is None:
-                stack = (work['draft'].get('loraDrafts') or {}).get(key, {}).get('stack')
-            if stack is not None:
-                try:
-                    params[key] = registry.dump_lora_specs(registry.parse_lora_specs(stack))
-                except CliError:
-                    work['warnings'].append(f'{key} 的 LoRA 记录无法回填，请手动核对')
-                    continue
-                if not field.get('hidden'):
-                    groups[key] = dict(stack=params[key])
+                if key in params or key in work['draft'].get('loraDrafts', {}):
+                    work['warnings'].append(f'{key} 缺少可核对的 LoRA 执行栈，已跳过该组')
+                continue
+            try:
+                params[key] = registry.dump_lora_specs(registry.parse_lora_specs(stack))
+            except CliError:
+                work['warnings'].append(f'{key} 的 LoRA 记录无法回填，请手动核对')
+                continue
+            if not field.get('hidden'):
+                groups[key] = dict(stack=params[key])
         elif not field.get('virtual') and type(value) in (int, str, float, bool):
             params[key] = str(value) if field.get('type') == 'seed' else value
     work['loraDrafts'] = groups
@@ -141,6 +144,9 @@ def read_work(job_id):
         work['extracted'] = [dict(link) for link in db.execute('''SELECT scope, identity AS resource_id, version
             FROM work_links WHERE job_id=? AND kind='extracted' ''', (job_id,))]
     draft = work.get('draft') or {}
+    if 'draw' in item or 'draw' in draft:
+        item['draw'] = work_index.draw_for(item, draft, row['position'])
+        draft.pop('draw', None)
     work.update(item=item, url=url, draft=draft, draft_id=request.get('draft_id'), revision=request.get('revision'),
                 draw=item.get('draw', {}), selected=item.get('selected', draft.get('selected')), warnings=[])
     work['recipe'] = item.get('recipe') or work_index.reference(work['selected'], 'recipe')
@@ -167,6 +173,8 @@ def _warnings(work):
         warnings.append('原工作流或模板不可用，请恢复后再回填')
     if work['mode'] == 'legacy':
         warnings.append('旧记录缺少当时的字段映射，已保留原图及提交参数')
+    elif work['mode'] == 'graph' and work['loraDrafts']:
+        warnings.append('动态执行图仅保留当时的图和参数，请核对当前工作流版本和 LoRA 分组')
     try:
         batch_ledger._target(work['target'], work['url'])
     except CliError:
@@ -178,15 +186,129 @@ def _warnings(work):
     return warnings
 
 
+def _source_label(value):
+    return _text(value, 512) and bool(value.strip())
+
+
+def _editable_group(group, actual):
+    """Match the workbench's loraParams projection, including disabled and duplicate rows in order."""
+    metadata = {key: group[key] for key in ('active', 'stage', 'order', 'version') if key in group}
+    enabled = group.get('active', True)
+    order = group.get('order', 0)
+    rows = group['stack']
+    if (type(enabled) is not bool or type(order) is not int or not 0 <= order < 2**53
+            or any(not _source_label(group[k]) for k in ('stage', 'version') if k in group)
+            or len(rows) != len(actual)):
+        return None
+    stack = []
+    for row, executed in zip(rows, actual):
+        if (not isinstance(row, dict) or type(row.get('active')) is not bool
+                or (enabled and row['active']) != executed['active'] or row.get('name') != executed['name']
+                or any(type(row.get(k)) not in (int, float) or row[k] != executed[k]
+                       for k in ('strength', 'clipStrength'))):
+            return None
+        entry = dict(executed, active=row['active'])
+        if 'version' in row:
+            if not _source_label(row['version']):
+                return None
+            entry['version'] = row['version']
+        stack.append(entry)
+    return dict(metadata, stack=stack)
+
+
+def _matches_target(group, key, port):
+    if 'target' not in group:
+        return True
+    try:
+        return json.loads(group['target']) == [key, *port]
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
+def _group_targets(fields, variant=None):
+    keys = Counter(f['key'] for f in fields)
+    groups = [f for f in fields if f.get('type') == 'loras']
+    ports = Counter(registry.field_target(f, variant) for f in groups)
+    targets = {}
+    for field in groups:
+        key = field['key']
+        port = registry.field_target(field, variant)
+        label = field.get('label') if field.get('virtual') else None
+        if keys[key] != 1 or ports[port] != 1 or field.get('hidden') or (field.get('virtual') and not label):
+            targets[key] = None
+        else:
+            targets[key] = (port, label)
+    return targets
+
+
+def _current_groups(work, fields):
+    """A virtual slot number alone cannot identify a loader after a workflow edit."""
+    try:
+        spec = registry.get(work['workflow'])
+        variant = registry.variant_id(spec, work['params'])
+        if variant != work['spec'].get('variant'):
+            return {}
+        current = [f for f in spec.get('fields', []) if registry.field_active(f, variant)]
+        if any(f.get('virtual') and f['type'] == 'loras' for f in fields):
+            from . import lora
+            graph = registry.load_graph(spec, work['params'])
+            if all(isinstance(node, dict) and isinstance(node.get('inputs'), dict) for node in graph.values()):
+                current.extend(lora.studio_fields(graph, variant))
+    except (CliError, OSError):
+        work['warnings'].append('无法核对当前 LoRA 分组，请确认工作流版本')
+        return {}
+    return _group_targets(current, variant)
+
+
+def _restore_groups(work):
+    if not work['loraDrafts']:
+        return {}
+    saved = work['draft'].get('loraDrafts', {})
+    recipe = work_index.reference(work['draft'].get('selected'), 'recipe')
+    fields = work['spec']['fields']
+    original = _group_targets(fields)
+    current = _current_groups(work, fields)
+    restored = {}
+    for key, actual in work['loraDrafts'].items():
+        if original[key] is None:
+            work['warnings'].append(f'{key} 的 LoRA 原始映射不明确，已跳过该组')
+            continue
+        port, label = original[key]
+        # Older prepared graphs can have named fields supplied only by their adapter.
+        adapter_only = work['mode'] == 'graph' and key not in current and key not in saved and label is None
+        if not adapter_only and current.get(key) != original[key]:
+            work['warnings'].append(f'{key} 的 LoRA 映射已变化或无法确认，已跳过该组')
+            continue
+        group = saved.get(key)
+        if group is None:
+            reason = '缺少对应草稿修订'
+        elif recipe and recipe != work['recipe']:
+            reason = '配方来源或版本与草稿不同'
+        elif not _matches_target(group, key, port):
+            reason = '草稿与执行图的落点不同'
+        else:
+            editable = _editable_group(group, actual['stack'])
+            if editable is not None:
+                restored[key] = editable
+                if 'active' not in group:
+                    work['warnings'].append(f'{key} 缺少 LoRA 整组开关记录，请核对各行状态')
+                continue
+            reason = '草稿记录不完整或与执行栈不符'
+        work['warnings'].append(f'{key} {reason}，仅回填 LoRA 执行栈')
+        restored[key] = actual
+    return restored
+
+
 def _restore(work):
     fields = work['spec']['fields']
     editable = {f['key'] for f in fields if not f.get('hidden') and f['type'] != 'loras'}
     params = {k: v for k, v in work['params'].items() if k in editable and type(v) in (str, int, float, bool)}
     patch = dict(params=params, materials=work['materials'], references=work['references'],
                  selected=work_index.reference(work['recipe'], 'recipe') or work['selected'])
-    if work['loraDrafts']:
-        patch['loraDrafts'] = work['loraDrafts']
-    require(params or work['loraDrafts'], '原记录缺少可回填的工作流字段')
+    groups = _restore_groups(work)
+    if groups:
+        patch['loraDrafts'] = groups
+    require(params or groups, '原记录缺少可回填的工作流字段')
     require(plugins.safe_public(patch) == patch, '含本机文件引用，请手动选择素材')
     return dict(workflow=work['workflow'], patch=patch, warnings=work['warnings'])
 

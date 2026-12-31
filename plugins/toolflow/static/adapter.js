@@ -96,6 +96,7 @@
   function updateBusy() {
     $('submit').textContent = state.scenePending ? '核对并重试原构图' : state.pendingReceipt ? '核对提交回执' : '生成图像';
     $('undo-scene').hidden = !state.current?.sceneUndo;
+    $('undo-styles').disabled = state.busy || state.loading || !!state.scenePending;
     $('scene-job').hidden = !state.current || !state.sceneJob;
     for (const id of ['preview', 'submit', 'creative', 'ai', 'library', 'create', 'import', 'collect', 'reset', 'layout', 'undo-scene']) {
       $(id).disabled = !state.current || state.loading || state.busy || (id !== 'submit' && !!state.scenePending);
@@ -216,7 +217,7 @@
     return box;
   }
   const styles = window.ToolflowStyles.connect({state, $, sdk, call, post, guard, notify, el, input,
-    select, wrapChoice, line, button, dialog, modal, fold, edit, value, visible, render, load, remember});
+    select, wrapChoice, line, button, dialog, modal, fold, edit, value, visible, render, load, remember, changed:() => scenes?.draft.changed()});
   const {style, editStyle, label:styleLabel} = styles;
   const source = side => ({'只用 A':'A','只用 B':'B','全关':'底模'}[value('bus')] || value(side));
   const ruleValue = key => state.current.kind === 'mimi' && ['m_source', 'k_source'].includes(key)
@@ -398,11 +399,16 @@
       group.append(el('strong','',name),el('small','',bank + ' · 启用 ' + count + ' 条 LoRA'));
       for (const entry of entries) group.append(el('span',entry.missing || entry.ambiguous ? 'bad' : '',styleLabel(entry)));
       if (entries.length) group.append(button('查看配方', async () => {
-        const rows = (await styles.read(entries.map(item => item.id))).flat();
+        const stacks = await styles.read(entries.map(item => item.id));
+        const rows = stacks.flat();
         const text = await styles.tags(rows);
         dialog(name + ' 画风配方', styles.preview(rows), code(text), line(button('复制标签', async () => {
           await navigator.clipboard.writeText(text); notify('已复制');
-        }), button('合并另存', () => editStyle(null, '', rows)), button('存入画风库', () => styles.collect(rows, name))));
+        }), button('合并另存', () => editStyle(null, '', rows)), button('存入画风库', () => {
+          const groups = entries.map((entry,i) => structuredClone(entry.group ||
+            {stage:name.toLowerCase(), active:true, version:state.current.version, rows:stacks[i]}));
+          return styles.collect(groups, name);
+        })));
       }));
       host.append(group);
     }

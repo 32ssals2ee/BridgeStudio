@@ -51,7 +51,7 @@ function harness(saved, systemLight = false, disabled = false, brand) {
   const context = { window, document, localStorage, location: { origin }, URL, Date: brand?.clock || Date,
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } } };
   vm.runInNewContext(read('theme.js'), context, { filename: 'theme.js' });
-  return { api:window.BridgeTheme, root, meta, controls, frame, store, light, handlers, changes, document };
+  return { api:window.BridgeTheme, root, meta, controls, frame, store, localStorage, light, handlers, changes, document };
 }
 
 function workbench(saved, disabled = false) {
@@ -195,6 +195,69 @@ test('header and previews use independent gradient IDs, with a separate star and
   assert.equal(reopened.header.style['--star-color'], '#aBcDeF');
   assert.equal(reopened.input('color').hidden, false);
   assert.equal(reopened.store.get(starKey), h.store.get(starKey));
+});
+
+test('each star control patches the latest preferences without losing nested extensions', () => {
+  const initial = { mode:'custom', color:'#3266cc', feedback:false, extraFuture:{mode:7} };
+  const h = workbench(JSON.stringify(initial));
+  h.handlers.DOMContentLoaded();
+  const feedback = h.input('checkbox');
+  feedback.checked = true;
+  feedback.change();
+  assert.deepEqual(JSON.parse(h.store.get(starKey)), {...initial, feedback:true});
+
+  // Another tab can write before its storage event reaches this document.
+  const latest = {...initial, extraFuture:{mode:8, nested:[null, {enabled:true}]}, other:'kept'};
+  h.store.set(starKey, JSON.stringify(latest));
+  h.choose('time');
+  assert.deepEqual(JSON.parse(h.store.get(starKey)), {...latest, mode:'time'});
+  assert.equal(feedback.checked, false);
+  h.choose('custom');
+  const color = h.input('color');
+  color.value = '#a4b5c6';
+  color.input();
+  assert.deepEqual(JSON.parse(h.store.get(starKey)), {...latest, color:color.value});
+  assert.equal(h.store.get(key), 'ink');
+
+  const reopened = workbench(h.store.get(starKey));
+  reopened.handlers.DOMContentLoaded();
+  assert.equal(reopened.header.style['--star-color'], color.value);
+  assert.equal(reopened.input('checkbox').checked, false);
+  assert.equal(reopened.store.get(starKey), h.store.get(starKey));
+});
+
+test('star display defaults do not replace missing or unsupported values on an unrelated edit', () => {
+  const samples = [
+    ['{', {}], ['null', {}], ['42', {}], ['"old"', {}], ['[1,2]', {}],
+    ['{"mode":"next","color":"url(#x)"}', {mode:'next', color:'url(#x)'}],
+    ['{"color":"#123456"}', {color:'#123456'}]
+  ];
+  for (const [raw, original] of samples) {
+    const h = workbench(raw);
+    h.handlers.DOMContentLoaded();
+    assert.equal(h.store.get(starKey), raw);
+    const feedback = h.input('checkbox');
+    feedback.checked = false;
+    feedback.change();
+    assert.deepEqual(JSON.parse(h.store.get(starKey)), {...original, feedback:false});
+  }
+});
+
+test('a failed write keeps local edits for the next save alongside the latest extensions', () => {
+  const h = workbench('{"mode":"custom","color":"#3266cc","future":1}');
+  h.handlers.DOMContentLoaded();
+  const write = h.localStorage.setItem;
+  h.localStorage.setItem = () => { throw Error('quota'); };
+  h.choose('time');
+  assert.equal(h.timers.size, 1);
+  assert.equal(JSON.parse(h.store.get(starKey)).mode, 'custom');
+  h.localStorage.setItem = write;
+  h.store.set(starKey, '{"mode":"custom","color":"#123456","future":2}');
+  const feedback = h.input('checkbox');
+  feedback.checked = false;
+  feedback.change();
+  assert.deepEqual(JSON.parse(h.store.get(starKey)), {mode:'time', color:'#123456', future:2, feedback:false});
+  assert.equal(h.elements.find(el => el.attrs.role === 'status').hidden, true);
 });
 
 test('task replay, error priority, opt-out and completion never overwrite star preferences', () => {

@@ -1,7 +1,9 @@
 """Instance-local WebP cache. Only the owning plugin can verify a rebuild source."""
 from __future__ import annotations
 
+import hashlib
 import os
+import sqlite3
 import stat
 import threading
 import time
@@ -59,9 +61,16 @@ def _total(db):
 
 
 class PreviewCache:
-    def __init__(self, path: Path, rebuildable):
+    def __init__(self, path: Path, rebuildable, *, category=None):
         self.path = path
         self.rebuildable = rebuildable
+        self.category = category
+
+    def _budget(self):
+        if self.category is None:
+            return BUDGET_BYTES
+        from .storage import budgets
+        return budgets()[self.category + '_bytes']
 
     @contextmanager
     def _database(self):
@@ -131,14 +140,16 @@ class PreviewCache:
                 return hit
             with DECODERS:
                 blob = create()
-            if len(blob) > BUDGET_BYTES:
+            budget = self._budget()
+            if len(blob) > budget:
                 return blob
             with self._database() as db:
-                needed = _total(db) + len(blob) - BUDGET_BYTES
+                needed = _total(db) + len(blob) - budget
                 if needed > 0:
                     self._trim(db, needed)
                 with sqlite_util.immediate_tx(db):
-                    if _total(db) + len(blob) <= BUDGET_BYTES:
+                    # Source checks during eviction may outlive a budget change.
+                    if _total(db) + len(blob) <= self._budget():
                         entry = db.execute('''INSERT INTO preview_entries(scope,item,version,edge,used_ns,bytes)
                             VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING''', (*key, time.time_ns(), len(blob)))
                         if entry.rowcount:
@@ -152,7 +163,63 @@ class PreviewCache:
                 entries = db.execute('SELECT count(*) FROM preview_entries').fetchone()[0]
                 size = _total(db)
             disk = self.path.stat().st_size
-        return dict(entries=entries, bytes=size, database_bytes=disk, budget_bytes=BUDGET_BYTES)
+        return dict(entries=entries, bytes=size, database_bytes=disk, budget_bytes=self._budget())
+
+    def _inventory(self, db):
+        info = self.path.stat()
+        digest = hashlib.sha256(repr((str(self.path), info.st_dev, info.st_ino)).encode())
+        rows = db.execute('''SELECT id,used_ns,scope,item,version,edge,bytes
+                             FROM preview_entries ORDER BY id''').fetchall()
+        for row in rows:
+            digest.update(repr(row).encode())
+        return rows, digest.digest()
+
+    def _review(self, db):
+        rows, identity = self._inventory(db)
+        digest = hashlib.sha256(identity)
+        victims = []
+        size = 0
+        for ident, _, scope, item, version, _, length in rows:
+            if self.rebuildable(scope, item, version):
+                victims.append((ident,))
+                digest.update(str(ident).encode() + b',')
+                size += length
+        plan = dict(entries=len(victims), bytes=size, protected_entries=len(rows) - len(victims),
+                    revision=digest.hexdigest())
+        return plan, victims, identity
+
+    def cleanup_plan(self):
+        if not self.path.exists():
+            return dict(entries=0, bytes=0, protected_entries=0, revision='')
+        with self._database() as db:
+            return self._review(db)[0]
+
+    def clear_checked(self, revision, check_current):
+        stale = CliError('version_conflict', '预览或原件已变化，请重新预览。')
+        if not self.path.exists():
+            raise stale
+        with self._database() as db:
+            # Re-probe original versions outside the SQLite writer lock. A touch,
+            # eviction or row replacement during that work invalidates the plan.
+            plan, victims, identity = self._review(db)
+            if not victims or revision != plan['revision']:
+                raise stale
+            with sqlite_util.immediate_tx(db):
+                check_current()
+                if self._inventory(db)[1] != identity:
+                    raise stale
+                before = _total(db)
+                db.executemany('DELETE FROM preview_entries WHERE id=?', victims)
+                removed = before - _total(db)
+                if removed != plan['bytes']:
+                    raise stale
+            try:
+                db.execute('VACUUM')
+            except sqlite3.OperationalError:
+                # The deletion already committed. Keep its receipt if compaction
+                # is blocked by another reader or insufficient scratch space.
+                return dict(removed_bytes=removed, compaction_pending=True)
+        return dict(removed_bytes=removed, compaction_pending=False)
 
     def clear(self):
         removed = 0

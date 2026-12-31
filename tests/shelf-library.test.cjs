@@ -40,7 +40,8 @@ function harness() {
   const window = new Element('window'), body = new Element('body');
   const tab = new Element('tab'), buttons = new Element('tools'), actions = new Element('actions');
   const lightbox = new Element('dialog');
-  const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,'#shelfLightbox':lightbox,main:body};
+  const nodes = {'#tab-gal':tab,'#shelfLibraryTools':buttons,'#shelfExtraActions':actions,'#shelfLightbox':lightbox,
+    '#instanceSel':{value:'local'},main:body};
   const posts = [], messages = [], opened = [], gets = [];
   const fileInput = new Element('input');
   const record = {kind:'vault',scope:'lib-A',path:'images/one.png',size:140,mtime:7,name:'one.png'};
@@ -55,6 +56,8 @@ function harness() {
     api:async (path, options)=>{
       if (options?.method === 'POST') return context.post(path, JSON.parse(options.body));
       gets.push(path);
+      if (path==='/api/instances') return {active:app.instance || 'local'};
+      if (path==='/api/plugins') return {local_admin:true,plugins:app.plugins || [{id:'gallery'},{id:'intake'}]};
       if (path.startsWith('/api/intake/assets?')) return app.assets?.(new URLSearchParams(path.split('?')[1]), options.signal) ??
         {scope:'index', items:[], counts:{total:0}, next_cursor:null};
       if (path.startsWith('/api/intake/gallery?')) return {total:1,items:[record]};
@@ -69,12 +72,19 @@ function harness() {
       throw Error('unexpected '+p);
     }
   };
-  window.MediaShelf = {open(item) {lightbox.showModal();opened.push(item);window.events['shelf:detail']({detail:item});}};
+  window.MediaShelf = {
+    open(item, rows) {
+      lightbox.showModal(); opened.push(item); app.rows = rows;
+      if (!item.previewOnly) window.events['shelf:detail']({detail:item});
+    },
+    compareImages(rows) { lightbox.showModal(); app.pair = rows; }
+  };
   window.BridgeAnnotations = {key:(...parts)=>JSON.stringify(parts.map(String)), mount:(slot, options)=>{app.note=options;}};
   window.ShelfGrid = ({grid, create, dispose, nearEnd}) => {
     app.nearEnd = nearEnd;
-    function clear() { grid.children.forEach(dispose); grid.replaceChildren(); }
-    function append(rows) { grid.append(...rows.map(create)); }
+    let mounted = [];
+    function clear() { grid.children.forEach((card,i) => dispose(card,mounted[i])); mounted = []; grid.replaceChildren(); }
+    function append(rows) { mounted.push(...rows); grid.append(...rows.map(create)); }
     return {clear, append, anchor:()=>grid.scrollTop, set(rows, top=0) { clear(); grid.scrollTop=top; append(rows); }};
   };
   window.ShelfGrid.image = (img,url) => {img.src=url;};
@@ -144,9 +154,9 @@ test('temporary shelf keeps 11 MiB images locally and only scans through 8 MiB',
   h.fileInput.onchange();
   await tick();
   assert.equal(grid.children.length, 1);
-  assert.equal(grid.children[0].children[0].src, 'blob:test');
+  assert.equal(grid.children[0].firstElementChild.firstElementChild.src, 'blob:test');
   assert.match(status.textContent, /8 MiB/);
-  await grid.children[0].onclick();
+  await grid.children[0].firstElementChild.onclick();
   h.window.openGalleryFiles([{name:'global.png', size:8*mib+1}]);
   await tick();
   assert.match(status.textContent, /8 MiB/);
@@ -154,7 +164,7 @@ test('temporary shelf keeps 11 MiB images locally and only scans through 8 MiB',
   await tick();
   assert.equal(grid.children.length, 4);
   assert.match(status.textContent, /8 MiB/);
-  await grid.children[1].onclick();
+  await grid.children[1].firstElementChild.onclick();
   assert.equal(h.posts.length, 0);
   assert.equal(h.opened.length, 0);
   h.drop([{name:'too-large.png', size:11*mib+1}]);
@@ -169,7 +179,7 @@ test('temporary shelf keeps 11 MiB images locally and only scans through 8 MiB',
 test('a library with an identically named replacement cannot reuse an old preview',async()=>{
   const h=harness();
   await h.buttons.find('库内图片').onclick();await tick();
-  const card=h.dialog.querySelector('.library-grid').children[0];
+  const card=h.dialog.querySelector('.library-grid').children[0].firstElementChild;
   h.app.locate={...h.app.record,scope:'lib-B'};
   await card.onclick();
   assert.equal(h.posts.length,0);assert.equal(h.opened.length,0);
@@ -179,6 +189,51 @@ test('a library with an identically named replacement cannot reuse an old previe
   assert.equal(h.opened[0].relative,'images/one.png');
   assert.equal(h.posts[0][1].path,'images/one.png');
   assert.ok(h.gets.some(s=>s.includes('library=lib-A')));
+});
+
+test('tab suspension releases thumbnails but preserves filter, position and A until the context changes',async()=>{
+  for (const reason of ['instance','plugin','closed']) {
+    const h = harness();
+    const visibility = hidden => {
+      h.context.document.hidden = hidden;
+      return h.context.document.events.visibilitychange();
+    };
+    await h.browse();
+    h.picker.value = 'vault'; h.search.value = 'one'; h.picker.onchange();
+    h.grid.scrollTop = 120;
+    h.grid.firstElementChild.find('对比').onclick();
+    const image = h.grid.firstElementChild.firstElementChild.firstElementChild;
+    await visibility(true);
+    assert.ok(image.released);
+    assert.equal(h.grid.children.length,0);
+    await visibility(false);
+    assert.ok(h.dialog.open);
+    assert.equal(h.picker.value,'vault'); assert.equal(h.search.value,'one');
+    assert.equal(h.grid.scrollTop,120);
+    assert.ok(h.grid.firstElementChild.find('取消 A'));
+    await visibility(true);
+    if (reason==='instance') h.app.instance = 'other';
+    if (reason==='plugin') h.app.plugins = [{id:'gallery'}];
+    if (reason==='closed') h.dialog.close();
+    await visibility(false);
+    assert.equal(h.dialog.open,false);
+    assert.equal(h.grid.children.length,0);
+  }
+});
+
+test('minimizing a temporary set revokes and recreates blob URLs without scanning',async()=>{
+  const h = harness(), revoked = [];
+  let serial = 0;
+  h.context.URL.createObjectURL = () => 'blob:' + ++serial;
+  h.context.URL.revokeObjectURL = url => revoked.push(url);
+  h.drop([{name:'one.png',size:42},{name:'two.png',size:50}]);
+  h.context.document.hidden = true;
+  await h.context.document.events.visibilitychange();
+  assert.deepEqual(revoked.sort(),['blob:1','blob:2']);
+  h.context.document.hidden = false;
+  await h.context.document.events.visibilitychange();
+  assert.equal(h.grid.firstElementChild.firstElementChild.firstElementChild.src,'blob:3');
+  assert.equal(h.posts.length,0);
 });
 
 test('a delayed scan cannot reopen the shelf after navigation',async()=>{
@@ -233,6 +288,46 @@ const detail = {...indexed, variants:[{role:'original',mime:'image/webp',size:12
   style:{model:'Moss', positive:'sky', sampler:{seed_text:'18446744073709551614'}}};
 const queryOf = url => Object.fromEntries(new URL(url, 'http://localhost').searchParams);
 
+test('quick actions use filtered rows even with duplicate names, and reset A on source change', async () => {
+  const h = harness();
+  const other = {...indexed, resource_id:'second', version:'v2'};
+  h.app.assets = () => page([indexed,other]);
+  await h.browse();
+  const [a,b] = h.grid.children;
+  a.firstElementChild.firstElementChild.src = 'blob:leased-thumbnail';
+  await b.find('预览').onclick();
+  assert.equal(h.app.rows.length,2);
+  assert.equal(h.opened[0],h.app.rows[1]);
+  assert.equal(queryOf(h.opened[0].preview).size,'640');
+  assert.equal(queryOf(h.opened[0].url).resource_id,'second');
+  assert.equal(h.gets.length,1);
+  h.lightbox.close();
+  a.find('对比').onclick();
+  assert.equal(a.find('取消 A')['aria-pressed'],'true');
+  b.find('对比 B').onclick();
+  assert.equal(queryOf(h.app.pair[0].url).resource_id,indexed.resource_id);
+  assert.equal(queryOf(h.app.pair[1].url).version,'v2');
+  h.lightbox.close();
+  a.find('对比').onclick();
+  h.drop([{name:'a.jpg',size:1},{name:'b.jpg',size:2}]);
+  assert.ok(h.grid.firstElementChild.find('对比'));
+  await b.find('预览').onclick();
+  assert.equal(h.opened.length,1);
+  await h.grid.firstElementChild.find('预览').onclick();
+  assert.equal(h.app.rows.length,2);
+  assert.equal(h.posts.length,0);
+});
+
+test('quick paging validates a legacy source only on display and rejects a replaced file', async () => {
+  const h = harness();
+  await h.browse();
+  await h.grid.firstElementChild.find('预览').onclick();
+  assert.ok(h.gets.every(url => !url.includes('/locate')));
+  h.app.locate = {...h.app.record,mtime:10};
+  await assert.rejects(h.opened[0].checkSource(new AbortController().signal), /已变化/);
+  assert.equal(h.posts.length,0);
+});
+
 test('indexed cards, metadata, and explicit original operations share one versioned reference', async () => {
   const h = harness();
   h.app.assets = q => q.has('view') ? page([indexed]) : detail;
@@ -241,7 +336,7 @@ test('indexed cards, metadata, and explicit original operations share one versio
   await h.browse();
   assert.equal(h.gets.length, 1);
   assert.equal(queryOf(h.gets[0]).view, 'image');
-  const card = h.grid.firstElementChild, img = card.firstElementChild;
+  const card = h.grid.firstElementChild.firstElementChild, img = card.firstElementChild;
   assert.match(card.title, /离线/);
   const ref = {scope:indexed.scope, resource_id:indexed.resource_id, version:indexed.version};
   assert.ok(img.src.startsWith('/api/intake/assets/preview?'));
@@ -273,7 +368,7 @@ test('indexed cards, metadata, and explicit original operations share one versio
   assert.equal(h.posts[0][1].data_b64, 'fixture-base64');
   h.lightbox.close();
   assert.equal(h.grid.scrollTop, 450);
-  assert.match(h.grid.firstElementChild.title, /Ink/);
+  assert.match(h.grid.firstElementChild.firstElementChild.title, /Ink/);
 });
 
 test('near-end and manual paging share a request, filtering aborts it and starts at the first cursor', async () => {
@@ -301,7 +396,7 @@ test('near-end and manual paging share a request, filtering aborts it and starts
   h.search.value = ' 地图 & Sky ';
   h.search.oninput();
   assert.ok(pending[1].signal.aborted);
-  assert.equal(first.firstElementChild.released, true);
+  assert.equal(first.firstElementChild.firstElementChild.released, true);
   delayed();
   const filter = pending[2].params;
   assert.deepEqual(JSON.parse(filter.get('filters')), {q:'地图 & Sky'});
@@ -328,12 +423,12 @@ test('forbidden reads and stale versions fail closed, retry stays on the same re
   assert.match(h.status.textContent, /变化/);
   h.app.assets = q => q.has('view') ? page([indexed]) : {...detail,version:'new'};
   await retry.onclick();
-  await h.grid.firstElementChild.onclick();
+  await h.grid.firstElementChild.firstElementChild.onclick();
   assert.equal(h.opened.length, 0);
   assert.match(h.status.textContent, /版本/);
   let finish, inspection;
   h.app.assets = (_,signal) => new Promise(resolve => {finish=resolve;inspection=signal;});
-  const read = h.grid.firstElementChild.onclick();
+  const read = h.grid.firstElementChild.firstElementChild.onclick();
   h.dialog.querySelector('[data-close]').onclick();
   assert.ok(inspection.aborted);
   finish(detail);
@@ -354,7 +449,7 @@ test('an old host supports the original source picker and annotation links', asy
   assert.equal(h.grid.children.length, 0);
   h.picker.value='vault';
   h.picker.onchange();
-  assert.equal(h.grid.firstElementChild.title, h.app.record.name);
+  assert.equal(h.grid.firstElementChild.firstElementChild.title, h.app.record.name);
   h.dialog.close();
   await h.window.openShelfNote({type:'vault', parts:[h.app.record.scope, h.app.record.path]});
   assert.equal(h.opened[0].source, 'vault');
@@ -372,7 +467,7 @@ test('closing the detail aborts the original read before import', async () => {
   let signal, finish;
   h.context.fetch = (_,opts) => new Promise(resolve => {signal=opts.signal;finish=resolve;});
   await h.browse();
-  await h.grid.firstElementChild.onclick();
+  await h.grid.firstElementChild.firstElementChild.onclick();
   await h.actions.find('选择入库目标').onclick();
   const sending = h.actions.find('确认入库').onclick();
   h.lightbox.close();

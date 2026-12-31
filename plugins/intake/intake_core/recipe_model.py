@@ -61,7 +61,9 @@ def _stack(data):
         _require(len(members) + len(group['loras']) <= 1000, 'LoRA 总数不能超过 1000。')
         stage = _string(group.get('stage', ''), 256)
         stages.append(stage)
-        if stage.casefold() in _UNKNOWN or group.keys() - {'stage', 'loras'}:
+        enabled = group.get('active', True)
+        _require(isinstance(enabled, bool), '分组开关必须为布尔值。')
+        if stage.casefold() in _UNKNOWN or group.keys() - {'stage', 'loras', 'active'}:
             known = False
         for row in group['loras']:
             _require(isinstance(row, dict), 'LoRA 成员必须为对象。')
@@ -70,15 +72,20 @@ def _stack(data):
             _require('active' not in row or isinstance(row['active'], bool), 'LoRA 开关必须为布尔值。')
             if row.keys() != _MEMBER or name.casefold() in _UNKNOWN or not version:
                 known = False
-            members.append(dict(group=index, stage=stage, position=len(members), name=name, version=version,
-                                active=row.get('active'), model_weight=_weight(row, 'model_weight'),
-                                clip_weight=_weight(row, 'clip_weight')))
+            member = dict(group=index, stage=stage, position=len(members), name=name, version=version,
+                          active=enabled and row.get('active'), model_weight=_weight(row, 'model_weight'),
+                          clip_weight=_weight(row, 'clip_weight'))
+            if not enabled:
+                member['row_active'] = row.get('active')
+            members.append(member)
     return stages, members, known
 
 
-def _stack_key(stages, members):
+def _stack_key(info, members):
     # 阶段包含空组，组号保留同名阶段间的边界。按加载顺序保留重复项和停用项。
-    return stages, [(row['group'], row['name'], row['version'], row['active']) for row in members]
+    rows = [(row['group'], row['name'], row['version'], row.get('row_active', row['active'])) for row in members]
+    key = (info['stages'], rows)
+    return (*key, info['switches']) if 'switches' in info else key
 
 
 def _read(data, strict):
@@ -98,12 +105,16 @@ def _read(data, strict):
     _require(isinstance(data.get('params', {}), dict), '配方参数必须为对象。')
     _require(isinstance(data.get('workflow', ''), (str, dict)), '工作流需要名称或快照。')
     header = dict(model=model, model_version=version, style_words=words, artist=artist)
+    info = dict(header, stages=stages)
+    switches = [group.get('active') for group in data.get('groups', [])]
+    if any(value is not None for value in switches):
+        info['switches'] = switches
     exact = family = None
     if (content and known and isinstance(data.get('model'), str) and model.casefold() not in _UNKNOWN and version
             and 'style_words' in data and data.keys() <= _KNOWN):
-        family = digest([header, *_stack_key(stages, members)])
+        family = digest([header, *_stack_key(info, members)])
         exact = digest([family, [(row['model_weight'], row['clip_weight']) for row in members]])
-    return dict(header, exact=exact, family=family, stages=stages), members
+    return dict(info, exact=exact, family=family), members
 
 
 def _profile(data, strict=False):
@@ -126,7 +137,7 @@ def analyze(snapshot, *, strict=False):
 
 
 def _member(row):
-    return row['name'], row['version'], row['stage'], row['active']
+    return row['name'], row['version'], row['stage'], row['active'], row.get('row_active')
 
 
 def _delta(old, new):
@@ -170,6 +181,8 @@ def compare(left, right, *, distinguish_stack=False):
     second, after = _profile(right)
     diff = _differences(before, after)
     diff['changes'] = [key for key in (*_HEADER, 'stages') if first[key] != second[key]]
+    if first.get('switches') != second.get('switches'):
+        diff['changes'].append('groups')
     if first['exact'] and first['exact'] == second['exact']:
         return dict(relation='exact', score=1.0, diff=diff)
 
@@ -196,8 +209,7 @@ def compare(left, right, *, distinguish_stack=False):
         relation = 'candidate'
     elif first['family'] == second['family']:
         relation = 'weight'
-    elif (distinguish_stack and before
-          and _stack_key(first['stages'], before) == _stack_key(second['stages'], after)):
+    elif distinguish_stack and before and _stack_key(first, before) == _stack_key(second, after):
         relation = 'stack'
     elif (same_base and first['style_words'] == second['style_words'] and first['artist'] == second['artist']
           and not diff['reordered'] and 1 <= changed <= 2 and paired * 2 >= size

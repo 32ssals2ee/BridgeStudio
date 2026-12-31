@@ -46,7 +46,8 @@ window.RecipeVariants = (() => {
     let position = 0;
     data.groups.forEach((group, index) => {
       const block = el('div', 'group');
-      block.append(el('strong', 'group-stage', (index + 1) + ' · ' + stageLabel(group.stage)));
+      block.append(el('strong', 'group-stage', (index + 1) + ' · ' + stageLabel(group.stage)
+        + (group.active === false ? ' · 整组停用' : '')));
       if (group.unet) block.append(el('div', 'group-unet', group.unet));
       for (const member of group.loras) {
         const row = el('div', 'lora-row');
@@ -144,7 +145,7 @@ window.RecipeVariants = (() => {
     // 同名阶段之间移动成员时，阶段名序列和扁平栈都可能相同。
     const stageChanged = left.groups.length !== right.groups.length || left.groups.some((group, i) => {
       const target = right.groups[i];
-      return group.stage !== target.stage || (!diff.added?.length && !diff.removed?.length &&
+      return group.stage !== target.stage || group.active !== target.active || (!diff.added?.length && !diff.removed?.length &&
         group.loras.length !== target.loras.length);
     });
     if (stageChanged) changes.push('stages');
@@ -231,10 +232,13 @@ window.RecipeVariants = (() => {
 
   function groupEditor(box, controls, group) {
     const stage = field(controls, '阶段', group.stage);
+    const active = field(controls, '整组状态', group.active, 'select');
     const read = ordered(box, group.loras, '成员', memberEditor,
       () => ({active:true, model_weight:1, clip_weight:1}));
     return () => {
       const next = {...group, loras:read()};
+      if (active.value) next.active = active.value === 'true';
+      else delete next.active;
       if (stage.value !== (group.stage ?? '')) next.stage = stage.value.trim();
       return next;
     };

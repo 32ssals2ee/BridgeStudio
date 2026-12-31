@@ -499,17 +499,14 @@ function collectParams(validate=false, incomingImage=null){
   if(d){
     const variant=currentVariant(d);
     for(const f of visibleLoraFields(d)){
-      let dirty=false, stack=null;
-      if(f.key===state.loraActiveKey && state.loraDirty){ dirty=true; stack=state.loraStack; }
-      else {
-        const dr=state.loraDrafts && state.loraDrafts[f.key];
-        if(dr && dr.dirty){ dirty=true; stack=dr.stack; }
-      }
-      if(!dirty) continue;
-      if(f.key===state.loraActiveKey && state.loraTarget!==loraTarget(f, variant)){
+      const group=state.loraDrafts?.[f.key], current=f.key===state.loraActiveKey;
+      const dirty=current?state.loraDirty:group?.dirty;
+      if(!dirty && group?.active!==false) continue;
+      const target=current?state.loraTarget:group.target;
+      if(target!==loraTarget(f,variant)){
         throw Error('LoRA 映射已改变，请重新选择工作流');
       }
-      p[f.key] = checkedLoraStack(stack);
+      p[f.key]=loraParams(current?{...group,stack:state.loraStack}:group);
     }
   }
   globalThis.StudioEdits?.collect(p);
@@ -557,13 +554,34 @@ function validLoraName(name){
     !/[ .]$/.test(part) && !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(part));
 }
 
+function validLoraSource(value){
+  return typeof value==='string' && value.trim() && value.length<=512 && !value.includes('\0');
+}
+const loraMetadataKeys=['active','stage','order','version'];
+function loraExtensions(group){
+  const extensions={...group};
+  for(const key of loraMetadataKeys) delete extensions[key];
+  return extensions;
+}
+function loraGroupMetadata(group){
+  if((Object.hasOwn(group,'active') && typeof group.active!=='boolean') ||
+     (Object.hasOwn(group,'order') && (!Number.isSafeInteger(group.order) || group.order<0)) ||
+     (Object.hasOwn(group,'stage') && !validLoraSource(group.stage)) ||
+     (Object.hasOwn(group,'version') && !validLoraSource(group.version))){
+    throw Error('LoRA 组开关、阶段、顺序或版本无效，请核对来源');
+  }
+  const meta={};
+  for(const key of loraMetadataKeys) if(Object.hasOwn(group,key)) meta[key]=group[key];
+  return meta;
+}
 function checkedLoraStack(items, fromHub=false){
   if(!Array.isArray(items) || (fromHub && !items.length) || items.length>128) throw Error('LoRA 栈条数不合法（最多 128 条）');
   const result=[];
   for(const item of items){
     if(!item || typeof item!=='object' || Array.isArray(item) ||
        Object.keys(item).some(key=>!['name','strength','clipStrength','active'].includes(key) &&
-         (fromHub || key!=='trigger')) ||
+         (fromHub || !['trigger','version'].includes(key))) ||
+       (Object.hasOwn(item,'version') && !validLoraSource(item.version)) ||
        !validLoraName(item.name) || !Number.isFinite(item.strength) || !Number.isFinite(item.clipStrength) ||
        typeof item.active!=='boolean') throw Error('LoRA 条目无效，请核对相对名、双权重和启用状态');
     const {name,strength,clipStrength,active}=item;
@@ -571,6 +589,14 @@ function checkedLoraStack(items, fromHub=false){
     result.push({name,strength,clipStrength,active});
   }
   return result;
+}
+
+// 必须显式覆盖工作流默认栈。只在投递副本中旁路整组，编辑器保留各行开关。
+function loraParams(group){
+  loraGroupMetadata(group);
+  const rows=checkedLoraStack(group.stack);
+  if(group.active===false) for(const row of rows) row.active=false;
+  return rows;
 }
 
 function parseLoraDefault(f){
@@ -601,7 +627,29 @@ function renderLoraSelector(d){
   const visible=visibleLoraFields(d);
   const active=visible.find(f=>f.key===state.loraActiveKey) || visible[0];
   if(bar){
-    bar.hidden=!visible.length || (visible.length===1 && active?.virtual && !active.lora_model_only);
+    bar.hidden=!visible.length;
+    let toggle=$('#loraGroupToggle');
+    if(!toggle){
+      toggle=document.createElement('button');
+      toggle.type='button';toggle.id='loraGroupToggle';
+      toggle.setAttribute('role','switch');
+      toggle.setAttribute('aria-label','启用本组 LoRA');
+      toggle.title='停用时跳过本组 LoRA 和联动触发词，保留每行的开关和权重';
+      bar.append(toggle);
+    }
+    const group=state.loraDrafts?.[active?.key];
+    const enabled=group?.active!==false;
+    toggle.textContent=enabled?'本组已启用':'本组已停用';
+    toggle.setAttribute?.('aria-checked',String(enabled));
+    toggle.onclick=()=>{
+      if(!group || state.loading || d!==state.detail || state.loraActiveKey!==active.key) return;
+      saveUndo();
+      group.active=!enabled;
+      state.loraDirty=true;
+      $('#validation').hidden=true;
+      renderLoraSelector(d);
+      renderLoraEditor();
+    };
     if(nameEl){
       nameEl.hidden=!active;
       if(active) nameEl.textContent=visible.length>1 ? 'LoRA 组' : (active.label||active.key);
@@ -611,7 +659,8 @@ function renderLoraSelector(d){
     sel.hidden=visible.length<=1;
     sel.innerHTML=visible.map(f=>{
       const v=String(f.key);
-      return `<option value="${esc(v)}" ${active && active.key===f.key?'selected':''}>${esc(f.label||f.key)}</option>`;
+      const status=state.loraDrafts?.[v]?.active===false?' · 已停用':'';
+      return `<option value="${esc(v)}" ${active && active.key===f.key?'selected':''}>${esc(f.label||f.key)}${status}</option>`;
     }).join('');
     sel.onchange=()=>activateLoraField(sel.value, d);
   }
@@ -703,7 +752,9 @@ function loraCover(it) {
 function renderLoraEditor(){
   const st = state.loraStack || [];
   const host = $('#loraMini');
-  $('#loraCount').textContent = st.filter(x=>x.active).length + ' / ' + st.length;
+  const group=state.loraDrafts?.[state.loraActiveKey];
+  const count=group?.active===false?0:st.filter(x=>x.active).length;
+  $('#loraCount').textContent=count+' / '+st.length;
   const field=(state.loraFields||[]).find(f=>f.key===state.loraActiveKey);
   const modelOnly=field?.lora_model_only;
   host.innerHTML = st.map((it,i) =>
@@ -754,12 +805,15 @@ function renderLoraEditor(){
   if(batch) batch.onclick=e=>{
     const op=e.target.closest?.('[data-op]')?.dataset.op || e.target.dataset.op;
     if(!op || (['clear','restore'].includes(op) && st.length && !confirm('确认更改当前 LoRA 草稿？'))) return;
-    if(op==='restore') {
-      const field=visibleLoraFields(state.loraDetail).find(f=>f.key===state.loraActiveKey);
-      if(!field) return;
-      state.loraStack=parseLoraDefault(field);
-    } else if(op==='clear') state.loraStack=[];
-    else for(const item of st) item.active=op==='enable';
+    if(op==='restore' || op==='clear'){
+      if(!group || !field) return;
+      saveUndo();
+      for(const key of loraMetadataKeys){
+        if(op==='restore' || key!=='active') delete group[key];
+      }
+      state.loraStack=op==='restore'?parseLoraDefault(field):[];
+      renderLoraSelector(state.detail);
+    }else for(const item of st) item.active=op==='enable';
     state.loraDirty=op!=='restore';renderLoraEditor();
   };
   syncActiveLoraDraft();

@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import copy
 import importlib.machinery
 import importlib.util
 import inspect
@@ -1118,6 +1119,10 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
     if not isinstance(entry_name, str) or not entry_name.endswith(".py") or Path(entry_name).anchor or ".." in entry_name:
         raise ValueError("清单 entry 必须是插件内的 Python 相对路径")
     entry = directory / entry_name
+    if 'draw' in manifest:
+        from .draw_contract import data_only
+        if data_only(manifest):
+            entry = directory / 'manifest.json'
     if not entry.is_file():
         raise FileNotFoundError(f"入口文件不存在：{entry}")
 
@@ -1142,6 +1147,10 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
     try:
         perms = permissions.validate_permissions(manifest.get("permissions"))
         plugin_contract.validate(manifest, perms)
+        for row in manifest.get('draw', ()):
+            if 'data' in row:
+                from .draw_index import data_path
+                data_path(directory, row['data'])
         schema = plugin_settings.validate_schema(manifest.get("settings"))
         ui = _validate_manifest_ui(manifest, pid)
     except (permissions.ManifestError, plugin_settings.SettingsSchemaError) as exc:
@@ -1892,13 +1901,53 @@ def capability_providers(name: str) -> list[dict]:
     return providers
 
 
+def _require_draw_access():
+    remote = current_remote()
+    if (not can_write() or not is_loopback(remote) or (remote is not None and current_role() is None)
+            or browser_session_revoked()):
+        raise CliError('forbidden', '抽取扩展仅供本机管理员调用')
+
+
+def draw_providers(kind: str | None = None) -> list[dict]:
+    """仅展示当前已启用的协议声明，隐藏文件、映射和进程内部对象。"""
+    from .draw_contract import TYPES
+    _require_draw_access()
+    if kind is not None and (not isinstance(kind, str) or kind not in TYPES):
+        raise CliError('bad_param', '抽取类型无效')
+    return [copy.deepcopy(row) for ctx in discover() for row in getattr(ctx, '_draw', {}).values()
+            if kind is None or row['kind'] == kind]
+
+
+def call_draw(kind: str, id: str, payload: dict, *, provider=None, version=None) -> dict:
+    """在同一代已授权能力上核对版本并调用，避免换代时按名称重新解析。"""
+    from . import draw_contract
+    _require_draw_access()
+    try:
+        name = draw_contract.name(kind, id)
+    except permissions.ManifestError as exc:
+        raise CliError('bad_param', str(exc)) from None
+    if provider is not None and (not isinstance(provider, str) or not _PLUGIN_ID.fullmatch(provider)):
+        raise CliError('bad_param', '抽取提供者无效')
+    matches = [(ctx, cap) for ctx, cap in _entries(name, provider) if name in getattr(ctx, '_draw', {})]
+    ctx, cap = _resolve_capability(name, provider, matches)
+    if version is not None and version != ctx._draw[name]['version']:
+        raise CliError('draw_version_conflict', '抽取扩展版本已变化，请重新选择')
+    if not isinstance(payload, dict):
+        raise CliError('bad_param', '抽取请求必须是 JSON 对象')
+    return _call_capability(ctx, cap, payload)['result']
+
+
 def call_capability(name: str, payload: dict | None = None, plugin: str | None = None) -> dict:
     """调用插件能力：校验权限/作用域，返回 `{plugin, name, result}`。"""
     payload = {} if payload is None else payload
     if not isinstance(payload, dict):
         raise CliError("bad_param", "能力 payload 必须是 JSON 对象")
     name = str(name or "")
-    matches = _entries(name, plugin)
+    ctx, cap = _resolve_capability(name, plugin, _entries(name, plugin))
+    return _call_capability(ctx, cap, payload)
+
+
+def _resolve_capability(name, plugin, matches):
     if not matches:
         suffix = f"（插件 {plugin}）" if plugin else ""
         raise CliError("capability_not_found", f"没有能力 {name}{suffix}")
@@ -1908,7 +1957,11 @@ def call_capability(name: str, payload: dict | None = None, plugin: str | None =
             f"能力 {name} 有多个提供者，请指定 plugin",
             data={"providers": [m[0].plugin_id for m in matches]},
         )
-    ctx, cap = matches[0]
+    return matches[0]
+
+
+def _call_capability(ctx, cap, payload):
+    name = cap['name']
     role, remote = current_role(), current_remote()
     if role is None and remote is not None:
         raise CliError("forbidden", f"请求上下文缺少角色，拒绝调用能力 {name}")

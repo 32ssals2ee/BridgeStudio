@@ -796,7 +796,7 @@ def _previews(home):
             return False
         return path.suffix.lower() in gallery.IMG_EXT and config.state_dir('gallery') == home
 
-    return preview_cache.PreviewCache(home / 'previews.sqlite3', rebuildable)
+    return preview_cache.PreviewCache(home / 'previews.sqlite3', rebuildable, category='gallery')
 
 
 def preview_usage():
@@ -872,6 +872,8 @@ def register(ctx):
             except (OSError, sqlite3.Error, UnicodeError):
                 raise CliError('gallery_io', '目录或索引暂不可用，请检查文件与目录权限。') from None
         call.local_browser_only = True
+        if name == 'storage':
+            call.no_store = True
         ctx.register_route(method, '/api/gallery/' + name, call)
 
     def trash(q):
@@ -881,6 +883,19 @@ def register(ctx):
     def semantic(body):
         from .semantic import execute
         return execute(body)
+
+    def usage(query):
+        from .storage import overview
+        return overview(query)
+
+    def manage(body):
+        from .storage import execute
+        return execute(body)
+
+    ctx.register_static('/plugin/gallery')
+    ctx.register_panel(dict(id='gallery', title='空间管理', order=90))
+    mount('GET', 'storage', usage)
+    mount('POST', 'storage', manage)
 
     mount('POST', 'semantic', semantic)
     mount('GET', 'copies', sharing.listing)

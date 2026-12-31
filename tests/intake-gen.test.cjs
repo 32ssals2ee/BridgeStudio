@@ -103,7 +103,7 @@ test('intake keeps stage-only imports separate through scan, archive and generat
   const {context}=harness();
   const LOGIC=require('../plugins/intake/static/logic.js');
   const copied=[],posted=[];
-  Object.assign(context,{LOGIC,IS_STANDALONE:false,stageLabel:g=>g,
+  Object.assign(context,{LOGIC,IS_STANDALONE:false,MODE:'embedded',stageLabel:g=>g,
     api:async(path, options)=>{posted.push({path,...options.body});return {};},
     copyButton:(name,value)=>{
       const button=context.el('button','',name);
@@ -121,6 +121,9 @@ test('intake keeps stage-only imports separate through scan, archive and generat
   assert.deepEqual(copied,['<lora:ink:-0.3333:0> <lora:ink:-0.3333:0>']);
   const item={groups,title:'test'};
   const card=context.styleCard(item);
+  assert.equal(card.buttons('载入两组').length,1);
+  assert.equal(card.buttons('载入 MOSS').length,1);
+  assert.equal(card.buttons('载入 K2').length,1);
   assert.equal(card.buttons('生成配方').length,0);
   await card.buttons('生成 K2 配方')[0].listeners.click[0]();
   assert.equal(posted[0].path,'/api/style/from_archive');
@@ -136,6 +139,50 @@ test('intake keeps stage-only imports separate through scan, archive and generat
     name:row.name,strength:row.model_weight,clipStrength:row.clip_weight,active:row.active
   }))}]});
   assert.equal(context.collectGenParams().lora_stack,params.lora_stack);
+});
+
+test('workflow transfer keeps the original archive separate from display groups and checks its revision',async()=>{
+  const {context,calls}=harness();
+  const sent=[];
+  context.window.parent={beginWorkflowStyle(doc){
+    assert.equal(doc,context.document);
+    return data=>sent.push(structuredClone(data.archive));
+  }};
+  const row={name:'ink',active:true,model_weight:-.3333,clip_weight:0,version:'v1'};
+  const old={title:'pair',groups:[{stage:'k2',loras:[row]}],inactive:[{...row,active:false}],all_loras:[row]};
+  const complete={...old,archive_status:'complete',archive_version:'digest',model_version:'base-v',archive_groups:[
+    {stage:'k2',active:true,loras:[row,{...row,active:false}]},
+    {stage:'moss',active:false,loras:[row,row]}
+  ]};
+  const item={...complete,file:'pair.md',library_id:'local',path:'styles/pair.md'};
+  let latest=item;
+  Object.assign(context,{LOGIC:require('../plugins/intake/static/logic.js'),MODE:'embedded',IS_STANDALONE:false,
+    stageLabel:g=>g,copyButton:()=>context.el('button'),URLSearchParams,errText:e=>e.message,
+    api:async()=>({items:[latest]})});
+  for(const script of ['app-styles','recipe-draft']) {
+    vm.runInContext(readFileSync(join(__dirname,'../plugins/intake/static/'+script+'.js'),'utf8'),context);
+  }
+  context.RecipeDraft=context.window.RecipeDraft;
+  const send=context.styleCard(item).buttons('发送到工作流总控')[0];
+  latest={...item,archive_version:'other'};
+  await send.onclick();
+  assert.match(calls.toasts.at(-1)[0],/档案已变化/);
+  assert.equal(sent.length,0);
+  latest=item;
+  await Promise.all([send.onclick(),send.onclick()]);
+  assert.deepEqual(sent,[complete]);
+  const conflict={...old,archive_status:'conflict',archive_version:'edited'};
+  latest={...item,...conflict};
+  await context.workflowStyleButton({...latest,model_version:undefined}).onclick();
+  assert.deepEqual(sent.pop(),conflict);
+  await context.workflowStyleButton(old).onclick();
+  assert.deepEqual(sent.pop(),old);
+  const handle={id:12,scope:'library'};
+  const indexed={...handle,resource_id:'asset-12',version:'v2'};
+  await context.workflowStyleButton({...indexed,style:{model_version:'base',positive:'private'}}).onclick();
+  assert.deepEqual(sent.pop(),{...indexed,model_version:'base'});
+  await context.workflowStyleButton(handle).onclick();
+  assert.deepEqual(sent.pop(),handle);
 });
 
 test('prompt rerun retains a lost-receipt warning over reload and gates a second submit',async()=>{

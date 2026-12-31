@@ -46,6 +46,11 @@ PAGE = 'items total offset limit more count next_cursor cursor libraries library
 JOB = 'prompt_id status workflow submitted nodes'
 BATCH_SUMMARY = 'operation_id batch_id target status paused finished cancel_requested counts items progress'
 BATCH_CALLS = {('batch', 'batch.accept'), ('batch', 'batch.get')}
+DRAW_INPUT = 'draft_id! revision! sources strategy engine draw_seed count filters exclude locked scope unique exclusive options'
+DRAW_FIELDS = set('''provider id kind version protocol title input output fields key type label supports options
+    default min max step required integer value
+    strategy strategy_provider strategy_version engine draw_seed count items warnings source_id source_version
+    entry_id field text negative position resource resource_id recipe recipe_id scope family_id'''.split())
 POLICY = {
     ('creative_studio', 'creative.catalog'): ('read', 'limit offset', 'version count items'),
     ('creative_studio', 'creative.page'): ('read', 'id!', 'version id title positive negative items'),
@@ -91,6 +96,8 @@ POLICY = {
     ('extractor', 'prompt.get'): ('read', 'library_id entry_id! include_text', 'id library_id length sha256 text'),
     ('extractor', 'prompt.save'): ('write', 'library_id text!', 'id entry_id library_id length added duplicate saved ok'),
     ('extractor', 'style.random'): ('read', 'style_library style_tag count unique seed', 'seed available items style collections tags asset_id'),
+    ('extractor', 'draw.providers'): ('read', '', 'providers'),
+    ('extractor', 'draw.preview'): ('read', DRAW_INPUT, 'status draft_id revision result message'),
     ('prompt', 'prompt.pools'): ('read', '', 'count pools'),
     ('prompt', 'prompt.random'): ('read', 'pool! character seed id', 'pool pool_label total id name cast tags caption'),
     ('lora', 'lora.inventory'): ('read', '', 'count items'),
@@ -134,6 +141,8 @@ ERRORS = {
     'input_too_large': '缩小输入或拆分批次。', 'output_too_large': '缩小查询；写操作可能已生效，先查询再决定。',
     'confirmation_required': '仅在用户明确同意本项后将顶层 confirm 设为 true。',
     'capability_not_exposed': '此 provider 与能力组合未开放。', 'capability_not_found': '本实例未注册此能力。',
+    'capability_ambiguous': '存在同名抽取组件，请指定提供者。',
+    'draw_version_conflict': '抽取组件已变化，请重新选择并预览。',
     'forbidden': '当前权限或作用域不允许此操作。', 'not_local': '仅允许当前实例的本机上游。',
     'usage_error': '仅支持无参数、--help、--list、--jsonl、--session。', 'duplicate_id': '批内 id 必须唯一。',
     'capability_failed': '调用未正常完成；写操作请先核对结果，勿自动重试。',
@@ -204,7 +213,7 @@ _PROMPT_ROWS = {('summary', group, 'values'): _PROMPT_FIELDS | {group, group + '
                 for group in ('positive', 'negative', 'unassigned')}
 
 
-def project(value, allowed, depth=0, budget=None, *, detail_path=None):
+def project(value, allowed, depth=0, budget=None, *, detail_path=None, children=CHILDREN):
     if budget is None:
         budget = [MAX_OUTPUT, 16384]
     budget[1] -= 1
@@ -215,12 +224,12 @@ def project(value, allowed, depth=0, budget=None, *, detail_path=None):
         if text_fields is not None:
             return {k: project(v, (), depth + 1, budget) for k, v in value.items()
                     if k in text_fields and isinstance(v, str)}
-        return {k: project(v, CHILDREN, depth + 1, budget,
+        return {k: project(v, children, depth + 1, budget, children=children,
                            detail_path=None if detail_path is None else (*detail_path, k))
                 for k, v in value.items() if k in allowed}
     if isinstance(value, (tuple, list)):
         require(len(value) <= 2048, 'output_too_large')
-        return [project(v, allowed, depth + 1, budget, detail_path=detail_path) for v in value]
+        return [project(v, allowed, depth + 1, budget, detail_path=detail_path, children=children) for v in value]
     if isinstance(value, str):
         budget[0] -= len(value)
         require(len(value) <= MAX_TEXT and budget[0] >= 0, 'output_too_large')
@@ -286,6 +295,9 @@ def validate(payload, fields):
             require(field[:-1] in payload)
     check_tree(payload)
     for key, value in payload.items():
+        if fields == DRAW_INPUT and key != 'count':
+            # 嵌套的来源、策略、引用和字段按统一抽取服务的结构校验。
+            continue
         if key in ('limit', 'offset', 'count'):
             low, high = {'limit': (1, 100), 'offset': (0, 1000000), 'count': (1, 32)}[key]
             require(type(value) is int and low <= value <= high)
@@ -379,6 +391,10 @@ def dispatch(req):
     destination = None
     access = nullcontext()
     batch_call = (provider, name) in BATCH_CALLS
+    draw_call = provider == 'extractor' and name in ('draw.providers', 'draw.preview')
+    if draw_call and __name__ == '__main__':
+        from agentbridge import config
+        config.reset_cache()
     if batch_call:
         require(__name__ == '__main__', 'forbidden')
         from agentbridge import config
@@ -394,7 +410,10 @@ def dispatch(req):
                 require(type(item) is dict and item.keys() <= {'workflow', 'params', 'draw'})
             destination = upstream
         access = batch.gateway_access(name)
-    if name in COMFY:
+    engine = payload.get('engine')
+    wardrobe = engine == 'wardrobe' or (isinstance(engine, dict) and engine.get('id') == 'wardrobe'
+                                        and engine.get('provider', 'extractor') == 'extractor')
+    if name in COMFY or (draw_call and wardrobe):
         destination = local_upstream()
         require(destination, 'not_local')
     if name == 'annotations.translate':
@@ -409,6 +428,8 @@ def dispatch(req):
         with access:
             result = plugins.call_capability(name, payload, plugin=provider)
     except CliError as exc:
+        if draw_call and exc.code in ('capability_ambiguous', 'capability_not_found', 'draw_version_conflict'):
+            raise Failure(exc.code) from exc
         if batch_call and exc.code in ('operation_conflict', 'batch_not_found', 'batch_busy', 'target_changed', 'not_local'):
             raise Failure(exc.code) from exc
         raise
@@ -418,6 +439,9 @@ def dispatch(req):
     require(isinstance(result['result'], (dict, list)), 'invalid_result')
     if batch_call:
         return dict(provider=provider, name=name, result=project_batch(result['result'], set(outputs.split())))
+    if draw_call:
+        return dict(provider=provider, name=name, result=project(result['result'], set(outputs.split()),
+                                                                 children=DRAW_FIELDS))
     path = () if (provider, name) == ('queue', 'queue.detail') else None
     return dict(provider=provider, name=name,
                 result=project(result['result'], set(outputs.split()), detail_path=path))

@@ -1,0 +1,51 @@
+{
+  "id": "draw_pick",
+  "name": "按权重选择",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "requires": [],
+  "optional": [],
+  "provides": {
+    "draw.strategy.weighted": 1
+  },
+  "permissions": {},
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null,
+  "draw": [
+    {
+      "kind": "strategy",
+      "id": "weighted",
+      "title": "按权重选择",
+      "version": "1.0",
+      "protocol": 1,
+      "input": "candidates",
+      "output": "selection",
+      "fields": [
+        {
+          "key": "style",
+          "type": "text",
+          "label": "配色"
+        }
+      ],
+      "supports": [
+        "draw",
+        "reroll",
+        "deterministic"
+      ],
+      "options": [
+        {
+          "id": "uniform",
+          "label": "等概率",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    }
+  ]
+}

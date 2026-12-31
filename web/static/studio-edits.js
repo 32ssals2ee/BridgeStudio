@@ -32,8 +32,11 @@ window.StudioEdits=(()=>{
     });
   }
   function visibleRows(){
-    return visibleLoraFields(state.detail).flatMap(f=>
-      (f.key===state.loraActiveKey?state.loraStack:state.loraDrafts?.[f.key]?.stack)||[]);
+    return visibleLoraFields(state.detail).flatMap(f=>{
+      const group=state.loraDrafts?.[f.key];
+      if(group?.active===false)return [];
+      return (f.key===state.loraActiveKey?state.loraStack:group?.stack)||[];
+    });
   }
   function allRows(){
     return Object.values(state.loraDrafts||{}).flatMap(group=>group.stack);
@@ -165,7 +168,8 @@ window.StudioEdits=(()=>{
     const {positive,negative,emptyNegative,fields,loraActiveKey,loraDrafts,autoTriggers,components}=draft();
     const images=new Set(state.detail.fields.filter(f=>f.type==='image').map(f=>f.key));
     const safe=fields.filter(([k,v])=>!images.has(k)||!(/[:\\]|^\/|(?:^|\/)\.\.(?:\/|$)/.test(v)));
-    const groups=Object.fromEntries(Object.entries(loraDrafts||{}).map(([k,{dirty,stack}])=>[k,{dirty,stack}]));
+    const groups=Object.fromEntries(Object.entries(loraDrafts||{}).map(([key,group])=>
+      [key,{dirty:group.dirty,stack:group.stack,...loraGroupMetadata(group)}]));
     return {positive,negative,emptyNegative,fields:safe,loraActiveKey,loraDrafts:groups,autoTriggers,components};
   }
   const status=text=>$('#draftStatus').textContent=text;

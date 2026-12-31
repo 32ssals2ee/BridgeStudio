@@ -63,22 +63,35 @@ def _draft_links(content):
         links['selected'] = content['selected']
     groups = content.get('loraDrafts')
     if isinstance(groups, dict):
-        links['loraDrafts'] = {key: {'stack': group['stack']} for key, group in groups.items()
+        # Keep the private editor state, including independent switches and future source metadata.
+        # Only the restore projection may send supported fields back to the workbench.
+        links['loraDrafts'] = {key: group for key, group in groups.items()
                                if isinstance(group, dict) and isinstance(group.get('stack'), list)}
     return links
 
 
 def capture_draft(request, prepared):
     if isinstance(prepared, dict) and 'frozen_draft' in prepared:
-        return {request['items'][0]['workflow']: _draft_links(prepared['frozen_draft'])}
-    if not request.get('revision'):
+        content = prepared['frozen_draft']
+        workflow = request['items'][0]['workflow']
+    else:
+        if not request.get('revision'):
+            return {}
+        saved = draft.get(request['draft_id'])
+        if saved['revision'] != request['revision']:
+            return {}
+        content = saved['content']
+        workflow = content.get('workflow')
+    items = request['items']
+    positions = [i for i, item in enumerate(items) if item['workflow'] == workflow]
+    if not positions:
         return {}
-    saved = draft.get(request['draft_id'])
-    content = saved['content']
-    workflow = content.get('workflow')
-    if saved['revision'] != request['revision'] or not any(item['workflow'] == workflow for item in request['items']):
-        return {}
-    return {workflow: _draft_links(content)}
+    links = _draft_links(content)
+    inherited = [i for i in positions if 'draw' not in items[i]]
+    if inherited and content.get('draw') is not None:
+        work_index.validate_draw(content['draw'], len(items), inherited)
+        links['draw'] = content['draw']
+    return {workflow: links}
 
 
 def _delta(template, graph, fields, raw):

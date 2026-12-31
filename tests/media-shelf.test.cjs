@@ -995,6 +995,23 @@ test('graded thumbnails never fall back to originals, zoom upgrades only the act
   assert.equal(stage.firstElementChild.src, h.items[1].thumb + '&size=640');
 });
 
+test('a failed detail preview keeps the original reachable by explicit 1:1', async () => {
+  const thumb = '/api/gallery/thumb?scope=A&relative=art.png&version=v1';
+  const h = harness({items:[row('art.png',{thumb})]});
+  await h.load(true);
+  await h.frame(0).click();
+  const stage = h.$('shelfLightboxStage'), photo = stage.firstElementChild;
+  photo.onerror();
+  assert.ok(photo.hidden);
+  assert.match(stage.dataset.unavailable,/1:1/);
+  assert.equal(photo.src,thumb + '&size=640');
+  h.$('shelfActual').click();
+  await turn();
+  assert.equal(photo.src,h.items[0].url);
+  assert.equal(photo.hidden,false);
+  assert.equal(stage.dataset.unavailable,undefined);
+});
+
 test('releasing a card cancels queued and in-flight preview reads and revokes only owned URLs', async () => {
   const {context} = harness(), grid = context.ShelfGrid;
   const timer = new Map(), requests = [], revoked = [];
