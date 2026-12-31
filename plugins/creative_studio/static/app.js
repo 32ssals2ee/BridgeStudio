@@ -4,6 +4,7 @@ const bridge=new BridgeSDK.BridgeChannel(window.parent);
 const testCenter=window.parent.agentBridgePanels?.list().some(p=>p.id==='extractor')&&window.parent.TestCenter;
 const S={rev:0,doc:null,mode:'写词',selection:new Set(),config:{models:[]},picked:null,inbox:[],drafts:{},pending:{},chat:{},tool:'系列'};
 let dirty=false,saving=null,delay,toastTime,reason='编辑',conflict=false;
+let submissions=0;
 const run=fn=>async(...args)=>{try{return await fn(...args);}catch(e){notify(e.message||String(e));}};
 function el(tag,cls='',...children){
   const n=document.createElement(tag);n.className=cls;
@@ -66,17 +67,30 @@ function change(label='编辑',rerender=false){
 async function flush(){
   clearTimeout(delay);
   while(saving)await saving;
-  if(conflict)throw Error('版本冲突，请先导出当前副本');
+  if(conflict)throw conflict;
   if(!dirty)return;
-  dirty=false;
   const payload={doc:S.doc,rev:S.rev,label:reason};
-  saving=api('save',payload).then(r=>{S.rev=r.rev;status(dirty?'保存中':'已保存 · '+S.rev);}).catch(e=>{
-    dirty=true;conflict=e.code==='conflict';status('未保存');throw e;
+  saving=api('save',payload).then(r=>{
+    if(!Number.isSafeInteger(r?.rev)||r.rev<payload.rev)throw Error('未能确认工程保存版本');
+    S.rev=r.rev;status(dirty?'保存中':'已保存 · '+S.rev);
+  }).catch(e=>{
+    dirty=true;
+    if(e.code==='conflict')conflict=e;
+    status('未保存');throw e;
   }).finally(()=>saving=null);
+  dirty=false;
   await saving;
   if(dirty)await flush();
 }
-window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue='';}});
+window.beforeCreativeClose=async()=>{
+  try{
+    if(submissions)throw Error('创作中心正在提交出图，请等待提交结束后再关闭');
+    await flush();
+    if(submissions||saving||dirty)throw Error('创作中心仍在保存或提交，请稍后再关闭');
+    return true;
+  }catch(e){notify(e.message);throw e;}
+};
+window.addEventListener('beforeunload',e=>{if(dirty||saving||submissions){e.preventDefault();e.returnValue='';}});
 function go(s,p){
   if(S.s!==s||S.p!==(p||s.pages[0])){
     S.pageRequest=(S.pageRequest||0)+1;
@@ -245,6 +259,14 @@ async function submitPage(payload){
   if(result.code==='capability_not_found'){S.runAvailable=false;preview();}
   return result;
 }
+async function confirmedSubmission(button,submit){
+  button.disabled=true;
+  submissions++;
+  try{
+    try{await checkRun();}catch(e){button.disabled=false;throw e;}
+    await submit();
+  }finally{submissions--;}
+}
 async function send(generating){
   await flush();const rev=S.rev;
   if(generating)await checkRun();
@@ -267,9 +289,7 @@ async function send(generating){
     if(p.negative&&info.negative)args.negative=p.negative;
     return {id:M.id(),page:p.id,rev,workflow:wf,params:args,layout,prompt,title:p.title,confirm:true};
   });
-  const commit=btn('确认提交 '+plan.length+' 页',async()=>{
-    commit.disabled=true;
-    try{await checkRun();}catch(e){commit.disabled=false;throw e;}
+  const commit=btn('确认提交 '+plan.length+' 页',()=>confirmedSubmission(commit,async()=>{
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
       const now=await bridge.request('creative.inspect',{});
@@ -286,7 +306,7 @@ async function send(generating){
       }
       await jobsView();
     }catch(e){notify(e.message+'，请先核对出图记录');}
-  },'primary');
+  }),'primary');
   dialog('出图确认 · '+wf,hint('按页序提交，使用下列参数。真实节点和模型尚未验证。'),
     ...plan.map(x=>el('pre','',x.title+'\n'+JSON.stringify(x.params,null,2))),commit);
 }
@@ -319,9 +339,9 @@ async function jobsView(offset=0,previous=[]){
     if(!j.retry_id&&['failed','error'].includes(j.status)){
       const retry=btn('重试本页',async()=>{
         if(!confirm('确认使用原参数再次提交？'))return;
-        retry.disabled=true;
-        try{await checkRun();}catch(e){retry.disabled=false;throw e;}
-        await submitPage({id:M.id(),retry:j.id,confirm:true});await jobsView();
+        await confirmedSubmission(retry,async()=>{
+          await submitPage({id:M.id(),retry:j.id,confirm:true});await jobsView();
+        });
       });
       line.append(retry);
     }

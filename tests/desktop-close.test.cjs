@@ -133,3 +133,51 @@ test('unavailable APIs, rejected saves, invalid answers and unconfirmed handoffs
     assert.equal(p.calls.includes('jobs'), false);
   }
 });
+
+test('desktop waits for the current or parked creative document and preserves the job decision', async () => {
+  const p = page();
+  const noop = () => {};
+  const element = () => ({dataset:{},setAttribute:noop,removeAttribute:noop,appendChild:noop,
+    classList:{add:noop,remove:noop}});
+  function frame() {
+    const node = {...element(),cloneNode:frame,addEventListener(name,fn){this[name]=fn;}};
+    node.contentWindow = {location:{replace(path) {
+      node.contentDocument = {URL:origin+path,querySelectorAll:()=>[{sheet:true},{sheet:true}],
+        documentElement:{getBoundingClientRect:noop,removeAttribute:noop}};
+    }}};
+    return node;
+  }
+  const creative = frame(), nodes = {panelHost:element(),panelFrame:creative};
+  Object.assign(p.window, {addEventListener:noop,history:{pushState:noop},URL,URLSearchParams,
+    watchQueue:noop,clearTimeout,setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),requestAnimationFrame:fn=>fn(),
+    document:{readyState:'loading',body:element(),addEventListener:noop,getElementById:id=>nodes[id],
+      querySelector:()=>null,querySelectorAll:()=>[]}});
+  p.window.MimiJobs.beforeClose = async () => ({accepted:true,active:true});
+  vm.runInNewContext(readFileSync(join(__dirname,'../web/static/panel.js'),'utf8'),p.window);
+  const panels = p.window.agentBridgePanels;
+  await panels.refresh({local_admin:true,panels:['creative_studio','extractor'].map(id=>({id,url:'/plugin/'+id+'/'}))});
+  async function close(expected) {
+    p.run();await tick();
+    assert.deepEqual(p.sent.splice(0),['close-result challenge '+expected]);
+  }
+  await close('active');
+  panels.open('creative_studio');creative.load();await tick();
+  await close('failed');
+  let release;
+  creative.contentWindow.beforeCreativeClose = () => new Promise(resolve=>{release=resolve;});
+  p.run();await tick();
+  assert.deepEqual(p.sent,[]);
+  release(true);await tick();
+  assert.deepEqual(p.sent.splice(0),['close-result challenge active']);
+  panels.open('extractor');
+  assert.equal(creative.hidden,true);
+  creative.contentWindow.beforeCreativeClose = async () => {throw Error('conflict');};
+  await close('failed');
+  creative.contentWindow.beforeCreativeClose = async () => true;
+  await close('active');
+  creative.contentWindow.beforeCreativeClose = async () => {
+    creative.contentWindow.location.replace('/plugin/creative_studio/');
+    return true;
+  };
+  await close('failed');
+});
