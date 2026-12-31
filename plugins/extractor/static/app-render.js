@@ -239,9 +239,15 @@ function renderEntries() {
   if (S.scope === 'favorites') meta.appendChild(el('span', { text: '仅收藏' }));
   if (S.scope !== 'all' && S.scope !== 'favorites') {
     // 卷维度只存在于条目元数据里，服务端分页接口不支持卷过滤；
-    // 这里明确告诉用户只筛已加载的页，并隐藏“加载更多”避免误解。
+    // 这里明确告诉用户只筛已加载的页，并说明导出仍按当前查询取回完整范围。
+    var more = S.nextCursor ? '切回“全部”可继续加载。' : '全部页已加载。';
+    var exportHint = S.mode === 'offline'
+      ? '导出仍包含全部示例条目，不受当前筛选限制。'
+      : (S.nextCursor
+        ? '导出会按当前查询条件（所选词库、搜索、收藏等）续取后续页，并包含未显示的其他卷。'
+        : '导出会按当前查询条件（所选词库、搜索、收藏等）包含全部匹配条目；不会因选卷排除其他卷。');
     meta.appendChild(el('span', {
-      text: '卷筛选：仅当前已加载 ' + list.length + ' / ' + (S.total || list.length) + ' 条；切回“全部”可加载更多'
+      text: '卷筛选：仅当前已加载 ' + list.length + ' / ' + (S.total || list.length) + ' 条；' + more + exportHint
     }));
   }
 

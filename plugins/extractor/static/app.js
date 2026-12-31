@@ -8,11 +8,51 @@ var bound = false;
 let incoming;
 window.receivePanelData = data => { incoming = data; };
 
+function mixStage(stage) {
+  return stage && stage !== 'unknown' ? String(stage).toUpperCase() : '阶段未知';
+}
+
+function mixWeight(name, model = 1, clip = model) {
+  return name + ' × ' + model + ' / CLIP ' + clip;
+}
+
+function mixTargets(job) {
+  const plan = job.lora_plan;
+  if (!plan) return [];
+  const {groups, targets} = plan;
+  const merged = Object.keys(targets).length === 1 && groups.length > 1;
+  function targetName(target) {
+    const kinds = {chain:'原生 LoRA 链', virtual:'工作流虚拟栈'};
+    const location = kinds[target.kind] || '节点 ' + target.node + '.' + target.input;
+    const stage = mixStage(target.stage);
+    const identity = [target.label, target.key, stage].filter(Boolean);
+    return [...new Set(identity), location].join(' · ');
+  }
+  if (!groups.length) return [el('div', {class:'hint', text:'无 LoRA 分组 → ' + targetName(Object.values(targets)[0]) + ' · 写入空栈'})];
+  let offset = 0;
+  return groups.map((group, index) => {
+    const target = targets[group.target];
+    const source = '组 ' + (index + 1) + ' · ' + mixStage(group.stage) + (group.active ? '' : '（整组停用）');
+    if (!target) return el('div', {class:'hint', text:source + ' · 未写入，沿用工作流'});
+    const start = merged ? offset : 0;
+    const rows = job.params[group.target].slice(start, start + group.count);
+    offset += group.count;
+    const conflict = group.match === 'conflict';
+    const check = conflict ? '阶段冲突' : group.match === 'unknown' ? '阶段待核' : '';
+    const action = group.count ? group.count + ' / ' + group.total + ' 行' :
+      job.params[group.target].length ? '跳过' : '写入空栈';
+    const destination = (merged ? '合并到 ' : '') + targetName(target);
+    return el('div', {class:conflict ? 'mix-error' : 'hint', style:'overflow-wrap:anywhere', text:[check, source + ' → ' + destination, action,
+      ...rows.map(row => mixWeight(row.name, row.strength, row.clipStrength))].filter(Boolean).join(' · ')});
+  });
+}
+
 function bindMix() {
   if (S.mode !== 'plugin' || !S.canWrite) return;
   const views = $('#centerViews'), form = $('#mixForm'), records = $('#mixRecords');
   const msg = $('#mixStatus'), jobs = $('#mixJobs'), submit = $('#mixSubmit'), results = $('#mixResults');
   const editBar = $('#mixEdit'), wf = $('#mixWf'), pool = $('#mixPool'), style = $('#mixStyle');
+  const review = $('#mixReview'), accept = $('#mixAccept');
   const prompts = $('#mixPrompt'), query = $('#mixQuery'), starred = $('#mixStarred'), tag = $('#mixPt');
   const single = $('#mixSingle'), mode = $('#mixMode'), seed = $('#mixSeed'), count = $('#mixCount');
   const positive = $('#mixPositive'), negative = $('#mixNegative'), target = $('#favoriteTarget');
@@ -56,6 +96,9 @@ function bindMix() {
   view(jump?.type === 'extractor' ? 'layout' : 'mixBox');
 
   function clearResults() {
+    review.hidden = true;
+    accept.onchange = null;
+    accept.checked = accept.disabled = false;
     editBar.hidden = results.hidden = submit.disabled = true;
     editBar.replaceChildren(); jobs.replaceChildren(); ticket = null;
   }
@@ -125,7 +168,10 @@ function bindMix() {
     const picker = $('#mixStack');
     picker.replaceChildren(new Option('按分组顺序对应管理器', ''));
     for (const f of workflow(wf.value)?.fields || []) {
-      if (f.type === 'loras') picker.add(new Option('合并到 ' + f.label, f.key));
+      if (f.type === 'loras') {
+        const name = f.label && f.label !== f.key ? f.label + ' · ' + f.key : f.key;
+        picker.add(new Option('合并到 ' + name, f.key));
+      }
     }
   }
   form.oninput = event => {
@@ -158,10 +204,15 @@ function bindMix() {
     box.hidden = !sample;
     if (!sample) return;
     const item = sample.style;
-    const loras = (item.groups || []).flatMap(g => g.loras || []).filter(l => l.active !== false);
+    const groups = (item.groups || []).map((group, i) => {
+      const rows = (group.loras || []).filter(row => row.active !== false);
+      const label = '组 ' + (i + 1) + ' · ' + mixStage(group.stage);
+      if (group.active === false) return label + '（整组停用）';
+      return [label, ...rows.map(row => mixWeight(row.name, row.model_weight, row.clip_weight))].join(' · ');
+    });
     box.replaceChildren(el('strong', {text:item.slug || '画风 #' + sample.id}),
       button('解除固定', () => { pinStyle(null); reset(); }),
-      el('p', {text:[item.model, ...loras.map(l => l.name + ' × ' + l.model_weight), item.positive,
+      el('p', {text:[item.model, ...groups, item.positive,
         item.negative && '反向 · ' + item.negative].filter(Boolean).join(' · ')}));
   }
   const styleFilters = () => ({style_library:style.value, style_tag:$('#mixSt').value.trim()});
@@ -417,6 +468,7 @@ function bindMix() {
   function renderDetail(box, job, id) {
     const scope=job.scope;
     if (job.batch) {
+      box.append(...mixTargets(job));
       const time=job.time ? new Date(job.time*1000).toLocaleString() : '';
       box.appendChild(el('div',{class:'hint',text:`${time} · ${job.workflow} · 组合种子 ${job.seed} · 批次 ${job.batch}`}));
       if (job.prompt_id) box.appendChild(el('div',{class:'mix-queued',text:'prompt_id '+job.prompt_id}));
@@ -531,28 +583,49 @@ function bindMix() {
   }
   $('#draftRefresh').onclick = loadDrafts;
 
+  $('#mixAdjust').onclick = () => {
+    const field = $('#mixStackRow').hidden || $('#mixStyleFields').hidden ? wf : $('#mixStack');
+    accept.checked = false;
+    submit.disabled = true;
+    field.focus();
+    field.scrollIntoView({block:'center'});
+    msg.textContent = '请核对工作流、画风和 LoRA 栈后重新预览。';
+  };
   function showBatch(data, generated, restored=false) {
-    clearResults(); results.hidden = submit.disabled = false;
+    clearResults(); results.hidden = false;
     ticket = {id:data.preview_id, generated};
     const editable = generated && data.editing;
     const checks = [];
+    const conflicts = [];
     for (const [i,job] of data.jobs.entries()) {
       const detail = details(job, (i + 1) + '. ' + labelFor(job), i === 0, data.workflow);
-      if (!editable) { jobs.append(detail); continue; }
+      const targets = mixTargets(job);
+      if (job.lora_plan?.groups.some(group => group.match === 'conflict')) conflicts.push(i + 1);
+      if (!editable) {
+        jobs.append(targets.length ? el('section',{class:'mix-item'},...targets,detail) : detail);
+        continue;
+      }
       const check = el('input', {type:'checkbox', 'aria-label':'选择第 ' + (i + 1) + ' 项'});
       checks.push(check);
-      const loras = Object.values(job.params).filter(Array.isArray).flat().filter(x => x?.name)
-        .map(x => x.name + ' × ' + x.strength);
-      const line = [job.locked && '已锁定', job.duplicate && '重复正文', '采样种子 ' + job.sample_seed, ...loras].filter(Boolean).join(' · ');
-      jobs.append(el('section',{class:'mix-item'},el('label',{},check,' ' + line),detail));
+      const line = [job.locked && '已锁定', job.duplicate && '重复正文', '采样种子 ' + job.sample_seed].filter(Boolean).join(' · ');
+      jobs.append(el('section',{class:'mix-item'},el('label',{},check,' ' + line),...targets,detail));
     }
+    review.hidden = !conflicts.length;
+    $('#mixConflict').textContent = conflicts.length ? '第 ' + conflicts.join('、') + ' 项阶段冲突。请核对下方的组与目标。' : '';
+    const selected = () => checks.flatMap((c,i) => c.checked ? [i] : []);
+    function updateSubmit(n) {
+      const partial = n > 0 && n < checks.length;
+      submit.disabled = !ticket || partial || (conflicts.length > 0 && !accept.checked);
+      return partial;
+    }
+    if (conflicts.length) accept.onchange = () => updateSubmit(selected().length);
+    updateSubmit(0);
     $('#mixSummary').textContent = [restored && '已恢复', data.workflow, data.jobs.length + ' 张', '组合种子 ' + data.seed,
-      '15 分钟内有效', editable?.frozen && '正文固定'].filter(Boolean).join(' · ');
+      '15 分钟内有效', editable?.frozen && '正文固定', restored && conflicts.length > 0 && '返回调整时请重新核对表单中的工作流和画风来源'].filter(Boolean).join(' · ');
     results.scrollIntoView({block:'start'});
     if (!editable) return;
     editBar.hidden = false;
     const label = el('strong');
-    const selected = () => checks.flatMap((c,i) => c.checked ? [i] : []);
     function edit(action) {
       if (!ticket) return;
       const indices = selected();
@@ -572,9 +645,9 @@ function bindMix() {
       const n = selected().length;
       label.textContent = '已选 ' + n + ' / ' + checks.length;
       save.textContent = n ? '保存所选为草稿' : '保存整批为草稿';
-      submit.disabled = n > 0 && n < checks.length;
+      const partial = updateSubmit(n);
       for (const b of editBar.querySelectorAll('[data-action]')) b.disabled = !n;
-      msg.textContent = submit.disabled ? '只提交所选项请先点「仅保留所选」。' : '确认后将提交当前整批。';
+      msg.textContent = partial ? '只提交所选项请先点「仅保留所选」。' : '确认后将提交当前整批。';
     }
     for (const c of checks) c.onchange = update;
     editBar.append(label, button('全选 / 清空', () => {
@@ -594,6 +667,8 @@ function bindMix() {
   }
   submit.onclick = () => run(async () => {
     if (!ticket || submit.disabled) return;
+    review.hidden = true;
+    accept.disabled = true;
     editBar.hidden = true;
     for (const c of jobs.querySelectorAll('.mix-item>label input')) c.disabled = true;
     const ref = ticket;
