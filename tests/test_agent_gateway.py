@@ -27,7 +27,7 @@ def fixture(app):
     for name in ('__init__ config plugins cli output registry pathsafe comfy remote workflow_store permissions plugin_logs plugin_settings '
                  'plugin_contract plugin_packages worker worker_child process_tree sdk '
                  'sqlite_util win_dpapi media_meta style_record filelock plugin_catalog comfy_media node_catalog '
-                 'services/__init__ services/gallery services/queue services/queue_memory services/meta services/studio '
+                 'services/__init__ services/gallery services/preview_cache services/queue services/queue_memory services/meta services/studio '
                  'services/lora services/studio_edits services/studio_sweep services/workflow_fields '
                  'services/run_api services/workflow services/studio_session').split():
         install('py/agentbridge/' + name + '.py')
