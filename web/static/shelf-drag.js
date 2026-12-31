@@ -49,10 +49,21 @@
   }, true);
   window.addEventListener('pointermove', e => {
     const drag = current;
-    if (!drag?.hold || drag.id !== e.pointerId) return;
-    if (!(e.buttons & 1) || Math.hypot(e.clientX-drag.x, e.clientY-drag.y) >= 5) reset();
+    if (!drag || !e.isTrusted || drag.id !== e.pointerId) return;
+    if (e.buttons !== 1) return reset();
+    if (!drag.hold) return;
+    const distance = Math.hypot(e.clientX-drag.x, e.clientY-drag.y);
+    // Start before the browser's drag threshold if the mouse moves slowly.
+    // A quick move in the viewer or a selection still means pan or marquee.
+    if (drag.onMove && distance >= 3) drag.onMove();
+    else if (distance >= 5) reset();
   }, true);
-  window.addEventListener('keydown', e => { if (e.key === 'Escape') reset(); }, true);
+  window.addEventListener('keydown', e => {
+    if (current && e.key === 'Escape') {
+      suppressClick = current.element.parentElement;
+      reset();
+    }
+  }, true);
   window.addEventListener('shelf:export-mode', reset);
 
   function describe(item) {
@@ -99,11 +110,22 @@
     return rows;
   }
 
-  async function webFiles(rows, signal) {
+  function validSelection(drag) {
+    if (drag !== current) return false;
+    const rows = drag.selection();
+    if (rows && JSON.stringify(rows) === drag.snapshot) return true;
+    reset();
+    notify(rows ? '拖放选择已变化，请重新拖动。' : '拖放选择无效，最多选择 64 个文件。');
+    return false;
+  }
+
+  async function webFiles(rows, drag) {
     const files = [];
+    const {signal} = drag.controller;
     // Bound the live File set; the desktop path never buffers media bytes.
     if (rows.reduce((sum, row) => sum + row.size, 0) > 128 * 1024 * 1024) throw new Error('too large');
     for (const {key, size, name, kind} of rows) {
+      if (!validSelection(drag)) return;
       const response = await fetch('/api/gallery/file?' + new URLSearchParams(key), {
         signal, credentials:'same-origin', redirect:'error', cache:'no-store', mode:'same-origin'
       });
@@ -126,6 +148,7 @@
   async function deliver(drag) {
     if (drag !== current || !trusted() || !drag.element.isConnected || !drag.rows || !drag.press ||
         drag.doc !== doc || drag.mode !== mode() || drag.sent) return;
+    if (!validSelection(drag)) return;
     // Tickets expire after six seconds. Request one only when the mouse actually moves.
     drag.sent = true;
     const press = drag.press;
@@ -142,7 +165,7 @@
       const reply = await result.json();
       if (!reply.ok || !/^[0-9a-f]{64}$/.test(reply.data?.ticket)) throw Error('文件准备失败');
       if (drag !== current || !trusted() || !drag.element.isConnected || doc !== drag.doc ||
-          press !== drag.press || drag.mode !== mode()) return;
+          press !== drag.press || drag.mode !== mode() || !validSelection(drag)) return;
       lastCopy = press;
       bridge.postMessage('shelf-copy ' + press + ' ' + reply.data.ticket);
     } catch (error) {
@@ -167,7 +190,7 @@
     if (drag.mode !== 'original') {
       const prepared = new Map();
       for (const [index, row] of rows.entries()) {
-        if (signal.aborted || mode() !== drag.mode) return;
+        if (!validSelection(drag) || mode() !== drag.mode) return;
         if (row.kind !== 'image') throw Error('分享模式只支持静态图片');
         const source = {...row.key, kind:row.kind, name:row.name, size:row.size};
         if (rows.length > 1) notify('正在准备分享副本 ' + (index+1) + ' / ' + rows.length);
@@ -183,13 +206,13 @@
       drag.rows = rows;
       deliver(drag);
     } else {
-      try { drag.files = await webFiles(rows, signal); }
+      try { drag.files = await webFiles(rows, drag); }
       catch (error) {
         if (!signal.aborted && drag.mode !== 'original') window.MediaShelf.clearShareCache();
         throw error;
       }
     }
-    if (drag === current && drag.intent && !drag.sent) {
+    if (drag === current && drag.intent && !drag.sent && validSelection(drag)) {
       drag.element.setAttribute('data-export-ready', '');
       const label = {original:'原图',share:'无数据副本',encrypted:'加密配方'}[drag.mode];
       notify(label + '已就绪 · 可拖出 ' + rows.length + ' 个文件');
@@ -210,18 +233,23 @@
       const needsCopy = !bridge && mode() !== 'original' && item.scope !== mode();
       const waitForHold = !e.altKey && (preview || element.closest?.('.ms-selecting') || needsCopy);
       if (waitForHold && item.kind !== 'image') return;
+      // Snapshot at press, but report invalid selections only once the drag starts.
+      const readSelection = () => {
+        try { return selection(item, preview ? null : getSelected); }
+        catch { return null; }
+      };
+      const rows = readSelection();
       const drag = current = {element, doc, mode:mode(), id:e.pointerId, x:e.clientX, y:e.clientY,
-        intent:!!(waitForHold || e.altKey), controller:new AbortController()};
+        selection:readSelection, snapshot:JSON.stringify(rows),
+        intent:!!(!bridge || waitForHold || e.altKey), controller:new AbortController()};
       function begin() {
-        if (current !== drag || !trusted() || !element.isConnected || drag.mode !== mode()) return;
+        if (current !== drag || !trusted() || !element.isConnected || drag.mode !== mode() || !validSelection(drag)) return;
+        clearTimeout(drag.hold);
         drag.hold = drag.onMove = null;
         if (drag.intent) {
           suppressClick = element.parentElement;
           window.MediaShelf?.beginExport?.(drag.id);
         }
-        let rows;
-        try { rows = selection(item, preview ? null : getSelected); }
-        catch { reset(); notify('拖放选择无效，最多选择 64 个文件。'); return; }
         if (drag.mode !== 'original') notify('正在生成分享副本，请保持按住');
         prepare(drag, rows).catch(error => failed(drag,error));
       }
@@ -230,8 +258,10 @@
         reset();
         if (!drag.sent) notify('拖出超时，请重试或减少选择。');
       }, 60000);
-      if (waitForHold) drag.hold = setTimeout(begin, holdMs);
-      else if (bridge && !drag.intent && drag.mode !== 'original') drag.onMove = begin;
+      if (waitForHold || (!bridge && !e.altKey)) {
+        drag.hold = setTimeout(begin, holdMs);
+        if (!waitForHold) drag.onMove = begin;
+      } else if (bridge && !drag.intent) drag.onMove = begin;
       else begin();
     }
     function start(e) {
@@ -240,9 +270,13 @@
       if (bridge || !e.isTrusted || !trusted() || !element.isConnected || drag?.element !== element ||
           !drag.files || drag.mode !== mode() || !dt?.items) {
         e.preventDefault();
-        if (!bridge && drag?.element === element && !drag.hold) notify('文件还未就绪，请按住鼠标稍候再拖动。');
+        if (!bridge && drag?.element === element && e.isTrusted) {
+          if (!drag.hold || drag.onMove) notify('文件还未就绪，请重新按住鼠标，等就绪后再拖动。');
+          reset();
+        }
         return;
       }
+      if (!validSelection(drag)) return e.preventDefault();
       try {
         dt.clearData();
         dt.items.clear();

@@ -287,6 +287,9 @@ def style_preview(digest):
 
 
 def preview(query):
+    if 'size' in query:
+        from . import asset_previews
+        return asset_previews.preview(query)
     return _image(query, 'preview')
 
 

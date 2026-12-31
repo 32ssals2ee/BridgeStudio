@@ -298,42 +298,71 @@ function domTree(kind, placement) {
     check:new DomNode('input'), other:new DomNode('select')};
 }
 function run(native, frame=false, placement='lightbox', seed=first) {
-  const log=[], messages=[], files=[];
+  const log=[], messages=[], files=[], notices=[];
   const view={...hub(),postMessage:m=>messages.push(m)};
-  const window={...hub(),chrome:native?{webview:view}:null};
+  const window={...hub(),chrome:native?{webview:view}:null,toast:message=>notices.push(message)};
   window.top=frame?{}:window;
   const tree=domTree(seed.kind, placement), element=tree.element;
   const env={window, document:{...hub(),getElementById:()=>null}, File:require('node:buffer').File,
     location:{protocol:'http:',hostname:'127.0.0.1',pathname:'/'},clearTimeout,setTimeout,AbortController,
     URLSearchParams, fetch:async(url,options)=>{
       log.push([url,options]);
-      return {status:200,ok:true,headers:{get:()=> '3'}, blob:async()=>new Blob(['abc'],{type:'video/mp4'}),
+      const type=seed.kind==='image'?'image/png':'video/mp4';
+      return {status:200,ok:true,headers:{get:()=> '3'}, blob:async()=>new Blob(['abc'],{type}),
               json:async()=>({ok:true,data:{ticket}})};
     }};
   vm.runInNewContext(file,env);
   const bind=(item=seed,selected=rows)=>window.bindShelfDrag(element,item,()=>selected);
   const down=(extra={})=>element.send('pointerdown',{isTrusted:true,isPrimary:true,pointerType:'mouse',button:0,
     buttons:1,pointerId:3,clientX:10,clientY:10,target:element,...extra});
+  const move=(distance,extra={})=>window.send('pointermove',{isTrusted:true,pointerId:3,buttons:1,
+    clientX:10+distance,clientY:10,...extra});
   function start(){
     const event={isTrusted:true,preventDefault(){this.stopped=true;},dataTransfer:{clearData(){},
       items:{clear(){files.length=0;},add:f=>files.push(f)}}};
     element.send('dragstart',event);return event;
   }
-  return {bind,down,log,messages,files,start,window,element,tree,env,emit:data=>view.send('message',{data})};
+  return {bind,down,move,log,messages,notices,files,start,window,element,tree,env,emit:data=>view.send('message',{data})};
 }
 (async()=>{
-  const f=run(false,true);f.bind();f.down();assert.equal(f.log.length,0);
-  const card=run(false,false,'card');card.bind();card.down();card.down({target:card.tree.inner});
-  card.down({target:card.tree.frame}); card.down({target:card.tree.button});
-  card.down({target:card.tree.favorite}); card.down({target:card.tree.check}); card.down({target:card.tree.other});
-  await flush(); assert.equal(card.log.length,4);
-  const b=run(false);b.bind();b.down({isTrusted:false});b.down({pointerType:'touch'});
-  b.bind({...first,relative:'drive'+':/clip.mp4'});b.down();assert.equal(b.log.length,0);
-  const release=b.bind();b.down();assert.ok(b.start().stopped);await flush();
+  const f=run(false,true);f.bind();f.down({altKey:true});assert.equal(f.log.length,0);
+  const card=run(false,false,'card');card.bind();
+  for(const target of [card.tree.frame,card.tree.button,card.tree.favorite,card.tree.check,card.tree.other]) {
+    card.down({target,altKey:true});
+  }
+  card.down({isTrusted:false,altKey:true});card.down({pointerType:'touch',altKey:true});
+  card.down();card.move(2);card.move(8,{isTrusted:false});card.move(8,{pointerId:7});
+  card.window.send('pointerup');card.window.send('keydown',{key:'Enter'});
+  card.down();card.window.send('keydown',{key:'Escape'});card.move(10);
+  assert.equal(card.log.length,0);
+  card.down({target:card.tree.inner,altKey:true});await flush();
+  assert.equal(card.log.length,2);card.window.send('pointercancel');
+  assert.ok(card.log[0][1].signal.aborted);assert.ok(card.start().stopped);
+  const b=run(false);b.bind({...first,relative:'drive'+':/clip.mp4'});b.down({altKey:true});
+  assert.equal(b.log.length,0);
+  const release=b.bind();b.down();b.move(3);b.move(4);await flush();
   assert.equal(b.log.length,2);assert.ok(b.log.every(([url])=>url.startsWith('/api/gallery/file?')&&!url.includes('forbidden')));
   const drop=b.start();assert.ok(!drop.stopped);assert.equal(drop.dataTransfer.effectAllowed,'copy');
   assert.equal(b.files.length,2);assert.equal(await b.files[0].text(),'abc');assert.equal(b.files[1].name,'clip.mp4');
   assert.ok(b.start().stopped);release();assert.ok(!b.element.handlers.dragstart);
+  const quick=run(false);quick.bind(first,[]);quick.down();quick.move(10);
+  assert.ok(quick.start().stopped);assert.ok(quick.log[0][1].signal.aborted);
+  assert.match(quick.notices.at(-1),/还未就绪/);
+  await flush();assert.ok(quick.start().stopped);assert.equal(quick.files.length,0);
+  const stale=run(false), batch=[...rows];stale.bind(first,batch);
+  stale.down();batch.pop();stale.move(3);assert.equal(stale.log.length,0);
+  stale.down();stale.move(3);await flush();batch.push(rows[1]);
+  assert.ok(stale.start().stopped);assert.equal(stale.files.length,0);
+  assert.match(stale.notices.at(-1),/选择已变化/);
+  const partial=run(false), interrupted=[...rows];partial.bind(first,interrupted);
+  partial.down({altKey:true});interrupted.pop();await flush();
+  assert.equal(partial.log.length,1);assert.ok(partial.log[0][1].signal.aborted);
+  assert.ok(partial.start().stopped);assert.equal(partial.files.length,0);
+  const held=run(false,false,'card');held.bind(first,[]);held.down();
+  assert.equal(held.log.length,0);await new Promise(resolve=>setTimeout(resolve,500));
+  assert.equal(held.log.length,1);assert.equal(held.element.getAttribute('data-export-ready'),'');
+  assert.ok(!held.start().stopped);assert.equal(held.files.length,1);
+  assert.equal(card.log.length,2);
   const n=run(true); n.bind(); n.emit('shelf-ready '+doc);n.down(); await flush();
   assert.ok(n.start().stopped);assert.equal(n.log.length,0);assert.equal(n.messages.length,0);
   n.emit('shelf-arm '+press);n.emit('shelf-arm '+press);await flush();
@@ -343,8 +372,19 @@ function run(native, frame=false, placement='lightbox', seed=first) {
   assert.deepEqual(n.messages,['shelf-copy '+press+' '+ticket]);
   n.down();n.window.send('pointerup');n.emit('shelf-arm '+press);await flush();assert.equal(n.messages.length,1);
   n.down();n.emit('shelf-ready '+'e'.repeat(32));n.emit('shelf-arm '+press);await flush();assert.equal(n.messages.length,1);
+  const staleNative=run(true), changing=[...rows];staleNative.bind(first,changing);
+  staleNative.emit('shelf-ready '+doc);staleNative.down();staleNative.emit('shelf-arm '+press);
+  changing.pop();await flush();assert.equal(staleNative.log.length,1);assert.equal(staleNative.messages.length,0);
   const photo={...first,kind:'image',relative:'one.png',name:'one.png'};
   const selected=[photo,{...photo,scope:'s2'}];
+  const image=run(false,false,'card',photo);
+  const unbind=image.bind(photo,selected);
+  image.down();image.window.send('pointerup');assert.equal(image.log.length,0);
+  image.down({altKey:true});await flush();assert.equal(image.log.length,2);
+  const copying=image.start();assert.equal(copying.dataTransfer.effectAllowed,'copy');
+  assert.deepEqual(image.files.map(f=>f.type),['image/png','image/png']);
+  image.down();image.move(4);unbind();await flush();
+  assert.equal(image.log.length,3);assert.ok(image.log[2][1].signal.aborted);
   for (const preview of [true,false]) {
     const d=run(true,false,'card',photo);
     if (preview) d.tree.frame.id='shelfLightboxStage';
@@ -353,7 +393,7 @@ function run(native, frame=false, placement='lightbox', seed=first) {
     d.window.MediaShelf={exportMode:()=>mode,beginExport:id=>{assert.equal(id,3);begun++;},
       shareFor:async item=>({...item,scope:mode,relative:item.scope+'.png',name:item.scope+'.png'})};
     d.bind(photo,selected);d.emit('shelf-ready '+doc);
-    d.down();d.window.send('pointermove',{pointerId:3,clientX:16,clientY:10,buttons:1});
+    d.down();d.move(6);
     d.emit('shelf-arm '+press);await flush();
     assert.equal(begun,0);assert.equal(d.log.length,0);
     d.down();await new Promise(resolve=>setTimeout(resolve,500));
