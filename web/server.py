@@ -1605,9 +1605,9 @@ def api_monitor(q):
     pending = int(counts.get("pending") or 0)
     cur = _comfy_current() if plugins.current_role() == "admin" else None
 
-    # 空闲时不扫输出目录：以前 current 为空也 rglob 全量，白白烧 I/O。
+    # 空闲或仅查询进度时跳过输出目录扫描。
     latest = []
-    if cur:
+    if cur and _first(q, 'preview') != '0':
         for row in _media_rows(config.output_dir()):
             p: Path = row["path"]
             if p.suffix.lower() not in MONITOR_IMG_EXT:
@@ -2015,7 +2015,7 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str, body: dict | None = None):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        keep_blanks = path in ('/api/job/file', '/api/batches', '/api/batches/control')
+        keep_blanks = path in ('/api/job/file', '/api/batches', '/api/batches/control', '/api/progress')
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=keep_blanks)
         role = None
 

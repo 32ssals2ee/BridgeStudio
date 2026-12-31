@@ -526,7 +526,9 @@ $('#feOpenToolflow').onclick = () => {
       if (!confirm('确认退出 Bridge Studio 后台服务？连接的面板将断开，正在运行的 ComfyUI 保持独立运行。')) return;
       exit.disabled = true;
       try {
-        await api('/api/service/exit',{method:'POST',body:JSON.stringify({confirm:'exit-bridge-studio'})});
+        const result = await api('/api/service/exit',{method:'POST',body:JSON.stringify({confirm:'exit-bridge-studio'})});
+        if(result?.stopping !== true) throw Error('后台尚未确认退出，请核对服务状态');
+        jobPerformance.serviceStopped();
         exit.textContent = '服务正在退出';
       } catch (error) { exit.disabled = false; toast(error.message); }
     };

@@ -16,7 +16,9 @@ function details(pid){return {prompt_id:pid,source:'queue',status:'queued',summa
          {node_id:'4',class_type:'RandomNoise',values:{noise_seed:'9007199254740993'}}]
 }};}
 class Element {
-  constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.dataset={};this._text='';this.classList={toggle(){},contains(){return false;}};}
+  constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.dataset={};this._text='';this.classList={toggle(){},remove(){},contains(){return false;}};}
+  closest(){return null;}
+  click(){return this.onclick();}
   set innerHTML(_){throw Error('task detail must not use innerHTML');}
   get textContent(){return this._text+this.children.map(e=>e.textContent).join('');}
   set textContent(text){this.children=[];this._text=String(text);}
@@ -24,6 +26,7 @@ class Element {
   after(el){this.nextElementSibling=el;}
   replaceChildren(...items){this._text='';this.children=items;}
   setAttribute(k,v){this.attrs[k]=v;}
+  removeAttribute(k){delete this.attrs[k];delete this[k];}
   all(){return [this,...this.children.flatMap(e=>e.all())];}
   buttons(label){return this.all().filter(e=>e.tag==='button'&&e.textContent===label);}
   button(label){const result=this.buttons(label);assert.equal(result.length,1,label);return result[0];}
@@ -33,19 +36,22 @@ function harness(){
   const $=key=>{if(!elements.has(key))elements.set(key,new Element('div'));return elements.get(key);};
   const calls=[],writes=[],copied=[],toasts=[],questions=[],statuses=[];
   const window={
+    addEventListener(key,fn){(events[key] ??= []).push(fn);},
     CustomEvent:class {constructor(type,{detail}){this.type=type;this.detail=detail;}},
     dispatchEvent(event){
       if(event.type==='mimi:taskstatus')statuses.push(event.detail);
+      for(const listener of events[event.type]||[])listener(event);
     }
   };
   const state={};
-  const document={hidden:false,createElement:tag=>new Element(tag),addEventListener:(key,fn)=>events[key]=fn};
+  const document={hidden:false,createElement:tag=>new Element(tag),addEventListener:window.addEventListener,
+    defaultView:window,querySelectorAll:()=>[],getElementById:id=>$('#'+id)};
   const h={live:pending(),history:[{prompt_id:'past',status:'success',outputs:[]}],confirm:true,
     memory:{enabled:true,limit:100,count:0,unfinished:0,statuses:{},items:[],watcher:{comfy_up:true}},
     detail:async pid=>details(pid),remove:async pid=>({prompt_id:pid,state:'removed',cancelled:true})};
   const esc=value=>String(value==null?'':value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const safeMediaURL=url=>{const raw=String(url==null?'':url).trim();return raw.startsWith('/')&&!raw.startsWith('//')?raw:'';};
-  const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,window,structuredClone,
+  const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,window,structuredClone,crypto:require('node:crypto').webcrypto,
     navigator:{clipboard:{writeText:async text=>copied.push(text)}},toast:s=>toasts.push(s),
     confirm:q=>{questions.push(q);return h.confirm;},
     setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;},clearTimeout:key=>timers.delete(key),
@@ -65,8 +71,10 @@ function harness(){
   vm.runInContext(source,context);
   vm.runInContext(binding,context);
   return Object.assign(h,{$,calls,writes,copied,toasts,questions,timers,context,statuses,
+    event:(name,data)=>window.dispatchEvent({type:name,...data}),
+    policy:vm.runInContext('jobPerformance',context),
     show:()=>context.watchQueue(true),hide:()=>context.watchQueue(false),refresh:()=>context.refreshQueue(),
-    visibility:hidden=>{document.hidden=hidden;events.visibilitychange();},
+    visibility:hidden=>{document.hidden=hidden;window.dispatchEvent({type:'visibilitychange'});},
     row:(pid=id,past=false)=>$(past?'#pastJobs':'#liveJobs').children.find(r=>r.buttons(pid).length),
     removeButton:()=>h.row().button('移除等待任务')});
 }
@@ -88,7 +96,7 @@ function generation(){
   context.activeSeedInputs=()=>[{dataset:{k:'seed'}},{dataset:{k:'fixed',fixed:'1'}}];
   context.collectParams=()=>h.params;
   context.randomSeed=()=>String(++h.seeds);
-  context.crypto={randomUUID:()=>'op'+(++h.operations)};
+  context.crypto={randomUUID:()=>'op'+(++h.operations),getRandomValues:array=>array};
   h.postImpl=async(path,body)=>receipt(body);
   h.apiImpl=async()=>({batches:[]});
   h.jobs=context.window.MimiJobs;
@@ -422,7 +430,8 @@ test('task status follows the selected prompt only, with bounded progress, unkno
   const count=h.statuses.length;
   old.resolve({value:8,max:10});await flush();await tick();
   assert.equal(h.statuses.length,count);
-  assert.equal(h.calls.length,6);
+  assert.equal(h.calls.filter(path=>!path.includes('release=1')).length,6);
+  assert.equal(h.calls.filter(path=>path.includes('release=1')).length,1);
   progress={value:5,max:4};await tick();assert.equal(h.statuses.at(-1).progress,1);
   progress={value:0,max:4};await tick();assert.equal(h.statuses.at(-1).progress,0);
   progress={prompt_id:other,state:'error',value:2,max:4};await tick();
@@ -558,6 +567,239 @@ test('running job shows live preview image and updates on new revision',async()=
   await runTick();
   assert.match(label.textContent,/采样 3 \/ 10/);
   assert.equal(img.hidden,true);
+});
+
+function tracking(){
+  const h=harness();
+  h.sample={value:2,max:8,preview:{rev:1}};
+  h.apiImpl=async(path,url,opts)=>{
+    if(url.pathname==='/api/job')return {status:h.status||'running'};
+    if(url.searchParams.has('release'))assert.equal(opts.keepalive,true);
+    return h.sample;
+  };
+  h.tick=async()=>{
+    const key=h.context.state.timer;
+    const timer=h.timers.get(key);
+    h.timers.delete(key);
+    await timer.fn();
+  };
+  h.requests=()=>h.calls.filter(path=>path.startsWith('/api/progress?'))
+    .map(path=>new URL(path,'https://offline.invalid').searchParams);
+  h.result=h.$('#result');
+  h.img=()=>h.result.all().find(node=>node.tag==='img');
+  return h;
+}
+
+test('priority keeps sampling, permits a single task preview and releases its image on close',async()=>{
+  const h=tracking();
+  h.policy.select('priority');
+  h.context.followJob(id);await flush();
+  assert.match(h.result.textContent,/采样 2 \/ 8/);
+  assert.equal(h.statuses.at(-1).progress,0.25);
+  assert.equal(h.img().src,undefined);
+  assert.equal(h.requests()[0].get('preview'),'0');
+  h.result.button('查看中间预览').onclick();await h.tick();
+  assert.match(h.img().src,/rev=1/);
+  h.result.button('关闭中间预览').onclick();
+  assert.equal(h.img().src,undefined);
+  assert.equal(h.requests().at(-1).get('release'),'1');
+  h.result.button('查看中间预览').onclick();await h.tick();
+  h.context.followJob(other);await flush();
+  const paths=h.requests();
+  assert.equal(paths.at(-2).get('id'),id);
+  assert.equal(paths.at(-2).get('release'),'1');
+  assert.equal(paths.at(-1).get('preview'),'0');
+  assert.deepEqual(paths.map(q=>Number(q.get('seq'))),[1,2,3,4,5,6]);
+  assert.equal(new Set(paths.map(q=>q.get('viewer'))).size,1);
+  assert.match(paths[0].get('viewer'),/^[a-f0-9]{32}$/);
+  h.status='cancelled';await h.tick();assert.equal(h.timers.size,0);
+  const output=h.context.renderOutputs([{kind:'image',url:'/a'},{kind:'video',url:'/b'}]);
+  assert.match(output,/loading="lazy"/);assert.match(output,/preload="none"/);
+});
+
+test('late frames cannot reattach on route, visibility, page or instance changes',async()=>{
+  const h=tracking(),late=deferred();
+  h.$('#instanceSel').value='local';
+  h.context.followJob(id,'local');await flush();
+  const image=h.img();assert.ok(image.src);
+  const sample=h.sample;h.sample=late.promise;
+  const pending=h.tick();await flush();h.policy.activate('gal');
+  assert.equal(h.requests().at(-1).get('release'),'1');
+  assert.equal(image.src,undefined);
+  h.policy.activate('gen');late.resolve(sample);await pending;
+  assert.equal(image.src,undefined);
+  h.sample=sample;await h.tick();assert.ok(image.src);
+  h.visibility(true);h.event('pagehide');
+  assert.equal(h.timers.size,0);assert.equal(image.src,undefined);
+  const count=h.calls.length;
+  h.visibility(false);assert.equal(h.calls.length,count);
+  h.event('pageshow');await flush();assert.ok(image.src);assert.equal(h.timers.size,1);
+  h.$('#instanceSel').value='other';await h.tick();
+  assert.equal(image.src,undefined);assert.equal(h.timers.size,0);
+  assert.equal(h.requests().at(-1).get('release'),'1');
+});
+
+test('the last visible frame is dropped on a terminal status or a shared mode change',async()=>{
+  const h=tracking();h.context.followJob(id);await flush();
+  const image=h.img();
+  h.event('storage',{key:h.policy.key,newValue:'priority'});
+  assert.equal(image.src,undefined);
+  const snapshot=h.context.window.MimiPerformance.snapshot();
+  assert.ok(Object.isFrozen(snapshot));assert.equal(snapshot.backgroundConcurrency,1);
+  assert.equal(snapshot.deferModelLoads,true);
+  h.event('storage',{key:h.policy.key,newValue:'standard'});
+  await h.tick();assert.ok(image.src);
+  h.status='error';await h.tick();
+  assert.equal(image.src,undefined);assert.equal(h.requests().at(-1).get('release'),'1');
+  h.visibility(true);h.visibility(false);assert.equal(h.timers.size,0);
+});
+
+test('priority serializes task center reads and abandons pending steps when hidden',async()=>{
+  const h=harness(),gate=deferred();h.live=gate.promise;
+  h.policy.select('priority');const first=h.show();await flush();
+  assert.deepEqual(h.calls,['queue']);h.visibility(true);
+  assert.equal(h.policy.snapshot().backgroundConcurrency,0);
+  gate.resolve(pending());await first;assert.deepEqual(h.calls,['queue']);
+  h.visibility(false);await flush();
+  assert.deepEqual(h.calls,['queue','queue','history','/api/queue/memory']);
+});
+
+test('a closed or unauthorized progress request cannot retain a preview or restart polling',async()=>{
+  const h=tracking();h.context.followJob(id);await flush();
+  const image=h.img();
+  h.apiImpl=async(path,url)=>{
+    if(url.pathname==='/api/job')return {status:'running'};
+    if(url.searchParams.has('release'))throw Error('offline');
+    throw Object.assign(Error('login'),{status:401});
+  };
+  await h.tick();await flush();
+  assert.equal(image.src,undefined);assert.match(h.result.textContent,/登录已过期/);
+  h.visibility(true);h.visibility(false);assert.equal(h.timers.size,0);
+});
+
+test('same-origin cached panels receive their own visibility and hidden videos pause',()=>{
+  const h=harness(),events=[];
+  const video={paused:false,getClientRects:()=>[{}],pause(){this.paused=true;}};
+  const frame={hidden:false,contentDocument:{querySelectorAll:()=>[video],
+    defaultView:{CustomEvent:h.context.window.CustomEvent,dispatchEvent:event=>events.push(event)}}};
+  h.policy.activate('previz');h.policy.notifyPanel(frame);
+  assert.equal(video.paused,false);assert.equal(events.at(-1).detail.visible,true);
+  frame.hidden=true;h.policy.notifyPanel(frame);
+  assert.equal(video.paused,true);assert.equal(events.at(-1).type,'mimi:performance');
+  assert.equal(events.at(-1).detail.deferModelLoads,true);
+  frame.hidden=false;h.$('#panelHost').hidden=true;h.policy.notifyPanel(frame);
+  assert.equal(events.at(-1).detail.visible,false);
+  h.$('#panelHost').hidden=false;h.policy.notifyPanel(frame);
+  assert.equal(events.at(-1).detail.visible,true);
+});
+
+test('the workspace mounts progress, gallery and settings before the route dispatcher',()=>{
+  const html=readFileSync(join(__dirname,'../web/static/index.html'),'utf8');
+  const required=['status','jobs','gallery','media-shelf','settings','composer','shell','workspaces','panel'];
+  const mounted=[...html.matchAll(/<script src="[/]static[/]([^"/]+)[.]js" defer>/g)].map(m=>m[1]);
+  assert.deepEqual(mounted.filter(name=>required.includes(name)),required);
+  for(const id of ['resultCard','monitorCard','composerTools','cpuPreference','studioExit','panelHost']){
+    assert.equal(html.split('id="'+id+'"').length,2,id);
+  }
+});
+
+test('gallery receives real task and resource events, including recovery behind a cached panel',async()=>{
+  const h=tracking(), {window}=h.context;
+  window.ShelfGrid=()=>({});
+  window.MutationObserver=class {observe(){}};
+  h.context.CustomEvent=window.CustomEvent;
+  vm.runInContext(readFileSync(join(__dirname,'../web/static/media-shelf.js'),'utf8'),h.context);
+  const shelf=window.MediaShelf;
+  let reloads=0, changes=0;
+  h.context.loadGallery=()=>reloads++;
+  window.addEventListener('shelf:outputchange',()=>changes++);
+  h.policy.select('priority');
+  assert.equal(shelf.indexLimit(),4);
+  h.context.followJob(id);await flush();
+  assert.equal(shelf.indexLimit(),0);
+  assert.equal(shelf.indexLimit(true),1);
+  h.policy.activate('gal');
+  h.$('#tab-gal').classList.contains=name=>name==='active';
+  h.policy.activate('intake');
+  Object.defineProperty(h.result,'innerHTML',{writable:true});
+  h.result.querySelectorAll=()=>[];
+  h.status='done';await h.tick();
+  assert.equal(changes,1);assert.equal(reloads,0);
+  assert.equal(shelf.indexLimit(),4);
+  h.event('pagehide');assert.equal(shelf.indexLimit(),0);
+  h.event('pageshow');assert.equal(shelf.indexLimit(),4);
+  h.policy.select('standard');assert.equal(shelf.indexLimit(),200);
+  h.policy.activate('gal');h.context.followJob(other);await flush();
+  assert.equal(reloads,1);
+});
+
+test('hiding the preview tile or selecting the same task preserves its manual override',async()=>{
+  const h=tracking();
+  h.$('#instanceSel').value='local';
+  h.context.followJob(id,'local');await flush();
+  h.result.button('关闭中间预览').onclick();
+  h.context.followJob(id);await flush();
+  assert.equal(h.requests().length,2);
+  assert.equal(h.policy.snapshot().preview,false);
+  h.result.button('查看中间预览').onclick();await h.tick();
+  h.$('#resultCard').closest=()=>({});h.policy.update();
+  assert.equal(h.img().src,undefined);
+  assert.equal(h.requests().at(-1).get('release'),'1');
+  await h.tick();assert.equal(h.requests().at(-1).get('preview'),'0');
+  h.$('#resultCard').closest=()=>null;h.policy.update();
+  await h.tick();assert.ok(h.img().src);
+  assert.equal(h.timers.size,1);
+});
+
+test('only confirmed service exit stops polling permanently across route and page restores',async()=>{
+  const h=tracking();
+  h.context.location={hostname:'localhost'};
+  h.$('#settingsGroups').parentElement={querySelectorAll:()=>[]};
+  const settings=readFileSync(join(__dirname,'../web/static/settings.js'),'utf8');
+  vm.runInContext(settings.slice(settings.indexOf('(function groupSettings()')),h.context);
+  h.context.followJob(id);await flush();
+  const exit=h.$('#studioExit');
+  h.confirm=false;await exit.click();
+  assert.ok(h.img().src);assert.equal(h.calls.length,2);
+  h.confirm=true;
+  const api=h.apiImpl;
+  let stopping=false;
+  h.apiImpl=async(path,url,opts)=>{
+    if(path!=='/api/service/exit')return api(path,url,opts);
+    if(!stopping)throw Error('请在主窗口确认退出');
+    return {stopping:true};
+  };
+  await exit.click();assert.equal(exit.disabled,false);assert.ok(h.img().src);
+  stopping=true;await exit.click();assert.equal(h.img().src,undefined);
+  assert.equal(h.requests().at(-1).get('release'),'1');
+  const count=h.calls.length;
+  h.policy.activate('set');h.event('pagehide');h.event('pageshow');h.policy.activate('gen');
+  await h.show();await flush();
+  assert.equal(h.calls.length,count);assert.equal(h.timers.size,0);
+  assert.equal(h.policy.snapshot().backgroundConcurrency,0);
+});
+
+test('monitor avoids image scans in priority and ignores in-flight results outside creation',async()=>{
+  const h=harness(),gate=deferred();
+  vm.runInContext(readFileSync(join(__dirname,'../web/static/status.js'),'utf8'),h.context);
+  h.$('#monitorCard').style={};
+  h.apiImpl=async()=>gate.promise;
+  h.policy.select('priority');const waiting=h.context.refreshMonitor();
+  assert.deepEqual(h.calls,['/api/monitor?preview=0']);
+  h.policy.activate('set');
+  gate.resolve({current:{state:'running'},latest:[{url:'/image'}]});await waiting;
+  await h.context.refreshMonitor();
+  assert.equal(h.calls.length,1);assert.equal(h.timers.size,0);
+  assert.equal(h.$('#monitorCard').style.display,'none');
+  h.apiImpl=async()=>({current:null});
+  vm.runInContext('pollMon.queued=true',h.context);
+  h.policy.select('standard');
+  h.$('#monitorCard').closest=()=>({});
+  h.policy.activate('gen');await flush();
+  assert.equal(h.calls[1],'/api/monitor?preview=0');
+  h.$('#monitorCard').closest=()=>null;
+  await h.context.refreshMonitor();
+  assert.equal(h.calls[2],'/api/monitor');
 });
 
 test('task memory lists unfinished tasks, opens saved params and reruns once',async()=>{

@@ -36,7 +36,7 @@
 #machineGpuSelect {flex:1; width:auto; max-width:40%; padding:4px 6px; font-size:12px}
 .meter .usage-line {height:4px; background:var(--panel2); border-radius:3px; overflow:hidden; margin-top:4px}
 .meter .usage-line i {display:block; height:100%; background:var(--ink-line)}
-#experience #motionMode {width:auto; max-width:60%; font-size:13px; min-height:34px; padding:5px 9px}
+#experience :is(#motionMode,#performanceMode) {width:auto; max-width:60%; font-size:13px; min-height:34px; padding:5px 9px}
 @media(max-width:1190px) {
   #machineTrigger span {display:none}
 }

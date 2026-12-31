@@ -1,5 +1,5 @@
 // ---------- 状态（单飞 + 隐藏页退避 + 错误指数退避） ----------
-const pollSt = {busy:false, timer:0, fail:0};
+const pollSt = {busy:false, timer:0, fail:0, paused:!!document.hidden};
 let authStopped = false;
 if(typeof window !== 'undefined' && window.BridgeSDK && window.BridgeSDK.onUnauthorized){
   window.BridgeSDK.onUnauthorized(() => {
@@ -10,7 +10,8 @@ if(typeof window !== 'undefined' && window.BridgeSDK && window.BridgeSDK.onUnaut
 }
 function scheduleStatus(delay){
   clearTimeout(pollSt.timer);
-  if(!document.hidden && !authStopped) pollSt.timer = setTimeout(refreshStatus, delay);
+  if(!document.hidden && !authStopped && !pollSt.paused)
+    pollSt.timer = setTimeout(refreshStatus, delay);
 }
 function statusDelay(){
   if(launcher.busy || launcher.until) return 2000;
@@ -18,7 +19,7 @@ function statusDelay(){
   return launcher.online ? 5000 : 15000;
 }
 async function refreshStatus(){
-  if(pollSt.busy) return;              // 上一次没回来就不叠加请求
+  if(pollSt.busy || pollSt.paused) return;
   pollSt.busy = true;
   try{
     const d = await api('/api/status');
@@ -36,9 +37,9 @@ async function refreshStatus(){
     if(!launcher.busy && !launcher.online && launcher.link && (launcher.until || !launcher.initialized)) {
       launcher.initialized = true; checkLaunchProgress();
     }
-    const jobs = running + pending;
-    if(jobs && !pollMon.active) refreshMonitor();
-    if(!jobs){ pollMon.active=false; clearTimeout(pollMon.timer); $('#monitorCard').style.display='none'; }
+    pollMon.queued = running + pending > 0;
+    if(pollMon.queued && !pollMon.active) refreshMonitor();
+    if(!pollMon.queued){ pollMon.active=false; clearTimeout(pollMon.timer); $('#monitorCard').style.display='none'; }
     pollSt.fail = 0;
   }catch(e){
     renderLauncher(null);
@@ -144,21 +145,50 @@ function renderStat(d){
 }
 
 // ---------- 监控（单飞 + 隐藏页退避 + 错误指数退避） ----------
-const pollMon = {busy:false, timer:0, fail:0};
+const pollMon = {busy:false, timer:0, fail:0, queued:false, visible:!document.hidden};
+function monitorVisible(){
+  const policy = window.MimiPerformance?.snapshot();
+  return !document.hidden && (!policy || (policy.visible && policy.route === 'gen'));
+}
+function showMonitorImages(){
+  const policy = window.MimiPerformance?.snapshot();
+  return !policy || (policy.mode === 'standard' && policy.preview && !$('#monitorCard').closest?.('.wb-hidden'));
+}
+window.addEventListener('mimi:performance',({detail})=>{
+  if(!detail.visible){
+    clearTimeout(pollSt.timer);
+    pollSt.paused = true;
+  }else if(pollSt.paused && !authStopped){
+    pollSt.paused = false;
+    pollSt.fail = pollMon.fail = 0;
+    refreshStatus();
+  }
+  if(!detail.preview || detail.mode === 'priority') $('#monitor .mon-imgs')?.replaceChildren();
+  const visible = monitorVisible();
+  if(visible && !pollMon.visible && pollMon.queued && !authStopped) refreshMonitor();
+  pollMon.visible = visible;
+  if(!visible){
+    clearTimeout(pollMon.timer);
+    pollMon.active = false;
+    $('#monitorCard').style.display = 'none';
+  }
+});
 function scheduleMonitor(delay){
   clearTimeout(pollMon.timer);
-  if(!document.hidden) pollMon.timer = setTimeout(refreshMonitor, delay);
+  if(monitorVisible()) pollMon.timer = setTimeout(refreshMonitor, delay);
 }
 function monitorDelay(){
   if(!pollMon.active) return 15000;
   if(pollMon.fail) return Math.min(60000, 2000 * Math.pow(2, pollMon.fail));
-  return 2000;
+  return window.MimiPerformance?.snapshot().mode === 'priority' ? 5000 : 2000;
 }
 async function refreshMonitor(){
-  if(pollMon.busy) return;             // 上一次没回来就不叠加请求
+  if(pollMon.busy || !monitorVisible()) return;
   pollMon.busy = true;
   try{
-    const d = await api('/api/monitor');
+    const d = await api(showMonitorImages() ? '/api/monitor' : '/api/monitor?preview=0');
+    if(!monitorVisible()) return;
+    const latest = showMonitorImages() ? d.latest || [] : [];
     const card = $('#monitorCard');
     pollMon.active=!!d.current;
     if(!d.current){ card.style.display = 'none'; pollMon.fail = 0; return; }
@@ -180,7 +210,7 @@ async function refreshMonitor(){
     $('#monitor').innerHTML = rows.map(([k,v]) =>
       `<div class="mon-row"><span class="mon-key">${esc(k)}</span><span class="mon-val">${esc(v)}</span></div>`).join('')
       + (prompt ? `<div class="hint" style="margin-top:8px;max-height:70px;overflow:auto">${esc(prompt.slice(0,300))}</div>` : '')
-      + `<div class="mon-imgs">${(d.latest||[]).map(i => {
+      + `<div class="mon-imgs">${latest.map(i => {
           const safe = (typeof safeMediaURL==='function') ? safeMediaURL(i.url) : i.url;
           return safe ? `<img src="${esc(safe)}" data-url="${esc(safe)}" data-name="${esc(i.name)}" class="monimg" loading="lazy" alt="">` : '';
         }).join('')}</div>`;
@@ -202,6 +232,8 @@ async function refreshMonitor(){
 }
 
 document.addEventListener('visibilitychange', ()=>{
+  if(window.MimiPerformance) return;
+  pollSt.paused = document.hidden;
   if(!document.hidden && !authStopped){
     pollSt.fail = 0; pollMon.fail = 0;
     refreshStatus();

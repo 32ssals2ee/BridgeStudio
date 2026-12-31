@@ -1,3 +1,53 @@
+function performanceSettings(){
+  const cpu = $('#cpuPreference');
+  const label = taskElement('label','preference','资源模式');
+  const select = document.createElement('select');
+  select.id = 'performanceMode';
+  select.append(new Option('标准','standard'),new Option('生图优先','priority'));
+  label.append(select);
+  const note = taskElement('div','hint');
+  note.id = 'performanceNote';
+  select.setAttribute('aria-describedby',note.id);
+  function render(){
+    select.value = jobPerformance.snapshot().mode;
+    note.textContent = select.value === 'priority'
+      ? '保留采样进度，缩小图库索引批次。需要时在创作台点「查看中间预览」。'
+      : '创作台自动显示生成中的预览。可在进度条下关闭。';
+  }
+  select.onchange = () => {
+    jobPerformance.select(select.value);
+    try { localStorage.setItem(jobPerformance.key,select.value); }
+    catch { toast('当前页面已切换，资源模式未保存'); }
+  };
+  window.addEventListener('mimi:performance',render);
+  render();
+  cpu.before(label,note);
+  const background = taskButton('进入纯后台','',()=>{
+    hint.textContent = '请在桌面端关闭主窗口时选「释放界面，进入纯后台」。已记住其他操作时，先从托盘右键菜单的「关闭主窗口时」恢复询问。';
+  });
+  background.id = 'studioBackground';
+  const hint = taskElement('div','hint',window.bridgeNativeComfy === true
+    ? '支持此操作的桌面端会保存草稿、核对任务并释放窗口，仅本次生效。可从托盘重新打开。'
+    : '纯后台仅支持桌面主窗口。请在桌面端操作，之后可从托盘重新打开。');
+  hint.id = 'backgroundNote';
+  hint.setAttribute('role','status');
+  background.setAttribute('aria-describedby',hint.id);
+  const row = taskElement('div','preference','桌面窗口');
+  row.append(background);
+  cpu.before(row,hint);
+  $('#cpuNotice').textContent = '仅影响桌面界面，下次打开桌面窗口时生效';
+  // WorkbenchGrid replaces the toolbar chips on hide, restore and workflow changes.
+  const syncLayout = () => {
+    jobPerformance.update();
+    if(!showMonitorImages()) $('#monitor .mon-imgs')?.replaceChildren();
+  };
+  new MutationObserver(syncLayout).observe($('#composerTools'),{childList:true,subtree:true});
+  syncLayout();
+  $('#panelHost').addEventListener('load',event=>{
+    if(event.target.matches('iframe.panel-frame')) jobPerformance.notifyPanel(event.target);
+  },true);
+}
+
 (() => {
   const root = document.documentElement;
   const control = (id, key, initial) => {
@@ -37,6 +87,7 @@
   };
   reduce.addEventListener('change',()=>syncMotion(motion.value));
   window.addEventListener('storage', e=>{if(e.key===motionKey)syncMotion(e.newValue);});
+  if(window.MimiPerformance) performanceSettings();
   if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname)) return;
   const cpuMode=$('#cpuMode');
   const rendering=body=>api('/api/status/renderer',{method:'POST',body:JSON.stringify(body)});
@@ -48,7 +99,7 @@
       try {
         const result=await rendering({cpu:cpuMode.checked});
         cpuMode.checked=result.cpu;
-        $('#cpuNotice').textContent='重启桌面端后生效';
+        $('#cpuNotice').textContent='已保存，下次打开桌面窗口时生效';
       } catch(error) {cpuMode.checked=!cpuMode.checked;toast(error.message);}
       finally{cpuMode.disabled=false;}
     };
@@ -143,10 +194,11 @@
   }
   function schedule(){
     clearTimeout(timer);
-    if(!document.hidden && !paused)timer=setTimeout(refresh,dialog.open||samples.length<2?2100:10000);
+    if(visible && !paused)
+      timer=setTimeout(refresh,dialog.open||samples.length<2?2100:10000);
   }
   async function refresh(){
-    if(busy || paused || document.hidden) return;
+    if(busy || paused || !visible) return;
     busy=true;
     try{
       const data=await api('/api/status/metrics',{cache:'no-store',timeout:5500});
@@ -166,7 +218,13 @@
     if(paused){clearTimeout(timer);$('#machineClock').textContent='已暂停';}
     else refresh();
   };
-  document.addEventListener('visibilitychange',()=>document.hidden?clearTimeout(timer):refresh());
+  let visible = !document.hidden;
+  window.addEventListener('mimi:performance',({detail})=>{
+    if(visible === detail.visible) return;
+    visible = detail.visible;
+    if(visible) refresh();
+    else clearTimeout(timer);
+  });
   refresh();
 })();
 
@@ -405,6 +463,7 @@ const workspaceShell = (() => {
   }
   function activate(route, label, local) {
     const changed = route !== active;
+    if(changed && window.MimiPerformance) jobPerformance.activate(route);
     routeDrawer(route, changed);
     if (changed && compact.matches) showContext(false);
     active = route;
