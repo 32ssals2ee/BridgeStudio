@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 import hashlib
@@ -15,7 +16,8 @@ from ..comfy import _MEDIA_KIND
 from ..comfy_media import _safe_filename, _safe_subfolder
 from ..filelock import FileLock
 from ..output import CliError, E_BAD_PARAM, E_VALIDATION, E_WF_INVALID
-from . import queue, run_api
+from . import batch_snapshot, queue, run_api, work_index
+from .batch_snapshot import encode as _encode
 
 MAX_BATCH = 50
 MAX_RECENT = 100
@@ -48,7 +50,7 @@ def _check_gateway_target(target, url):
 
 
 def _schema(db):
-    if db.execute('PRAGMA user_version').fetchone()[0] > 1:
+    if db.execute('PRAGMA user_version').fetchone()[0] > 2:
         raise CliError('ledger_version', '请使用支持此批次账本的新版程序')
     db.executescript("""
         CREATE TABLE IF NOT EXISTS batches (
@@ -67,6 +69,19 @@ def _schema(db):
         CREATE TABLE IF NOT EXISTS snapshots (
             job_id TEXT PRIMARY KEY, params TEXT NOT NULL, graph TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS work_objects (
+            object_id TEXT PRIMARY KEY, body TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS work_inputs (
+            job_id TEXT PRIMARY KEY, template_id TEXT NOT NULL, spec_id TEXT NOT NULL,
+            mode TEXT NOT NULL CHECK(mode IN ('graph','template'))
+        );
+        CREATE TABLE IF NOT EXISTS batch_drafts (
+            operation_id TEXT PRIMARY KEY, workflow TEXT NOT NULL, content TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS relay_uploads (
+            operation_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, prepared TEXT NOT NULL, ref TEXT
+        );
         CREATE TABLE IF NOT EXISTS blocks (
             operation_id TEXT PRIMARY KEY, code TEXT NOT NULL
         );
@@ -74,8 +89,9 @@ def _schema(db):
         CREATE INDEX IF NOT EXISTS receipts ON jobs(prompt_id) WHERE prompt_id IS NOT NULL;
         CREATE INDEX IF NOT EXISTS unfinished ON jobs(operation_id)
             WHERE status NOT IN ('completed','cancelled','failed');
-        PRAGMA user_version=1;
     """)
+    work_index.schema(db)
+    db.execute('PRAGMA user_version=2')
 
 
 @contextmanager
@@ -89,7 +105,7 @@ def _ledger(capability=None):
     try:
         path = config.global_state_dir('batches') / 'ledger.sqlite3'
         with closing(sqlite_util.connect(path)) as db:
-            sqlite_util.ensure_schema(db, path, 'batches-v1-blocks', _schema)
+            sqlite_util.ensure_schema(db, path, 'batches-v2-works', _schema)
             db.row_factory = sqlite3.Row
             yield db
     except (sqlite3.Error, OSError) as exc:
@@ -102,11 +118,11 @@ def _lock(operation_id, *, timeout):
     return FileLock(config.global_state_dir('batches/locks') / (key + '.lock'), timeout=timeout, required=True)
 
 
-def _encode(value):
-    try:
-        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
-    except (ValueError, TypeError, OverflowError, RecursionError):
-        raise CliError(E_BAD_PARAM, '请提供有效的 JSON 输入') from None
+def work_input(db, job_id):
+    """仅供本机管理员在账本内查阅、恢复或接力。"""
+    if _gateway.get() is not None or not plugins.is_local_admin_context():
+        raise CliError('forbidden', '作品快照仅限本机管理员')
+    return batch_snapshot.read(db, _identifier(job_id))
 
 
 def _identifier(value):
@@ -211,8 +227,10 @@ def tray(paused=None):
 
 
 def _check_prepared(prepared, workflow):
-    if (not isinstance(prepared, dict) or prepared.get('submitted') is not False
-            or not isinstance(prepared.get('spec'), dict) or prepared['spec'].get('id') != workflow
+    if not isinstance(prepared, dict):
+        raise CliError(E_BAD_PARAM, '请提供对应工作流的未提交预检结果')
+    spec = prepared.get('frozen_spec', prepared.get('spec'))
+    if (prepared.get('submitted') is not False or not isinstance(spec, dict) or spec.get('id') != workflow
             or not isinstance(prepared.get('params'), dict)):
         raise CliError(E_BAD_PARAM, '请提供对应工作流的未提交预检结果')
     graph = prepared.get('graph')
@@ -225,9 +243,9 @@ def _check_prepared(prepared, workflow):
     registry.validate_workflow_value(prepared['params'])
 
 
-def _freeze(request, url, prepared):
+def _freeze(db, request, url, prepared):
     target = request['target']
-    jobs, snapshots = [], []
+    jobs, snapshots = [], batch_snapshot.Snapshots()
     with (run_api.BatchClient(base_url=url) if prepared is _UNPREPARED else nullcontext()) as client:
         for position, item in enumerate(request['items']):
             _target(target, url)
@@ -236,10 +254,9 @@ def _freeze(request, url, prepared):
                 result = run_api.prepare_submission(item['workflow'], item['params'], client=client,
                                                     include_defaults=True)
             _check_prepared(result, item['workflow'])
-            raw = _encode(result['graph'])
             job_id = uuid.uuid4().hex
-            jobs.append((job_id, request['operation_id'], position, item['workflow'], hashlib.sha256(raw).hexdigest()))
-            snapshots.append((job_id, _encode(result['params']).decode(), raw.decode()))
+            graph_hash = snapshots.add(db, job_id, result, registered=prepared is _UNPREPARED)
+            jobs.append((job_id, request['operation_id'], position, item['workflow'], graph_hash))
     _target(target, url)
     return jobs, snapshots
 
@@ -259,8 +276,8 @@ def accept(request: dict) -> dict:
     return _accept(request, _UNPREPARED)
 
 
-def accept_prepared(request: dict, prepared: dict) -> dict:
-    """仅供受信适配器在服务端预检后调用。幂等键不含展开随机种子后的执行图。"""
+def accept_prepared(request: dict, prepared: dict | Callable[[sqlite3.Connection, str, str], dict]) -> dict:
+    """受信适配器传预检结果或锁内工厂 (db, url, digest)。幂等键只取原始输入。"""
     return _accept(request, prepared)
 
 
@@ -292,6 +309,8 @@ def _accept(request, prepared):
                 raise CliError(E_BAD_PARAM, '请核对工作流、参数和抽取结果')
             if 'graph' in request or 'prepared' in request or 'graph' in item or 'prepared' in item:
                 raise CliError(E_BAD_PARAM, '批次请求不能直接指定执行图或预检结果')
+            if 'origin' in item and (prepared is _UNPREPARED or not isinstance(item['origin'], dict)):
+                raise CliError(E_BAD_PARAM, '作品来源只能由接力服务登记')
         lock = _lock(operation_id, timeout=30)
         try:
             lock.acquire()
@@ -304,15 +323,25 @@ def _accept(request, prepared):
             existing = _existing(db, operation_id, digest)
             if existing:
                 return existing
+            factory = callable(prepared)
+            pending = db.execute('SELECT request_hash FROM relay_uploads WHERE operation_id=?',
+                                 (operation_id,)).fetchone()
+            if pending and (not factory or pending[0] != digest):
+                raise CliError('operation_conflict', '操作 ID 已用于其他输入', '请核对原批次')
             url = _target(target)
-            jobs, snapshots = _freeze(request, url, prepared)
+            if factory:
+                prepared = prepared(db, url, digest)
+            jobs, snapshots = _freeze(db, request, url, prepared)
+            drafts = {} if _gateway.get() else batch_snapshot.capture_draft(request, prepared)
             with sqlite_util.immediate_tx(db):
                 db.execute('''INSERT INTO batches(operation_id, batch_id, target, url, created, request_hash, request)
                               VALUES(?,?,?,?,?,?,?)''',
                            (operation_id, uuid.uuid4().hex, target, url, time.time(), digest, raw.decode()))
                 db.executemany('''INSERT INTO jobs(job_id, operation_id, position, workflow, graph_hash)
                                   VALUES(?,?,?,?,?)''', jobs)
-                db.executemany('INSERT INTO snapshots(job_id, params, graph) VALUES(?,?,?)', snapshots)
+                snapshots.write(db, request, drafts)
+                if factory:
+                    db.execute('DELETE FROM relay_uploads WHERE operation_id=?', (operation_id,))
             return _summary(db, operation_id)
         finally:
             lock.release()
@@ -388,15 +417,13 @@ def _dispatch(db, batch, client, limit, stopping):
     for _ in range(limit):
         if stopping():
             break
-        job = db.execute('''SELECT jobs.*, params, graph FROM jobs JOIN batches USING(operation_id)
-                            JOIN snapshots USING(job_id)
+        job = db.execute('''SELECT jobs.* FROM jobs JOIN batches USING(operation_id)
                             WHERE operation_id=? AND status='accepted' AND NOT paused
                             ORDER BY position LIMIT 1''', (operation_id,)).fetchone()
         if job is None:
             break
         _target(*target)
-        prepared = {'spec': {'id': job['workflow']}, 'params': json.loads(job['params']),
-                    'graph': json.loads(job['graph'])}
+        prepared = work_input(db, job['job_id'])
         try:
             result = run_api.submit_prepared(
                 prepared, validate=True, expected_target=target, client=client,

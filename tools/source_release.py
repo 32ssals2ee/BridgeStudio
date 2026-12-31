@@ -153,6 +153,10 @@ GROUPS['plugins/intake/intake_core'] += ' catalog.py catalog_query.py catalog_sc
 GROUPS['tests'] += ' test_catalog.py test_catalog_query.py test_catalog_scan.py'
 GROUPS['docs'] += ' resource-catalog.md'
 GROUPS['companions/desktop'] += ' MaintenanceGate.cs Registration.cs Setup.cs SetupPlan.cs build_setup.py portable-manifests.json'
+GROUPS['py/agentbridge/services'] += ' batch_snapshot.py work_index.py studio_works.py studio_relay.py work_assets.py'
+GROUPS['web/static'] += ' work-history.js work-history.css'
+GROUPS['tests'] += ' test_batch_snapshot.py test_studio_works.py work-history.test.cjs'
+GROUPS['docs'] += ' work-history.md'
 GROUPS['docs'] += ' contracts-v1.md contracts-v1.json'
 
 

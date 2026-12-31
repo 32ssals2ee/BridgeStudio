@@ -66,6 +66,17 @@ def setup(ctx):
         return studio_chain.execute(ctx, body)
 
     ctx.register_route('POST', '/api/studio/chain', private(chain))
+
+    def works(body):
+        from agentbridge.services import studio_works
+        return studio_works.execute(body)
+
+    def relay(body):
+        from agentbridge.services import studio_relay
+        return studio_relay.execute(body)
+
+    ctx.register_route('POST', '/api/studio/works', private(works))
+    ctx.register_route('POST', '/api/studio/relay', private(relay))
     for name, (handler, title) in studio.OPERATIONS.items():
         ctx.register_route('POST', '/api/studio/' + name, _route(handler))
         if name not in ('queue', 'cancel'):

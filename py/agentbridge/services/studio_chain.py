@@ -19,7 +19,7 @@ _records = {}
 _PENDING = 'bridge-chain-pending.png'
 
 
-def _stage(stage, *, slot=None, follow=None):
+def _stage(stage, *, slot=None, follow=None, include_prepared=False):
     require(isinstance(stage, dict) and stage.keys() == {'workflow', 'params'}
             and isinstance(stage['workflow'], str) and isinstance(stage['params'], dict))
     params = stage['params'].copy()
@@ -30,7 +30,7 @@ def _stage(stage, *, slot=None, follow=None):
         require(positive and follow, '联动需要两个工作流都映射正向提示词')
         params.pop('__studio_words', None)
         params[positive] = follow
-    prepared = run_api.prepare_submission(stage['workflow'], params, dry_run=True)
+    prepared = run_api.prepare_submission(stage['workflow'], params, dry_run=True, include_defaults=include_prepared)
     spec = prepared['spec']
     raw = _encode(prepared['graph'])
     require(len(raw) <= 16 << 20, '工作流超过 16 MiB')
@@ -64,6 +64,8 @@ def _stage(stage, *, slot=None, follow=None):
         target = live.get(image, {})
         require(target.get('class_type') in ('LoadImage', 'LoadImageMask') and port == 'image'
                 and target['inputs'][port] == _PENDING, '图片槽未连到输出，或已被其他参数覆盖')
+    if include_prepared:
+        return dict(prepared, graph=graph), image
     return graph, text, image, settings
 
 
@@ -103,14 +105,17 @@ def _output(client, pid, handle):
     raise CliError('comfy_timeout', '等待一采超时')
 
 
-def _transfer(client, image, handle):
+def _transfer(client, image, handle=None, *, before_upload=None):
     suffix = Path(image['filename']).suffix.lower()
     require(suffix in ('.png', '.jpg', '.jpeg', '.webp'), '仅支持 PNG、JPEG 和 WebP')
     raw, _ = client.view_bytes(image['filename'], image['subfolder'], max_bytes=64 << 20)
-    handle.check_cancel()
+    if handle is not None:
+        handle.check_cancel()
     with tempfile.TemporaryDirectory(prefix='studio-chain-') as directory:
         copy = Path(directory) / ('chain-' + secrets.token_hex(12) + suffix)
         copy.write_bytes(raw)
+        if before_upload:
+            before_upload()
         uploaded = client.upload_image(copy, overwrite=False, require_receipt=True)
     require(uploaded['type'] == 'input' and registry.valid_input_ref(uploaded['ref']), '上传引用无效')
     return uploaded['ref']
