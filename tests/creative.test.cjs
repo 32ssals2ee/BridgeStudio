@@ -285,9 +285,13 @@ test('run can disappear and recover before preview and confirmation without bloc
   const h=await studioHarness({previzAvailable:false,runAvailable:false});
   h.calls.length=0;
   h.ctx.preview();
-  await h.button('actions','出图 · 缺少 run').onclick();
+  const missing = h.button('actions','出图 · 缺少 run');
+  assert.match(missing.title,/诊断.*重新检查/);
+  await missing.onclick();
   assert.deepEqual(h.calls,['availability']);
-  assert.match(h.get('toast').textContent,/run.submit/);
+  assert.match(h.get('toast').textContent,/run[.]submit.*插件与账号.*插件管理.*诊断/);
+  assert.match(h.get('toast').textContent,/回填.*导出/);
+  assert.doesNotMatch(h.get('toast').textContent,/启用 run/);
   await h.button('actions','写入创作台').onclick();
   assert.deepEqual(h.calls,['availability','creative.inspect','creative.fill']);
   h.available=true;

@@ -2,7 +2,14 @@
 
 第三方插件使用 API 2 和 [进程 SDK 1](workers.md)。直接复制[最小调用示例](../examples/plugins/sdk_demo/plugin.py)及其[清单](../examples/plugins/sdk_demo/manifest.json)即可读取已授权的工作流整理信息。
 
-以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 `plugins/textsize/`，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。已有 API 1 行为用随包的 [hello 示例](../plugins/hello/README.md)验证。
+以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 `plugins/textsize/`，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。随包的 [hello 示例](../plugins/hello/README.md)使用官方 API 1 兼容入口。第三方插件需要独立进程版 API 2。
+
+## 将旧插件迁移到独立进程
+
+1. 按[插件管理与恢复](plugin-management.md)备份原实例资料，在独立开发副本核对 API、插件 ID 和数据版本。旧清单省略 `api` 或声明 API 1 时，先取得作者适配版或迁移入口。只修改版本号或填写 `execution: inprocess` 无法恢复同进程接口。
+2. 把计算逻辑从面板回调移到接收和返回 JSON 的处理器。只需本地能力或路由时可沿用下方 `textsize` 的注册方式。旧面板的开关和输入项可改成声明式 `settings`，参考[设置清单](../examples/plugins/tag_report/manifest.json)与[读取示例](../examples/plugins/tag_report/plugin.py)。同进程的静态页、交互面板、CLI、事件和钩子没有直接对应的进程接口。清单 `ui` 的位置声明也不会挂载页面。依赖这些交互时请先保留旧工程和匹配的资料副本，列出仍需宿主支持的操作。
+3. 需要读取宿主数据时，按[SDK 1](workers.md)在 API 2 清单里声明 `sdk: 1`、依赖及对应权限。参照 `sdk_demo` 在处理器内调用指定提供方。读取选定素材参考 [resource_demo](../examples/plugins/resource_demo/plugin.py)，原样传递作用域、资源 ID 和版本。读取原私有键值需声明 `permissions.storage`，保持原插件 ID，按 `data_version` 验证兼容性。升级前在副本演练数据转换与还原。
+4. 先验证只读样本、拒绝和取消，再试停用、重开与恢复。若显示「故障停用」，在「诊断」核对阶段和错误码，修复后点「重试」。确认目录只注册一次、资料可读，再发布适配包。[进程故障演练](workers.md)
 
 ## 修改既有功能前
 
@@ -60,7 +67,7 @@ def setup(ctx):
 
 ## 随包同进程模块的工作台面板
 
-如需面板，先创建 `plugins/textsize/static/index.html`，再把下面两行加到 `setup(ctx)` 末尾。只提供能力和路由的插件可跳过此步。
+以下代码仅供发行清单内的同进程模块参考，示意如何挂载模块自己的 `static/index.html`。上面的第三方 `textsize` 示例到「验证注册结果」即可，进程 SDK 未提供这两个方法。
 
 ```python
     ctx.register_static("/plugin/textsize", "static")
@@ -128,7 +135,7 @@ node --test tests/plugin-manage-ui.test.cjs
 - 调用能力时填写完整的 `capability` 名称，最长 128 个字符。直接使用插件路由时可省略，宿主只检查提供方是否已加载。
 - 宿主读取前 64 项，忽略格式错误、重复或指向自己的声明。声明用于管理页提示，不影响启动顺序，也不授予调用权限。
 
-调用时仍须指定提供方。遇到 `capability_not_found` 时，提示用户启用对应插件，保留其他操作。验证联动时，先关闭提供方，再启用并重载，检查功能能否恢复、同名能力是否仍选中指定提供方，以及路由和按钮是否只出现一次。
+调用时仍须指定提供方。遇到 `capability_not_found` 时保留其他操作。核心提供方引导到插件管理的「诊断」，可选提供方按实际状态提示启用、装回或重试。用隔离副本模拟核心缺失，或关闭再启用可选提供方，检查功能恢复、同名能力仍选中指定提供方、路由和按钮只出现一次。
 
 ## 随包同进程模块的设置、任务、事件与诊断
 

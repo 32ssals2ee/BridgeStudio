@@ -114,10 +114,14 @@ def fault_entry(pid, stage, code):
     from .worker import FAILURES
     if stage not in ('start', 'call') or not isinstance(code, str) or code not in FAILURES:
         stage, code = 'start', 'worker_storage'
-    phase = '初始化' if stage == 'start' else '调用'
     category = 'permission' if code == 'permission_denied' else 'runtime'
-    return dict(dir=pid, kind='worker_disabled', category=category, stage=stage, code=code, trace='',
-                error=f'{phase}失败，已停用：{FAILURES[code]}（{code}）。修复后请重新启用。')
+    phase = '初始化' if stage == 'start' else '调用'
+    error = f'{phase}阶段：{FAILURES[code]}（{code}）。'
+    if code == 'worker_init':
+        error += '请核对入口与依赖。旧面板需适配独立进程，见手册「插件开发」。'
+    if stage == 'call':
+        error += '插件已停用，修复后请在「诊断」中点「重试」。'
+    return dict(dir=pid, kind='worker_disabled', category=category, stage=stage, code=code, trace='', error=error)
 
 
 def save_fault(entry):

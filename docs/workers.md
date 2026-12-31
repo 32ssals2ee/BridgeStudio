@@ -74,7 +74,7 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 
 处理器调用 `ctx.call_capability('workflow.meta', {}, plugin='workflow')`，返回 `{plugin, name, result}`。使用稳定资源 ID 和版本、分页小对象或已提交的任务 ID。设置通过 `ctx.settings.get` 和 `get_all` 读取。临时文件写到 `ctx.temp_dir()`，每次请求结束清理。私有文件用 `ctx.facade.fs_write` 等门面管理，相对目录为实例下的 `.state/plugin_data/<id>`。门面文件和外部服务的成功写入独立提交。用户资源由资源服务管理。
 
-旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。老版本 API 1 的随包 hello 仍由官方入口加载。
+旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。随包 hello 仍由官方 API 1 入口加载。第三方 API 1 插件按[旧插件迁移步骤](plugin-dev.md)适配，并核对[原实例资料](plugin-management.md)。
 
 ## 按需启动与外部工具适配
 
@@ -95,7 +95,7 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 ## 运行词频示例
 
 1. 在独立开发副本中，把 `plugins/hello/wordstats/` 复制到空缺的 `plugins/wordstats/`。确认清单的 `id` 与顶层目录同名。[示例清单](../plugins/hello/wordstats/manifest.json)
-2. 启动该副本，打开「设置 → 插件管理」，确认 `wordstats` 已加载。在已登录的同源上下文向 `POST /api/wordstats/count` 发送下方 JSON，或由插件调用 `wordstats.count` 并指定提供方 `wordstats`。
+2. 启动该副本，打开「管理 → 设置 → 插件与账号 → 插件管理」，确认 `wordstats` 已加载。在已登录的同源上下文向 `POST /api/wordstats/count` 发送下方 JSON，或由插件调用 `wordstats.count` 并指定提供方 `wordstats`。
 3. 检查结果中 `total` 为 3、`unique` 为 2，`top` 中 `rain` 出现两次。此示例按中英文逗号和换行拆分，合并大小写与连续空白。`limit` 默认为 20，允许 1 至 100 的整数。
 
 ```json
@@ -115,7 +115,7 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 ## 恢复与对账
 
 - 消息协议 v1 使用 UTF-8 单行 JSON，每帧上限 1 MiB，包含请求序号、私有快照及必要上下文。每次处理最多八次只读宿主调用，计入总时限。输入无效返回 bad_param，并发槽满返回 worker_busy。业务参数错误或取消用 `PluginError('cancelled', '用户取消')` 等明确表示，空候选可正常返回空数组。越权和协议错误会停用插件。
-- 在临时实例复制[故障清单](../examples/plugins/fault_demo/manifest.json)和[故障入口](../examples/plugins/fault_demo/plugin.py)到 `plugins/fault_demo`。用同源本机管理员会话向 `POST /api/fault_demo/run` 发送 `{"mode":"exception"}`。可分别换成 timeout、crash、invalid、oversize、denied。每轮故障后先核对目录及日志，显式启用后再测下一项。发送空对象恢复正常调用，cancel 验证业务取消。
-- 在 `GET /api/plugins` 查看 status、error 和 fault 的 stage/code。故障记录独立保存在全局 `.state/plugin_faults/<id>.json`。刷新、重启、升级和回滚均保留停用。修复后通过管理页或 `POST /api/plugins/enable` 提交 `{"id":"fault_demo"}`。重试成功才清除标记。需要只运行核心时，在启动宿主进程前设置环境变量 `AGENT_BRIDGE_CORE_ONLY=1`。诊断摘要的 missing_core 列出缺失的核心 ID。
+- 在临时实例复制[故障清单](../examples/plugins/fault_demo/manifest.json)和[故障入口](../examples/plugins/fault_demo/plugin.py)到 `plugins/fault_demo`。用同源本机管理员会话向 `POST /api/fault_demo/run` 发送 `{"mode":"exception"}`。可分别换成 timeout、crash、invalid、oversize、denied。每轮故障后先核对目录及日志，点「重试」恢复后再测下一项。发送空对象恢复正常调用，cancel 验证业务取消。
+- 在 `GET /api/plugins` 查看 status、error 和 fault 的 stage/code。故障记录独立保存在全局 `.state/plugin_faults/<id>.json`。刷新、重启、升级和回滚均保留停用。修复后在插件管理「诊断」页点「重试」，或向 `POST /api/plugins/enable` 提交 `{"id":"fault_demo"}`。重试成功才清除标记。需要只运行核心时，在启动宿主进程前设置环境变量 `AGENT_BRIDGE_CORE_ONLY=1`。诊断摘要的 missing_core 列出缺失的核心 ID。
 - 修正原因后，本机管理员可在空闲时调用 `POST /api/meta/restart-worker`，正文为 `{"plugin":"wordstats"}`。核对 `reset` 后重试只读样本。接口沿用会话和来源校验。
 - 进程重启会丢失内存状态。外部写入先按业务编号核对回执。ZIP 安装时可向 `install_local` 提供 expected_sha256 核对包摘要。宿主在新登记、加载和还原时核对目录摘要，旧登记在下次版本切换时补齐。回归命令为 `python -I -B -X utf8 tests/offline.py tests/test_plugin_isolation.py`。[插件诊断](plugin-management.md)

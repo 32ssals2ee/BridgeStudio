@@ -229,7 +229,7 @@ def _validate_package_manifest(staging: Path, *, official_id=None) -> dict:
         raise _bad("manifest.version 必须是 major.minor.patch 形式")
     api = manifest.get('api', 1)
     if type(api) is not int or (api != plugins.API_VERSION and not (official_id and api == 1)):
-        raise _bad('插件 API 不兼容，第三方插件包需要 API 2')
+        raise _bad('插件 API 不兼容。第三方插件包需要 API 2 和独立进程入口。请向作者获取适配版，迁移步骤见手册「插件开发」。')
     minver = manifest.get("min_framework_version")
     if minver is not None:
         if not isinstance(minver, str) or not _VERSION.fullmatch(minver):

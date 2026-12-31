@@ -500,6 +500,84 @@ def setup(ctx):
         self.assertEqual(self._item('alpha')['status'], 'loaded')
         self.assertEqual(item_before['status'], 'loaded')
 
+    def test_legacy_disabled_and_removed_only_affect_extensions(self):
+        host = self.plugins
+        self.config.update(lambda cfg: cfg.update(disabled_plugins=['run', 'alpha']))
+        removed = {pid: {'archive': pid + '-20260101-000000'} for pid in ('run', 'beta')}
+        registry = self.config.global_state_dir() / 'plugin_registry.json'
+        registry.write_text(json.dumps(dict(packages={}, removed=removed)), encoding='utf8')
+        host.discover(refresh=True)
+        with host.request_context('admin', '127.0.0.1'):
+            def missing():
+                return self._decode(self.server.api_plugins_diagnostics({}))[1]['data']['missing_core']
+
+            self.assertIn('run', missing())
+            self.assertNotIn('run', {row['id'] for row in host.catalog()})
+            manifest = {'id': 'run', 'api': 2, 'version': '1.0.0'}
+            _write_plugin(self.pdir, 'run', manifest, 'def setup(ctx): raise ValueError("failed")')
+            self.assertFalse(host.set_enabled('run', True)['loaded'])
+            self.assertEqual(self._item('run')['status'], 'error')
+            self.assertIn('run', missing())
+            _write_plugin(self.pdir, 'run', manifest,
+                          "def setup(ctx): ctx.register_capability('run.submit', lambda: 1)")
+            self.assertTrue(host.set_enabled('run', True)['loaded'])
+            host.discover(refresh=True)
+            self.addCleanup(host._retire, next(ctx for ctx in host.discover() if ctx.plugin_id == 'run'))
+            self.assertNotIn('run', missing())
+            self.assertEqual(self._item('run')['group'], 'core')
+            for action in (lambda: host.set_enabled('run', False), lambda: host.uninstall('run')):
+                with self.assertRaises(self.CliError) as error:
+                    action()
+                self.assertEqual(error.exception.code, 'forbidden')
+            rows = self._decode(self.server.api_plugins({}))[1]['data']['catalog']
+            status = {item['id']: item['status'] for item in rows}
+            self.assertEqual((status['run'], status['alpha'], status['beta']), ('loaded', 'disabled', 'removed'))
+        with host.request_context('viewer', '127.0.0.1'), self.assertRaises(self.CliError):
+            self.server.api_plugins_diagnostics({})
+
+    def test_legacy_extension_migration_preserves_private_data_on_retry(self):
+        import io
+        import zipfile
+        from agentbridge import plugin_packages
+
+        pid = 'oldpanel'
+        old = dict(id=pid, version='1.0.0', api=1, execution='inprocess', permissions={'storage': True})
+        panel = "def setup(ctx): ctx.register_panel({'id':'oldpanel', 'title':'Legacy'})"
+        store = self.plugins.PluginStore(pid)
+        store.set('name', 'retained')
+        original = store.path.read_bytes()
+        for api, code in [(1, 'bad_param'), (2, 'plugin_error')]:
+            with self.subTest(api=api):
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, 'w') as archive:
+                    archive.writestr('manifest.json', json.dumps(dict(old, api=api)))
+                    archive.writestr('plugin.py', panel)
+                with self.assertRaises(self.CliError) as error:
+                    plugin_packages.install_local(buf.getvalue(), confirm=True, activate=True)
+                self.assertEqual(error.exception.code, code)
+                self.assertIn('独立进程', error.exception.message)
+                self.assertNotIn('已停用', error.exception.message)
+                self.assertFalse((self.pdir / pid).exists())
+                self.assertEqual(store.path.read_bytes(), original)
+
+        _write_plugin(self.pdir, pid, old, panel)
+        self.assertFalse(self.plugins.set_enabled(pid, True)['loaded'])
+        self.assertIn('API 版本 2', self._item(pid)['error'])
+        _write_plugin(self.pdir, pid, dict(old, api=2), panel)
+        self.assertFalse(self.plugins.set_enabled(pid, True)['loaded'])
+        item = self._item(pid)
+        self.assertEqual(item['fault'], {'stage': 'start', 'code': 'worker_init'})
+        self.assertIn('面板', item['error'])
+        self.assertEqual(item['panels'], [])
+        self.assertEqual(store.path.read_bytes(), original)
+        self.assertFalse(self.plugins.set_enabled(pid, True)['loaded'])
+        _write_plugin(self.pdir, pid, dict(old, api=2),
+                      "def setup(ctx): ctx.register_capability('oldpanel.read', lambda: ctx.store.get('name'))")
+        self.assertTrue(self.plugins.set_enabled(pid, True)['loaded'])
+        self.assertEqual(self._item(pid)['execution'], 'process')
+        self.assertNotIn('fault', self._item(pid))
+        self.assertEqual(self.plugins.call_capability('oldpanel.read', plugin=pid)['result'], 'retained')
+
     def test_documented_api2_and_bundled_api1_examples(self):
         guide = (self.app / 'docs/plugin-dev.md').read_text(encoding='utf-8')
 

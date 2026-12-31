@@ -161,7 +161,7 @@ function preview(){
   $('preview').textContent=output()||'最终提示词';
   const count=S.s.pages.filter(p=>S.selection.has(p.id)).length;
   const generate=S.runAvailable===false
-    ?btn('出图 · 缺少 run',()=>send(true),'danger','请在插件管理中启用 run，点击重新检查')
+    ?btn('出图 · 缺少 run',()=>send(true),'danger','到「设置 → 插件与账号 → 插件管理 → 诊断」检查 run，修复后点击重新检查')
     :btn(count?'选中出图 · '+count:'本页出图',()=>send(true),'primary');
   const test=S.mode==='写词'&&testButton();
   $('actions').replaceChildren(btn('工作流',()=>workflowPicker()),btn('复制',async()=>{await navigator.clipboard.writeText(output());notify('已复制');}),
@@ -238,7 +238,7 @@ async function checkRun(){
   const {runAvailable}=await api('availability');
   if(typeof runAvailable!=='boolean')throw Error('无法确认出图插件状态，请重试');
   if(runAvailable!==S.runAvailable){S.runAvailable=runAvailable;preview();}
-  if(!runAvailable)throw Error('出图需要 run.submit，请在设置的插件管理中启用 run 后重试。仍可编辑、回填或导出文稿。');
+  if(!runAvailable)throw Error('出图核心 run.submit 不可用。请到「设置 → 插件与账号 → 插件管理 → 诊断」检查 run，修复后再点出图。仍可编辑、回填或导出文稿。');
 }
 async function submitPage(payload){
   const result=await api('submit',payload);

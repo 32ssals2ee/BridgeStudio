@@ -13,6 +13,9 @@
     filter: '',
     loadError: '',
     loadSeq: 0,
+    logSeq: 0,
+    missingCore: [],
+    diagnosticError: '',
     loading: false,
     busy: false,
     lastFocus: null,
@@ -188,6 +191,15 @@
       state.repository = Array.isArray(data.repository) ? data.repository : [];
       state.repositoryError = data.repository_error || '';
       state.localAdmin = data.local_admin === true;
+      state.missingCore = state.localAdmin
+        ? state.missingCore.filter(id => !state.catalog.some(item => item.id === id)) : [];
+      if (!state.localAdmin) {
+        state.diagnosticError = '';
+        for (var id of ['pluginLogBox', 'pluginDiagHint']) {
+          var element = byId(id);
+          if (element) element.textContent = '';
+        }
+      }
       state.catalogLoaded = true;
       state.loadError = '';
       return data;
@@ -238,7 +250,7 @@
       return w === 'leftover_staging' ? '留下临时目录，请查看排障说明' : w;
     });
     var message = label + ' ' + (displayName || res.id) + (res.version ? ' v' + res.version : '');
-    if (res.loaded === false && !res.removed) message += '（保持关闭，请手动启用）';
+    if (res.loaded === false && !res.removed) message += '（未加载，请在「已安装」按状态选择「启用」或「重试」）';
     toast([message].concat(warnings).join('，'));
   }
 
@@ -266,7 +278,8 @@
     try {
       var res = await api('/api/plugins/' + action, { method: 'POST', body: JSON.stringify(body) });
       if (action === 'reload') {
-        if (res && res.loaded === false) toast('重载失败：' + (res.error || '请查看日志与错误'));
+        if (res && res.fallback) toast('重载失败，仍在使用旧版本，请查看错误');
+        else if (res && res.loaded === false) toast('重载失败：' + (res.error || '请查看日志与错误'));
         else toast('已重载 ' + nameOf(item));
       } else if (action === 'enable') {
         if (res && res.loaded === false) toast('加载失败，请查看错误后重试');
@@ -332,6 +345,10 @@
     appendKV(body, '简介', item.description || item.summary || '（无简介）');
     appendKV(body, '作者', item.author || '—');
     appendKV(body, '分组', isCore(item) ? '核心底座模块' : '扩展工作台');
+    if (isCore(item)) appendKV(body, '核心保护', '随主程序维护。旧版的关闭、卸载记录不再阻止核心组件加载。');
+    if (item.official === false && item.api === 1 && item.status !== 'removed') {
+      appendKV(body, '旧插件迁移', '请核对清单。若为旧版，请备份原实例资料，向作者获取 API 2 独立进程版。迁移步骤见手册「插件开发」。');
+    }
     appendKV(body, 'API 版本', item.api);
     appendKV(body, '最低框架版本', item.min_framework_version || '—');
     if (item.execution) appendKV(body, '执行方式', item.execution === 'process' ? '独立进程' : '同进程');
@@ -391,6 +408,9 @@
     row.appendChild(main);
     if (item.summary) row.appendChild(node('div', 'plugin-manage-desc hint', item.summary));
     if (item.error) row.appendChild(node('div', 'plugin-manage-error', item.error));
+    if (isCore(item) && item.status === 'error') {
+      row.appendChild(node('div', 'hint', '请查看错误，排除故障后点「重试」。缺少程序文件时，请备份资料并修复主程序。'));
+    }
     if (item.status === 'removed') {
       row.appendChild(node('div', 'hint', item.can_restore ? '可从本地归档装回' : '本地归档不可用，可从插件仓库或本地包重新安装。'));
     }
@@ -462,7 +482,8 @@
     controls.setAttribute('aria-label', '插件列表');
     var active;
     views.forEach(function ([key, label, entries]) {
-      var btn = node('button', '', label + '（' + entries.length + '）');
+      var count = entries.length + (key === 'issues' ? state.missingCore.length : 0);
+      var btn = node('button', '', label + '（' + count + '）');
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(key === state.view));
       btn.onclick = function () {
@@ -518,12 +539,20 @@
       box.appendChild(warning);
     }
     var term = (state.filter || '').trim().toLowerCase();
+    var diagnosticError = state.view === 'issues' && state.diagnosticError;
+    if (diagnosticError) box.appendChild(node('div', 'pm-error-banner', diagnosticError));
+    var missing = state.view === 'issues' ? state.missingCore.filter(id => id.includes(term)) : [];
+    if (missing.length) {
+      box.appendChild(node('div', 'pm-error-banner', '核心组件未列出：' + missing.join('、') +
+        '。请先刷新列表。若仍缺失，请退出后台服务、备份资料并修复主程序，重开后再检查。'));
+    }
     var items = entries.filter(function (item) {
       if (!term) return true;
       return [item.name, item.id, item.summary, item.description].join(' ').toLowerCase().indexOf(term) >= 0;
     });
     if (!items.length) {
       state.pendingFocus = null;
+      if (missing.length || diagnosticError || state.loadError) return;
       var empty = {
         installed: '没有插件。', removed: '没有已卸载的插件。', updates: '没有可用更新。',
         repository: '插件仓库暂无条目。', issues: '当前没有插件异常。'
@@ -573,6 +602,9 @@
   function refreshPluginLogs() {
     var box = byId('pluginLogBox');
     if (!box || !state.localAdmin) return;
+    var seq = ++state.logSeq;
+    var catalog = state.catalog;
+    function current() { return seq === state.logSeq && catalog === state.catalog && state.localAdmin; }
     var filter = byId('pluginLogFilter');
     if (filter && filter.options) {
       var previous = filter.value;
@@ -587,16 +619,25 @@
     }
     var plugin = filter ? filter.value : '';
     api('/api/plugins/logs?limit=120' + (plugin ? '&plugin=' + encodeURIComponent(plugin) : ''), { timeout: 6000 }).then(function (data) {
-      if (!data || !Array.isArray(data.items)) return;
+      if (!current() || !data || !Array.isArray(data.items)) return;
       box.textContent = data.items.length ? data.items.map(function (it) {
         return new Date((it.ts || 0) * 1000).toLocaleTimeString() + ' [' + it.level + '] [' + it.plugin + '/' + it.category + '] ' + it.message + (it.detail ? '\n  ' + it.detail : '');
       }).join('\n') : '（没有插件日志）';
     }).catch(function (e) {
-      box.textContent = '读取失败：' + (e && e.message ? e.message : String(e));
+      if (current()) box.textContent = '读取失败：' + (e && e.message ? e.message : String(e));
     });
     api('/api/plugins/diagnostics', { timeout: 6000 }).then(function (diag) {
       var hint = byId('pluginDiagHint');
-      if (!hint || !diag) return;
+      if (!current()) return;
+      if (!diag) throw Error('诊断结果为空');
+      // 有目录的故障项已有「查看 / 重试」。缺少目录的核心组件只提示修复主程序。
+      var missing = (diag.missing_core || []).filter(id => !catalog.some(item => item.id === id));
+      if (state.diagnosticError || missing.join() !== state.missingCore.join()) {
+        state.diagnosticError = '';
+        state.missingCore = missing;
+        render();
+      }
+      if (!hint) return;
       var pkgs = diag.packages || {};
       var names = Object.keys(pkgs);
       hint.textContent = names.length ? ('本地安装记录：' + names.map(function (k) {
@@ -605,7 +646,11 @@
       }).join('、')) : '暂无插件包安装记录。';
     }).catch(function (e) {
       var hint = byId('pluginDiagHint');
-      if (hint) hint.textContent = '读取诊断失败：' + e.message;
+      if (!current()) return;
+      state.missingCore = [];
+      state.diagnosticError = '读取诊断失败，请刷新重试：' + e.message;
+      if (hint) hint.textContent = state.diagnosticError;
+      render();
     });
   }
 

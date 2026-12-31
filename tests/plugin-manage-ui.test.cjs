@@ -348,6 +348,78 @@ test('draw packages disclose compatibility and permissions before install or upd
   assert.ok(!h.state.calls.some(call => call.body));
 });
 
+test('missing core diagnostics distinguish absent files from a retryable failure and ignore stale results', async () => {
+  const h = manageHarness();
+  const box = h.get('pluginManageBox');
+  const run = pluginItem({id:'run', name:'出图', group:'core', official:true});
+  let catalog = [];
+  let resolveOld;
+  let missing = ['run'];
+  h.setHandler(path => {
+    if (path === '/api/plugins') return {catalog, local_admin:true};
+    if (path === '/api/plugins/diagnostics') return Promise.resolve(missing).then(ids => ({missing_core:ids, packages:{}}));
+    return {};
+  });
+  await h.mgr.load();
+  await new Promise(setImmediate);
+  buttonFor(box, '诊断（1）').click();
+  assert.match(box.textContent, /run.*修复主程序/);
+  assert.doesNotMatch(box.textContent, /当前没有插件异常|启用|卸载（1）/);
+  assert.equal(buttonFor(box, '重试'), undefined);
+  catalog = [{...run, status:'error', loaded:false, error:'入口文件不存在'}];
+  await h.mgr.load();
+  await new Promise(setImmediate);
+  const row = rowFor(box, 'run');
+  assert.ok(buttonFor(row, '重试'));
+  assert.match(row.textContent, /入口文件不存在/);
+  assert.ok(buttonFor(box, '诊断（1）'));
+  assert.equal(buttonFor(row, '卸载'), undefined);
+  missing = new Promise(resolve => { resolveOld = resolve; });
+  catalog = [];
+  await h.mgr.load();
+  await new Promise(setImmediate);
+  catalog = [run];
+  missing = [];
+  await h.mgr.load();
+  await new Promise(setImmediate);
+  resolveOld(['run']);
+  await new Promise(setImmediate);
+  assert.ok(buttonFor(box, '诊断（0）'));
+  buttonFor(box, '已安装（1）').click();
+  buttonFor(rowFor(box, 'run'), '查看').click();
+  assert.match(h.get('pluginDetailBody').textContent, /核心.*旧版.*关闭.*卸载/);
+  h.get('pluginDetailDialog').close();
+  h.setHandler(path => path === '/api/plugins' ? {catalog, local_admin:true} : {id:'run', loaded:true, fallback:true});
+  buttonFor(rowFor(box, 'run'), '重载').click();
+  await new Promise(setImmediate);
+  assert.match(h.state.toasts.at(-1), /重载失败.*仍在使用旧版本/);
+});
+
+test('diagnostic errors stay visible and only third-party API 1 needs migration', async () => {
+  const h = manageHarness();
+  const box = h.get('pluginManageBox');
+  h.setHandler(path => {
+    if (path === '/api/plugins') return {catalog:[], local_admin:true};
+    if (path === '/api/plugins/diagnostics') throw Error('offline');
+    return {};
+  });
+  await h.mgr.load();
+  await new Promise(setImmediate);
+  buttonFor(box, '诊断（0）').click();
+  assert.match(box.textContent, /读取诊断失败/);
+  assert.doesNotMatch(box.textContent, /当前没有插件异常/);
+  h.setCatalog([pluginItem({api:1, official:false, compatible:false}),
+    pluginItem({id:'hello', api:1, official:true, compatible:true})], false);
+  await h.mgr.load();
+  assert.equal(h.get('pluginDiagHint').textContent, '');
+  buttonFor(rowFor(box, 'alpha'), '查看').click();
+  assert.match(h.get('pluginDetailBody').textContent, /备份.*API 2 独立进程/);
+  h.get('pluginDetailDialog').close();
+  buttonFor(box, '已安装（2）').click();
+  buttonFor(rowFor(box, 'hello'), '查看').click();
+  assert.doesNotMatch(h.get('pluginDetailBody').textContent, /旧插件迁移/);
+});
+
 test('diagnostics shows fault codes, granted capabilities and rollback target', async () => {
   const h = manageHarness();
   const box = h.get('pluginManageBox');
