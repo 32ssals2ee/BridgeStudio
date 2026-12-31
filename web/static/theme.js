@@ -2,6 +2,9 @@
 (function () {
   'use strict';
   const key = 'bridge.studio.theme';
+  const starKey = key + '.star';
+  const classic = '#f56b91';
+  const starModes = { classic: '经典', theme: '跟随主题', time: '本地时间', custom: '自定义' };
   const modes = ['ink', 'porcelain', 'dusk', 'system'];
   const chrome = { ink: '#101c23', porcelain: '#fcfcfa', dusk: '#2c2037' };
   const root = document.documentElement;
@@ -9,9 +12,193 @@
   const light = window.matchMedia?.('(prefers-color-scheme: light)');
   let mode, theme;
   const pickers = [];
+  let star = readStar(read(starKey));
+  let task = { active: false, error: false };
+  let timeBoundary, settings;
+  const marks = [];
 
-  function read() {
-    try { return localStorage.getItem(key); } catch { return null; }
+  function read(name) {
+    try { return localStorage.getItem(name); } catch { return null; }
+  }
+
+  function readStar(value) {
+    let saved;
+    try { saved = JSON.parse(value || 'null'); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    return {
+      mode: typeof saved?.mode === 'string' && Object.hasOwn(starModes, saved.mode) ? saved.mode : 'classic',
+      color: typeof saved?.color === 'string' && /^#[0-9a-f]{6}$/i.test(saved.color) ? saved.color : classic,
+      feedback: saved?.feedback !== false
+    };
+  }
+
+  function svgElement(tag, attributes) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    return node;
+  }
+
+  function drawMark(svg, compact) {
+    const letter = 'M4 218 86 10 132 131 194 23 241 218H201L183 99 123 189 85 98 44 218Z';
+    const sparkle = 'M318 5Q325 48 368 55Q325 62 318 105Q311 62 268 55Q311 48 318 5Z';
+    // Keep each SVG self-contained, including when the settings page is hidden.
+    const defs = svgElement('defs', {});
+    function layer(name, offset) {
+      const id = 'mimi-' + name + '-' + marks.length;
+      const gradient = svgElement('linearGradient', { id, x1: '22%', y1: '0%', x2: '71%', y2: '100%' });
+      gradient.append(
+        svgElement('stop', { offset: '0%', 'stop-color': 'var(--' + name + '-start)' }),
+        svgElement('stop', { offset: '100%', 'stop-color': 'var(--' + name + '-end)' })
+      );
+      defs.append(gradient);
+      const paint = 'url(#' + id + ')';
+      return svgElement('path', {
+        d: letter, transform: 'translate(' + offset + ' 0)', fill: paint, stroke: paint, 'stroke-width': 7
+      });
+    }
+    svg.setAttribute('viewBox', '0 -3 376 228');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('mimi-mark');
+    const outline = svgElement('path', {
+      d: sparkle, fill: 'none', stroke: 'currentColor', 'stroke-width': compact ? 15 : 11
+    });
+    const fill = svgElement('path', { d: sparkle, fill: 'currentColor', class: 'mimi-fill' });
+    svg.replaceChildren(defs, layer('fenrir', 0), layer('mimi', 47), outline, fill);
+    marks.push(svg);
+    return svg;
+  }
+
+  function renderTask() {
+    if (document.hidden || !marks.length) return;
+    const error = star.feedback && task.error;
+    const active = star.feedback && task.active;
+    const known = Number.isFinite(task.progress);
+    const progress = active && known ? Math.min(1, Math.max(0, task.progress)) : 0;
+    const percent = Math.round(progress * 100);
+    let label = '';
+    if (error) label = '任务出错';
+    else if (active) label = known ? '任务进度 ' + percent + '%' : '任务进行中';
+    for (const svg of marks) {
+      svg.classList.toggle('mimi-error', error);
+      svg.style.setProperty('--star-empty', (error ? 0 : 100 - percent) + '%');
+    }
+    if (settings) settings.status.textContent = label;
+  }
+
+  // Subscribe before the deferred jobs script can restore the current batch.
+  window.addEventListener('mimi:taskstatus', ({ detail }) => {
+    if (typeof detail?.active !== 'boolean' || typeof detail.error !== 'boolean') return;
+    task = { active: detail.active, error: detail.error, progress: detail.progress };
+    if (star.feedback) renderTask();
+  });
+
+  function renderStar() {
+    if (timeBoundary !== undefined) window.clearTimeout(timeBoundary);
+    timeBoundary = undefined;
+    if (!marks.length || document.hidden) return;
+    let color = classic;
+    let hint = '固定暖粉色';
+    if (star.mode === 'theme') {
+      color = 'var(--accent)';
+      hint = '随界面主题使用强调色';
+    } else if (star.mode === 'time') {
+      const now = new Date();
+      const periods = [
+        [6, '夜间', '#ac8bef'], [10, '清晨', '#ff9975'], [17, '白天', '#179fce'],
+        [20, '傍晚', '#f08c52'], [30, '夜间', '#ac8bef']
+      ];
+      const [end, name, shade] = periods.find(([hour]) => now.getHours() < hour);
+      color = shade;
+      hint = name + ' · 下次切换 ' + String(end % 24).padStart(2, '0') + ':00';
+      const next = new Date(now);
+      next.setHours(end, 0, 0, 0);
+      timeBoundary = window.setTimeout(renderStar, next - now);
+    } else if (star.mode === 'custom') {
+      color = star.color;
+      hint = star.color.toUpperCase();
+    }
+    for (const svg of marks) svg.style.setProperty('--star-color', color);
+    if (settings) {
+      for (const radio of settings.radios) radio.checked = radio.value === star.mode;
+      settings.custom.hidden = star.mode !== 'custom';
+      settings.custom.value = star.color;
+      settings.hint.textContent = hint;
+      settings.feedback.checked = star.feedback;
+    }
+    renderTask();
+  }
+
+  function updateStar(change) {
+    star = { ...star, ...change };
+    try {
+      localStorage.setItem(starKey, JSON.stringify(star));
+      settings.warning.hidden = true;
+    } catch {
+      settings.warning.hidden = false;
+    }
+    renderStar();
+  }
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function brandSettings(card) {
+    const preview = element('div', 'mimi-preview');
+    const logo = drawMark(svgElement('svg', { class: 'mimi-hero' }), false);
+    const title = element('strong', '', 'MIMI ');
+    title.append(element('b', '', 'Studio'));
+    const sizes = element('div', 'mimi-sizes');
+    for (const size of [16, 24, 36]) {
+      sizes.append(drawMark(svgElement('svg', { width: size, height: size }), true), element('span', '', size + ' px'));
+    }
+    const layers = element('div', 'mimi-layers');
+    layers.append(element('span', '', '芬里尔 · 后层'), element('span', '', '米米 · 前层'));
+    preview.append(logo, title, layers, sizes);
+
+    const controls = element('div', 'mimi-controls');
+    const group = element('fieldset', 'mimi-modes');
+    group.append(element('legend', '', '星芒颜色'));
+    const radios = [];
+    for (const [value, name] of Object.entries(starModes)) {
+      const radio = element('input');
+      radio.type = 'radio';
+      radio.name = 'mimiStar';
+      radio.value = value;
+      radio.addEventListener('change', () => updateStar({ mode: value }));
+      const label = element('label');
+      label.append(radio, element('span', '', name));
+      group.append(label);
+      radios.push(radio);
+    }
+    const detail = element('div', 'mimi-detail');
+    const custom = element('input');
+    custom.type = 'color';
+    custom.setAttribute('aria-label', '自定义星芒颜色');
+    custom.addEventListener('input', () => updateStar({ color: custom.value }));
+    const hint = element('span');
+    detail.append(custom, hint);
+    const toggle = element('label', 'preference mimi-feedback');
+    const feedback = element('input');
+    feedback.type = 'checkbox';
+    feedback.setAttribute('role', 'switch');
+    feedback.addEventListener('change', () => updateStar({ feedback: feedback.checked }));
+    const status = element('span', 'mimi-status');
+    toggle.append('任务状态反馈', status, feedback);
+    const warning = element('div', 'hint', '浏览器无法保存，星芒设置仅在本页生效。');
+    warning.setAttribute('role', 'status');
+    warning.hidden = true;
+    controls.append(card.querySelector('label[for="themePicker"]'), document.getElementById('themePicker'),
+      group, detail, toggle, element('div', 'hint', '星芒随进度填满，出错时变红，结束后恢复。'), warning);
+    const panel = element('div', 'mimi-brand');
+    panel.append(preview, controls);
+    card.append(panel);
+    return { radios, custom, hint, feedback, status, warning };
   }
 
   // A retained WindowProxy can point at a different document after navigation.
@@ -75,16 +262,26 @@
       picker.value = mode;
       picker.addEventListener('change', () => set(picker.value));
     }
+    const header = document.querySelector('header .brand > svg');
+    if (header) drawMark(header, true);
+    const card = document.querySelector('.theme-card');
+    if (card) settings = brandSettings(card);
+    document.addEventListener('visibilitychange', renderStar);
+    renderStar();
   }
 
   window.BridgeTheme = Object.freeze({ get: () => mode, set, applyFrame });
-  const saved = read();
+  const saved = read(key);
   render(modes.includes(saved) ? saved : 'system');
   const follow = () => { if (mode === 'system') render('system'); };
   if (light?.addEventListener) light.addEventListener('change', follow);
   else light?.addListener?.(follow);
   window.addEventListener('storage', event => {
     if (event.key === key || event.key === null) render(modes.includes(event.newValue) ? event.newValue : 'system');
+    if (event.key === starKey || event.key === null) {
+      star = readStar(event.newValue);
+      renderStar();
+    }
   });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, { once: true });
   else bind();
