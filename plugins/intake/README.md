@@ -26,3 +26,30 @@
 ## 接口与独立服务
 
 图库和读图节点通过公开接口调用，开发时指定提供方 `intake`。独立服务 `standalone.py` 默认只监听回环并要求同源 JSON 请求。显式传 `--allow-remote` 绑定非回环时，需在外部实施访问控制，该独立服务没有内置账号认证。
+
+### 登记、读取和跨库复用
+
+本机管理员调用 `POST /api/intake/import` 时，已授权的图库和输出目录中的 `path` 默认按外部引用登记。指定 `storage: "managed"` 可在导入时托管原图。上传和临时图片走托管。插件继续用 `asset.contribute` 提交审核字段，保留原图的条件沿用图片审查和 `keep_original`。插件可用 `asset.source` 读取选定资源的元数据。
+
+下面的 `get` 和 `post` 代表已通过宿主身份及同源校验、取出响应 `data` 的客户端调用。无生成参数的图片也可用 `external` 登记。集合名称仅用于关联，移出一个集合后仍可从其他集合读取。
+
+```python
+url = '/api/intake/assets'
+item = post(url, {'action': 'external', 'path': 'frame.png', 'collections': ['favorites']})
+ref = {k: item[k] for k in ('scope', 'resource_id', 'version')}
+post(url, dict(ref, action='attach', collection='training'))
+post(url, dict(ref, action='detach', collection='favorites'))
+detail = get(url, ref)
+images = get(url, {'scope': ref['scope'], 'collection': 'training'})['items']
+status = post(url, dict(ref, action='status'))['status']
+```
+
+旧客户端继续使用整数 `id`。保存引用时一并保存 `resource_id` 和 `version`，跨请求附上原库的 `scope`。原图版本取完整文件摘要，文本版本取审核内容与预览的去重摘要。更改标签、集合、文件位置及托管方式保留原引用。按上述 `ref` 查询 `GET /api/intake/assets/original` 或 `/preview` 可获得经校验的图片字节。
+
+列表的 `last_status` 是上次检测结果。对原图执行 `status` 核验当前内容，可返回 `available`、根目录离线 `offline`、文件缺失 `missing`、内容变更 `modified` 或授权失效 `denied`。旧位置失效时给 `status` 附上候选 `path`，匹配原版本后返回 `moved`。用 `post(url, dict(ref, action='relocate', path='renamed.png'))` 校验并更新位置。执行 `post(url, dict(ref, action='manage'))` 复制已核验的原图并保留源文件。
+
+### 同步索引与恢复
+
+首次用 `get(url + '/changes', {'limit': 100})` 读取变更，后续携带返回的 `scope` 和 `after=next_cursor`。每页最多 200 个资源。同一资源的多次变更合并为最新状态。按引用取详情更新本地索引，遇到 `deleted_at` 标记即移出可见结果，处理成功后保存游标。空页保留原游标。切库时按库分别保存进度。
+
+首次打开 v1 索引会先在同目录生成 `*.v1-*.bak` 一致性备份，升级失败时事务回滚。恢复备份前停止写入，保留当前索引及配套日志文件的副本，把备份复制为新的索引文件并指向原对象目录。重新打开后重新同步索引。发布文件期间中断可重试原操作，写入端会清理上次暂存并核验、复用已发布的同内容文件。

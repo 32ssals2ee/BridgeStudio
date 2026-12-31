@@ -192,6 +192,7 @@ ROUTES = {
     'assets/original': (frozenset({'GET'}), lambda q,b: api.resources.original(q)),
     'assets/facets': (frozenset({'GET'}), lambda q,b: api.resources.open_index().facets()),
     'assets/lookup': (frozenset({'GET'}), lambda q,b: api.resources.lookup(q)),
+    'assets/changes': (frozenset({'GET'}), lambda q,b: api.resources.changes(q)),
     "libraries": (frozenset({"GET", "POST"}), _r_libraries),
     "scan": (frozenset({"POST"}), _r_scan),
     "import": (frozenset({"POST"}), _r_import),
@@ -417,6 +418,15 @@ class StandaloneHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_body() if method == "POST" else None
+            if not _loopback_host(self.client_address[0]):
+                if (name == 'assets/changes' or name == 'assets' and body is not None
+                        and body.get('action') in ('external', 'status', 'relocate', 'manage', 'attach', 'detach')):
+                    raise CliError('forbidden', '资源引用管理仅允许本机访问。')
+                if name == 'import' and body is not None:
+                    if body.get('storage') == 'external':
+                        raise CliError('forbidden', '登记外部引用仅允许本机访问。')
+                    if body.get('storage') is None:
+                        body['storage'] = 'managed'
             result = handler(query, body)
         except CliError as error:
             code = str(getattr(error, "code", "") or "bad_param")

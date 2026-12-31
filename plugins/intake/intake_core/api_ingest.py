@@ -212,7 +212,8 @@ def scan(body: dict, token: str = "") -> dict:
 
 def import_from(src: Path, targets: list[str], *, state: Path, vault: Path, registry: Path,
                 settings: dict, slug: str = "", register_legacy: bool = False,
-                cross_libs: list[dict] | None = None, allow_cross: bool = False, tags=None) -> dict:
+                cross_libs: list[dict] | None = None, allow_cross: bool = False, tags=None,
+                external_root=None) -> dict:
     opts = {
         "vault": str(vault),
         "registry": str(registry),
@@ -221,7 +222,7 @@ def import_from(src: Path, targets: list[str], *, state: Path, vault: Path, regi
         "slug": str(slug or ""),
         "register_legacy": bool(register_legacy),
         "cross_libs": list(cross_libs or []),
-        "allow_cross": bool(allow_cross), "tags": tags or [],
+        "allow_cross": bool(allow_cross), "tags": tags or [], "external_root": external_root,
     }
     return importer.import_image(Path(src), list(targets or []), opts)
 
@@ -245,11 +246,20 @@ def import_images(body: dict) -> dict:
     register_legacy = truthy(settings.get("register_legacy"))
     allow_duplicate = truthy(body.get("allow_duplicate"))
     allow_cross = allow_duplicate or not truthy(settings.get("cross_library_dedupe", True))
-    def save(src):
+    storage = body.get('storage')
+    if storage not in (None, 'managed', 'external'):
+        raise CliError('bad_param', '请选择托管或外部引用。')
+
+    def save(src, *, from_path=False):
+        root = None
+        if from_path and storage != 'managed':
+            root = _api.resources.external_root(src, state, vault)
+        if storage == 'external' and root is None:
+            raise CliError('bad_param', '外部引用需要持久图片路径。')
         return _api.import_from(
             src, targets, state=state, vault=vault, registry=registry,
             settings=settings, slug=str(body.get("slug") or ""), register_legacy=register_legacy,
-            cross_libs=libraries_list, allow_cross=allow_cross, tags=body.get("tags"),
+            cross_libs=libraries_list, allow_cross=allow_cross, tags=body.get("tags"), external_root=root,
         )
 
     if body.get('data_b64') is not None:
@@ -265,7 +275,7 @@ def import_images(body: dict) -> dict:
     if upload:
         return save(importer.resolve_source(None, upload, state))
     if raw_path:
-        return save(resolve_allowed_path(raw_path, state, vault))
+        return save(resolve_allowed_path(raw_path, state, vault), from_path=True)
     raise CliError("bad_param", "缺少 path / upload / data_b64。")
 
 def collect_styles(vault: Path, state: Path, token: str = "", registry=None,
