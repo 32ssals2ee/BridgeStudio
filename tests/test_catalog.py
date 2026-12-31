@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 from http.server import HTTPServer
 import json
 from pathlib import Path
+from select import select
 import sys
 import threading
 import unittest
@@ -178,6 +179,13 @@ class Catalog(unittest.TestCase):
             with closing(HTTPConnection(*http.server_address, timeout=5)) as client:
                 client.request('GET' if body is None else 'POST', path,
                                None if body is None else json.dumps(body), headers)
+                if body and body.get('action') == 'scan':
+                    # AssetIndex._transaction allows 15 s for a writer. Only the first
+                    # byte of the scan response needs that extra budget.
+                    first_byte_timeout = client.timeout + 15
+                    readable, _, _ = select([client.sock], [], [], first_byte_timeout)
+                    if not readable:
+                        raise TimeoutError(f'POST /api/intake/assets scan: no response within {first_byte_timeout:g}s')
                 response = client.getresponse()
                 raw = response.read()
                 self.assertEqual(response.status, status, raw[:256])
