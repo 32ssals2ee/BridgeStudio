@@ -76,6 +76,14 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 
 旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。老版本 API 1 的随包 hello 仍由官方入口加载。
 
+## 按需启动与外部工具适配
+
+在开发副本把 `examples/plugins/tag_report` 复制到空缺的 `plugins/tag_report` 并启用。在插件设置中切换「只统计收藏的工作流」。本机管理员或本地脚本调用 `plugins.call_capability('tag_report.top', {}, plugin='tag_report')['result']`，得到最多十个标签及次数。空白实例返回 `[]`。示例把已授权的 `workflow.meta` 结果转换为计数器输入。接入已有工具时，可在处理器内导入工具并转换参数与结果，设置由工作台渲染。[适配清单](../examples/plugins/tag_report/manifest.json) · [适配入口](../examples/plugins/tag_report/plugin.py)
+
+- 纯数据抽取包自动按需启动。仅提供固定能力的 SDK 1 进程插件可声明 `"worker": {"on_demand": true}`。宿主从清单登记能力、依赖、设置和 UI 槽位。首次获准调用才启动进程，并在并发槽内复用。首次调用耗时包含启动和实际处理两部分。
+- 每项 `provides` 用相同名称和版本调用 `ctx.register_capability`，指定 `scope='local', admin_only=True`，其他元数据用默认值。抽取扩展使用 `ctx.register_draw`，见[搭配引擎](../examples/plugins/draw_outfits/manifest.json)。需要动态路由、自定义能力说明或启动写入时，沿用 `sdk_demo` 的启动登记方式。
+- 安装或更新并激活、手动重载和故障重试会先试运行并回收验证进程。每个新进程的登记都要与清单一致。额外路由、登记差异或 `setup` 提交私有存储变更会触发 `worker_changed`。升级验证失败保留原版，运行时故障停用对应插件。
+
 ## 读取选定资源
 
 在开发副本把 `examples/plugins/resource_demo` 复制到空缺的 `plugins/resource_demo` 并启用。示例在 `requires` 声明提供者 `intake`、能力 `asset.source` 和能力版本 1，在 `permissions.capabilities` 申请 `intake:asset.source`。[示例清单](../examples/plugins/resource_demo/manifest.json) · [读取入口](../examples/plugins/resource_demo/plugin.py)
@@ -98,6 +106,7 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 
 | `worker` 字段 | 默认值和范围 | 示例值 |
 |---|---|---|
+| `on_demand` | SDK 1 固定能力可设为 true，纯数据包自动按需启动 | true |
 | `startup_timeout` | 启动 5 秒，可设 0.05 至 60 秒 | 5 |
 | `timeout` | 单次调用 30 秒，可设 0.05 至 3,600 秒 | 3 |
 | `max_concurrency` | 并发槽默认 1 个，范围 1 至 16 | 2 |

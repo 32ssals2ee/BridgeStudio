@@ -1404,7 +1404,7 @@ def discover(refresh: bool = False) -> list[PluginContext]:
 
 
 def _activate_context(directory: Path, *, manifest=None, publish: bool = True, previous=None,
-                      available=None, installing=False, registry=None):
+                      available=None, installing=False, registry=None, probe=False):
     global _loading
     previous_loading = _loading
     _loading = True
@@ -1424,7 +1424,7 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
             if plugin_contract.missing(ctx.manifest, loaded) or plugin_contract.creates_cycle(ctx.manifest, loaded):
                 return None, _entry_error(pid, '强依赖缺失、版本不匹配或循环依赖', 'dependency')
             started = True
-            worker.attach(ctx, entry, loaded)
+            worker.attach(ctx, entry, loaded, probe=installing or probe)
             if not installing:
                 ctx._worker.commit(ctx._worker.setup_changes)
         else:
@@ -1651,7 +1651,10 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
                 return {"id": plugin_id, "enabled": True, "loaded": True, "fallback": False}
         if any(c.plugin_id == plugin_id for c in _retiring_failed):
             raise CliError('worker_close_failed', '旧进程回收未完成，请重试关闭')
-        candidate, err = _activate_context(directory, manifest=manifest, publish=target is None)
+        probe = target is not None or old_err.get('kind') == 'worker_disabled'
+        if not probe and plugin_id not in permissions.OFFICIAL_PLUGINS:
+            probe = bool(plugin_logs.read_fault(plugin_id))
+        candidate, err = _activate_context(directory, manifest=manifest, publish=target is None, probe=probe)
         if candidate is None:
             if target is None:
                 if err and err['kind'] == 'worker_disabled':
@@ -2077,7 +2080,7 @@ def reload_plugin(plugin_id: str) -> dict:
             raise CliError("bad_param", "插件已关闭，请先启用再重新加载")
         directory, manifest = _plugin_dir(plugin_id)
         # 旧上下文在候选成功前保持可用（与 discover(refresh=True) 的 reload_fallback 一致）。
-        candidate, err = _activate_context(directory, manifest=manifest, publish=old is None)
+        candidate, err = _activate_context(directory, manifest=manifest, publish=old is None, probe=True)
         if candidate is None:
             entry = dict(err or _entry_error(plugin_id, "插件重新加载失败", "activate"))
             entry["dir"] = plugin_id

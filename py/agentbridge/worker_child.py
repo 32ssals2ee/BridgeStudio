@@ -11,7 +11,7 @@ if __name__ == '__main__':
 
 from agentbridge import permissions, plugins, sdk
 from agentbridge.output import CliError
-from agentbridge.worker import MAX_FRAME, FrameLimit, decode, encode
+from agentbridge.worker import MAX_FRAME, FrameLimit, capability_metadata, decode, encode
 
 
 class PendingStore:
@@ -81,7 +81,7 @@ def load(init):
         plugins._setup_local(ctx, Path(init['entry']))
     if not (ctx._capabilities or ctx._routes):
         raise ValueError('process 插件没有注册能力或路由')
-    caps = [{k: v for k, v in cap.items() if k not in ('handler', 'public')} for cap in ctx._capabilities]
+    caps = capability_metadata(ctx)
     routes = {(method, path): fn for method, path, fn in ctx._routes}
     metadata = [[method, path, bool(getattr(fn, 'local_browser_only', False)),
                  bool(getattr(fn, 'browser_session_only', False))] for (method, path), fn in routes.items()]

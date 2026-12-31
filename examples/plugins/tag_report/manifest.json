@@ -1,0 +1,41 @@
+{
+  "id": "tag_report",
+  "name": "工作流标签统计",
+  "author": "Bridge Studio",
+  "version": "1.0.0",
+  "api": 2,
+  "sdk": 1,
+  "min_framework_version": "0.33.1",
+  "execution": "process",
+  "worker": {
+    "on_demand": true
+  },
+  "requires": [
+    {
+      "provider": "workflow",
+      "capability": "workflow.meta",
+      "version": 1
+    }
+  ],
+  "optional": [],
+  "provides": {
+    "tag_report.top": 1
+  },
+  "permissions": {
+    "capabilities": [
+      "workflow:workflow.meta"
+    ]
+  },
+  "ui": {},
+  "settings": [
+    {
+      "id": "favorites_only",
+      "type": "boolean",
+      "label": "只统计收藏的工作流",
+      "default": false
+    }
+  ],
+  "data_version": 1,
+  "health": null,
+  "cleanup": null
+}
