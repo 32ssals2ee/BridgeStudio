@@ -133,11 +133,14 @@ class Store:
                               args + [limit, offset])
             return {'items': list(map(unpack, rows)), 'total': total, 'offset': offset}
 
-    def update(self, data, *, translated=None):
+    def update(self, data, *, translated=None, revision=None):
         kind, key = identity(data)
         require(set(data) <= {'type', 'id', 'favorite', 'color', 'tags', 'note', 'clear_translation'})
         require('favorite' not in data or kind not in NATIVE, '请通过原收藏入口操作。')
         with self.connection(True) as db:
+            if revision is not None:
+                current = db.execute('SELECT revision FROM credential').fetchone()
+                require((current[0] if current else '') == revision, '设置已更改，请重新打开翻译窗口。')
             row = db.execute('SELECT * FROM notes WHERE type=? AND id=?', (kind, key)).fetchone()
             old = unpack(row) if row else {}
             favorite = data.get('favorite', old.get('favorite', False)) if kind not in NATIVE else False

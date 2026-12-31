@@ -157,6 +157,33 @@ def stream(model, messages, cancel):
                 raise ModelError(f'模型请求失败（HTTP {response.status_code}），请检查模型、权限和参数。')
 
 
+def analyze(base, operation, inputs, compute, *, refresh, cancelled):
+    # The optional plugin can also run on hosts predating the result cache.
+    try:
+        from agentbridge.services.ai_cache import fetch
+    except ModuleNotFoundError as exc:
+        if exc.name != 'agentbridge.services.ai_cache':
+            raise
+        return compute()
+    return fetch(base, operation, inputs, compute, refresh=refresh, cancelled=cancelled)
+
+
+def _analysis(p, chain):
+    # Only the fixed actions in ask() qualify. A chat attachment alone is insufficient.
+    if (p.get('lookup') or p.get('diagnose') or p.get('workflow_chat') or 'sections' in p
+            or 'agent' in chain[0]):
+        return None
+    template, preset, _ = p.get('instruction', '').partition('\n写作预设 ')
+    request, separator, _ = p['prompt'].partition('\n')
+    if not preset or not separator:
+        return None
+    if (p.get('image') and request == '反推画面'
+            and template == '描述图中主体、风格、镜头和光影，输出可直接用于绘图的提示词。'):
+        return 'creative.vision.v1'
+    if not p.get('image') and request == '中英文互译，保留原意' and template == '仅返回译文。':
+        return 'creative.translate.v1'
+
+
 class Assistant:
     def __init__(self, store):
         self.store = store
@@ -324,10 +351,15 @@ class Assistant:
     def start(self, p):
         require(p.get('confirm') is True, '请先核对模型和发送范围')
         chain, messages, options, cards, _ = self._prepare(p)
+        operation = _analysis(p, chain)
         key = uid()
         stop = threading.Event()
         item = dict(id=key, status='running', text='', model='', error='', cancel=stop, time=time.monotonic())
         item.update(**options, thinking='', lookups=[], rounds=0, note='', refs=[])
+        if operation:
+            require(type(p.get('refresh', False)) is bool)
+            versions = {k: p.get(k) for k in ('page', 'rev', 'resource', 'version', 'skill_version', 'memory_version')}
+            item['analysis'] = (operation, p.get('refresh', False), versions)
         with self.lock:
             self.tasks = {k:v for k,v in self.tasks.items() if time.monotonic()-v['time'] < 600
                           or v['status']=='running'}
@@ -345,6 +377,32 @@ class Assistant:
         return dict(id=key)
 
     def _worker(self, item, chain, messages, cards=None):
+        analysis = item.pop('analysis', None)
+        if not analysis:
+            if self._generate(item, chain, messages, cards):
+                item['status'] = 'done'
+            return
+
+        def generate():
+            model = self._generate(item, chain, messages, cards)
+            if not model:
+                return None
+            # A fallback or multi-round response depends on additional state.
+            if item['rounds'] != 1 or item['note'] or model is not chain[0]:
+                item['status'] = 'done'
+                return None
+            return item['text']
+
+        operation, refresh, versions = analysis
+        stop = item['cancel']
+        result = analyze(self.store.base, operation, [versions, chain, messages], generate,
+                         refresh=refresh, cancelled=stop.is_set)
+        if stop.is_set():
+            item.update(status='stopped', error='已停止')
+        elif result is not None:
+            item.update(text=result, model=chain[0]['model'], rounds=1, status='done')
+
+    def _generate(self, item, chain, messages, cards):
         stop = item['cancel']
         item.update(thinking='', rounds=0, note='', lookups=[], refs=[])
         emitted = False
@@ -395,8 +453,7 @@ class Assistant:
                     requests = queries(item['text']) if item.get('lookup') else []
                     refs = craft.requests(item['text']) if (cards or item.get('craft')) and not requests else []
                     if not requests and not refs:
-                        item['status'] = 'done'
-                        return
+                        return model
                     if turn == 3:
                         raise ModelError('已达 4 轮请求上限，保留最后一轮回复')
                     if requests:
