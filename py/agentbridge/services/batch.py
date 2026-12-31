@@ -17,11 +17,12 @@ from pathlib import Path
 from .. import config, registry
 from ..comfy import ComfyClient
 from ..output import CliError, E_BAD_PARAM, E_COMFY_DOWN, E_WF_INVALID, emit_ok
+from .batch_ledger import (
+    BATCH_NOT_FOUND, MAX_BATCH, accept, cancel, dispatch, get, pause, reconcile, recover, resume,
+)
 from .prompt import _scenes, render
 
-MAX_BATCH = 50
 POOL_EXHAUSTED = "pool_exhausted"
-BATCH_NOT_FOUND = "batch_not_found"
 
 
 

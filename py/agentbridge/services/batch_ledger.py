@@ -1,0 +1,519 @@
+"""后台批次服务。操作跨实例可查，执行与回执只属于接管时的实例。"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+import hashlib
+import json
+import sqlite3
+import time
+import uuid
+
+from .. import config, plugins, registry, remote, sqlite_util
+from ..comfy import _MEDIA_KIND
+from ..comfy_media import _safe_filename, _safe_subfolder
+from ..filelock import FileLock
+from ..output import CliError, E_BAD_PARAM, E_VALIDATION, E_WF_INVALID
+from . import queue, run_api
+
+MAX_BATCH = 50
+BATCH_NOT_FOUND = 'batch_not_found'
+_FINAL = {'completed', 'cancelled', 'failed'}
+
+
+def _schema(db):
+    if db.execute('PRAGMA user_version').fetchone()[0] > 1:
+        raise CliError('ledger_version', '请使用支持此批次账本的新版程序')
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS batches (
+            operation_id TEXT PRIMARY KEY, batch_id TEXT NOT NULL UNIQUE,
+            target TEXT NOT NULL, url TEXT NOT NULL, created REAL NOT NULL,
+            paused INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0,
+            request_hash TEXT NOT NULL, request TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jobs (
+            job_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, position INTEGER NOT NULL,
+            workflow TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'accepted', prompt_id TEXT,
+            cancel_requested INTEGER NOT NULL DEFAULT 0, cancel_sent INTEGER NOT NULL DEFAULT 0,
+            code TEXT, graph_hash TEXT NOT NULL, outputs TEXT,
+            UNIQUE(operation_id, position)
+        );
+        CREATE TABLE IF NOT EXISTS snapshots (
+            job_id TEXT PRIMARY KEY, params TEXT NOT NULL, graph TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS receipts ON jobs(prompt_id) WHERE prompt_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS unfinished ON jobs(operation_id)
+            WHERE status NOT IN ('completed','cancelled','failed');
+        PRAGMA user_version=1;
+    """)
+
+
+@contextmanager
+def _ledger():
+    if not plugins.is_local_admin_context():
+        raise CliError('forbidden', '批次服务仅限本机管理员')
+    try:
+        path = config.global_state_dir('batches') / 'ledger.sqlite3'
+        with closing(sqlite_util.connect(path)) as db:
+            sqlite_util.ensure_schema(db, path, 'batches-v1', _schema)
+            db.row_factory = sqlite3.Row
+            yield db
+    except (sqlite3.Error, OSError) as exc:
+        raise CliError('ledger_error', '批次账本读写失败', '请按原操作 ID 查询接管状态') from exc
+
+
+def _lock(operation_id, *, timeout):
+    # 同一操作的准备、投递和重启核对互斥。进程退出后系统释放锁，暂停与查询无需等网络。
+    key = hashlib.sha256(operation_id.encode()).hexdigest()
+    return FileLock(config.global_state_dir('batches/locks') / (key + '.lock'), timeout=timeout, required=True)
+
+
+def _encode(value):
+    try:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise CliError(E_BAD_PARAM, '请提供有效的 JSON 输入') from None
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 200 or value.strip() != value or not value.isprintable():
+        raise CliError(E_BAD_PARAM, '批次标识无效')
+    return value
+
+
+def _target(target, url=None, *, active=True):
+    cfg = config.load()
+    instance = next((item for item in cfg['instances'] if item['id'] == target), None)
+    if (not instance or (url is not None and instance['comfy_url'] != url)
+            or (active and cfg['active_instance'] != target)):
+        raise CliError('target_changed', '请核对并切回原计算实例')
+    remote.check_allowed(instance['comfy_url'], cfg, instance)
+    return instance['comfy_url']
+
+
+def _batch(db, operation_id):
+    row = db.execute('''SELECT batch_id, operation_id, target, url, paused, cancel_requested, created
+                        FROM batches WHERE operation_id=?''', (_identifier(operation_id),)).fetchone()
+    if row is None:
+        raise CliError(BATCH_NOT_FOUND, '找不到对应批次')
+    return row
+
+
+def _summary(db, operation_id, include_inputs=False):
+    with sqlite_util.read_tx(db):
+        batch = _batch(db, operation_id)
+        result = {k: batch[k] for k in ('operation_id', 'batch_id', 'target', 'created')}
+        result.update(paused=bool(batch['paused']), cancel_requested=bool(batch['cancel_requested']))
+        items = []
+        for row in db.execute('''SELECT job_id, workflow, status, prompt_id, cancel_requested, code, outputs
+                                 FROM jobs WHERE operation_id=? ORDER BY position''', (operation_id,)):
+            item = dict(row)
+            item['cancel_requested'] = bool(row['cancel_requested'])
+            item['outputs'] = json.loads(row['outputs']) if row['outputs'] else []
+            items.append(item)
+        if include_inputs:
+            request = db.execute('SELECT request FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
+            result['request'] = json.loads(request[0])
+            snapshots = db.execute('''SELECT params, graph_hash FROM jobs JOIN snapshots USING(job_id)
+                                      WHERE operation_id=? ORDER BY position''', (operation_id,))
+            for item, snapshot in zip(items, snapshots, strict=True):
+                item.update(params=json.loads(snapshot['params']), graph_hash=snapshot['graph_hash'])
+    counts = Counter(item['status'] for item in items)
+    finished = counts.keys() <= _FINAL
+    if counts['receipt_unknown']:
+        status = 'receipt_unknown'
+    elif not finished and result['cancel_requested']:
+        status = 'cancel_requested'
+    elif result['paused'] and counts['accepted']:
+        status = 'paused'
+    else:
+        priority = ('submitting', 'running', 'submitted', 'accepted', 'failed', 'cancelled', 'completed')
+        status = next(key for key in priority if counts[key])
+    return dict(result, status=status, finished=finished, counts=dict(counts), items=items)
+
+
+def get(operation_id: str, *, include_inputs: bool = False) -> dict:
+    """纯本地查询。显式读取输入时附原请求、最终参数和执行图版本。"""
+    with _ledger() as db:
+        return _summary(db, operation_id, include_inputs)
+
+
+def _freeze(request, url):
+    target = request['target']
+    jobs, snapshots = [], []
+    with run_api.BatchClient(base_url=url) as client:
+        for position, item in enumerate(request['items']):
+            if (not isinstance(item, dict) or not isinstance(item.get('workflow'), str)
+                    or not isinstance(item.get('params'), dict) or not isinstance(item.get('draw', {}), dict)):
+                raise CliError(E_BAD_PARAM, '请核对工作流、参数和抽取结果')
+            _target(target, url)
+            prepared = run_api.prepare_submission(item['workflow'], item['params'], client=client,
+                                                  include_defaults=True)
+            graph = prepared['graph']
+            if not graph or any(not isinstance(node, dict) or not isinstance(node.get('class_type'), str)
+                                or not isinstance(node.get('inputs'), dict) for node in graph.values()):
+                raise CliError(E_WF_INVALID, '执行图无效')
+            raw = _encode(graph)
+            job_id = uuid.uuid4().hex
+            jobs.append((job_id, request['operation_id'], position, item['workflow'], hashlib.sha256(raw).hexdigest()))
+            snapshots.append((job_id, _encode(prepared['params']).decode(), raw.decode()))
+    _target(target, url)
+    return jobs, snapshots
+
+
+def _existing(db, operation_id, digest):
+    row = db.execute('SELECT request_hash FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
+    if row is None:
+        return None
+    if row[0] != digest:
+        raise CliError('operation_conflict', '操作 ID 已用于其他输入', '请核对原批次')
+    return _summary(db, operation_id)
+
+
+def accept(request: dict) -> dict:
+    """先按原始输入去重；整批图与抽取结果提交成功后才返回 accepted。"""
+    with _ledger() as db:
+        if not isinstance(request, dict):
+            raise CliError(E_BAD_PARAM, '批次必须是 JSON 对象')
+        registry.validate_workflow_value(request)
+        raw = _encode(request)
+        request = json.loads(raw)
+        operation_id = _identifier(request.get('operation_id'))
+        digest = hashlib.sha256(raw).hexdigest()
+        existing = _existing(db, operation_id, digest)
+        if existing:
+            return existing
+        target = _identifier(request.get('target'))
+        if not isinstance(request.get('items'), list) or not 1 <= len(request['items']) <= MAX_BATCH:
+            raise CliError(E_BAD_PARAM, f'批次须包含 1 至 {MAX_BATCH} 项')
+        if 'draft_id' in request or 'revision' in request:
+            _identifier(request.get('draft_id'))
+            if type(request.get('revision')) is not int or request['revision'] < 0:
+                raise CliError(E_BAD_PARAM, '草稿版本无效')
+        lock = _lock(operation_id, timeout=30)
+        try:
+            lock.acquire()
+        except TimeoutError as exc:
+            existing = _existing(db, operation_id, digest)
+            if existing:
+                return existing
+            raise CliError('batch_busy', '批次正在接管，请按原操作 ID 查询') from exc
+        try:
+            existing = _existing(db, operation_id, digest)
+            if existing:
+                return existing
+            url = _target(target)
+            jobs, snapshots = _freeze(request, url)
+            with sqlite_util.immediate_tx(db):
+                db.execute('''INSERT INTO batches(operation_id, batch_id, target, url, created, request_hash, request)
+                              VALUES(?,?,?,?,?,?,?)''',
+                           (operation_id, uuid.uuid4().hex, target, url, time.time(), digest, raw.decode()))
+                db.executemany('''INSERT INTO jobs(job_id, operation_id, position, workflow, graph_hash)
+                                  VALUES(?,?,?,?,?)''', jobs)
+                db.executemany('INSERT INTO snapshots(job_id, params, graph) VALUES(?,?,?)', snapshots)
+            return _summary(db, operation_id)
+        finally:
+            lock.release()
+
+
+def _set_paused(operation_id, paused):
+    with _ledger() as db, sqlite_util.immediate_tx(db):
+        db.execute('UPDATE batches SET paused=? WHERE operation_id=? AND NOT cancel_requested',
+                   (paused, _identifier(operation_id)))
+        return _summary(db, operation_id)
+
+
+def pause(operation_id: str) -> dict:
+    return _set_paused(operation_id, True)
+
+
+def resume(operation_id: str) -> dict:
+    return _set_paused(operation_id, False)
+
+
+def cancel(operation_id: str, *, job_id: str | None = None) -> dict:
+    """本地未发项立即取消。上游任务仅在定向取消或终态得到确认后结案。"""
+    with _ledger() as db:
+        with sqlite_util.immediate_tx(db):
+            _batch(db, operation_id)
+            if job_id is None:
+                db.execute('UPDATE batches SET cancel_requested=1, paused=0 WHERE operation_id=?', (operation_id,))
+            elif not db.execute('SELECT 1 FROM jobs WHERE operation_id=? AND job_id=?',
+                                (operation_id, _identifier(job_id))).fetchone():
+                raise CliError('not_found', '找不到对应子任务')
+            db.execute('''UPDATE jobs SET cancel_requested=1,
+                          status=CASE WHEN status='accepted' THEN 'cancelled' ELSE status END
+                          WHERE operation_id=? AND (? IS NULL OR job_id=?)
+                          AND status NOT IN ('completed','failed','cancelled')''', (operation_id, job_id, job_id))
+        return _process(db, operation_id, check=True, limit=0)
+
+
+class _Stopped(Exception):
+    """预检期间有人暂停了批次或取消了本项。"""
+
+
+def _claim(db, batch, job):
+    _target(batch['target'], batch['url'])
+    with sqlite_util.immediate_tx(db):
+        changed = db.execute('''UPDATE jobs SET status='submitting' WHERE job_id=? AND status='accepted'
+                                AND NOT cancel_requested AND operation_id IN
+                                (SELECT operation_id FROM batches WHERE operation_id=? AND NOT paused)''',
+                             (job['job_id'], batch['operation_id']))
+        if not changed.rowcount:
+            raise _Stopped
+
+
+def _record(db, batch, job, status, pid=None, *, code=None, outputs=None):
+    with sqlite_util.immediate_tx(db):
+        if pid and job['prompt_id'] is None:
+            other = db.execute('''SELECT 1 FROM jobs JOIN batches USING(operation_id)
+                                  WHERE prompt_id=? AND url=? AND job_id<>?''',
+                               (pid, batch['url'], job['job_id'])).fetchone()
+            if other:
+                status, pid, code, outputs = 'receipt_unknown', None, 'duplicate_receipt', None
+        db.execute('''UPDATE jobs SET status=?, prompt_id=?, code=?, outputs=?
+                      WHERE job_id=? AND status NOT IN ('cancelled','failed','completed')''',
+                   (status, pid, code, json.dumps(outputs) if outputs else None, job['job_id']))
+
+
+def _dispatch(db, batch, client, limit):
+    operation_id = batch['operation_id']
+    target = (batch['target'], batch['url'])
+    for _ in range(limit):
+        job = db.execute('''SELECT jobs.*, params, graph FROM jobs JOIN batches USING(operation_id)
+                            JOIN snapshots USING(job_id)
+                            WHERE operation_id=? AND status='accepted' AND NOT paused
+                            ORDER BY position LIMIT 1''', (operation_id,)).fetchone()
+        if job is None:
+            break
+        _target(*target)
+        prepared = {'spec': {'id': job['workflow']}, 'params': json.loads(job['params']),
+                    'graph': json.loads(job['graph'])}
+        try:
+            result = run_api.submit_prepared(
+                prepared, validate=True, expected_target=target, client=client,
+                expected_graph_hash=job['graph_hash'], receipt_job_id=job['job_id'],
+                before_send=lambda: _claim(db, batch, job))
+        except _Stopped:
+            continue
+        except CliError as exc:
+            if exc.code == 'receipt_unknown':
+                _record(db, batch, job, 'receipt_unknown', code=exc.code)
+            elif exc.code in (E_VALIDATION, 'prompt_rejected'):
+                _record(db, batch, job, 'failed', code=exc.code)
+            else:
+                raise
+        else:
+            _record(db, batch, job, 'submitted', result['prompt_id'])
+
+
+def _outputs(history):
+    # 只保留上游文件引用。切实例后不能用当前 output_dir 解析旧实例的产物。
+    nodes = history.get('outputs')
+    if not isinstance(nodes, dict):
+        return []
+    outputs = []
+    for node, fields in nodes.items():
+        if not isinstance(fields, dict):
+            continue
+        for key, values in fields.items():
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                if not isinstance(value, dict) or value.get('type', 'output') != 'output':
+                    continue
+                name = value.get('filename')
+                folder = _safe_subfolder(value.get('subfolder'))
+                if _safe_filename(name) and folder is not None:
+                    outputs.append(dict(node=node, kind=_MEDIA_KIND.get(key, 'file'), filename=name,
+                                        subfolder=folder, type='output'))
+    return outputs
+
+
+def _terminal(history):
+    status = history.get('status')
+    if not isinstance(status, dict):
+        return None
+    state = status.get('status_str')
+    messages = status.get('messages', [])
+    if not isinstance(messages, list):
+        return None
+    events = [entry[0] for entry in messages if isinstance(entry, list) and entry]
+    if state == 'cancelled' or 'execution_interrupted' in events:
+        return 'cancelled'
+    if state in ('error', 'failed') or 'execution_error' in events:
+        return 'failed'
+    if state in ('success', 'completed') and status.get('completed', True) is True:
+        return 'completed'
+    return None
+
+
+def _tag(row):
+    if isinstance(row, list) and len(row) > 3 and isinstance(row[3], dict):
+        return row[3].get('bridge_job_id')
+    return None
+
+
+def _matches(job, pid, row):
+    if row is None:
+        return pid == job['prompt_id']
+    if not isinstance(row, list) or len(row) < 2 or row[1] != pid:
+        return False
+    if _tag(row) not in (None, job['job_id']):
+        return False
+    if not job['prompt_id'] and (_tag(row) != job['job_id'] or len(row) < 3):
+        return False
+    if len(row) < 3 or row[2] is None:
+        return pid == job['prompt_id']
+    return hashlib.sha256(_encode(row[2])).hexdigest() == job['graph_hash']
+
+
+def _evidence(client, jobs):
+    live = defaultdict(list)
+    candidates = defaultdict(set)
+    snapshot = client.queue()
+    for key, status in (('queue_running', 'running'), ('queue_pending', 'submitted')):
+        rows = snapshot.get(key) if isinstance(snapshot, dict) else None
+        if not isinstance(rows, list):
+            raise CliError('bad_queue', '队列快照不完整')
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 2 or not queue._valid_id(row[1]):
+                raise CliError('bad_queue', '队列条目无效')
+            live[row[1]].append((status, row))
+            if isinstance(_tag(row), str):
+                candidates[_tag(row)].add(row[1])
+    history = {}
+    if any(job['prompt_id'] not in live for job in jobs):
+        history = client.history_all(limit=MAX_BATCH * 2)
+        if not isinstance(history, dict):
+            raise CliError('bad_history', '历史快照无效')
+        for pid, record in history.items():
+            tag = _tag(record.get('prompt')) if isinstance(record, dict) else None
+            if isinstance(tag, str):
+                candidates[tag].add(pid)
+    for job in jobs:
+        # 图和种子都可能相同。丢失回执时必须有唯一的本次投递标记及一致的图。
+        pid = job['prompt_id']
+        if not pid:
+            matches = candidates[job['job_id']]
+            if len(matches) != 1:
+                continue
+            pid = next(iter(matches))
+        if not queue._valid_id(pid):
+            continue
+        entries = live.get(pid, [])
+        if len(entries) > 1 or (entries and not _matches(job, pid, entries[0][1])):
+            continue
+        record = history.get(pid)
+        if pid not in history and not entries:
+            data = client.get('/history/' + pid)
+            if not isinstance(data, dict):
+                raise CliError('bad_history', '历史记录无效')
+            record = data.get(pid)
+        if record is not None:
+            if (not isinstance(record, dict) or record.get('prompt_id', pid) != pid
+                    or not _matches(job, pid, record.get('prompt'))):
+                continue
+            terminal = _terminal(record)
+            if terminal:
+                yield job, pid, terminal, _outputs(record)
+                continue
+        if entries or record:
+            status = entries[0][0] if entries else 'submitted'
+            yield job, pid, status, []
+
+
+def _cancel_upstream(db, batch, job, client, pid, status):
+    _target(batch['target'], batch['url'], active=False)
+    directed = client.has_jobs_api()
+    if not directed and status != 'submitted':
+        return
+    if not directed and queue._lookup_queue(client, pid)[0] != 'pending':
+        return
+    _target(batch['target'], batch['url'], active=False)
+    # 取消写请求本身也可能丢失回执。先占位，后续核对只读。
+    with sqlite_util.immediate_tx(db):
+        sent = db.execute('''UPDATE jobs SET cancel_sent=1 WHERE job_id=? AND prompt_id=?
+                             AND cancel_requested AND NOT cancel_sent''', (job['job_id'], pid))
+        if not sent.rowcount:
+            return
+    if directed:
+        reply = client.post('/api/jobs/' + pid + '/cancel', {})
+        confirmed = (isinstance(reply, dict) and reply.get('cancelled') is True
+                     and reply.get('prompt_id', pid) == pid and not reply.get('error'))
+    else:
+        client.delete_queued([pid])
+        confirmed = queue._lookup_queue(client, pid)[0] is None and client.get('/history/' + pid) == {}
+    if confirmed:
+        _record(db, batch, job, 'cancelled', pid)
+
+
+def _reconcile(db, batch, client, jobs):
+    for job, pid, status, outputs in _evidence(client, jobs):
+        if status == 'submitted' and job['status'] == 'running':
+            status = 'running'
+        if status != job['status']:
+            _record(db, batch, job, status, pid, outputs=outputs)
+        if job['cancel_requested'] and not job['cancel_sent'] and status not in _FINAL:
+            _cancel_upstream(db, batch, job, client, pid, status)
+
+
+def _process(db, operation_id, *, check, limit):
+    batch = _batch(db, operation_id)
+    lock = _lock(operation_id, timeout=0)
+    try:
+        lock.acquire()
+    except TimeoutError:
+        return dict(_summary(db, operation_id), busy=True)
+    blocked = None
+    try:
+        with sqlite_util.immediate_tx(db):
+            db.execute("""UPDATE jobs SET status='receipt_unknown', code='receipt_unknown'
+                          WHERE operation_id=? AND status='submitting'""", (operation_id,))
+        jobs = db.execute('''SELECT job_id, graph_hash, status, prompt_id, cancel_requested, cancel_sent FROM jobs
+                             WHERE operation_id=? AND status NOT IN ('completed','cancelled','failed')
+                             ORDER BY position''', (operation_id,)).fetchall()
+        pending = [job for job in jobs if job['status'] != 'accepted'] if check else []
+        send = limit and not batch['paused'] and any(job['status'] == 'accepted' for job in jobs)
+        if pending or send:
+            _target(batch['target'], batch['url'], active=not pending)
+            with run_api.BatchClient(base_url=batch['url']) as client:
+                if pending:
+                    try:
+                        _reconcile(db, batch, client, pending)
+                    except (CliError, OSError) as exc:
+                        # 历史不可用时仍可预检和投递其余从未发送的项。
+                        blocked = exc.code if isinstance(exc, CliError) else 'comfy_io'
+                if send:
+                    _dispatch(db, batch, client, limit)
+    except (CliError, OSError) as exc:
+        blocked = exc.code if isinstance(exc, CliError) else 'comfy_io'
+    finally:
+        lock.release()
+    result = _summary(db, operation_id)
+    if blocked:
+        result['blocked'] = blocked
+    return result
+
+
+def dispatch(operation_id: str, *, limit: int = MAX_BATCH) -> dict:
+    """后台单轮有序派发，最多处理 limit 个安全项。"""
+    with _ledger() as db:
+        if type(limit) is not int or not 1 <= limit <= MAX_BATCH:
+            raise CliError(E_BAD_PARAM, '派发数量无效')
+        return _process(db, operation_id, check=False, limit=limit)
+
+
+def reconcile(operation_id: str) -> dict:
+    """仅核对既有投递和处理已登记的取消请求。"""
+    with _ledger() as db:
+        return _process(db, operation_id, check=True, limit=0)
+
+
+def recover() -> list[dict]:
+    """宿主在启动和后续调度时调用。跳过正在投递的操作，保留暂停和未知回执。"""
+    with _ledger() as db:
+        operations = db.execute('''SELECT operation_id FROM batches WHERE operation_id IN
+                                (SELECT operation_id FROM jobs WHERE status NOT IN ('completed','cancelled','failed'))
+                                ORDER BY created''').fetchall()
+        return [_process(db, row[0], check=True, limit=MAX_BATCH) for row in operations]
