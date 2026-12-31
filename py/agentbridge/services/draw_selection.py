@@ -43,6 +43,8 @@ def references(values):
 
 
 def matches(row, refs):
+    if not refs:
+        return False
     provider, source, entry = identity(row)
     return any(key in refs for key in ((provider, source, entry), (None, source, entry), (None, None, entry)))
 
@@ -67,9 +69,11 @@ class Pool:
         self.strategy = strategy
         self.options = options
         self.groups = {}
+        self.cutoff = None
+        self.encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'))
 
     def _rank(self, key):
-        raw = json.dumps([self.seed, key], ensure_ascii=False, separators=(',', ':')).encode()
+        raw = self.encoder.encode([self.seed, key]).encode()
         return int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), 'big')
 
     @staticmethod
@@ -88,9 +92,14 @@ class Pool:
                 if not amount:
                     return
                 rank = -math.log((rank + 1) / 2**64) / amount
+            # 族排名与例图、成员无关。前百名的末位只会前移，落选族无需再计算成员排名。
+            if self.cutoff is not None and rank > self.cutoff:
+                return
             self.groups[group] = (rank, {})
             if len(self.groups) > 200:
                 self.groups = self._first(self.groups)
+                if self.strategy in ('family', 'recipe'):
+                    self.cutoff = self.groups[next(reversed(self.groups))][0]
                 if group not in self.groups:
                     return
         members = self.groups[group][1]

@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_recipes
 from agentbridge import plugins
-from intake_core import recipe_query, recipes, resources
+from intake_core import recipe_query, recipe_store, recipes, resources
 from intake_core.errors import CliError
 from test_intake_paths import picture
 from test_recipes import ref, stack
@@ -56,6 +56,44 @@ class DrawRecipes(unittest.TestCase):
         with self.assertRaises(CliError) as stale:
             self.draw(cursor=page['next_cursor'])
         self.assertEqual(stale.exception.code, 'asset_conflict')
+
+    def test_tag_stream_matches_catalog_after_edits_and_borrowed_images(self):
+        lib = self.lib
+        asset = lib.index.import_image(picture(7), tags=['paper', 'blue'])
+        image = {key: asset[key] for key in ('resource_id', 'version')}
+        image['scope'] = lib.scope
+        saved = lib.caps['asset.contribute'](dict(scope=lib.scope, targets=['default-styles'],
+                                                style_words='charcoal', tags=['drawing'], image=image))
+        archive = dict(key='old', title='old', source={}, snapshot=stack(), asset_sha256=image['version'],
+                       favorite=False, thumb_url='')
+        with patch.object(recipe_store, 'archives', return_value=([archive], {saved['id']})):
+            lib.page()
+        manual = lib.create('manual', stack(0.9))
+        lib.post('link', recipe=manual, image=image)
+        lib.post('use', recipe=manual)
+
+        def compare(filters):
+            expected = lib.page(filters=filters)['items']
+            batches = []
+            with patch.object(recipe_query, 'prepare', side_effect=AssertionError('unexpected full view')):
+                self.draw(filters=filters, consume=batches.extend, limit=1)
+            self.assertEqual([row['recipe'] for row in batches], list(map(ref, expected)))
+            for row, card in zip(batches, expected):
+                for key in ('family_id', 'favorite', 'uses'):
+                    self.assertEqual(row[key], card[key])
+            return batches
+
+        self.assertEqual(len(compare({})), 3)
+        registered, = compare(dict(tags_all=['drawing']))
+        self.assertTrue(registered['favorite'])
+        self.assertEqual(len(compare(dict(tags_all=['paper', 'blue']))), 2)
+        self.assertEqual(compare(dict(tags_any=['blue'], tags_none=['paper'])), [])
+        lib.post('favorite', recipe=registered['recipe'], value=False)
+        lib.post('unlink', recipe=manual, image=image)
+        lib.post('split', recipe=manual)
+        self.assertFalse(compare(dict(tags_all=['drawing']))[0]['favorite'])
+        self.assertEqual(len(compare(dict(tags_any=['paper']))), 1)
+        self.assertEqual(len(compare({})), 3)
 
     def test_consume_once_and_propagate_interruption(self):
         self.lib.page()

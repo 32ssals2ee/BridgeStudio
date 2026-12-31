@@ -156,6 +156,27 @@ class DrawService(unittest.TestCase):
             self.apply(preview)
         self.assertEqual(changed.exception.code, 'asset_conflict')
 
+    def test_large_recipe_pool_preserves_seeded_order_across_batches(self):
+        # 3175dd87 的固定结果。每族成员散落在三轮，跨越多次候选池收缩。
+        expected = {'family': ['123', '444', '8', '419', '276', '425'],
+                    'recipe': ['221', '378', '781', '613', '142', '148'],
+                    'weighted': ['355', '160', '465', '424', '890', '730']}
+
+        def recipes(**payload):
+            if 'recipe' in payload:
+                return dict(snapshot={})
+            for start in range(0, 900, 100):
+                batch = []
+                for i in range(start, start + 100):
+                    ref = dict(scope='test', recipe_id=str(i), version='1')
+                    batch.append(row(str(i), family_id=str(i % 300), favorite=i % 5 == 0, uses=i % 7, recipe=ref))
+                payload['consume'](batch)
+
+        with patch.object(draw, '_recipes', recipes):
+            for mode, order in expected.items():
+                result = self.preview(sources=[dict(id='recipes')], strategy=mode, scope=['style'], count=6)
+                self.assertEqual([item['entry_id'] for item in result['result']['items']], order)
+
     def test_contract_ambiguity_paging_and_custom_strategy(self):
         source, strategy, _ = self.contract['providers']
         call = self.host(source, strategy, dict(source, provider='other'))
