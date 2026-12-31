@@ -189,6 +189,48 @@ class DrawService(unittest.TestCase):
             self.preview(**body)
         self.assertEqual(invalid.exception.code, 'invalid_result')
 
+    def test_strategy_groups_keep_failures_and_freeze_only_final_pick(self):
+        source, strategy, _ = self.contract['providers']
+        call = self.host(source, strategy)
+        body = dict(sources=[dict(id='styles')], scope=['style'], strategy=dict(provider='example', id='weighted'))
+        page = dict(items=[dict(row(str(i)), text='文' * 8192) for i in range(50)])
+        for status in ('cancelled', 'conflict', 'empty'):
+            with self.subTest(status=status):
+                stop = dict(items=[], status=status, message='stop')
+                call.side_effect = [page, stop, stop] if status == 'empty' else [page, stop]
+                self.assertEqual(self.preview(**body), dict(status=status, message='stop'))
+
+        error = CliError('bad_param', '插件请求必须是 1 MiB 以内的 JSON')
+        call.side_effect = [page, error]
+        with self.assertRaises(CliError) as failed:
+            self.preview(**body)
+        self.assertIs(failed.exception, error)
+
+        seeds = []
+
+        def reply(kind, name, payload, *, provider, version):
+            if kind == 'source':
+                return page
+            seeds.append(payload['draw_seed'])
+            self.assertEqual((provider, version), ('example', '1.0'))
+            self.assertTrue(all('draw_seed' not in r for r in payload['candidates']))
+            return dict(items=payload['candidates'][-1:], draw_seed=payload['draw_seed'] + 1)
+
+        call.side_effect = reply
+        preview = self.preview(**body)
+        self.assertEqual(len(set(seeds)), len(seeds))
+        self.assertEqual(seeds[-1], 15)
+        self.assertEqual(preview['result']['draw_seed'], 16)
+        item, = preview['result']['items']
+        self.assertEqual((item['draw_seed'], item['text']), (16, '文' * 8192))
+        call.side_effect = AssertionError('应用时不能重新抽取')
+        strategy['version'] = '2.0'
+        with self.assertRaises(CliError) as changed:
+            self.apply(preview)
+        self.assertEqual(changed.exception.code, 'draw_version_conflict')
+        strategy['version'] = '1.0'
+        self.assertEqual(self.apply(preview), preview)
+
     def test_mapping_exclusions_uniqueness_and_partial_reroll(self):
         source = self.contract['providers'][0]
         other = dict(source, provider='other', fields=[dict(key='look', type='text')])
