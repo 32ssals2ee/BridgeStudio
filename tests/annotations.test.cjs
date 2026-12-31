@@ -163,7 +163,7 @@ test('explicit favorite=false wins over a stale cache, missing favorite falls ba
   assert.equal(core.isFavorite({...row,library_id:'B'},cached),false);
 });
 
-function extractorPage() {
+function extractorPage({render=false}={}) {
   const {context,A,body}=client(), controls=new Map(), calls=[];
   const el=id=>{
     if(!controls.has(id)){const n=new Node('div');controls.set(id,n);body.append(n);}
@@ -181,13 +181,14 @@ function extractorPage() {
   const app=['app-core.js','app-render.js','app-actions.js','app-import.js','app-pick.js','app.js']
     .map(name=>read('extractor/static/'+name)).join('\n;\n');
   vm.runInNewContext(app+`
-    renderEntries=()=>{};
-    globalThis.page={S,loadEntries,extractorNote,renderPreviewHeader,saveEntry,saveSettings,toggleFavorite};
+    ${render ? '' : 'renderEntries=()=>{};'}
+    globalThis.page={S,loadEntries,extractorNote,renderPreviewHeader,saveEntry,saveSettings,toggleFavorite,
+      renderEntries,entriesQuery,entriesUrl,exportLibrary,exportCollect};
   `,context);
   const {S}=context.page;
   Object.assign(S,{mode:'plugin',base:'/api/extractor/v1/',canWrite:true,libId:'A',libIds:['A']});
-  const load=async (items,reset=true)=>{
-    replies.push({items,total:items.length,next_cursor:1});
+  const load=async (items,reset=true,page={})=>{
+    replies.push({items,total:items.length,next_cursor:1,...page});
     await context.page.loadEntries(reset);
   };
   return {A,el,calls,replies,load,context,...context.page};
@@ -277,6 +278,98 @@ test('extractor never exports or appends an old page after the search changes',a
   await p.load([{id:'b',library_id:'A'}],false);
   assert.doesNotMatch(p.calls.at(-1).url,/cursor=/);
   assert.deepEqual(Array.from(p.S.entries,e=>e.id),['b']);
+});
+
+test('extractor export help states the queried scope, including later pages and unshown volumes',()=>{
+  const html=read('extractor/static/index.html');
+  const match=html.match(/data-act="export"[\s\S]{0,400}?class="fieldHelp"[^>]*aria-label="导出范围说明"[^>]*data-help="([^"]+)"/);
+  assert.ok(match);
+  for(const phrase of ['所选词库','搜索、收藏','后续页','未显示的其他卷','不一定是整库']) {
+    assert.ok(match[1].includes(phrase),phrase);
+  }
+});
+
+test('extractor volume filter shows a partial list while export keeps the full multi-library search',async()=>{
+  const p=extractorPage({render:true});
+  p.S.canWrite=false;
+  p.S.libraries=[{id:'lib-a',name:'甲库'},{id:'lib-b',name:'乙库'}];
+  Object.assign(p.S,{multi:true,libId:'lib-a',libIds:['lib-a','lib-b'],query:'ink',
+    textCache:{a1:'一',b2:'二',a3:'三',b4:'四'}});
+  const rows=[
+    {id:'a1',library_id:'lib-a',volume:'A',name:'甲卷 1'},
+    {id:'b2',library_id:'lib-b',volume:'B',name:'乙卷 2'},
+    {id:'a3',library_id:'lib-a',volume:'A',name:'甲卷 3'},
+    {id:'b4',library_id:'lib-b',volume:'B',name:'乙卷 4'},
+  ];
+  await p.load(rows.slice(0,2),true,{total:4,next_cursor:'p2'});
+  p.S.scope='A';
+  p.renderEntries();
+  assert.deepEqual(p.el('#entryList').children.map(node=>node.dataset.id),['a1']);
+  const hint=p.el('#listMeta').children.map(node=>node.textContent).join('\n');
+  assert.match(hint,/1 \/ 4 条/);
+  assert.match(hint,/仅当前已加载 2 \/ 4 条/);
+  assert.match(hint,/切回“全部”可继续加载/);
+  assert.match(hint,/所选词库、搜索、收藏等/);
+  assert.match(hint,/续取后续页/);
+  assert.match(hint,/未显示的其他卷/);
+  assert.equal(p.el('#btnMore').hidden,true);
+
+  let exportedBlob, notice;
+  p.context.Blob=Blob;
+  p.context.URL={createObjectURL(blob){exportedBlob=blob;return 'blob:export';},revokeObjectURL(){}};
+  p.context.setTimeout=()=>0;
+  p.context.clearTimeout=()=>{};
+  p.context.toast=text=>{notice=text;};
+  const create=p.context.document.createElement, downloads=[];
+  p.context.document.createElement=tag=>{
+    const node=create(tag);
+    if(tag==='a') node.click=()=>downloads.push(node);
+    return node;
+  };
+  p.replies.push({items:rows.slice(2),total:4,next_cursor:null});
+  await p.context.exportLibrary();
+  assert.ok(exportedBlob);
+  const exported=JSON.parse(await exportedBlob.text());
+  assert.deepEqual(exported.entries.map(entry=>entry.id),['a1','b2','a3','b4']);
+  assert.deepEqual(Array.from(p.S.entries,entry=>entry.id),['a1','b2']);
+  assert.equal(notice,'已导出 4 条');
+  assert.equal(downloads.length,1);
+  assert.match(downloads[0].attrs.href,/^blob:/);
+  const queries=p.calls.map(call=>Object.fromEntries(new URL(call.url,'http://localhost').searchParams));
+  assert.deepEqual(queries,[
+    {library:'lib-a,lib-b',q:'ink'},
+    {library:'lib-a,lib-b',q:'ink',cursor:'p2'},
+  ]);
+});
+
+test('extractor volume hint handles an exhausted query without dropping hidden volumes on export',async()=>{
+  const p=extractorPage({render:true});
+  p.S.canWrite=false;
+  p.context.Blob=Blob;
+  p.S.libraries=[{id:'lib',name:'主库'}];
+  Object.assign(p.S,{libId:'lib',libIds:['lib'],textCache:{a1:'一',b2:'二',a3:'三',b4:'四'}});
+  const rows=[
+    {id:'a1',library_id:'lib',volume:'A',name:'甲卷 1'},
+    {id:'b2',library_id:'lib',volume:'B',name:'乙卷 2'},
+    {id:'a3',library_id:'lib',volume:'A',name:'甲卷 3'},
+    {id:'b4',library_id:'lib',volume:'B',name:'乙卷 4'},
+  ];
+  await p.load(rows,true,{total:4,next_cursor:null});
+  const before=p.calls.length;
+  p.S.scope='A';
+  p.renderEntries();
+  assert.deepEqual(p.el('#entryList').children.map(node=>node.dataset.id),['a1','a3']);
+  const hint=p.el('#listMeta').children.map(node=>node.textContent).join('\n');
+  assert.match(hint,/2 \/ 4 条/);
+  assert.match(hint,/仅当前已加载 4 \/ 4 条/);
+  assert.match(hint,/全部页已加载/);
+  assert.doesNotMatch(hint,/续取后续页/);
+  assert.doesNotMatch(hint,/可继续加载/);
+  assert.match(hint,/不会因选卷排除其他卷/);
+  assert.equal(p.el('#btnMore').hidden,true);
+  const exported=await p.context.exportCollect();
+  assert.deepEqual(Array.from(exported,entry=>entry.id),['a1','b2','a3','b4']);
+  assert.equal(p.calls.length,before);
 });
 
 test('extractor duplicate save keeps existing favorite flag and refetches filtered view when needed',async()=>{
