@@ -52,6 +52,10 @@ DRAW_FIELDS = set('''provider id kind version protocol title input output fields
     strategy strategy_provider strategy_version engine draw_seed count items warnings source_id source_version
     entry_id field text negative position resource resource_id recipe recipe_id scope family_id'''.split())
 POLICY = {
+    ('training', 'training.catalog'): ('read', 'id offset limit',
+                                      'instance items total id revision scope resource_id version confirmed caption'),
+    ('training', 'training.suggest'): ('write', 'instance! id! revision! scope! resource_id! version! suggestion!',
+                                      'id revision status'),
     ('creative_studio', 'creative.catalog'): ('read', 'limit offset', 'version count items'),
     ('creative_studio', 'creative.page'): ('read', 'id!', 'version id title positive negative items'),
     ('creative_studio', 'creative.suggest'): ('write', 'id! section! original text!', 'id version status'),

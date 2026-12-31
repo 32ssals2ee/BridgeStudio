@@ -29,7 +29,7 @@ TRUSTED_BUILTINS = frozenset((
 ))
 
 # 发行版持有执行身份。新官方插件可同进程执行，门面仍按各自的声明授权。
-OFFICIAL_PLUGINS = TRUSTED_BUILTINS | {"console", "webui", "node_manager", "model_hub", "env_manager"}
+OFFICIAL_PLUGINS = TRUSTED_BUILTINS | {"console", "webui", "node_manager", "model_hub", "env_manager", "training"}
 CORE_PLUGINS = frozenset((
     "web", "meta", "setup", "status", "workflow", "toolflow", "run", "queue", "batch",
     "studio", "image", "models", "lora", "prompt", "preset", "style", "gallery", "annotations", "intake",
