@@ -32,6 +32,15 @@ aside{padding:16px 15px;background:var(--paper);border:none!important;scrollbar-
 #library .assetLine .hint{display:block}
 #library .list{display:flex;flex-direction:column}
 #library .list .line{padding:8px 9px}
+.characterLibrary{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.characterLibrary .list>.row{flex-wrap:nowrap}
+#library .characterLibrary .list>.row>.line{display:grid;gap:2px}
+.characterLibrary .expressionHeader{padding-top:10px;border-top:1px solid var(--line)}
+.characterOptions{display:grid;gap:10px 14px;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.characterOptions label,#body>label.characterField{display:grid;gap:4px}
+.characterOptions textarea{min-height:68px}
+.characterOptions select{white-space:nowrap;text-overflow:ellipsis}
+#body>.characterOptions:empty{display:none}
 #library .drop.line{padding:14px 6px;justify-content:center;text-align:center;border-color:var(--line);border-style:dashed}
 .counter{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .unified{display:grid;gap:8px}

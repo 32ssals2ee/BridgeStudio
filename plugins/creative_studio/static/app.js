@@ -84,6 +84,24 @@ async function flush(){
   await saving;
   if(dirty)await flush();
 }
+// Keep a library edit in its dialog until the versioned project save succeeds.
+async function saveProjectList(doc,key,previous,items,label){
+  await flush();
+  if(saving||dirty||doc!==S.doc||doc[key]!==previous)throw Error('工程资料已变化，请重新打开');
+  const rev=S.rev;
+  saving=api('save',{doc:{...doc,[key]:items},rev,label}).then(result=>{
+    if(!Number.isSafeInteger(result?.rev)||result.rev<rev)throw Error('未能确认工程保存版本');
+    if(doc!==S.doc||S.rev!==rev)throw Error('工程已切换，请重新打开');
+    if(items===undefined)delete doc[key];
+    else doc[key]=items;
+    S.rev=result.rev;
+    status(dirty?'保存中':'已保存 · '+S.rev);
+  }).catch(error=>{
+    if(error.code==='conflict'&&doc===S.doc)conflict=error;
+    throw error;
+  }).finally(()=>saving=null);
+  await saving;
+}
 window.beforeCreativeClose=async()=>{
   try{
     if(submissions)throw Error('创作中心正在提交出图，请等待提交结束后再关闭');

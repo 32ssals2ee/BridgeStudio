@@ -21,29 +21,37 @@ function library(){
     return;
   }
   if(S.tool==='技能')return skillLibrary(box);
-  const list=el('div','list');
-  const key=S.tool==='系列'?'series':'characters',arr=S.doc[key];
+  if(S.tool==='角色'){
+    const root=el('div','characterLibrary');
+    box.append(root);
+    return loadCharacters(root);
+  }
+  const list=el('div','list'),arr=S.doc.series;
   function draw(q=''){
     list.replaceChildren();
-    const sorted=key==='series'?[...arr].sort((a,b)=>Number(!!a.archived)-Number(!!b.archived)):arr;
+    const sorted=[...arr].sort((a,b)=>Number(!!a.archived)-Number(!!b.archived));
     for(const x of sorted.filter(x=>[x.title,x.alias,x.ip,x.notes,x.text,...(x.pages||[]).map(pg=>pg.title+' '+M.positive(x,pg))].join(' ').toLowerCase().includes(q.toLowerCase()))){
-      if(key==='series'){
-        const entry=btn((x.archived?'存档 · ':'')+x.title,()=>go(x),'line '+(x===s?'active':''));
-        entry.prepend(glyph('folder-open'));entry.append(el('span','counter',x.pages.length));
-        list.append(entry);
-      }else list.append(row(btn(x.title,()=>useCharacter(x),'grow line'),
-        btn('⋯',()=>editCharacter(x),'','编辑'+x.title)));
+      const entry=btn((x.archived?'存档 · ':'')+x.title,()=>go(x),'line '+(x===s?'active':''));
+      entry.prepend(glyph('folder-open'));entry.append(el('span','counter',x.pages.length));
+      list.append(entry);
     }
   }
   draw();
-  box.append(row(field('','搜索'+S.tool,draw),btn('＋',key==='series'?newSeries:()=>editCharacter(),'','新建'+S.tool)),list);
-  if(key==='series'){
-    box.append(row(btn('重命名',()=>{const t=prompt('系列名称',s.title);if(t){s.title=t;change('系列名称',true);}}),
+  box.append(row(field('','搜索系列',draw),btn('＋',newSeries,'','新建系列')),list,
+    row(btn('重命名',()=>{const t=prompt('系列名称',s.title);if(t){s.title=t;change('系列名称',true);}}),
       btn(s.archived?'取消归档':'归档',()=>{s.archived=!s.archived;change('系列归档',true);})),
-      el('strong','sub','系列画风'),area(s.style,'共用画风',v=>{s.style=v;change('画风');}),
-      el('strong','sub','设定与笔记'),area(s.notes,'世界观、人物或剧情',v=>{s.notes=v;change('笔记');}),
-      btn('全选页面',()=>{S.selection=new Set(s.pages.map(p=>p.id));drawPages();preview();}),
-      btn('清除选择',()=>{S.selection.clear();drawPages();preview();}));
+    el('strong','sub','系列画风'),area(s.style,'共用画风',v=>{s.style=v;change('画风');}),
+    el('strong','sub','设定与笔记'),area(s.notes,'世界观、人物或剧情',v=>{s.notes=v;change('笔记');}),
+    btn('全选页面',()=>{S.selection=new Set(s.pages.map(p=>p.id));drawPages();preview();}),
+    btn('清除选择',()=>{S.selection.clear();drawPages();preview();}));
+}
+async function loadCharacters(root){
+  root.replaceChildren(hint('正在读取角色库…'));
+  try{
+    const {mountCharacters}=await import('./characters.js');
+    if(root.isConnected)mountCharacters(root);
+  }catch(error){
+    if(root.isConnected)root.replaceChildren(hint('角色库加载失败：'+error.message),btn('重试',()=>loadCharacters(root)));
   }
 }
 async function importFile(f){
@@ -62,28 +70,6 @@ async function importFile(f){
   doc.series.push(...projects);doc.characters.push(...characters);
   const {rev}=await api('save',{rev:S.rev,doc,label:'导入 Penna'});install({doc,rev});
   if(projects.length)go(projects[0]);else {S.tool='角色';library();}
-}
-function editCharacter(x){
-  const o=structuredClone(x||{id:M.id()});
-  const fields=[['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','外貌与特征'],['outfits','服装，每行一套'],['lora','LoRA 名称与权重']];
-  o.outfits=(o.clothes||[]).join('\n');
-  dialog('角色资料',...fields.map(([k,t],i)=>div(hint(t),field(o[k],t,v=>o[k]=v,i===0?'text':'area'))),
-    btn('添加参考图',()=>pick('image/*',async f=>{o.image=await previewImage(f,320);notify('已附图');})),
-    row(btn('保存',()=>{
-      if(!o.title?.trim())throw Error('请补全角色名称');
-      o.clothes=o.outfits.split('\n').filter(Boolean);
-      delete o.outfits;
-      if(x)Object.assign(x,o);else S.doc.characters.push(o);
-      modal.close();change('更新资料',true);
-    },'primary'),x?btn('删除',()=>{if(confirm('移除此条？')){S.doc.characters.splice(S.doc.characters.indexOf(x),1);modal.close();change('删除资料',true);}},'danger'):null));
-}
-function useCharacter(x){
-  const dress=select(['',...(x.clothes||[])],'',()=>{},'本页服装'),pic=el('img','photo');
-  if(/^data:image\/(png|jpeg|webp);base64,/.test(x.image))pic.src=x.image;
-  dialog(x.title,pic.src?pic:div(),hint([x.ip,x.info].filter(Boolean).join(' · ')),el('p','',x.traits),dress,
-    hint(x.lora||''),row(btn('插入本页',()=>{modal.close();addText([x.title,x.traits,dress.value].filter(Boolean).join(', '),'角色');},'primary'),
-      btn('加入系列设定',()=>{S.s.notes+='\n'+[x.title,x.traits,dress.value].join(' ');modal.close();change('角色设定',true);}),
-      btn('编辑',()=>editCharacter(x))));
 }
 async function promptDrafts(){
   const pg=S.p, series=S.s;

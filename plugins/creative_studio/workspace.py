@@ -76,6 +76,35 @@ def validate_skill(item):
     require(total <= 1024 * 1024, '技能及参考文件合计超过 1 MiB')
 
 
+VARIANT_KEYS = ('hair', 'age', 'accessories', 'other')
+
+
+def validate_variants(variants):
+    require(isinstance(variants, dict), '请检查角色可变特征')
+    for key, options in variants.items():
+        require(key in VARIANT_KEYS and isinstance(options, list) and len(options) <= 200,
+                '每类可变特征最多 200 项')
+        for option in options:
+            value = text(option, message='单项特征最多 32000 字')
+            require(value.strip() and '\n' not in value and '\r' not in value, '每行填写一项特征')
+        require(len(set(options)) == len(options), '同类特征有重复项')
+
+
+def validate_character_use(section):
+    # 已插入的是正文快照。删除档案或表情后仍可读取、编辑和保存原稿。
+    if 'expressionId' in section:
+        ident(section['expressionId'])
+        require('characterUse' not in section, '请检查段落的表情来源')
+    if 'characterUse' in section:
+        choice = section['characterUse']
+        require(isinstance(choice, dict), '请检查段落的角色来源')
+        ident(choice.get('id'))
+        if 'expressionId' in choice:
+            ident(choice['expressionId'])
+        for key in (*VARIANT_KEYS, 'clothes'):
+            text(choice.get(key, ''))
+
+
 def validate(doc, old=None):
     require(isinstance(doc, dict) and doc.get('version') == 1)
     seen = set()
@@ -91,10 +120,19 @@ def validate(doc, old=None):
             text(row.get("title"), 256)
         return rows
 
+    if 'expressions' in doc:
+        names = set()
+        for item in group(doc, 'expressions', 500):
+            name = item['title'].strip().lower()
+            require(name and name not in names, '表情名称为空或重复')
+            names.add(name)
+            require(text(item.get('text'), message='表情提示词最多 32000 字').strip(), '请填写表情提示词')
     for c in group(doc, "characters", 3000):
         for key in ('traits', 'alias', 'ip', 'info', 'lora'):
             text(c.get(key, ''))
         require(isinstance(c.get("clothes"), list))
+        if 'variants' in c:
+            validate_variants(c['variants'])
         if 'image' in c:
             require(isinstance(c['image'],str) and len(c['image']) < 1000000
                     and re.fullmatch(r'data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+',c['image']))
@@ -127,6 +165,7 @@ def validate(doc, old=None):
                 require(type(value) is int and 64 <= value <= 8192)
             for section in group(page, 'sections', 250, 1):
                 text(section.get('text'), MAX_PROMPT_CHARS)
+                validate_character_use(section)
                 if 'fragment' in section:
                     ident(section['fragment'])
                 require(type(section.get('locked')) is bool)
