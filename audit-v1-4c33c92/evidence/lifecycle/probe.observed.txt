@@ -1,0 +1,51 @@
+initial {
+  view: 'creative_studio',
+  ready: true,
+  modes: '写词区域分镜反推',
+  scene: false,
+  error: '正向提示词＋ 分段合并自动分段重新翻译重新翻译重新翻译反向提示词'
+} []
+enable+search {
+  view: 'creative_studio',
+  ready: true,
+  modes: '写词区域分镜反推',
+  scene: false,
+  error: '正向提示词＋ 分段合并自动分段重新翻译重新翻译重新翻译反向提示词'
+} []
+reload {
+  view: 'creative_studio',
+  ready: true,
+  modes: '写词构图区域分镜反推',
+  scene: false,
+  error: '正向提示词＋ 分段合并自动分段重新翻译重新翻译重新翻译反向提示词'
+}
+disable {
+  view: 'creative_studio',
+  ready: true,
+  modes: '写词构图区域分镜反推',
+  scene: false,
+  error: '正向提示词＋ 分段合并自动分段重新翻译重新翻译重新翻译反向提示词'
+}
+console Failed to load resource: the server responded with a status of 404 (Not Found)
+dead scene? {
+  view: 'creative_studio',
+  ready: true,
+  modes: '写词构图区域分镜反推',
+  scene: true,
+  error: '正向提示词＋ 分段合并自动分段重新翻译重新翻译重新翻译反向提示词'
+}
+search enter focus [ '?tab=gal', 'toolSearch', '' ]
+mobile escape [ 'BUTTON', 'dockButton', '创作' ]
+compact to desktop [ false, 'INPUT' ]
+before refresh focus [ 'gen', 'toolEntry chosen' ]
+after refresh focus [ 'gen', 'toolEntry chosen' ]
+focus selected before [ 'creative_studio', 'toolEntry' ]
+focus selected after [ undefined, 'toolSearch' ]
+parked edit/restored [ true, 'local draft' ]
+parked removal 0
+active removal [ '', '', true, 'about:blank' ]
+training capabilities before [ 'characters', 'toolEntry', '角色库' ]
+training capabilities after [ 'gen', 'toolEntry chosen', '创作台' ]
+enter actually opens [ '?tab=gen', '' ]
+nested frame retained after disable [ true, true ]
+errors []

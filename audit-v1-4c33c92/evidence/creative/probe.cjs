@@ -1,0 +1,24 @@
+// node probe.cjs : no HTTP, no suite execution, no real files except pinned code and synthetic outputs.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),vm=require('node:vm');
+const root=path.resolve(__dirname,process.env.BRIDGE_QA_ROOT),tests=path.join(root,'tests');
+function harness(file,from,to,expose,events=false){
+ const source=fs.readFileSync(path.join(tests,file),'utf8').split('\n').slice(from-1,to).join('\n');
+ const src=events?source.replace('addEventListener(){}','addEventListener(key,fn){h[key]=fn;}'):source;
+ return new Function('require','__dirname','m',events?'assert':'_assert',src+'\nreturn '+expose)(require('node:module').createRequire(path.join(tests,file)),tests,m,assert);
+}
+const m=require(path.join(root,'plugins/creative_studio/static/model.js'));
+const creative=harness('creative.test.cjs',146,209,'studioHarness',true),previz=harness('previz.test.cjs',1,145,'previzPage');
+const results=[];function save(name,result){results.push({name,...result});console.log(name,result)}
+async function fresh(){const h=await creative();Object.assign(h.ctx,{location:{origin:'http://localhost'},drawCanvas(){}});Object.assign(h.S.doc,{characters:[],skills:[],version:1});return h}
+async function pair(){const h=await fresh(),a=h.S.pre,p=await previz({search:'?creative='+a.ticket});const sent=[];a.frame={style:{},contentWindow:{postMessage:m=>{sent.push(m);p.send(m)}}}; h.S.mode='构图';const pump=()=>{while(p.messages.length){const data=p.messages.shift();h.message({data,source:a.frame.contentWindow,origin:h.ctx.location.origin})}};pump();assert.equal(a.current,h.S.p);return {h,p,a,sent,pump}}
+(async()=>{
+ {const {h,p,sent,pump}=await pair();const engine=p.window.Previz.engine; engine.state.yaw=37; const calls=h.calls.length; const ack=await h.ctx.window.beforeCreativeClose();const out={ack,saved:h.S.p.scene?.scene?.yaw??null,engine:engine.state.yaw,requests:sent.map(x=>x.type),calls:h.calls.slice(calls)};for(const t of p.intervals.values())t.fn();pump();out.afterTick=h.S.p.scene.scene.yaw;save('close-before-tick',out);assert.equal(out.afterTick,37)}
+ {const {h,p,sent,pump}=await pair(); const original=h.S.p; p.window.Previz.engine.state.yaw=44;h.ctx.newPage(true);pump();save('duplicate-before-tick',{original:original.scene?.scene?.yaw,copy:h.S.p.scene?.scene?.yaw??null,copyEngine:p.window.Previz.engine.state.yaw,requests:sent.map(x=>x.type)})}
+ {const {h,p,a,pump}=await pair();const e=p.window.Previz.engine;e.state.sceneObjects=[];e.state.layout2dBoxes=[.1,.55].map((x,i)=>({id:'b'+i,kind:'object',layer:'front',label:'同名',nx1:x,nx2:x+.25,ny1:.1,ny2:.5}));const transfer=()=>{a.capture={what:'layout',page:h.S.p};h.ctx.sceneRequest('scene.capture',{width:1024,height:1536});pump()};transfer();assert.equal(h.S.p.boxes.length,2);h.S.p.boxes[0].text='red';h.S.p.boxes[1].text='blue';const before=h.S.p.boxes.map(x=>x.text);h.ctx.switchMode('构图');transfer();save('same-title',{before,after:h.S.p.boxes.map(x=>x.text)})}
+ {const h=await fresh(),p=h.S.p; p.sections[0].characterUse={id:'actor',loraLinks:[{name:'sample.safetensors',strength:1,clipStrength:1}]};const links=()=>vm.runInContext('pageLinks(S.p).length',h.ctx);const before=links();await h.get('editor').children[0].children.find(x=>x.title==='合并').onclick();save('merge-role',{before,after:links(),text:p.sections[0].text})}
+ const docs={};
+ {const h=await fresh(),pg=h.S.p;pg.sections[0].text='Alpha';pg.sections[1].text='Beta';const field=h.get('editor').children[1].children[1];field.value='Alpha';field.selectionStart=1;field.selectionEnd=3;const first=h.get('editor').children[1].children[0].children;let done;const original=h.ctx.BridgeSDK.api;h.ctx.BridgeSDK.api=(url,opt)=>{h.ctx.BridgeSDK.api=original;return new Promise(resolve=>done=()=>resolve({rev:2}))};h.ctx.change();const locking=first.find(x=>x.title==='锁定').onclick();await first.find(x=>x.title==='下移').onclick();docs.lockBefore=structuredClone(h.S.doc);done();await locking;docs.lockAfter=structuredClone(h.S.doc);save('lock-race',{before:docs.lockBefore.series[0].pages[0].sections.map(x=>x.text),after:pg.sections.map(x=>x.text),saved:h.get('status').textContent})}
+{const h=await fresh();h.S.p.title='A'.repeat(256);docs.before=structuredClone(h.S.doc);h.ctx.newPage(true);docs.after=structuredClone(h.S.doc);save('duplicate-title',{length:h.S.p.title.length})}
+ {const h=await fresh();h.S.p.sections[0].text=Array(251).fill('【句】Text').join('\n');docs.splitBefore=structuredClone(h.S.doc);await h.get('editor').children[0].children.find(x=>x.title==='自动分段').onclick();docs.splitAfter=structuredClone(h.S.doc);save('split-overflow',{paragraphs:h.S.p.sections.length})}
+ fs.writeFileSync(path.join(__dirname,'synthetic.json'),JSON.stringify(docs));fs.writeFileSync(path.join(__dirname,'results.json'),JSON.stringify(results,null,2));
+})().catch(err=>{console.error(err);process.exitCode=1});

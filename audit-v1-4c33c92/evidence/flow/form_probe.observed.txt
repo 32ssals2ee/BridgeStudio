@@ -1,0 +1,10 @@
+partial failure after awaited refresh: 失败 1 条 {
+  value: '',
+  dataset: {},
+  children: [],
+  replaceChildren: [Function: replaceChildren],
+  hidden: true,
+  textContent: ''
+}
+A then B, resolve B then A: { selected: 'B', field: 'A', submittedParam: 'A' }
+explicit preset seed equals previous variant default { expected: '795073221152557', actual: '204783239721160' }

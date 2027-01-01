@@ -1,0 +1,38 @@
+插件ID,版本,交付方式,文件数,Python文件,JS文件,直接路径或ID引用的测试文件数（非覆盖率）,引用示例（最多3项）
+agent_gateway,1.0.0,随包,2,1,0,6,tests/test_agent_gateway.py | tests/test_batch_gateway.py | tests/test_draw_service.py
+anima_tags,1.0.0,随包,2,1,0,1,tests/test_tag_library.py
+annotations,1.1.0,随包,8,3,2,8,tests/annotations.test.cjs | tests/test_agent_gateway.py | tests/test_ai_cache.py
+batch,1.1.0,随包,2,1,0,15,tests/creative.test.cjs | tests/image-review.test.cjs | tests/media-shelf.test.cjs
+civitai_hub,1.0.0,随包,23,18,1,11,plugins/civitai_hub/tests/test_assets_link.py | plugins/civitai_hub/tests/test_buzz.py | plugins/civitai_hub/tests/test_client.py
+console,1.0.0,随包,5,1,1,5,tests/test_console_webui.py | tests/test_plugin_isolation.py | tests/test_plugin_package.py
+creative_studio,1.0.0,随包,60,9,15,16,tests/bridge-sdk.test.cjs | tests/creation-draft.test.cjs | tests/creative-shared-wardrobe.test.cjs
+env_manager,1.0.0,随包,5,1,1,3,tests/kano-ui.test.cjs | tests/test_env_ops.py | tests/test_plugin_isolation.py
+extractor,3.0.0,随包,31,17,11,27,plugins/civitai_hub/tests/test_http.py | tests/annotations.test.cjs | tests/creation-draft.test.cjs
+gallery,2.1.0,随包,17,13,1,32,tests/annotations.test.cjs | tests/creative-wardrobe.test.cjs | tests/creative.test.cjs
+hello,1.0.0,随包,5,2,0,19,tests/inspector-ui.test.cjs | tests/plugin-manage-ui.test.cjs | tests/previz.test.cjs
+illustration_compose,0.1.1,随包,6,1,1,1,tests/test_previz.py
+image,1.1.0,随包,3,2,0,59,plugins/civitai_hub/tests/test_buzz.py | plugins/civitai_hub/tests/test_daily.py | plugins/civitai_hub/tests/test_http.py
+intake,1.9.0,随包,59,41,13,46,plugins/civitai_hub/tests/test_assets_link.py | plugins/civitai_hub/tests/test_http.py | tests/annotations.test.cjs
+lora,1.1.0,随包,3,2,0,25,plugins/civitai_hub/tests/test_assets_link.py | plugins/civitai_hub/tests/test_client.py | plugins/civitai_hub/tests/test_generate.py
+lora_hub,1.0.0,随包,14,8,2,11,tests/creative.test.cjs | tests/image-review.test.cjs | tests/lorahub.test.cjs
+meta,1.1.0,随包,2,1,0,17,plugins/civitai_hub/tests/test_client.py | plugins/civitai_hub/tests/test_daily.py | plugins/civitai_hub/tests/test_media.py
+model_hub,1.0.0,随包,5,1,1,2,tests/test_model_hub.py | tests/workspaces.test.cjs
+models,1.1.0,随包,3,2,0,21,plugins/civitai_hub/tests/test_http.py | tests/civitai_ui.test.cjs | tests/test_ai_cache.py
+node_manager,1.0.0,随包,5,1,1,2,tests/kano-ui.test.cjs | tests/test_node_ops.py
+preset,1.1.0,随包,3,2,0,7,tests/annotations.test.cjs | tests/creative.test.cjs | tests/test_creative_shared_wardrobe.py
+previz,1.0.0,随包,27,11,4,6,tests/creative.test.cjs | tests/jobs.test.cjs | tests/plugin-manage-ui.test.cjs
+prompt,1.1.0,随包,2,1,0,48,plugins/civitai_hub/tests/test_assets_link.py | plugins/civitai_hub/tests/test_client.py | plugins/civitai_hub/tests/test_generate.py
+qqcollect,1.3.0,独立包,18,12,2,7,tests/annotations.test.cjs | tests/qqcollect.test.cjs | tests/test_annotations.py
+qqinbox,1.2.0,独立包,8,3,1,6,tests/qqinbox.test.cjs | tests/test_astrbridge.py | tests/test_merged_host.py
+queue,1.4.0,随包,3,2,0,13,tests/bridge-sdk.test.cjs | tests/jobs.test.cjs | tests/reroll.test.cjs
+run,1.1.0,随包,3,2,0,16,tests/plugin-manage-ui.test.cjs | tests/test_agent_gateway.py | tests/test_astrbridge.py
+setup,1.1.0,随包,3,2,0,6,tests/qa-ui-regressions.test.cjs | tests/studio.test.cjs | tests/test_creation_draft.py
+status,1.2.0,随包,4,3,0,66,plugins/civitai_hub/tests/test_buzz.py | plugins/civitai_hub/tests/test_daily.py | plugins/civitai_hub/tests/test_generate.py
+studio,1.1.0,随包,2,1,0,12,tests/qa-ui-regressions.test.cjs | tests/test_agent_gateway.py | tests/test_catalog_scheduling.py
+style,1.2.0,随包,7,2,1,44,plugins/civitai_hub/tests/test_assets_link.py | tests/annotations.test.cjs | tests/creation-draft.test.cjs
+tag_library,1.0.0,随包,21,12,2,4,tests/tag-library.test.cjs | tests/test_agent_gateway.py | tests/test_tag_library.py
+toolflow,0.8.0,随包,38,18,12,14,tests/creative.test.cjs | tests/desktop-close.test.cjs | tests/image-review.test.cjs
+training,1.0.0,随包,9,4,1,6,tests/storage.test.cjs | tests/test_resources.py | tests/test_storage.py
+web,1.1.0,随包,2,1,0,40,plugins/civitai_hub/tests/test_http.py | tests/bridge-sdk.test.cjs | tests/lorahub_draft.test.cjs
+webui,1.0.0,随包,5,1,1,2,tests/kano-ui.test.cjs | tests/test_console_webui.py
+workflow,1.1.0,随包,4,3,0,31,tests/civitai_ui.test.cjs | tests/creation-draft.test.cjs | tests/creative.test.cjs

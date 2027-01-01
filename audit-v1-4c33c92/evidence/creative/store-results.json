@@ -1,0 +1,22 @@
+{
+  "after": {
+    "initialRev": 2,
+    "error": "请检查工坊参数",
+    "head": 2,
+    "reopened": "sky"
+  },
+  "splitAfter": {
+    "initialRev": 2,
+    "error": "请检查工坊参数",
+    "head": 2,
+    "reopened": "【句】Text\n【句】Text\n【句】Text\n【句】Text\n【句】Text\n【句】Text\n【句"
+  },
+  "lockAfter": {
+    "initialRev": 2,
+    "result": {
+      "rev": 3
+    },
+    "head": 3,
+    "reopened": "AlphaAlpha"
+  }
+}

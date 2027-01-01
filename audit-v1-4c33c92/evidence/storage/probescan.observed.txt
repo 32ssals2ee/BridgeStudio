@@ -1,0 +1,6 @@
+original {'scope': 'x', 'full': False, 'offline': False, 'done': True, 'errors': {}, 'processed': 1, 'imported': 1, 'unchanged': 0, 'duplicates': 0, 'relocated': 0, 'skipped': 0, 'checked': 0}
+micro,large (120, 60) (60, 120)
+copy {'scope': 'x', 'full': False, 'offline': False, 'done': True, 'errors': {}, 'processed': 1, 'imported': 0, 'unchanged': 0, 'duplicates': 1, 'relocated': 0, 'skipped': 0, 'checked': 0}
+missing {'scope': 'x', 'full': False, 'offline': False, 'done': True, 'errors': {}, 'processed': 0, 'imported': 0, 'unchanged': 0, 'duplicates': 0, 'relocated': 0, 'skipped': 0, 'checked': 1}
+rescan duplicate {'scope': 'x', 'full': False, 'offline': False, 'done': True, 'errors': {}, 'processed': 1, 'imported': 0, 'unchanged': 1, 'duplicates': 0, 'relocated': 0, 'skipped': 0, 'checked': 0}
+receipt missing <probes>\storage\pbbqzimap\output\1.jpg copy exists True

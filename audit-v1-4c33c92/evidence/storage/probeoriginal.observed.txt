@@ -1,0 +1,9 @@
+case same.png same.png None samefile= True
+source rows [('first0', '/same.png'), ('second0', '/same.png')]
+archive blocked version_conflict
+case a.png a.png preview samefile= True
+source rows [('first1', '/a.png')]
+archived first1:0 bytes_equal_first False bytes_equal_second True
+case Été.png été.png None samefile= True
+source rows [('first2', '/Été.png'), ('second2', '/été.png')]
+archived first2:0 bytes_equal_first False bytes_equal_second True

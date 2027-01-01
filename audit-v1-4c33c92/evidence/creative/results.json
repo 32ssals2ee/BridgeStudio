@@ -1,0 +1,64 @@
+[
+  {
+    "name": "close-before-tick",
+    "ack": true,
+    "saved": null,
+    "engine": 37,
+    "requests": [
+      "scene.load"
+    ],
+    "calls": [],
+    "afterTick": 37
+  },
+  {
+    "name": "duplicate-before-tick",
+    "original": 44,
+    "copy": null,
+    "copyEngine": 18,
+    "requests": [
+      "scene.load",
+      "scene.load"
+    ]
+  },
+  {
+    "name": "same-title",
+    "before": [
+      "red",
+      "blue"
+    ],
+    "after": [
+      "red",
+      "red"
+    ]
+  },
+  {
+    "name": "merge-role",
+    "before": 1,
+    "after": 0,
+    "text": "sky\n\n"
+  },
+  {
+    "name": "lock-race",
+    "before": [
+      "Beta",
+      "Alpha",
+      ""
+    ],
+    "after": [
+      "A",
+      "lp",
+      "ha",
+      "Alpha",
+      ""
+    ],
+    "saved": "已保存 · 4"
+  },
+  {
+    "name": "duplicate-title",
+    "length": 261
+  },
+  {
+    "name": "split-overflow",
+    "paragraphs": 253
+  }
+]

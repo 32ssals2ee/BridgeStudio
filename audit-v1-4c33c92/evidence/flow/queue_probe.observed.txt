@@ -1,0 +1,6 @@
+A live, same-instance control: skipped
+A live, switched to empty B: [('B', {'1': {'inputs': {'seed': 42}}})] {'total': 1, 'reran': [{'prompt_id': 'mock-new', 'previous_prompt_id': 'old'}], 'skipped': 0, 'failed': [], 'unfinished': 1}
+cancelled during history check, then: [('B', {'1': {'inputs': {'seed': 42}}})] {'total': 1, 'reran': [{'prompt_id': 'mock-new', 'previous_prompt_id': 'old'}], 'skipped': 0, 'failed': [], 'unfinished': 1} queued
+explicit history status cancelled -> {'total': 1, 'reran': [{'prompt_id': 'mock-new', 'previous_prompt_id': 'old'}], 'skipped': 0, 'failed': [], 'unfinished': 1}
+pending -> running, API clear result: {'removed': 1}
+pending -> running, legacy targeted cancel: {'cancelled': 'old', 'state': 'pending'}
