@@ -214,7 +214,7 @@ Windows 桌面版从图库拖出文件时，在图片上按住 Alt 拖动，或�
 外部 AI、翻译、上传参考图、站点查询、下载、账号操作和群聊接收分别配置。操作前核对接收方与发送内容。
 
 - [Civitai 中心](../plugins/civitai_hub/README.md)支持资源检索与归库，生成和账号互动需要单独操作。匿名结果可能缺少提示词，使用官方渠道处理账号。
-- [独立采集器](../plugins/qqcollect/README.md)通过本机 QCE 和 OneBot 增量或定时采集。画风库负责元数据识别。
-- [AstrBot 采集箱](../plugins/qqinbox/README.md)默认关闭，需同机适配器和指定群。重启前先处理内存中的待审候选。
+- [独立采集器](../docs/qqcollect/README.md)通过本机 QCE 和 OneBot 增量或定时采集。画风库负责元数据识别。
+- [AstrBot 采集箱](../docs/qqinbox/README.md)默认关闭，需同机适配器和指定群。重启前先处理内存中的待审候选。
 
 离开前记下实例、工作流名称、输出位置和未完成的任务号。关闭网页或桌面窗口后请核对后台状态。ComfyUI 已接收的任务可继续执行。[停机与迁移](maintenance.md) · [排障](troubleshooting.md)

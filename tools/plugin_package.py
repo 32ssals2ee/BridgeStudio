@@ -112,7 +112,15 @@ def _archive(path):
 def build_plugin(pid, out, *, dry_run=False):
     prefix = f'plugins/{_plugin_id(pid)}/'
     _, selected = source_release.checked_source()
-    files = {name[len(prefix):]: data for name, data in selected.items() if name.startswith(prefix)}
+    if pid in source_release.OPTIONAL:
+        # Only an explicit standalone build reads the separately maintained source.
+        directory = ROOT / 'optional' / 'plugins' / pid
+        _require(directory.resolve() == directory, 'invalid optional plugin directory')
+        files = _tree(directory)
+        expected = _json(selected[source_release.INVENTORY])[pid]
+        _require(_hashes(files) == expected, 'optional source differs from the release inventory')
+    else:
+        files = {name[len(prefix):]: data for name, data in selected.items() if name.startswith(prefix)}
     meta = _describe(pid, files)
     receipt = _encode(meta)
     _require(len(files) + 1 <= MAX_FILES and len(receipt) + sum(map(len, files.values())) <= MAX_BYTES,
