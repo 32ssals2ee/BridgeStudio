@@ -17,6 +17,26 @@ _close.argtypes = (wintypes.HANDLE,)
 _RECORD = struct.Struct('<I20xq8xq8xII8x16s')
 
 
+def seek_penalty(root):
+    """Read StorageDeviceSeekPenaltyProperty without requesting volume read access."""
+    handle = _open('\\\\.\\' + root.drive, 0, 7, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        ioctl = _kernel.DeviceIoControl
+        ioctl.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                          wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD, wintypes.LPVOID)
+        query = struct.pack('<III', 7, 0, 0)
+        result = ctypes.create_string_buffer(12)
+        length = wintypes.DWORD()
+        if ioctl(handle, 0x002D1400, query, len(query), result, len(result), ctypes.byref(length), None):
+            if length.value >= 9:
+                return bool(result.raw[8])
+        return None
+    finally:
+        _close(handle)
+
+
 def entries(directory):
     # FILE_LIST_DIRECTORY, share read/write/delete, OPEN_EXISTING, backup semantics + open reparse point.
     handle = _open(str(directory), 1, 7, None, 3, 0x02200000, None)

@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS media_index(
 CREATE INDEX IF NOT EXISTS media_index_order
   ON media_index(snapshot_id,mtime DESC,scope,relative);
 CREATE INDEX IF NOT EXISTS gallery_snapshots_expiry ON gallery_snapshots(expires_ns);
+CREATE TABLE IF NOT EXISTS gallery_totals(
+  snapshot_id TEXT PRIMARY KEY, images INTEGER NOT NULL, videos INTEGER NOT NULL, sidecars INTEGER NOT NULL);
 '''
 
 
@@ -239,7 +241,7 @@ def _directory_digest(rows):
     return hashlib.sha256(repr(rows).encode('utf-8')).hexdigest()
 
 
-def _tree_entries(src, *, strict, fingerprints):
+def _tree_entries(src, *, strict, fingerprints, progress=None):
     """Use the same directory policy for snapshot creation and change detection."""
     stack = [src.root]
     while stack:
@@ -249,8 +251,11 @@ def _tree_entries(src, *, strict, fingerprints):
             _check(stat.S_ISDIR(dst.st_mode), 'source_stale', '来源目录已变化')
             rel = directory.relative_to(src.root).as_posix() if directory != src.root else ''
             rows = []
+            children = []
             with os.scandir(directory) as entries:
                 for entry in entries:
+                    if progress:
+                        progress.tick()
                     if _reserved(entry.name) or not _component(entry.name):
                         continue
                     try:
@@ -260,6 +265,11 @@ def _tree_entries(src, *, strict, fingerprints):
                             continue
                         # Windows DirEntry.stat() 可返回 dev/ino=0，不能生成打开代次。
                         st = os.lstat(entry.path)
+                    except (FileNotFoundError, PermissionError):
+                        # The output directory can be receiving files as we scan.
+                        if strict and not progress:
+                            raise
+                        continue
                     except OSError:
                         if strict:
                             raise
@@ -267,12 +277,18 @@ def _tree_entries(src, *, strict, fingerprints):
                     if _linked(st):
                         continue
                     if stat.S_ISDIR(st.st_mode):
-                        stack.append(Path(entry.path))
+                        if progress:
+                            children.append((st.st_mtime_ns, Path(entry.path)))
+                        else:
+                            stack.append(Path(entry.path))
                     elif _regular(st) and (suffix in MEDIA_EXT or (suffix == '.json' and st.st_size <= MAX_JSON_BYTES)):
                         version = version_for(st)
                         if fingerprints is not None:
                             rows.append((entry.name, version))
                         yield rel, entry.name, version, st
+            if progress:
+                children.sort()
+                stack.extend(path for _, path in children)
             if fingerprints is not None:
                 # Bound the sort to this directory. The file ID detects replacements
                 # preserving both size and timestamps when the view refreshes.
@@ -282,10 +298,13 @@ def _tree_entries(src, *, strict, fingerprints):
                 raise
 
 
-def _scan(src, *, strict=False, fingerprints=None):
-    for rel, name, version, st in _tree_entries(src, strict=strict, fingerprints=fingerprints):
+def _scan(src, *, strict=False, fingerprints=None, progress=None):
+    for rel, name, version, st in _tree_entries(src, strict=strict, fingerprints=fingerprints, progress=progress):
         relative = rel + '/' + name if rel else name
-        yield _row(src.scope, relative, version, st.st_size, st.st_mtime)
+        row = _row(src.scope, relative, version, st.st_size, st.st_mtime)
+        if progress:
+            progress.offer(row)
+        yield row
 
 
 def _home():
@@ -296,6 +315,8 @@ def _home():
 
 def _schema(db):
     db.executescript(_SCHEMA)
+    # An older host can expire a shared snapshot without knowing about its totals.
+    db.execute('DELETE FROM gallery_totals WHERE snapshot_id NOT IN (SELECT snapshot_id FROM gallery_snapshots)')
     # 原版均在 state 下。原位补列，不扫描、移动或重写历史实体。
     def columns(table):
         return {r['name'] for r in db.execute('PRAGMA table_info(' + table + ')')}
@@ -340,7 +361,7 @@ def _store():
         index = _database_path(home, 'folders.sqlite3')
         with closing(sqlite_util.connect(index, timeout=15.0, create_parent=False)) as db:
             db.row_factory = sqlite3.Row
-            sqlite_util.ensure_schema(db, index, 'gallery.folders.v1', _schema)
+            sqlite_util.ensure_schema(db, index, 'gallery.folders.v2', _schema)
             if db.execute("SELECT 1 FROM trash WHERE phase!='active' LIMIT 1").fetchone():
                 with _LOCK, sqlite_util.immediate_tx(db):
                     _reconcile(db, home)
@@ -446,10 +467,11 @@ def _drop_expired(db, now):
     if db.execute(expired + ' LIMIT 1', (now,)).fetchone():
         with sqlite_util.immediate_tx(db):
             db.execute('DELETE FROM media_index WHERE snapshot_id IN (' + expired + ')', (now,))
+            db.execute('DELETE FROM gallery_totals WHERE snapshot_id IN (' + expired + ')', (now,))
             db.execute('DELETE FROM gallery_snapshots WHERE expires_ns<=?', (now,))
 
 
-def _build_snapshot(db, home, scope, sources=None):
+def _build_snapshot(db, home, scope, sources=None, *, progress=None):
     _check(isinstance(scope, str), 'bad_param', '无效来源')
     _drop_expired(db, time.time_ns())
     revision = _revision(db)
@@ -467,8 +489,12 @@ def _build_snapshot(db, home, scope, sources=None):
         db.execute('BEGIN')
         for src in selected:
             db.executemany('INSERT INTO snapshot_stage VALUES (:scope,:relative,:version,:size,:mtime,:kind)',
-                           _scan(src, strict=True, fingerprints=fingerprints))
+                           _scan(src, strict=True, fingerprints=fingerprints, progress=progress))
             _check(_directory(src.root) == src.identity, 'source_stale', '扫描期间目录已变化')
+    if progress:
+        progress.flush()
+    totals = db.execute("""SELECT count(*) FILTER (WHERE kind='image'), count(*) FILTER (WHERE kind='video'),
+                           count(*) FILTER (WHERE kind='json') FROM snapshot_stage""").fetchone()
     tree_signature = _snapshot_tree_signature(fingerprints)
     # A multi-source refresh must not treat edits in unrelated folders as output changes.
     output_signature = ''
@@ -484,6 +510,7 @@ def _build_snapshot(db, home, scope, sources=None):
                'stale', '图库来源或状态目录已变化，请重新加载')
         db.execute('''INSERT INTO media_index(snapshot_id,scope,relative,version,size,mtime,kind)
                       SELECT ?,scope,relative,version,size,mtime,kind FROM snapshot_stage''', (snapshot_id,))
+        db.execute('INSERT INTO gallery_totals VALUES(?,?,?,?)', (snapshot_id, *totals))
         now = time.time_ns()
         db.execute('''INSERT INTO gallery_snapshots
                       (snapshot_id, scope, signature, tree_signature, output_signature, revision, created_ns, expires_ns)
@@ -506,23 +533,36 @@ def _check_snapshot(db, home, snapshot_id, scope, sources=None):
     return row['revision']
 
 
+class SnapshotExpired(CliError):
+    """An automatically chosen cursor expired while a page was being read."""
+
+
 @contextmanager
 def shelf_index(snapshot_id, scope, *, min_ttl=0, quick=False):
     # Shelf reads join the cache with this catalog. Check the same revision and
     # source identities on both sides of the read, including an empty result.
     with _store() as (db, home):
         sources = _snapshot_sources(db, home, scope)
-        if not snapshot_id:
+        automatic = not snapshot_id
+        if automatic:
+            revision = _revision(db)
             snapshot_id = _latest(db, home, scope, sources, quick=quick) or _build_snapshot(db, home, scope, sources)
-        _check_snapshot(db, home, snapshot_id, scope, sources)
-        if min_ttl:
-            expires, = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?',
-                                  (snapshot_id,)).fetchone()
-            if expires < time.time_ns() + min_ttl * 1_000_000_000:
+        try:
+            _check_snapshot(db, home, snapshot_id, scope, sources)
+            if min_ttl and not _live_snapshot(db, snapshot_id, min_ttl):
                 snapshot_id = _build_snapshot(db, home, scope, sources)
-        yield snapshot_id, home / 'folders.sqlite3', sources
-        _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
-        _check_snapshot(db, home, snapshot_id, scope)
+            yield snapshot_id, home / 'folders.sqlite3', sources
+            _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
+            _check_snapshot(db, home, snapshot_id, scope)
+        except CliError as exc:
+            if not automatic or exc.code != 'stale':
+                raise
+            # Expiry can also surface during metadata work, or another request
+            # may already have dropped the expired row. Never cross a source change.
+            if (home != config.state_dir('gallery') or _revision(db) != revision
+                    or _snapshot_sources(db, home, scope) != sources or _live_snapshot(db, snapshot_id)):
+                raise
+            raise SnapshotExpired('stale', '图库快照已过期，请重新加载') from exc
 
 
 @contextmanager
@@ -557,7 +597,7 @@ def snapshot(scope: str = '') -> str:
         return _build_snapshot(db, home, scope)
 
 
-def _windows_signature(selected):
+def _windows_signature(selected, progress=None):
     # Directory records include generation IDs but not link counts. They may only
     # confirm a previously validated tree, never publish new files or authorize IO.
     from .win_directory import entries
@@ -569,7 +609,10 @@ def _windows_signature(selected):
             dst = _walk(directory, source=src)
             _check(stat.S_ISDIR(dst.st_mode), 'source_stale', '来源目录已变化')
             rows = []
+            rel = directory.relative_to(src.root).as_posix() if directory != src.root else ''
             for name, attrs, inode, size, modified in entries(directory):
+                if progress:
+                    progress.tick()
                 if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT or _reserved(name) or not _component(name):
                     continue
                 if attrs & stat.FILE_ATTRIBUTE_DIRECTORY:
@@ -578,13 +621,21 @@ def _windows_signature(selected):
                 stem, _, ext = name.rpartition('.')
                 suffix = '.' + ext.lower() if stem else ''
                 if suffix in MEDIA_EXT or (suffix == '.json' and size <= MAX_JSON_BYTES):
-                    rows.append((name, f'{dst.st_dev}:{inode}:{size}:{modified}'))
-            rel = directory.relative_to(src.root).as_posix() if directory != src.root else ''
+                    version = f'{dst.st_dev}:{inode}:{size}:{modified}'
+                    rows.append((name, version))
+                    if progress and suffix in MEDIA_EXT:
+                        relative = rel + '/' + name if rel else name
+                        progress.hint(src.scope, relative, version, size, modified)
             fingerprints.append((src.scope, rel, version_for(dst), _directory_digest(rows)))
     return _snapshot_tree_signature(fingerprints)
 
 
-def _latest(db, home, scope, sources=None, *, quick=False):
+def _live_snapshot(db, snapshot_id, min_ttl=0):
+    row = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?', (snapshot_id,)).fetchone()
+    return snapshot_id if row and row[0] > time.time_ns() + min_ttl * 1_000_000_000 else None
+
+
+def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
     now = time.time_ns()
     _drop_expired(db, now)
     row = db.execute('''SELECT snapshot_id,signature,tree_signature,revision
@@ -596,11 +647,19 @@ def _latest(db, home, scope, sources=None, *, quick=False):
     sources = sources or _snapshot_sources(db, home)
     if row['signature'] != _snapshot_signature(home, scope, sources):
         return None
+    # Validation may take longer than the remaining TTL. Check the live row
+    # after either traversal, including concurrent cleanup by other requests.
+    def validated():
+        _check(row['revision'] == _revision(db), 'stale', '图库已变化，请重新加载')
+        return _live_snapshot(db, row['snapshot_id'])
+
     selected = [_lookup(sources.values(), scope)] if scope else sources.values()
     if quick and os.name == 'nt':
         try:
-            if row['tree_signature'] == _windows_signature(selected):
-                return row['snapshot_id']
+            if row['tree_signature'] == _windows_signature(selected, progress=progress):
+                return validated()
+            if progress:
+                return None  # The streaming caller will do the exact pass while staging rows.
         except OSError as exc:
             # A moved directory invalidates the candidate. Unsupported filesystems
             # fall through to the exact per-file check.
@@ -611,12 +670,12 @@ def _latest(db, home, scope, sources=None, *, quick=False):
     fingerprints = []
     try:
         for src in selected:
-            for _ in _tree_entries(src, strict=True, fingerprints=fingerprints):
+            for _ in _tree_entries(src, strict=True, fingerprints=fingerprints, progress=progress):
                 pass  # Check generations without materializing rows or opening the media.
     except FileNotFoundError:
         return None
     if row['tree_signature'] == _snapshot_tree_signature(fingerprints):
-        return row['snapshot_id']
+        return validated()
     return None
 
 

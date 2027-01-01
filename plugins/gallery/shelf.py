@@ -331,6 +331,27 @@ def _mark_filter(q, excluded):
     return matches
 
 
+def _blank_prompt(value):
+    return not str(value or '').strip()
+
+
+def _metadata_state(auto, manual, pending):
+    positive = manual.get('positive', auto.get('positive'))
+    return dict(metadata_pending=pending, missing_positive=not pending and _blank_prompt(positive))
+
+
+def _preview_fields(item, cached):
+    auto = _json_object(cached['auto'], {}) if cached else {}
+    manual = _json_object(cached['manual'], {}) if cached else {}
+    pending = not cached or cached['parser'] != PARSER_VERSION or not cached['auto']
+    item.update(_metadata_state(auto, manual, pending))
+    for fields in (auto, manual):
+        for key in ('positive', 'negative'):
+            if key in fields:
+                fields[key] = fields[key][:320]
+    return auto, manual
+
+
 def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     keys = identity(row)
     scope, rel, version = keys
@@ -338,6 +359,8 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     note = marks.get(key, {})
     query = urlencode(dict(scope=scope, relative=rel, version=version))
     data = {k: row[k] for k in ('scope', 'relative', 'version', 'kind', 'name', 'mtime', 'size')}
+    if 'metadata_pending' in row:
+        data.update(metadata_pending=row['metadata_pending'], missing_positive=row['missing_positive'])
     data.update(default=default, favorite=favorite, tags=note.get('tags', []), annotation=note,
                 url='/api/gallery/file?' + query, source=auto.get('source', ''),
                 positive=manual.get('positive', auto.get('positive', '')),
@@ -354,6 +377,9 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
         data['thumb'] = '/api/gallery/thumb?' + query
     if full:
         data.update(auto=auto, manual=manual, settings=auto.get('settings', {}))
+    if full or manual:
+        # The list already carries abbreviated effective values. Preserve their provenance too.
+        data['manual_fields'] = [name for name in ('positive', 'negative') if name in manual]
     return data
 
 
@@ -371,6 +397,9 @@ _SORTS = {
     'folder': ' ORDER BY i.scope, i.relative COLLATE NOCASE, i.relative',
 }
 _PAGE = ' LIMIT :limit OFFSET :offset'
+_CATALOG = 'FROM catalog.media_index i'
+_MEDIA = _CATALOG + ' LEFT JOIN media m USING(scope,relative,version)'
+_PARSED = 'FROM media m CROSS JOIN catalog.media_index i USING(scope,relative,version)'
 
 
 def _enrich(db, candidates, args, sources):
@@ -415,6 +444,27 @@ def _enrich(db, candidates, args, sources):
         _INDEX.release()
 
 
+def _sparse_counts(db, where, args, condition):
+    # In a newly indexed library only a few files have metadata. Probe those
+    # versions by the snapshot primary key instead of joining every pending file.
+    totals = db.execute('SELECT images,videos,sidecars FROM catalog.gallery_totals WHERE snapshot_id=:snapshot',
+                        args).fetchone()
+    if totals:
+        media = {'image': totals[0], 'video': totals[1], '': totals[0] + totals[1]}[args['kind']]
+        total = media if args['kind'] else media + totals[2]
+    else:  # Snapshots from an older host have no precomputed kind counts.
+        total, media = db.execute("SELECT COUNT(*), COUNT(CASE WHEN i.kind!='json' THEN 1 END) "
+                                  + _CATALOG + where, args).fetchone()
+    parsed, matches, cached_media = db.execute(
+        f'SELECT COUNT(CASE WHEN NOT {_PENDING} THEN 1 END), '
+        f'COUNT(CASE WHEN {condition or "1"} THEN 1 END), '
+        "COUNT(CASE WHEN i.kind!='json' THEN 1 END) " + _PARSED + where, args).fetchone()
+    # Without a cache row, a non-JSON file matches only the default and pending views.
+    if args['missing'] in ('', 'pending'):
+        matches += media - cached_media
+    return matches, total - parsed
+
+
 def _read_page(db, candidates, args, star, marks, family, meta_only):
     # The total includes only visible rows. Pending includes candidates whose
     # metadata (and thus search match) isn't yet known, even outside the page.
@@ -434,8 +484,10 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             return family in names or family == 'NAI' and any(x.startswith('NAI ') for x in names)
         db.create_function('family_matches', 1, matches)
         visible.append('family_matches(m.auto)')
-    if meta_only or args['kind'] not in ('image', 'video'):
-        visible.append(_HAS_SOURCE if meta_only else "(i.kind!='json' OR " + _HAS_SOURCE + ")")
+    if meta_only:
+        visible.extend(('NOT ' + _PENDING, _HAS_SOURCE))
+    elif args['kind'] not in ('image', 'video'):
+        visible.append("(i.kind!='json' OR " + _HAS_SOURCE + ")")
     if args['missing'] == 'pending':
         visible.append(_PENDING)
     elif args['missing']:
@@ -444,7 +496,7 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             visible.append('NOT (' + _HAS_SOURCE + ')')
         else:
             # Only null inherits. Check the complete value before truncating the page preview.
-            db.create_function('blank_prompt', 1, lambda value: not str(value or '').strip())
+            db.create_function('blank_prompt', 1, _blank_prompt)
             visible.append("""blank_prompt(coalesce(
                 json_extract(CASE WHEN json_valid(m.manual) THEN m.manual END, '$.positive'),
                 json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END, '$.positive')))""")
@@ -452,20 +504,29 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     condition = ' AND '.join(visible)
     total = 'COUNT(*)' if term or not condition else f'COUNT(CASE WHEN {condition} THEN 1 END)'
     missing = _TONE_PENDING if args['tone'] else _PENDING
-    count, pending = db.execute(f'SELECT {total}, COUNT(CASE WHEN {missing} THEN 1 END) ' +
-                                candidates, args).fetchone()
+    if args['simple'] and not db.execute('SELECT 1 FROM media LIMIT 1 OFFSET 4096').fetchone():
+        where = candidates[len(_MEDIA):]
+        count, pending = _sparse_counts(db, where, args, condition)
+        if not count or args['offset'] >= count:
+            return [], count, pending
+        if args['missing'] in ('positive', 'unrecognized'):
+            candidates = _PARSED + where
+    else:
+        count, pending = db.execute(f'SELECT {total}, COUNT(CASE WHEN {missing} THEN 1 END) ' +
+                                    candidates, args).fetchone()
     if condition:
         candidates += ' AND ' + condition
-    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _SORTS[args['sort']]
+    sql = (f'SELECT i.*, m.auto, m.manual, m.parser, {star} AS favorite '
+           + candidates + _SORTS[args['sort']])
     if term:
         count = 0
     else:
         sql += _PAGE
     page = []
     for row in db.execute(sql, args):
-        auto = _json_object(row['auto'], {})
-        manual = _json_object(row['manual'], {})
         if term:
+            auto = _json_object(row['auto'], {})
+            manual = _json_object(row['manual'], {})
             note = marks.get(note_key(row['scope'], row['relative']), {}) if marks else {}
             if not any(term in value.casefold() for value in (
                     row['relative'], note.get('note', ''), *note.get('tags', ()),
@@ -476,12 +537,9 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             count += 1
             if not args['offset'] < count <= args['offset'] + args['limit']:
                 continue
-        # 列表仅保留预览，全文搜索和详情读取完整缓存。
-        for fields in (auto, manual):
-            for key in ('positive', 'negative'):
-                if key in fields:
-                    fields[key] = fields[key][:320]
-        page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
+        item = folders._snapshot_row(row)
+        auto, manual = _preview_fields(item, row)
+        page.append((item, bool(row['favorite']), auto, manual))
     return page, count, pending
 
 
@@ -518,7 +576,71 @@ def _date_filter(q):
     return start, end
 
 
-def listing(q):
+def _attach_batches(items, scope):
+    images = [item for item in items if item['scope'] == scope and item['kind'] == 'image']
+    if not images:
+        return
+    from agentbridge.services import batch_ledger, work_index
+    with batch_ledger._ledger() as db:
+        batches = work_index.image_batches(db, scope, [item['relative'] for item in images])
+    for item in images:
+        batch_id = batches.get(item['relative'])
+        if batch_id:
+            item['batch_id'] = batch_id
+
+
+def _replacement_readable(source, row):
+    # A fixed cursor may retain a reference only when the replacement at that
+    # same path is itself eligible for this gallery and readable right now.
+    try:
+        path = source.root / folders._relative(row['relative'], metadata=True)
+        current = folders._walk(path, source=source)
+        version = folders.version_for(current)
+        folders._file(path, version, source=source)
+        _readable(path, version)
+        return version != row['version']
+    except (CliError, OSError):
+        return False
+
+
+def _readable_page(page, sources, quick, replacements=None):
+    # An immutable ordering is not permission to return cached prompts. Leave
+    # holes in that ordering so a bad file cannot hide or repeat the next page.
+    available = []
+    for entry in page:
+        row = entry[0]
+        try:
+            _, path, _ = folders._source_file(sources[row['scope']], row['relative'], row['version'], metadata=True)
+            _readable(path, row['version'])
+        except PermissionError:
+            continue
+        except (CliError, OSError) as exc:
+            if isinstance(exc, CliError) and exc.code == 'source_stale':
+                raise
+            if quick:
+                # Windows directory records omit link counts. Retry via an exact scan.
+                return None
+            if (replacements is not None and isinstance(exc, CliError) and exc.code == 'version_conflict'
+                    and _replacement_readable(sources[row['scope']], row)):
+                # Fixed pages retain their old identity, never its cached content.
+                position = len(available) + len(replacements)
+                replacements.append((position, dict(scope=row['scope'], relative=row['relative'],
+                                                    version=row['version'], unavailable=True)))
+            continue
+        available.append(entry)
+    return available
+
+
+def listing(q, *, streaming=False, verify_hint=False):
+    try:
+        return _list_page(q, streaming=streaming, verify_hint=verify_hint)
+    except folders.SnapshotExpired:
+        # Reopen the catalog once. Parsing on the first attempt may already
+        # have committed, so the retry must not consume a second index budget.
+        return _list_page(dict(q, index_batch='0'), streaming=streaming, verify_hint=verify_hint)
+
+
+def _list_page(q, *, streaming, verify_hint):
     from agentbridge.services import storage
     batch = min(number(q.get('index_batch', '64'), 0, 64), storage.budgets()['index_batch'])
     scope = q.get('scope', '')
@@ -572,7 +694,7 @@ def listing(q):
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
         star = '''CASE WHEN i.scope=:default_scope THEN output_star(i.relative)
                   ELSE EXISTS(SELECT 1 FROM stars s WHERE s.scope=i.scope AND s.relative=i.relative) END'''
-        candidates = 'FROM catalog.media_index i LEFT JOIN media m USING(scope,relative,version)'
+        candidates = _MEDIA
         if tone:
             candidates += ' LEFT JOIN tones t USING(scope,relative,version)'
         candidates += ' WHERE i.snapshot_id=:snapshot'
@@ -614,6 +736,9 @@ def listing(q):
             db.create_function('marked', 2, lambda src, rel: tag(marks.get(note_key(src, rel), {})))
             candidates += ' AND marked(i.scope,i.relative)'
         args['sort'] = sort
+        args['simple'] = kind != 'json' and not (
+            tone or dates or 'prefix' in args or image_pool or exact or favorite_only or tag or term or
+            args['lora'] or members or family or meta_only)
         if sort in ('name', 'reverse'):
             db.create_function('filename', 1, lambda rel: rel.rsplit('/', 1)[-1])
 
@@ -624,40 +749,56 @@ def listing(q):
             page, count, pending = _read_page(db, candidates, args, star, marks, family, meta_only)
             stamp = db.execute('SELECT output_signature FROM catalog.gallery_snapshots WHERE snapshot_id=?',
                                (snapshot_id,)).fetchone()
-            require(stamp, '图库快照已过期，请刷新。')
-        if not read_marks:
+            if not stamp:
+                raise CliError('stale', '图库快照已过期，请刷新。')
+        next_offset = offset + len(page)
+        replacements = [] if supplied_snapshot and not streaming and not image_pool else None
+        page = _readable_page(page, sources, quick or verify_hint, replacements)
+        if page is not None and not read_marks:
             marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
-    if quick:
-        # Windows directory records omit link counts. Validate the bounded page
-        # before exposing cached metadata, including hard links created elsewhere.
-        try:
-            for row, *_ in page:
-                folders._source_file(sources[row['scope']], row['relative'], row['version'], metadata=True)
-        except (CliError, OSError):
-            return listing(dict(q, refresh='1', index_batch='0'))
+    if page is None:
+        if verify_hint:
+            raise CliError('stale', '文件已变化，请刷新图库。')
+        return _list_page(dict(q, refresh='1', index_batch='0'), streaming=streaming, verify_hint=False)
     _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']].default, fav, marks, auto, manual)
              for row, fav, auto, manual in page]
     if members:
         for item, (_, _, auto, _) in zip(items, page):
             item['loras'] = [dict(row, name=metadata._basename(row['name'])) for row in auto['loras']]
-    return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
-                pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
-                folder_media_count=folder_media_count, output_revision=stamp[0])
+    result = dict(items=items, count=count, offset=offset, more=next_offset < count,
+                  pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
+                  folder_media_count=folder_media_count, output_revision=stamp[0])
+    if next_offset != offset + len(items):
+        result.update(next_offset=next_offset, unavailable=next_offset - offset - len(items))
+    if q.get('stacks') == '1' and not image_pool:
+        try:
+            _attach_batches(items, default.scope)
+        except CliError as exc:
+            if exc.code not in ('ledger_error', 'ledger_version'):
+                raise
+            result['stack_warning'] = '批次账本暂不可用，本页图片单独显示。'
+    if replacements:
+        for position, reference in replacements:
+            items.insert(position, reference)
+    return result
 
 
 def detail(q):
     keys = identity(q)
     with folders._store() as (catalog, home):
         source, path, st = folders._target(catalog, home, *keys, metadata=True)
+        _readable(path, keys[2])
         with database(home) as db:
             cached = _cached(db, keys)
             previous = cached['auto'] if cached else None
             auto = None
-            if not previous or cached['parser'] != PARSER_VERSION:
+            pending = not previous or cached['parser'] != PARSER_VERSION
+            if pending:
                 auto = _parse(path, keys[2], previous)
                 if auto is not None:
                     _cache_metadata(db, [(keys, auto)])
+                    pending = False
             if auto is None:
                 auto = _json_object(previous, {})
             manual = _json_object(cached['manual'], {}) if cached else {}
@@ -669,6 +810,7 @@ def detail(q):
         if config.state_dir('gallery') != home or folders._target(catalog, home, *keys, metadata=True)[0] != source:
             raise CliError('stale_root', '目录已切换。')
     row = folders._row(*keys, st.st_size, st.st_mtime)
+    row.update(_metadata_state(auto, manual, pending))
     _resolve_workflows([auto])
     return dict(_decorate(row, source.default, fav, marks, auto, manual, full=True), annotations=enabled)
 
@@ -847,13 +989,19 @@ def _make_webp(path, version, edge):
     return out.getvalue()
 
 
+def _readable(path, version):
+    # Opening without reading pixels rechecks read access even on a disk cache hit.
+    with path.open('rb') as stream:
+        st = os.fstat(stream.fileno())
+        if not folders._regular(st) or folders.version_for(st) != version:
+            raise CliError('version_conflict', '文件已变化，请刷新图库。')
+
+
 def _previews(home):
     def rebuildable(scope, relative, version):
         try:
             path = folders.resolve(scope, relative, version)
-            with path.open('rb') as stream:
-                if folders.version_for(os.fstat(stream.fileno())) != version:
-                    return False
+            _readable(path, version)
         except OSError:
             return False  # A locked or unreadable original cannot regenerate a preview.
         except CliError as exc:
@@ -915,7 +1063,7 @@ def thumbnail(q):
 
     blob = _previews(home).fetch((*keys, edge), create)
     # Recheck even a hit after any wait for concurrent decoders or cleanup.
-    folders.resolve(*keys)
+    _readable(folders.resolve(*keys), keys[2])
     if config.state_dir('gallery') != home:
         raise CliError('stale_root', '目录已切换。')
     return 200, {'Content-Type': 'image/webp', 'Cache-Control': 'private, no-cache'}, blob
@@ -941,8 +1089,10 @@ def register(ctx):
         call.local_browser_only = True
         if name in ('storage', 'watch'):
             call.no_store = True
-        if name == 'watch':
+        if name in ('watch', 'recent'):
             call.browser_session_only = True
+        if name == 'recent':
+            call.stream_json = True
         ctx.register_route(method, '/api/gallery/' + name, call)
 
     def trash(q):
@@ -974,6 +1124,12 @@ def register(ctx):
 
     ctx.register_retire(stop_watches)
 
+    streams = ctx.shared_limiter(2)
+
+    def recent(body):
+        from .recent import open_stream
+        return open_stream(body, streams, lambda: retired)
+
     def watch(body):
         nonlocal watches
         with watch_lock:
@@ -993,7 +1149,9 @@ def register(ctx):
     mount('POST', 'semantic', semantic)
     mount('GET', 'copies', sharing.listing)
     mount('POST', 'copies', sharing.write)
-    mount('GET', 'sources', lambda q: {'items': folders.sources()})
+    mount('GET', 'sources', lambda q: {'items': folders.sources(), 'recent_stream': 1,
+                                       'instance': config.load()['active_instance']})
+    mount('POST', 'recent', recent)
     mount('GET', 'list', listing)
     mount('GET', 'calendar', calendar)
     mount('GET', 'detail', detail)

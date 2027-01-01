@@ -31,7 +31,15 @@ class Element {
       toggle:(k,v) => v ? classes.add(k) : classes.delete(k)};
     this.playCount = this.pauseCount = this.released = 0;
   }
-  addEventListener(name,fn) { this['on'+name]=fn; }
+  addEventListener(name,fn) {
+    const key = 'on' + name, previous = this[key];
+    if (!previous) { this[key] = fn; return; }
+    if (previous === fn || previous.__listeners?.includes(fn)) return;
+    const listeners = [...(previous.__listeners || [previous]), fn];
+    const dispatch = event => { for (const listener of listeners) listener.call(this, event); };
+    dispatch.__listeners = listeners;
+    this[key] = dispatch;
+  }
   set className(v) { for (const c of v.split(' ')) this.classList.add(c); }
   setAttribute(k,v) {this.attributes[k] = String(v);}
   getAttribute(k) {return this.attributes[k] ?? null;}
@@ -43,6 +51,7 @@ class Element {
   append(...items) {for (const item of items) {item.parentNode = item.parentElement = this; this.children.push(item);}}
   contains(target) {for (let node = target; node; node = node.parentElement) if (node === this) return true; return false;}
   insertBefore(item, next) {
+    if (item.parentNode) item.parentNode.children = item.parentNode.children.filter(child => child !== item);
     const index = next ? this.children.indexOf(next) : this.children.length;
     assert.notEqual(index, -1);
     item.parentNode = item.parentElement = this;
@@ -81,7 +90,7 @@ function row(relative = '子目录/a + #.png', patch = {}) {
     favorite:false,tags:['夏日'],source:'comfyui',auto:{positive:'sky',negative:'noise',source:'comfyui'},
     positive:'sky',negative:'noise',manual:{},settings:{seed_text:'18446744073709551615',seed:1,steps:21},...patch};
 }
-function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShelf, shortcuts = true} = {}) {
+function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShelf, shortcuts = true, watch = false} = {}) {
   const ids = {}, events = {}, winEvents = {}, main = new Element('main');
   const store = new Map();
   const localStorage = {getItem:k => store.has(k) ? store.get(k) : null,
@@ -94,13 +103,18 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   const $ = id => {assert.ok(ids[id], 'Missing DOM ID '+id); return ids[id];};
   $('tab-activity').closest = () => main;
   $('tab-gal').classList.add('active'); $('tab-gal').closest = () => main;
-  const log = {reads:[],writes:[],refs:[],drafts:[],copies:[],drag:[],notes:[],details:[],released:[]};
+  const log = {reads:[],writes:[],watches:[],refs:[],drafts:[],copies:[],drag:[],notes:[],details:[],released:[]};
   const h = {items, $, main, log, confirm:true, sources:[{scope:'A',name:'Output',default:true,available:true},
     {scope:'B',name:'Files',default:false,available:true}]};
-  const doc = {body:new Element('body'),getElementById:$, createElementNS:(_,tag) => new Element(tag), createElement:tag => new Element(tag), addEventListener:(type,fn) => {events[type] = fn;}};
+  let fetchImpl;
+  const doc = {body:new Element('body'),getElementById:$, querySelector:() => null,
+    createElementNS:(_,tag) => new Element(tag), createElement:tag => new Element(tag),
+    addEventListener:(type,fn) => {events[type] = fn;}};
   const context = {
     requestAnimationFrame:fn => {h.paint=fn;return 1;}, cancelAnimationFrame:()=>{h.paint=null;},
-    document:doc, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, localStorage,
+    document:doc, URL, URLSearchParams, AbortController, TextDecoder,
+    ReadableStream:globalThis.ReadableStream, setTimeout, clearTimeout, localStorage,
+    crypto:{getRandomValues(array) { for (let i = 0; i < array.length; i++) array[i] = (i + 17) & 255; return array; }},
     location:new URL('https://studio.invalid/?tab=gal'), state:{galOffset:0}, $:s => $(s.slice(1)),
     CustomEvent:class {constructor(type, init){this.type = type; this.detail = init.detail;}},
     MutationObserver:class {constructor(fn){h.observe=fn;} observe(){} disconnect(){}},
@@ -115,6 +129,12 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
     BridgeAnnotations:noNotes ? undefined : {target:() => target, key:(...parts) => JSON.stringify(parts), mount:(_,opts) => log.notes.push(opts)},
     api:async (url, opts) => {
       const u = new URL(url,context.location.href), name = u.pathname.split('/').pop();
+      if (opts?.method === 'POST' && name === 'watch') {
+        const payload = JSON.parse(opts.body || '{}');
+        log.watches.push({payload, opts});
+        if (h.watch) return h.watch(payload, opts);
+        return {revision:'watch-r1', offline:false};
+      }
       const q = Object.fromEntries(u.searchParams); log.reads.push({name,q,signal:opts?.signal});
       if (h.get) {const response = h.get(name,q); if (response !== undefined) return response;}
       if (name === 'sources') return {items:h.sources};
@@ -132,7 +152,9 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
       if (h.post) return h.post(name,body);
       if (name === 'batch') return {results:body.items.map(() => ({ok:true})),success:body.items.length,failed:0};
       throw Error('Unexpected POST '+url);
-    }
+    },
+    get fetch() { return h.fetch || fetchImpl; },
+    set fetch(fn) { fetchImpl = fn; },
   };
   context.window = context;
   vm.createContext(context);
@@ -141,13 +163,23 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   // Run the on-demand dialog in the same DOM without requiring experimental VM modules.
   context.loadPrompts = async () => vm.runInContext(
     src('shelf-prompts.js').replace('export function', 'function') + '\n({choosePrompts})', context);
+  let stacksModule;
+  context.loadStacks = async () => stacksModule ??= vm.runInContext(
+    src('shelf-stacks.js').replace('export function', 'function') + '\n({createStacks})', context);
+  let recentModule;
+  context.loadRecent = async () => recentModule ??= vm.runInContext(
+    src('shelf-recent.js').replace('export async function', 'async function')
+      .replace('export function', 'function') +
+    `\n({readRecent${watch ? ',watchRecent' : ''}})`, context);
   let searches;
   context.loadSearch = async () => searches ??= vm.runInContext(
     '(() => {' + src('shelf-search.js').replaceAll('export ', '') +
     '\nreturn {rememberQuery, showSearch, sampleImage};})()', context);
   for (const f of files) {
     const code = src(f).replace("import('/static/shelf-prompts.js')", 'loadPrompts()')
-      .replace("import('/static/shelf-search.js')", 'loadSearch()');
+      .replace("import('/static/shelf-search.js')", 'loadSearch()')
+      .replace("import('/static/shelf-stacks.js')", 'loadStacks()')
+      .replace("import('/static/shelf-recent.js')", 'loadRecent()');
     vm.runInContext(code,context,{filename:f});
   }
   return Object.assign(h,{doc,events,winEvents,context,storage:store,shortcuts:context.GalleryShortcuts,
@@ -1634,4 +1666,1068 @@ test('releasing a card cancels queued and in-flight preview reads and revokes on
   assert.equal(img.src,'blob:preview');
   grid.release(img); grid.image(img,'blob:temporary'); grid.release(img);
   assert.deepEqual(revoked,['blob:preview']);
+});
+
+function cardText(node) {
+  return [node.textContent || '', ...node.children.map(cardText)].join(' ');
+}
+
+test('cards distinguish pending, unrecognized metadata and missing positive independently', async () => {
+  const h = harness({items:[
+    row('pending.png', {metadata_pending:true, missing_positive:false, auto:{}, manual:{},
+      source:'', positive:'', negative:''}),
+    row('unknown.png', {metadata_pending:false, missing_positive:true, auto:{}, manual:{},
+      source:'', positive:'', negative:''}),
+    row('manual.png', {metadata_pending:false, missing_positive:false, auto:{}, manual:{positive:'typed'},
+      source:'', positive:'typed', negative:''}),
+    row('cleared.png', {metadata_pending:false, missing_positive:true,
+      auto:{source:'comfyui',positive:'sky',negative:'noise'},
+      manual:{positive:''}, source:'comfyui', positive:'', negative:'noise'}),
+    row('recognized.png', {metadata_pending:false, missing_positive:false,
+      auto:{source:'comfyui',positive:'sky',negative:'noise'},
+      manual:{}, source:'comfyui', positive:'sky', negative:'noise'}),
+  ]});
+  await h.load(true);
+  const text = index => cardText(h.card(index));
+  assert.match(text(0), /待解析/);
+  assert.doesNotMatch(text(0), /未识别元数据|缺有效正向词/);
+  assert.match(text(1), /未识别元数据/);
+  assert.match(text(1), /缺有效正向词/);
+  assert.match(text(2), /未识别元数据/);
+  assert.doesNotMatch(text(2), /缺有效正向词/);
+  assert.match(text(3), /缺有效正向词/);
+  assert.doesNotMatch(text(3), /未识别元数据/);
+  assert.doesNotMatch(text(4), /待解析|未识别元数据|缺有效正向词/);
+});
+
+test('closing a parsed pending item requeries the pending view without parsing unrelated rows', async () => {
+  const pending = row('pending.png', {metadata_pending:true, missing_positive:false,
+    auto:{}, manual:{}, source:'', positive:'', negative:''});
+  const other = row('other.png', {metadata_pending:true, missing_positive:false,
+    auto:{}, manual:{}, source:'', positive:'', negative:''});
+  const h = harness({items:[pending, other]}), {$,log} = h;
+  let parsed = false;
+  h.get = (name, q) => {
+    if (name === 'list') {
+      assert.equal(q.missing, 'pending');
+      const items = parsed ? [other] : [pending, other];
+      return {items, count:items.length, pending:items.length, annotations:false, snapshot:'s1'};
+    }
+    if (name === 'detail') {
+      parsed = true;
+      return {...pending, metadata_pending:false, missing_positive:false,
+        auto:{source:'comfyui',positive:'orchard',negative:''},
+        manual:{}, source:'comfyui', positive:'orchard', negative:''};
+    }
+  };
+  $('shelfMissing').value = 'pending';
+  await h.load(true);
+  assert.equal(log.reads.filter(read => read.name === 'list').length, 1);
+  await h.frame(0).click();
+  assert.equal(log.reads.filter(read => read.name === 'detail').length, 1);
+  const listsBeforeClose = log.reads.filter(read => read.name === 'list').length;
+  $('shelfClose').click();
+  for (let i = 0; i < 8 && log.reads.filter(read => read.name === 'list').length === listsBeforeClose; i++) await turn();
+  const lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.length, 2);
+  assert.deepEqual([lists[1].q.missing, lists[1].q.index_batch, lists[1].q.snapshot],
+    ['pending', '0', 's1']);
+  assert.equal(log.reads.filter(read => read.name === 'detail').length, 1);
+  assert.equal(h.$('gal').children.length, 1);
+  assert.match(cardText(h.card(0)), /待解析/);
+});
+
+test('comparison sends full refs and renders an explicit empty prompt difference', async () => {
+  const h = harness({items:[
+    row('a.png', {manual:{positive:''}, positive:''}),
+    row('b.png', {manual:{positive:'harbour'}, positive:'harbour'}),
+  ]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  h.frame(0).click();
+  h.frame(1).click();
+  $('shelfCompare').click();
+  h.post = (name, body) => {
+    assert.equal(name, 'diff');
+    assert.deepEqual(plain(body), {
+      a:{scope:'A', relative:'a.png', version:'v-1'},
+      b:{scope:'A', relative:'b.png', version:'v-1'},
+    });
+    return {changed:1, fields:[
+      {key:'positive', label:'正向提示词', a:'', b:'harbour', changed:true},
+      {key:'negative', label:'反向提示词', a:'noise', b:'noise', changed:false},
+    ]};
+  };
+  $('shelfDiffToggle').click();
+  for (let i = 0; i < 5 && !cardText($('shelfCompareDiff')).includes('正向提示词'); i++) await turn();
+  const content = cardText($('shelfCompareDiff'));
+  assert.match(content, /参数差异 · 1 项不同/);
+  assert.match(content, /正向提示词/);
+  assert.match(content, /—/);
+  assert.match(content, /harbour/);
+  assert.doesNotMatch(content, /反向提示词/);
+});
+
+test('batch prompt preview keeps each item first line and shows field values with keep, override and clear', async () => {
+  const h = harness({items:[
+    row('a.png', {manual:{positive:'saved'}, manual_fields:['positive'],
+      auto:{source:'comfyui',positive:'auto',negative:'noise'},
+      positive:'saved', negative:'noise'}),
+    row('b.png', {metadata_pending:true, missing_positive:false, manual_fields:[],
+      auto:{}, manual:{}, source:'', positive:'', negative:''}),
+  ]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  const ui = await openPrompts(h);
+  const rows = ui.dialog.querySelectorAll('li');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].textContent, 'Output / a.png');
+  assert.equal(rows[1].textContent, 'Output / b.png');
+  assert.ok(rows.every(row => row.children.length === 2 &&
+    row.children.every(child => child.tagName === 'DIV')));
+  assert.match(rows[0].children[0].textContent, /saved/);
+  assert.match(rows[0].children[0].textContent, /保留/);
+  assert.match(rows[0].children[1].textContent, /noise/);
+  assert.match(rows[0].children[1].textContent, /保留/);
+  assert.match(rows[1].children[0].textContent, /待解析/);
+  assert.match(rows[1].children[0].textContent, /保留/);
+  assert.ok(ui.apply.disabled && ui.fields.every(field => field.disabled));
+
+  ui.checks[0].toggle(true);
+  ui.fields[0].value = 'override';
+  ui.fields[0].oninput();
+  assert.match(rows[0].children[0].textContent, /覆盖为 override/);
+  assert.match(rows[1].children[0].textContent, /覆盖为 override/);
+  assert.match(rows[0].children[1].textContent, /保留/);
+
+  ui.checks[1].toggle(true);
+  assert.match(rows[0].children[1].textContent, /清空/);
+  assert.match(ui.apply.textContent, /清空负向词/);
+  ui.checks[0].toggle(false);
+  assert.match(rows[0].children[0].textContent, /saved/);
+  assert.match(rows[0].children[0].textContent, /保留/);
+  assert.doesNotMatch(rows[0].children[0].textContent, /覆盖为 override/);
+  assert.match(rows[0].children[1].textContent, /清空/);
+
+  await ui.submit();
+  assert.deepEqual(log.writes[0], {name:'batch', action:'prompts',
+    items:[{scope:'A',relative:'a.png',version:'v-1'},{scope:'A',relative:'b.png',version:'v-1'}],
+    negative:''});
+  assert.ok(!('positive' in log.writes[0]));
+  assert.doesNotMatch(src('shelf-prompts.js'), /\binnerHTML\b/);
+});
+
+test('failed prompt retry prefills submitted fields unchecked and can resend negative-only intent', async () => {
+  const h = harness({items:[row('a.png'),row('b.png'),row('c.png'),row('d.png')]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  const first = await openPrompts(h);
+  first.checks[0].toggle(true);
+  first.fields[0].value = 'evening';
+  first.fields[0].oninput();
+  first.checks[1].toggle(true);
+  h.post = () => ({
+    success:1, failed:3,
+    results:[{ok:true},{ok:false,error:'版本已变化'},{ok:false,error:'来源已移除'},{ok:false,error:'文件缺失'}],
+  });
+  await first.submit();
+  assert.deepEqual(log.writes[0], {name:'batch', action:'prompts',
+    items:h.items.map(({scope,relative,version}) => ({scope,relative,version})),
+    positive:'evening', negative:''});
+
+  const retry = await openPrompts(h);
+  const lines = retry.dialog.querySelectorAll('li');
+  assert.equal(lines.length, 3);
+  assert.match(lines[0].textContent, /^Output \/ b\.png · 版本已变化$/);
+  assert.match(lines[1].textContent, /^Output \/ c\.png · 来源已移除$/);
+  assert.match(lines[2].textContent, /^Output \/ d\.png · 文件缺失$/);
+  assert.ok(retry.checks.every(check => !check.checked));
+  assert.ok(retry.fields.every(field => field.disabled));
+  assert.deepEqual(retry.fields.map(field => field.value), ['evening','']);
+  assert.ok(retry.apply.disabled);
+  assert.match(lines[0].children[0].textContent, /保留/);
+  assert.match(lines[0].children[1].textContent, /保留/);
+  retry.checks[0].toggle(true);
+  assert.match(lines[0].children[0].textContent, /覆盖为 evening/);
+  retry.checks[0].toggle(false);
+
+  retry.checks[1].toggle(true);
+  h.post = () => ({success:3, failed:0, results:[{ok:true},{ok:true},{ok:true}]});
+  await retry.submit();
+  assert.deepEqual(log.writes[1], {name:'batch', action:'prompts',
+    items:log.writes[0].items.slice(1), negative:''});
+  assert.ok(!('positive' in log.writes[1]));
+  assert.equal($('shelfSelectedCount').textContent, '已选 0 / 100');
+});
+
+test('failed prompt retry input is isolated when the selected set changes', async () => {
+  const h = harness({items:[row('a.png'),row('b.png'),row('c.png')]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  const first = await openPrompts(h);
+  first.checks[0].toggle(true);
+  first.fields[0].value = 'evening';
+  first.fields[0].oninput();
+  h.post = () => ({success:1, failed:2,
+    results:[{ok:true},{ok:false,error:'文件缺失'},{ok:false,error:'文件缺失'}]});
+  await first.submit();
+  assert.match($('shelfSelectedCount').textContent, /2 \/ 100/);
+  h.frame(0).click();
+  assert.match($('shelfSelectedCount').textContent, /3 \/ 100/);
+  const changed = await openPrompts(h);
+  assert.deepEqual(changed.fields.map(field => field.value), ['','']);
+  assert.ok(changed.checks.every(check => !check.checked));
+  assert.ok(changed.apply.disabled);
+  changed.cancel.click();
+  await changed.done;
+  assert.equal(log.writes.length, 1);
+});
+
+test('prompt batch handles the 100 item cap, rejects non-string refs and retries only partial failures', async () => {
+  const valid = Array.from({length:101}, (_, i) => row(`item-${String(i).padStart(3, '0')}.png`));
+  const invalid = [
+    row('numeric-version.png', {version:1}),
+    row('numeric-scope.png', {scope:7}),
+    row('numeric-relative.png', {relative:9}),
+  ];
+  const h = harness({items:[...invalid, ...valid]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSource').value = '*';
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 100 / 100');
+  const first = await openPrompts(h);
+  const preview = first.dialog.querySelectorAll('li');
+  assert.equal(preview.length, 100);
+  const previewText = cardText(first.dialog);
+  assert.doesNotMatch(previewText, /numeric-(?:version|scope|relative)\.png/);
+  assert.match(preview[0].textContent, /item-000\.png$/);
+  assert.match(preview[99].textContent, /item-099\.png$/);
+  assert.ok(preview.every(row => row.children.length === 2));
+  first.checks[0].toggle(true);
+  first.fields[0].value = 'night';
+  first.fields[0].oninput();
+  h.post = (name, body) => {
+    assert.equal(name, 'batch');
+    assert.equal(body.items.length, 100);
+    assert.ok(body.items.every(item => typeof item.scope === 'string' &&
+      typeof item.relative === 'string' && typeof item.version === 'string'));
+    return {success:95, failed:5, results:body.items.map((_, i) =>
+      i < 95 ? {ok:true} : {ok:false,error:'文件缺失'})};
+  };
+  await first.submit();
+  assert.equal(log.writes[0].items.length, 100);
+  assert.match($('shelfSelectedCount').textContent, /5 \/ 100/);
+
+  const retry = await openPrompts(h);
+  const failed = retry.dialog.querySelectorAll('li');
+  assert.equal(failed.length, 5);
+  assert.deepEqual(failed.map(line => line.textContent), [
+    'Output / item-095.png · 文件缺失',
+    'Output / item-096.png · 文件缺失',
+    'Output / item-097.png · 文件缺失',
+    'Output / item-098.png · 文件缺失',
+    'Output / item-099.png · 文件缺失',
+  ]);
+  assert.equal(retry.fields[0].value, 'night');
+  assert.ok(retry.checks.every(check => !check.checked));
+  assert.ok(retry.apply.disabled);
+  retry.cancel.click();
+  await retry.done;
+});
+
+function classNodes(root, name) {
+  const found = [];
+  const visit = node => {
+    if (node.classList?.contains(name)) found.push(node);
+    for (const child of node.children || []) visit(child);
+  };
+  visit(root);
+  return found;
+}
+function stackCards(h) {
+  return h.$('gal').children.filter(node => node.classList.contains('ms-card'));
+}
+function stackTitles(h) {
+  return stackCards(h).map(card => card.children[2].children[0].textContent);
+}
+function stackCard(h, title) {
+  return stackCards(h).find(card => card.children[2].children[0].textContent === title);
+}
+function stackToggle(card) {
+  return classNodes(card, 'ms-stack-toggle')[0];
+}
+
+test('stack switch loads on demand, reuses the snapshot, persists per instance and restores flat rows', async () => {
+  const items = [
+    row('a1.png', {batch_id:'batch-one'}),
+    row('a2.png', {batch_id:'batch-one'}),
+    row('solo.png', {batch_id:'batch-solo'}),
+    row('free.png'),
+    row('clip.mp4', {batch_id:'batch-one', kind:'video'}),
+  ];
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  h.get = (name, q) => name === 'list'
+    ? {items:h.items, count:9, more:false, snapshot:'snap-1', annotations:true, pending:0}
+    : undefined;
+  let imports = 0;
+  const loadStacks = h.context.loadStacks;
+  h.context.loadStacks = async () => { imports++; return loadStacks(); };
+  await h.load(true);
+  let lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.length, 1);
+  assert.ok(!('stacks' in lists[0].q));
+  assert.equal(imports, 0);
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.deepEqual(stackTitles(h), items.map(item => item.name));
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 0);
+  assert.match(src('media-shelf.js'), /import\('\/static\/shelf-stacks\.js'\)/);
+  assert.doesNotMatch(html, /<script[^>]+shelf-stacks\.js/);
+
+  await $('shelfStacks').click();
+  lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.length, 2);
+  assert.equal(lists[1].q.stacks, '1');
+  assert.equal(lists[1].q.snapshot, 'snap-1');
+  assert.equal(lists[1].q.index_batch, '0');
+  assert.equal(imports, 1);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), '1');
+  assert.equal($('shelfStacks').ariaPressed, 'true');
+  assert.deepEqual(stackTitles(h), ['a1.png','solo.png','free.png','clip.mp4']);
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 1);
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).getAttribute('aria-expanded'), 'false');
+  assert.equal($('galMeta').textContent, '作品  5 / 9 · 1 组');
+
+  $('instanceSel').value = 'other';
+  await h.load(true);
+  lists = log.reads.filter(read => read.name === 'list');
+  assert.ok(!('stacks' in lists.at(-1).q));
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.deepEqual(stackTitles(h), items.map(item => item.name));
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), '1');
+
+  $('instanceSel').value = 'local';
+  await h.load(true);
+  lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.at(-1).q.stacks, '1');
+  assert.equal(imports, 2);
+  assert.deepEqual(stackTitles(h), ['a1.png','solo.png','free.png','clip.mp4']);
+
+  const reads = log.reads.length;
+  await $('shelfStacks').click();
+  assert.equal(log.reads.length, reads);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), '0');
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.deepEqual(stackTitles(h), items.map(item => item.name));
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal($('galMeta').textContent, '作品  5 / 9');
+});
+
+test('stacked covers isolate detail, selection and favorite while scope and kind remain separate', async () => {
+  const items = [
+    row('a1.png', {batch_id:'one'}),
+    row('x1.png', {scope:'B', batch_id:'one'}),
+    row('b1.png', {batch_id:'two'}),
+    row('a2.png', {batch_id:'one'}),
+    row('x2.png', {scope:'B', batch_id:'one'}),
+    row('b2.png', {batch_id:'two'}),
+    row('a3.png', {batch_id:'one'}),
+    row('a4.png', {batch_id:'one'}),
+    row('solo.png', {batch_id:'solo'}),
+    row('clip.mp4', {kind:'video', batch_id:'one'}),
+    row('free.png'),
+  ];
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  h.get = (name, q) => name === 'list'
+    ? {items:h.items, count:11, more:false, snapshot:'snap-2', annotations:true, pending:0}
+    : undefined;
+  await h.load(true);
+  await $('shelfStacks').click();
+  assert.deepEqual(stackTitles(h), ['a1.png','x1.png','b1.png','solo.png','clip.mp4','free.png']);
+  assert.equal($('galMeta').textContent, '作品  11 / 11 · 3 组');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张');
+  assert.equal(stackToggle(stackCard(h, 'x1.png')).textContent, '展开 · 2 张');
+  assert.equal(stackToggle(stackCard(h, 'b1.png')).textContent, '展开 · 2 张');
+  assert.equal(stackToggle(stackCard(h, 'clip.mp4')), undefined);
+  assert.equal(stackToggle(stackCard(h, 'solo.png')), undefined);
+  assert.equal(stackToggle(stackCard(h, 'free.png')), undefined);
+
+  await h.frame(0).click();
+  assert.equal(log.details.at(-1).relative, 'a1.png');
+  assert.equal($('shelfPosition').textContent, '1 / 6');
+  assert.equal(log.reads.filter(read => read.name === 'detail').length, 1);
+  $('shelfClose').click();
+
+  const star = classNodes(stackCard(h, 'a1.png'), 'ms-star')[0];
+  await star.click();
+  assert.deepEqual(plain(log.writes.at(-1)), {name:'batch', action:'favorite',
+    items:[{scope:'A',relative:'a1.png',version:'v-1'}], enabled:true});
+  assert.equal(classNodes(stackCard(h, 'a1.png'), 'ms-star')[0].textContent, '★');
+
+  $('shelfSelectMode').click();
+  h.frame(0).click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 1 / 100');
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张 · 已选 1');
+
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.deepEqual(stackTitles(h), ['a1.png','a2.png','a3.png','a4.png',
+    'x1.png','b1.png','solo.png','clip.mp4','free.png']);
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).getAttribute('aria-expanded'), 'true');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '收起 · 4 张');
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  assert.equal(stackCard(h, 'a2.png').children[1].checked, false);
+  assert.deepEqual(JSON.parse(h.storage.get('mimi.gallery.expanded.v1.local')),
+    [JSON.stringify(['A','one'])]);
+
+  stackCard(h, 'a2.png').children[0].click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 2 / 100');
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.deepEqual(stackTitles(h), ['a1.png','x1.png','b1.png','solo.png','clip.mp4','free.png']);
+  assert.equal($('shelfSelectedCount').textContent, '已选 2 / 100');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张 · 已选 2');
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+
+  $('shelfClearSelection').click();
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张');
+  $('shelfSelectAll').click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+  assert.ok(stackCards(h).every(card => card.children[1].checked));
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  for (const title of ['a2.png','a3.png','a4.png']) {
+    assert.equal(stackCard(h, title).children[1].checked, false);
+  }
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+  await stackToggle(stackCard(h, 'x1.png')).click();
+  assert.equal(stackCard(h, 'x2.png').children[1].checked, false);
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+  await stackToggle(stackCard(h, 'b1.png')).click();
+  assert.equal(stackCard(h, 'b2.png').children[1].checked, false);
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+});
+
+test('stack paging counts original works and expanded groups reopen per instance', async () => {
+  const items = [
+    row('a1.png', {batch_id:'one'}),
+    row('a2.png', {batch_id:'one'}),
+    row('solo.png'),
+  ];
+  const late = row('a3.png', {batch_id:'one'});
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  h.get = (name, q) => {
+    if (name !== 'list') return undefined;
+    return q.offset === '3'
+      ? {items:[late], count:4, more:false, snapshot:'snap-3', annotations:true, pending:0}
+      : {items:h.items, count:4, more:true, snapshot:'snap-3', annotations:true, pending:0};
+  };
+  await h.load(true);
+  await $('shelfStacks').click();
+  assert.equal($('galMeta').textContent, '作品  3 / 4 · 1 组');
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.deepEqual(stackTitles(h), ['a1.png','a2.png','solo.png']);
+
+  await h.load(false);
+  const more = log.reads.filter(read => read.name === 'list').at(-1).q;
+  assert.equal(more.offset, '3');
+  assert.equal(more.snapshot, 'snap-3');
+  assert.equal(more.stacks, '1');
+  assert.deepEqual(stackTitles(h), ['a1.png','a2.png','a3.png','solo.png']);
+  assert.equal($('galMeta').textContent, '作品  4 / 4 · 1 组');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '收起 · 3 张');
+
+  const reopened = harness({items});
+  reopened.$('instanceSel').value = 'local';
+  reopened.$('shelfSource').value = '*';
+  for (const [key, value] of h.storage) reopened.storage.set(key, value);
+  reopened.get = (name, q) => {
+    if (name !== 'list') return undefined;
+    const list = q.offset === '3' ? [late] : reopened.items;
+    return {items:list, count:4, more:q.offset !== '3', snapshot:'snap-3',
+      annotations:true, pending:0};
+  };
+  await reopened.load(true);
+  assert.equal(reopened.log.reads.filter(read => read.name === 'list').at(-1).q.stacks, '1');
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png']);
+  await reopened.load(false);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','a3.png','solo.png']);
+  assert.equal(stackToggle(stackCard(reopened, 'a1.png')).getAttribute('aria-expanded'), 'true');
+
+  reopened.$('instanceSel').value = 'other';
+  await reopened.load(true);
+  assert.ok(!('stacks' in reopened.log.reads.filter(read => read.name === 'list').at(-1).q));
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png']);
+  assert.equal(classNodes(reopened.$('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal(reopened.$('shelfStacks').ariaPressed, 'false');
+
+  reopened.$('instanceSel').value = 'local';
+  await reopened.load(true);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png']);
+  await reopened.load(false);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','a3.png','solo.png']);
+  const reads = reopened.log.reads.length;
+  await reopened.$('shelfStacks').click();
+  assert.equal(reopened.log.reads.length, reads);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png','a3.png']);
+  assert.equal(classNodes(reopened.$('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal(reopened.storage.get('mimi.gallery.stacks.v1.local'), '0');
+});
+
+test('stack import failures retry, server warnings surface and disabled storage stays page-local', async () => {
+  const items = [row('a1.png', {batch_id:'one'}), row('a2.png', {batch_id:'one'})];
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  let warning = '';
+  h.get = (name, q) => name === 'list'
+    ? {items:h.items, count:2, more:false, snapshot:'snap-f', annotations:true, pending:0,
+        ...(q.stacks && warning ? {stack_warning:warning} : {})}
+    : undefined;
+  await h.load(true);
+  const loadStacks = h.context.loadStacks;
+  h.context.loadStacks = async () => {throw Error('offline');};
+  await $('shelfStacks').click();
+  assert.equal(log.reads.filter(read => read.name === 'list').length, 1);
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.match($('shelfNotice').textContent, /同批堆叠加载失败.*offline/);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), undefined);
+
+  h.context.loadStacks = loadStacks;
+  await $('shelfStacks').click();
+  assert.equal(log.reads.filter(read => read.name === 'list').at(-1).q.stacks, '1');
+  assert.equal($('shelfStacks').ariaPressed, 'true');
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 1);
+  warning = '批次账本暂不可用，本页图片单独显示。';
+  await h.load(true);
+  assert.equal($('shelfNotice').textContent, warning);
+
+  const denied = harness({items});
+  denied.$('instanceSel').value = 'local';
+  denied.$('shelfSource').value = '*';
+  denied.get = (name, q) => name === 'list'
+    ? {items:denied.items, count:2, more:false, snapshot:'snap-d', annotations:true, pending:0}
+    : undefined;
+  denied.context.localStorage.getItem = () => {throw Error('denied');};
+  denied.context.localStorage.setItem = () => {throw Error('denied');};
+  await denied.load(true);
+  await denied.$('shelfStacks').click();
+  assert.equal(denied.$('shelfStacks').ariaPressed, 'true');
+  assert.match(denied.$('shelfNotice').textContent, /堆叠设置仅在本页生效/);
+  assert.equal(classNodes(denied.$('gal'), 'ms-stack-toggle').length, 1);
+  await stackToggle(stackCard(denied, 'a1.png')).click();
+  assert.match(denied.$('shelfNotice').textContent, /展开状态仅在本页生效/);
+  assert.deepEqual(stackTitles(denied), ['a1.png','a2.png']);
+  assert.equal(stackToggle(stackCard(denied, 'a1.png')).getAttribute('aria-expanded'), 'true');
+});
+
+async function waitFor(predicate, label = 'condition') {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (predicate()) return;
+    await turn();
+  }
+  assert.fail('Timed out waiting for ' + label);
+}
+
+function controlledStream(signal) {
+  const encoder = new TextEncoder();
+  const chunks = [];
+  let waiter = null, closed = false, cancelled = false;
+  const abort = () => {
+    closed = true;
+    chunks.length = 0;
+    if (!waiter) return;
+    const pending = waiter;
+    waiter = null;
+    const error = Error('aborted');
+    error.name = 'AbortError';
+    pending.reject(error);
+  };
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, {once:true});
+  const reader = {
+    read() {
+      if (chunks.length) return Promise.resolve(chunks.shift());
+      if (closed) return Promise.resolve({done:true, value:undefined});
+      return new Promise((resolve, reject) => { waiter = {resolve, reject}; });
+    },
+    cancel() { closed = true; cancelled = true; return Promise.resolve(); },
+  };
+  function push(data) {
+    if (closed) return;
+    const value = encoder.encode((typeof data === 'string' ? data : JSON.stringify(data)) + '\n');
+    if (waiter) {
+      const pending = waiter;
+      waiter = null;
+      pending.resolve({done:false, value});
+    } else chunks.push({done:false, value});
+  }
+  function close() {
+    closed = true;
+    if (!waiter) return;
+    const pending = waiter;
+    waiter = null;
+    pending.resolve({done:true, value:undefined});
+  }
+  return {response:{ok:true, status:200, body:{getReader:() => reader}},
+    push, close, get cancelled() { return cancelled; }};
+}
+
+function streamPage(items, patch = {}) {
+  return {ok:true, data:{page:{items, count:items.length, offset:0, more:false, pending:0,
+    annotations:true, snapshot:'snap-stream', folders:[], folder_media_count:0, ...patch}}};
+}
+
+function streamItemPatch(patch = {}) {
+  return {url:'', thumb:'', ...patch};
+}
+
+function streamRow(name, patch = {}) {
+  return row(name, streamItemPatch(patch));
+}
+
+function cardFigures(h) {
+  return h.$('gal').children.filter(node => node.tagName === 'FIGURE');
+}
+
+function cardTitles(h) {
+  return cardFigures(h).map(card => card.children[2].children[0].textContent);
+}
+
+function findCard(h, title) {
+  return cardFigures(h).find(card => card.children[2].children[0].textContent === title);
+}
+
+test('recent stream shows an interactive newest block before final sorting and retains live cards', async () => {
+  const finalItems = [
+    row('a.png', streamItemPatch({mtime:44})),
+    row('b.png', streamItemPatch({mtime:43})),
+    row('c.png', streamItemPatch({mtime:42})),
+  ];
+  const h = harness({items:finalItems}), {$,log} = h;
+  $('instanceSel').value = 'local'; $('shelfSource').value = 'A';
+  h.get = (name, q) => {
+    if (name === 'sources') return {items:h.sources, recent_stream:1, instance:'local'};
+    if (name === 'detail') return finalItems.find(item => item.relative === q.relative);
+    if (name === 'list') return {items:[row('old.png', streamItemPatch({mtime:40}))], count:4,
+      offset:3, more:false, pending:0, annotations:true, snapshot:'snap-stream',
+      folders:[], folder_media_count:0};
+  };
+  const requests = [];
+  h.fetch = async (url, options) => {
+    const response = controlledStream(options.signal);
+    requests.push({url, options, body:JSON.parse(options.body), response});
+    return response.response;
+  };
+  const first = h.load(true);
+  await waitFor(() => requests.length === 1, 'recent request');
+  assert.equal(requests[0].url, '/api/gallery/recent');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.equal(requests[0].options.cache, 'no-store');
+  assert.deepEqual(requests[0].body,
+    {scope:'A', kind:'', instance:'local', offset:'0', limit:'48', index_batch:'64'});
+
+  const earlyB = row('b.png', streamItemPatch({mtime:43}));
+  const earlyA = row('a.png', streamItemPatch({mtime:44}));
+  requests[0].response.push({ok:true, data:{items:[earlyB, earlyA], annotations:true, medium:'ssd'}});
+  await waitFor(() => cardTitles(h).length === 2, 'first chunk');
+  assert.deepEqual(cardTitles(h), ['b.png', 'a.png']);
+  assert.equal($('galMeta').textContent, '作品  2 / 正在更新…');
+  assert.equal($('shelfEmpty').hidden, true);
+
+  const liveB = findCard(h, 'b.png');
+  liveB.children[0].click();
+  await waitFor(() => $('shelfLightbox').open && $('shelfDetailName').textContent === 'b.png',
+    'early detail open');
+  $('shelfClose').click();
+
+  const star = liveB.children[2].children[1].children.find(node => node.classList.contains('ms-star'));
+  assert.ok(star);
+  star.click();
+  await waitFor(() => log.writes.some(write => write.name === 'batch' && write.action === 'favorite') &&
+    star.textContent === '★', 'favorite while streaming');
+  assert.equal(star.textContent, '★');
+
+  $('shelfSelectMode').click();
+  liveB.children[0].click();
+  assert.equal(liveB.children[1].checked, true);
+  assert.equal($('shelfSelectedCount').textContent, '已选 1 / 100');
+
+  requests[0].response.push({ok:true, data:{items:[row('c.png', streamItemPatch({mtime:42}))],
+    annotations:true, medium:'ssd'}});
+  await waitFor(() => cardTitles(h).length === 3, 'second chunk');
+  assert.deepEqual(cardTitles(h), ['b.png', 'a.png', 'c.png']);
+  assert.equal($('galMeta').textContent, '作品  3 / 正在更新…');
+  requests[0].response.push(streamPage(finalItems, {count:4, more:true, offset:0}));
+  requests[0].response.close();
+  await first;
+
+  assert.deepEqual(cardTitles(h), ['a.png', 'b.png', 'c.png']);
+  assert.ok($('gal').children.includes(liveB), 'reconcile retains the mounted card node');
+  assert.equal(findCard(h, 'b.png'), liveB);
+  assert.equal(liveB.children[1].checked, true);
+  assert.equal(liveB.children[2].children[1].children
+    .find(node => node.classList.contains('ms-star')).textContent, '★');
+  assert.equal($('shelfSelectedCount').textContent, '已选 1 / 100');
+  assert.equal($('galMeta').textContent, '作品  3 / 4');
+
+  await h.load(false);
+  const continuation = log.reads.filter(read => read['name'] === 'list').at(-1);
+  assert.equal(continuation.q.snapshot, 'snap-stream');
+  assert.equal(continuation.q.offset, '3');
+  assert.deepEqual(cardTitles(h), ['a.png', 'b.png', 'c.png', 'old.png']);
+  assert.equal(requests.length, 1, 'continuation uses the established snapshot list route');
+  assert.equal($('galMeta').textContent, '作品  4 / 4');
+});
+
+test('recent stream cancels stale chunks, reports terminal failures, and reopens cleanly', async () => {
+  const needle = row('needle.png', streamItemPatch()), fresh = row('fresh.png', streamItemPatch());
+  const h = harness({items:[needle, fresh]}), {$} = h;
+  $('instanceSel').value = 'local'; $('shelfSource').value = 'A';
+  h.get = (name, q) => {
+    if (name === 'sources') return {items:h.sources, recent_stream:1, instance:'local'};
+    if (name === 'detail') return [needle, fresh].find(item => item.relative === q.relative);
+    if (name === 'list') return {items:[needle], count:1, offset:0, more:false, pending:0,
+      annotations:true, snapshot:'filtered-snap', folders:[], folder_media_count:0};
+  };
+  const requests = [];
+  h.fetch = async (url, options) => {
+    const response = controlledStream(options.signal);
+    requests.push({url, options, body:JSON.parse(options.body), response});
+    return response.response;
+  };
+
+  const initial = h.load(true);
+  await waitFor(() => requests.length === 1, 'initial recent request');
+  requests[0].response.push({ok:true, data:{items:[streamRow('stale.png')], annotations:true, medium:'ssd'}});
+  await waitFor(() => cardTitles(h).includes('stale.png'), 'stale hint visible before cancel');
+
+  $('galQuery').value = 'needle';
+  const filtered = h.load(true);
+  await filtered;
+  await initial;
+  assert.equal(requests[0].options.signal.aborted, true);
+  assert.deepEqual(cardTitles(h), ['needle.png']);
+  requests[0].response.push({ok:true, data:{items:[streamRow('late.png')], annotations:true, medium:'ssd'}});
+  await turn(); await turn();
+  assert.deepEqual(cardTitles(h), ['needle.png']);
+
+  $('galQuery').value = '';
+  const failed = h.load(true);
+  await waitFor(() => requests.length === 2, 'reopened stream');
+  requests[1].response.push({ok:false, error:{code:'gallery_io', message:'目录暂不可用'}});
+  requests[1].response.close();
+  await failed;
+  assert.deepEqual(cardTitles(h), []);
+  assert.equal($('shelfEmpty').hidden, false);
+  assert.match($('shelfNotice').textContent, /目录暂不可用/);
+
+  const retry = h.load(true);
+  await waitFor(() => requests.length === 3, 'retry stream');
+  requests[2].response.push({ok:true, data:{items:[fresh], annotations:true, medium:'hdd'}});
+  await waitFor(() => cardTitles(h).includes('fresh.png'), 'retry chunk');
+  requests[2].response.push(streamPage([fresh]));
+  requests[2].response.close();
+  await retry;
+  assert.deepEqual(cardTitles(h), ['fresh.png']);
+  assert.equal($('shelfEmpty').hidden, true);
+  assert.equal($('galMeta').textContent, '作品  1 / 1');
+  assert.equal(requests[2].body.scope, 'A');
+});
+
+test('recent stream stays off for complex filters, old sources and unsupported browsers', async () => {
+  const old = harness();
+  let fetched = 0; old.fetch = async () => { fetched++; throw Error('unexpected stream'); };
+  await old.load(true);
+  assert.equal(fetched, 0);
+  assert.equal(old.log.reads.at(-1).name, 'list');
+
+  const legacyBrowser = harness();
+  legacyBrowser.get = (name, q) => name === 'sources'
+    ? {items:legacyBrowser.sources, recent_stream:1, instance:'local'} : undefined;
+  delete legacyBrowser.context.ReadableStream;
+  let unsupportedFetched = 0;
+  legacyBrowser.fetch = async () => { unsupportedFetched++; throw Error('unexpected stream'); };
+  await legacyBrowser.load(true);
+  assert.equal(unsupportedFetched, 0);
+  assert.equal(legacyBrowser.log.reads.at(-1).name, 'list');
+
+  const complex = harness({items:[row('needle.png')]});
+  complex.get = (name, q) => {
+    if (name === 'sources') return {items:complex.sources, recent_stream:1, instance:'local'};
+    if (name === 'list') return {items:complex.items, count:complex.items.length, offset:0, more:false,
+      pending:0, annotations:true, snapshot:'complex', folders:[], folder_media_count:0};
+  };
+  let complexFetched = 0;
+  complex.fetch = async () => { complexFetched++; throw Error('unexpected stream'); };
+  complex.$('galQuery').value = 'needle';
+  await complex.load(true);
+  assert.equal(complexFetched, 0);
+  assert.equal(complex.log.reads.at(-1).q.q, 'needle');
+  complex.$('galQuery').value = '';
+  complex.$('shelfMissing').value = 'positive';
+  await complex.load(true);
+  assert.equal(complexFetched, 0);
+  assert.equal(complex.log.reads.at(-1).q.missing, 'positive');
+});
+
+test('recent medium and foreground budget choose bounded thumbnail slots', async () => {
+  async function slotsFor(medium, sending = false) {
+    const h = harness({items:[]}), {$} = h;
+    $('instanceSel').value = 'local'; $('shelfSource').value = 'A';
+    if (sending) h.context.state.sending = true;
+    h.get = name => name === 'sources'
+      ? {items:h.sources, recent_stream:1, instance:'local'} : undefined;
+    const queues = [], saved = h.context.ShelfGrid.image;
+    h.context.ShelfGrid.image = (img, url, immediate, queue) => queues.push({img, url, immediate, queue});
+    const response = controlledStream();
+    h.fetch = async () => response.response;
+    const items = Array.from({length:5}, (_, i) => row(`slot-${i}.png`, {mtime:50-i,
+      url:'', thumb:`/api/gallery/thumb?scope=A&relative=slot-${i}.png&version=v-1`}));
+    const loading = h.load(true);
+    await waitFor(() => h.log.reads.some(read => read.name === 'sources'), 'sources request');
+    await waitFor(() => typeof h.context.loadRecent === 'function', 'recent module loader');
+    await turn();
+    response.push({ok:true, data:{items, annotations:true, medium}});
+    await waitFor(() => queues.length === 5, 'thumbnail queue capture for ' + medium);
+    response.push(streamPage(items));
+    response.close();
+    await loading;
+    h.context.ShelfGrid.image = saved;
+    return queues;
+  }
+
+  const ssd = await slotsFor('ssd');
+  assert.deepEqual(ssd.map(entry => entry.queue.slots), [4, 4, 4, 4, 4]);
+  assert.deepEqual(ssd.map(entry => entry.queue.index), [0, 1, 2, 3, 4]);
+  assert.ok(ssd.every(entry => entry.queue.first));
+  const hdd = await slotsFor('hdd');
+  assert.deepEqual(hdd.map(entry => entry.queue.slots), [2, 2, 2, 2, 2]);
+  const unknown = await slotsFor('unknown');
+  assert.deepEqual(unknown.map(entry => entry.queue.slots), [2, 2, 2, 2, 2]);
+  const foreground = await slotsFor('ssd', true);
+  assert.deepEqual(foreground.map(entry => entry.queue.slots), [2, 2, 2, 2, 2]);
+});
+
+test('bounded thumbnail scheduler skips released queued cards and honors slot limits', async () => {
+  const h = harness(), grid = h.context.ShelfGrid;
+  const timers = new Map(), requests = [], revoked = [];
+  let nextTimer = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++nextTimer;
+    timers.set(id, {fn, delay, id});
+    return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  h.context.URL = {createObjectURL:() => 'blob:slot', revokeObjectURL:url => revoked.push(url)};
+  h.context.fetch = (url, {signal}) => new Promise(resolve => {
+    requests.push({url, signal, resolve});
+  });
+  async function runNextTimer() {
+    if (!timers.size) return false;
+    const timer = [...timers.values()].sort((a, b) => a.delay - b.delay || a.id - b.id)[0];
+    timers.delete(timer.id);
+    timer.fn();
+    await turn();
+    return true;
+  }
+  async function settleTimers() {
+    for (let guard = 0; guard < 100 && timers.size; guard++) await runNextTimer();
+  }
+  const images = Array.from({length:6}, () => new Element('img'));
+  images.forEach((img, index) => grid.image(img, `/thumb/${index}`,
+    false, {slots:2, index, first:false}));
+  await settleTimers();
+  assert.equal(grid.reading(), true);
+  assert.deepEqual(requests.map(entry => entry.url), ['/thumb/0', '/thumb/1']);
+  grid.release(images[4]);
+  requests[0].resolve({ok:true, blob:async () => 'zero'});
+  await turn(); await turn(); await turn();
+  await settleTimers();
+  assert.deepEqual(requests.map(entry => entry.url), ['/thumb/0', '/thumb/1', '/thumb/2']);
+  requests[1].resolve({ok:true, blob:async () => 'one'});
+  requests[2].resolve({ok:true, blob:async () => 'two'});
+  await turn(); await turn(); await turn();
+  await settleTimers();
+  assert.deepEqual(requests.map(entry => entry.url),
+    ['/thumb/0', '/thumb/1', '/thumb/2', '/thumb/3', '/thumb/5']);
+  assert.equal(requests.some(entry => entry.url === '/thumb/4'), false);
+  assert.equal(images[4].src, '');
+  assert.equal(images[0].src, 'blob:slot');
+});
+
+test('recent order replacement removes displaced hints and keeps surviving mounted cards', async () => {
+  const finalItems = [row('newest.png', streamItemPatch({mtime:52})),
+    row('keep.png', streamItemPatch({mtime:50}))];
+  const h = harness({items:finalItems}), {$} = h;
+  $('instanceSel').value = 'local'; $('shelfSource').value = 'A';
+  $('shelfResults').clientHeight = 180;
+  h.context.getComputedStyle = element => element === $('gal')
+    ? {gridTemplateColumns:'90px', rowGap:'10px'} : {height:'90px'};
+  h.get = (name, q) => {
+    if (name === 'sources') return {items:h.sources, recent_stream:1, instance:'local'};
+    if (name === 'detail') return finalItems.find(item => item.relative === q.relative);
+  };
+  const requests = [];
+  h.fetch = async (url, options) => {
+    const response = controlledStream(options.signal);
+    requests.push({url, options, response});
+    return response.response;
+  };
+  const loading = h.load(true);
+  await waitFor(() => requests.length === 1, 'recent request');
+  requests[0].response.push({ok:true, data:{items:[
+    row('displaced.png', streamItemPatch({mtime:41})),
+    row('keep.png', streamItemPatch({mtime:50})),
+  ], annotations:true, medium:'ssd'}});
+  await waitFor(() => cardTitles(h).length === 2, 'provisional cards');
+  const keepCard = findCard(h, 'keep.png');
+
+  requests[0].response.push({ok:true, data:{
+    items:[row('newest.png', streamItemPatch({mtime:52}))],
+    order:[['A','newest.png'], ['A','keep.png']], annotations:true, medium:'ssd'}});
+  await waitFor(() => cardTitles(h).join('|') === 'newest.png|keep.png', 'ordered replacement');
+  assert.equal(findCard(h, 'keep.png'), keepCard);
+  assert.equal(findCard(h, 'displaced.png'), undefined);
+  assert.equal($('galMeta').textContent, '作品  2 / 正在更新…');
+
+  requests[0].response.push(streamPage(finalItems, {offset:0}));
+  requests[0].response.close();
+  await loading;
+  assert.deepEqual(cardTitles(h), ['newest.png', 'keep.png']);
+  assert.equal(findCard(h, 'keep.png'), keepCard);
+  assert.equal($('galMeta').textContent, '作品  2 / 2');
+});
+
+test('recent watcher detects output changes once, refreshes in place and releases on complex filters', async () => {
+  const h = harness({watch:true}), {$} = h;
+  $('instanceSel').value = 'local'; $('shelfSource').value = 'A';
+  $('shelfResults').clientHeight = 180;
+  h.context.getComputedStyle = element => element === $('gal')
+    ? {gridTemplateColumns:'90px', rowGap:'10px'} : {height:'90px'};
+  const timers = new Map();
+  let timerId = 0, now = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++timerId;
+    timers.set(id, {id, at:now + Math.max(0, delay), fn});
+    return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  async function advance(delay) {
+    const target = now + delay;
+    for (;;) {
+      const next = [...timers.values()].filter(timer => timer.at <= target)
+        .sort((a, b) => a.at - b.at || a.id - b.id)[0];
+      if (!next) break;
+      timers.delete(next.id);
+      now = next.at;
+      next.fn();
+      await turn(); await turn();
+    }
+    now = target;
+  }
+  const requests = [];
+  h.fetch = async (url, options) => {
+    const response = controlledStream(options.signal);
+    requests.push({url, options, response});
+    return response.response;
+  };
+  let checks = 0;
+  h.watch = async payload => {
+    if (payload.action === 'release') return {released:true};
+    checks++;
+    return {revision:'rev-' + checks, offline:false};
+  };
+  const needle = row('needle.png', streamItemPatch({mtime:61}));
+  h.get = (name, q) => {
+    if (name === 'sources') return {items:h.sources, recent_stream:1, instance:'local'};
+    if (name === 'detail') return [needle].find(item => item.relative === q.relative);
+    if (name === 'list') return {items:[needle], count:1, offset:0, more:false, pending:0,
+      annotations:true, snapshot:'watch-list', folders:[], folder_media_count:0};
+  };
+
+  const first = h.load(true);
+  await waitFor(() => requests.length === 1, 'first recent request');
+  const original = row('initial.png', streamItemPatch({mtime:60}));
+  requests[0].response.push({ok:true, data:{items:[original], annotations:true, medium:'ssd'}});
+  requests[0].response.push(streamPage([original], {snapshot:'watch-snap-1'}));
+  requests[0].response.close();
+  await first;
+  await waitFor(() => h.log.watches.filter(entry => entry.payload.action === 'check').length === 1 &&
+    timers.size > 0, 'initial watch check');
+  const checkOne = h.log.watches.find(entry => entry.payload.action === 'check');
+  assert.equal(checkOne.payload.instance, 'local');
+  assert.match(checkOne.payload.client, /^[0-9a-f]{32}$/);
+  assert.equal(checkOne.opts.keepalive, false);
+  assert.deepEqual(cardTitles(h), ['initial.png']);
+
+  await advance(3000);
+  assert.equal(checks, 2);
+  assert.equal(requests.length, 1, 'changed revision waits for the output debounce');
+  await advance(250);
+  await waitFor(() => requests.length === 2, 'watch-triggered refresh');
+  const refreshed = row('refreshed.png', streamItemPatch({mtime:61}));
+  requests[1].response.push({ok:true, data:{items:[refreshed], annotations:true, medium:'ssd'}});
+  requests[1].response.push(streamPage([refreshed], {snapshot:'watch-snap-2'}));
+  requests[1].response.close();
+  await waitFor(() => cardTitles(h).join('|') === 'refreshed.png' &&
+    $('galMeta').textContent === '作品  1 / 1', 'refresh result');
+  assert.equal(h.log.watches.filter(entry => entry.payload.action === 'check').length, 2);
+
+  $('galQuery').value = 'needle';
+  await h.load(true);
+  await waitFor(() => h.log.watches.some(entry => entry.payload.action === 'release'), 'watch release');
+  const release = h.log.watches.find(entry => entry.payload.action === 'release');
+  assert.deepEqual(release.payload, {instance:'local', client:checkOne.payload.client, action:'release'});
+  assert.equal(release.opts.keepalive, true);
+  assert.deepEqual(cardTitles(h), ['needle.png']);
+  assert.equal(requests.length, 2, 'a filtered view uses the normal list route');
+});
+
+test('unavailable fixed-snapshot placeholders are not rendered and the server cursor continues', async () => {
+  const first = row('first.png'), last = row('last.png');
+  const h = harness({items:[first, last]}), {$,log} = h;
+  $('galKind').value = 'image';
+  const placeholder = {scope:'A', relative:'replaced.png', version:'v-old', unavailable:true};
+  const pages = new Map([
+    ['0', {items:[first], count:5, offset:0, next_offset:2, unavailable:1, more:true,
+      pending:0, annotations:true, snapshot:'hole-snapshot', folders:[], folder_media_count:0}],
+    ['2', {items:[placeholder], count:5, offset:2, next_offset:4, unavailable:2, more:true,
+      pending:0, annotations:true, snapshot:'hole-snapshot', folders:[], folder_media_count:0}],
+    ['4', {items:[last], count:5, offset:4, next_offset:5, unavailable:0, more:false,
+      pending:0, annotations:true, snapshot:'hole-snapshot', folders:[], folder_media_count:0}],
+  ]);
+  h.get = (name, q) => {
+    if (name === 'sources') return {items:h.sources};
+    if (name === 'list') return pages.get(q.offset);
+  };
+  await h.load(true);
+  assert.deepEqual(cardTitles(h), ['first.png']);
+  assert.equal($('galMeta').textContent, '作品  1 / 5');
+  assert.match($('shelfNotice').textContent, /1 项已变化或不可读/);
+  assert.equal($('more').hidden, false);
+
+  await h.load(false);
+  assert.equal(log.reads.filter(read => read.name === 'list').at(-1).q.offset, '2');
+  assert.deepEqual(cardTitles(h), ['first.png'], 'identity-only placeholder is removed before rendering');
+  assert.equal($('galMeta').textContent, '作品  1 / 5');
+  assert.match($('shelfNotice').textContent, /2 项已变化或不可读/);
+  assert.equal($('more').hidden, false, 'an all-placeholder page still advances to the next cursor');
+
+  await h.load(false);
+  assert.equal(log.reads.filter(read => read.name === 'list').at(-1).q.offset, '4');
+  assert.deepEqual(cardTitles(h), ['first.png', 'last.png']);
+  assert.equal($('galMeta').textContent, '作品  2 / 5');
+  assert.equal($('more').hidden, true);
 });
