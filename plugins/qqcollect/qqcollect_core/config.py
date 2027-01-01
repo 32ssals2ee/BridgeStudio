@@ -31,6 +31,12 @@ _QQ_CODE = re.compile(r"[1-9][0-9]{0,19}")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _KEYS = set(DEFAULTS)
 _LOCK = threading.Lock()
+_host = None
+
+
+def bind(ctx):
+    global _host
+    _host = ctx
 
 
 def _bad(message: str) -> CliError:
@@ -211,12 +217,7 @@ def validate(values: dict, current: dict | None = None) -> dict:
         "prompt_keywords": clean_keywords(merged.get("prompt_keywords")),
         "run_workflow": clean_run_workflow(merged.get("run_workflow")),
     }
-    try:
-        from agentbridge import config as _fw_config
-
-        web_port = int(_fw_config.load().get("web_port") or 8196)
-    except Exception:  # noqa: BLE001 - 框架外单独测试时用默认端口
-        web_port = 8196
+    web_port = int(getattr(_host, "web_port", None) or 8196)
     for label, key in (("QCE 地址", "qce_url"), ("OneBot 地址", "onebot_url")):
         parsed = urlsplit(out[key])
         port = parsed.port or (443 if parsed.scheme == "https" else 80)

@@ -77,7 +77,7 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('windows', nargs='?', type=Path, help='optional Windows portable package')
     args = parser.parse_args()
-    version, files = source_release.checked_source()
+    version, files = source_release.release_source()
     expected = {k: sha(b) for k, b in files.items()}
     check(args.source, 'source', version, expected)
     if args.windows is None:
