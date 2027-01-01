@@ -983,7 +983,9 @@ def _make_webp(path, version, edge):
     from PIL import WebPImagePlugin  # noqa: F401
     out = io.BytesIO()
     try:
-        _small_image(path, version, edge).save(out, format='WEBP', quality=82)
+        with _small_image(path, version, edge) as image:
+            _check_thumbnail_request()
+            image.save(out, format='WEBP', quality=82)
     except (OSError, ValueError):
         raise CliError('image_missing', '无法生成这张图片的缩略图。') from None
     return out.getvalue()
@@ -997,7 +999,7 @@ def _readable(path, version):
             raise CliError('version_conflict', '文件已变化，请刷新图库。')
 
 
-def _previews(home):
+def _previews(home, *, check=None):
     def rebuildable(scope, relative, version):
         try:
             path = folders.resolve(scope, relative, version)
@@ -1011,7 +1013,7 @@ def _previews(home):
             return False
         return path.suffix.lower() in gallery.IMG_EXT and config.state_dir('gallery') == home
 
-    return preview_cache.PreviewCache(home / 'previews.sqlite3', rebuildable, category='gallery')
+    return preview_cache.PreviewCache(home / 'previews.sqlite3', rebuildable, category='gallery', check=check)
 
 
 def preview_usage():
@@ -1047,7 +1049,44 @@ def lora_info(body):
     return {'items': result}
 
 
+def _check_thumbnail_request():
+    if plugins.browser_session_revoked():
+        raise CliError('unauthorized', '预览请求已结束或登录已失效。')
+
+
+def thumbnail_check(body):
+    # Reuse only compressed previews already held by this page. Each item must
+    # still pass the same source, version and read checks as a fresh GET.
+    items = body.get('items')
+    require(isinstance(items, list) and 1 <= len(items) <= 8)
+    keys = [identity(item) for item in items]
+    require(all(Path(relative).suffix.lower() in gallery.IMG_EXT for _, relative, _ in keys))
+    readable = []
+    _check_thumbnail_request()
+    with folders._store() as (db, home):
+        revision = folders._revision(db)
+        catalog = folders._catalog(db)
+        sources = {}
+        for scope, relative, version in keys:
+            _check_thumbnail_request()
+            try:
+                if scope not in sources:
+                    sources[scope] = folders._validate(folders._lookup(catalog, scope), catalog, home)
+                _, path, _ = folders._source_file(sources[scope], relative, version)
+                _readable(path, version)
+            except (CliError, OSError):
+                readable.append(False)
+            else:
+                readable.append(True)
+        if (folders._revision(db) != revision or folders._catalog(db) != catalog or
+                config.state_dir('gallery') != home):
+            raise CliError('stale_root', '目录已切换。')
+    _check_thumbnail_request()
+    return dict(readable=readable)
+
+
 def thumbnail(q):
+    _check_thumbnail_request()
     keys = identity(q)
     edge = preview_cache.edge(q['size']) if 'size' in q else 420
     home = folders._home()
@@ -1055,17 +1094,22 @@ def thumbnail(q):
 
     def create():
         path = folders.resolve(*keys)
+        _check_thumbnail_request()
         blob = _make_webp(path, keys[2], edge)
+        _check_thumbnail_request()
         folders._file(path, keys[2])
         if folders._home() != home:
             raise CliError('stale_root', '目录已切换。')
         return blob
 
-    blob = _previews(home).fetch((*keys, edge), create)
+    cache = _previews(home, check=_check_thumbnail_request)
+    blob = cache.fetch((*keys, edge), create)
     # Recheck even a hit after any wait for concurrent decoders or cleanup.
+    _check_thumbnail_request()
     _readable(folders.resolve(*keys), keys[2])
     if config.state_dir('gallery') != home:
         raise CliError('stale_root', '目录已切换。')
+    _check_thumbnail_request()
     return 200, {'Content-Type': 'image/webp', 'Cache-Control': 'private, no-cache'}, blob
 
 
@@ -1089,8 +1133,11 @@ def register(ctx):
         call.local_browser_only = True
         if name in ('storage', 'watch'):
             call.no_store = True
-        if name in ('watch', 'recent'):
+        if name in ('watch', 'recent', 'thumb-check'):
             call.browser_session_only = True
+        if name in ('thumb', 'thumb-check'):
+            call.cancel_on_disconnect = True
+            call.recheck_admin = name == 'thumb'
         if name == 'recent':
             call.stream_json = True
         ctx.register_route(method, '/api/gallery/' + name, call)
@@ -1157,6 +1204,7 @@ def register(ctx):
     mount('GET', 'detail', detail)
     mount('POST', 'lora-info', lora_info)
     mount('GET', 'thumb', thumbnail)
+    mount('POST', 'thumb-check', thumbnail_check)
     mount('GET', 'trash', trash)
     mount('POST', 'source', change_source)
     mount('POST', 'edit', edit)

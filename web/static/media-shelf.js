@@ -20,7 +20,7 @@
   let rows = [], sources = [], count = 0, offset = 0, more = false, trash = false;
   let initialized = false, legacy = false, first = true, annotations = false;
   let listRequest, detailRequest, busy = false, refreshDue = false, filterKey = '', snapshot = '';
-  let filling, resumeFill = false, thumbnailSlots = 0, deferredOrder = false;
+  let filling, resumeFill = false, thumbnailMedium, deferredOrder = false;
   let recentWatch, watchFactory, outputDue = false, outputTimer;
   let session, current, preview, zoom = 1, tagTimer, confirmState = null;
   let viewer;
@@ -216,7 +216,7 @@
     return '';
   }
   const originals = new WeakMap();
-  function media(item, large, index) {
+  function media(item, large, index, position) {
     if (item.kind === 'json') return node('span','ms-json',large ? item.relative : '{ JSON }');
     const video = item.kind === 'video';
     const out = node(video ? 'video' : 'img', large ? 'ms-original' : 'ms-thumb');
@@ -240,8 +240,11 @@
     if (url && video && !large && visibility) out.dataset.src = url;
     else if (!video && preview) {
       if (large) originals.set(out, {url});
-      const queue = graded && !large && thumbnailSlots && index != null ?
-        {slots:thumbnailSlots, index, first:!!filling && index < limit} : null;
+      const queue = graded ? {
+        get slots() { return thumbnailMedium === 'ssd' && indexLimit(true) > 4 ? 4 : 2; },
+        index:index ?? 0, first:!!filling && index < limit, position,
+        ref:position && versioned(item) ? ref(item) : undefined
+      } : null;
       win.ShelfGrid.image(out, preview, large, queue);
     } else if (url && item.checkSource) {
       const controller = new AbortController();
@@ -631,7 +634,7 @@
     }
     host.replaceChildren(fragment);
   }
-  function createCard(item, index) {
+  function createCard(item, index, position) {
     const id = key(item);
     const figure = node('figure', 'ms-card');
     const check = node('input','ms-check'); check.type = 'checkbox'; check.hidden = !versioned(item);
@@ -652,7 +655,7 @@
         [card.toggle?.textContent, card.toggle]
       ]);
       frame.dataset.index = index;
-      card.media = media(item, false, index); frame.append(card.media);
+      card.media = media(item, false, index, position); frame.append(card.media);
       if (item.kind === 'video') {
         hover(frame, card.media);
         frame.append(node('span','ms-play','▶  视频'));
@@ -1097,7 +1100,7 @@
     if (data.items.some(item => !versioned(item) || (args.scope && item.scope !== args.scope))) {
       throw Error('目录或版本不匹配。');
     }
-    thumbnailSlots = data.medium === 'ssd' && indexLimit(true) > 4 ? 4 : 2;
+    thumbnailMedium = data.medium;
     annotations = data.annotations !== false;
     if (provisional || data.order) {
       if (busy || selecting || session || results.scrollTop || grid.contains(doc.activeElement)) {
@@ -1366,6 +1369,7 @@
         }
         if (stream) filling = null;
         else {
+          thumbnailMedium = data.medium;
           clearGrid();
           if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
           status('');
@@ -2668,6 +2672,7 @@
   };
   function pauseWindow() {
     stopWatch();
+    view?.suspend?.();
     if (!filling) return;
     resumeFill = true;
     rememberPosition();
@@ -2675,6 +2680,7 @@
     clearGrid();
   }
   function resumeWindow() {
+    if (!doc.hidden && !away) view?.resume?.();
     syncWatch();
     if (resumeFill && !doc.hidden && !away && active()) void load(true, undefined, false, {keepFailures:true});
   }

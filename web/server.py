@@ -21,6 +21,7 @@ import json
 import mimetypes
 import os
 import secrets
+import select
 import shutil
 import socket
 import stat
@@ -1939,6 +1940,24 @@ class Handler(BaseHTTPRequestHandler):
             and (method != "POST" or origins == ["http://" + host])
         )
 
+    def _client_connected(self):
+        # An aborted local fetch closes its HTTP/1 connection. Never consume a
+        # pipelined request or wait for data while probing for EOF.
+        connection = self.connection
+        try:
+            if not select.select([connection], [], [], 0)[0]:
+                return True
+            timeout = connection.gettimeout()
+            connection.setblocking(False)
+            try:
+                return bool(connection.recv(1, socket.MSG_PEEK))
+            finally:
+                connection.settimeout(timeout)
+        except BlockingIOError:
+            return True
+        except (OSError, ValueError):
+            return False
+
     def _browser_check(self, parsed):
         """Bind a sensitive local POST to the live browser session, never a static token."""
         headers = self.headers
@@ -2094,6 +2113,9 @@ class Handler(BaseHTTPRequestHandler):
                         # 排队和跨进程回调期间仍需原始管理员授权。令牌仅在宿主中复核。
                         token = _req.token
                         check = lambda: 'admin' if self._role_of(token) == 'admin' else None
+                    if check and getattr(p_handler, 'cancel_on_disconnect', False):
+                        authorized = check
+                        check = lambda: authorized() if self._client_connected() else None
                     with plugins.request_context(role, self.client_address[0], browser_check=check):
                         result = plugins.call_route(p_handler, qs, body)
                         if check and getattr(p_handler, 'stream_json', False):

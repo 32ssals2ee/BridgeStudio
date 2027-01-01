@@ -302,8 +302,17 @@ function openViewer(url,name){
   'use strict';
   function ShelfGrid({grid, scroller, create, dispose, nearEnd, nearStart}) {
     const mounted = new Map();
+    const positions = new WeakMap();
+    const previews = pagePreviews();
     let items = [], columns = 1, pitch = 0, gap = 0, top = 0, frame, restore;
-    let atStart = false, atEnd = false;
+    let atStart = false, atEnd = false, suspended = false;
+    function mount(index) {
+      const position = {index, visible:true, previews};
+      const card = create(items[index], index, position);
+      positions.set(card, position);
+      mounted.set(index, card);
+      return card;
+    }
     function spacer() {
       const space = document.createElement('div');
       space.setAttribute('aria-hidden','true');
@@ -317,11 +326,15 @@ function openViewer(url,name){
       card.remove();
       mounted.delete(index);
     }
-    function clear() {
+    function unmount() {
       if (frame != null) win.cancelAnimationFrame(frame);
       frame = null;
       for (const index of mounted.keys()) remove(index);
       grid.replaceChildren();
+      previews.clear();
+    }
+    function clear() {
+      unmount();
       items = []; top = pitch = scroller.scrollTop = 0;
       restore = null; atStart = atEnd = false;
     }
@@ -330,16 +343,14 @@ function openViewer(url,name){
       columns = style.gridTemplateColumns.trim().split(/\s+/).length;
       gap = parseFloat(style.rowGap) || 0;
       if (!mounted.size) {
-        const card = create(items[0], 0);
-        mounted.set(0, card);
-        grid.append(card);
+        grid.append(mount(0));
       }
       // Computed height excludes transforms from density animations.
       const card = mounted.values().next().value;
       pitch = (parseFloat(win.getComputedStyle(card).height) || card.offsetHeight) + gap;
     }
     function render(position) {
-      if (!items.length || !scroller.clientHeight) return;
+      if (suspended || !items.length || !scroller.clientHeight) return;
       if (!pitch) measure();
       if (!pitch) return;
       if (restore) {
@@ -365,12 +376,12 @@ function openViewer(url,name){
       } else after.remove();
       let next = end < rows ? after : null;
       for (let i = last - 1; i >= first; i--) {
-        if (!mounted.has(i)) {
-          const card = create(items[i], i);
-          mounted.set(i, card);
-          grid.insertBefore(card, next);
-        }
+        if (!mounted.has(i)) grid.insertBefore(mount(i), next);
         next = mounted.get(i);
+        const position = positions.get(next);
+        const rowTop = Math.floor(i / columns) * pitch;
+        position.index = i;
+        position.visible = rowTop < y + height && rowTop + pitch - gap > y;
       }
       if (scroller.scrollTop !== position) scroller.scrollTop = position;
       top = scroller.scrollTop;
@@ -381,25 +392,25 @@ function openViewer(url,name){
       atStart = start <= 1;
       atEnd = end >= rows - 1;
       if (enteredStart || enteredEnd) win.requestAnimationFrame(() => {
-        if (items !== page || items.length !== length || !scroller.clientHeight) return;
+        if (suspended || items !== page || items.length !== length || !scroller.clientHeight) return;
         if (enteredStart && atStart) nearStart();
         if (enteredEnd && atEnd) nearEnd();
       });
     }
     function anchor() {
       if (!pitch) return restore;
-      const position = scroller.clientHeight ? scroller.scrollTop : top;
+      const position = !suspended && scroller.clientHeight ? scroller.scrollTop : top;
       const row = position / pitch;
       return {index:Math.floor(row) * columns, fraction:row % 1, columns};
     }
     function reflow() {
-      if (!items.length || !scroller.clientHeight) return;
+      if (suspended || !items.length || !scroller.clientHeight) return;
       restore ||= anchor();
       measure();
       render(top);
     }
     scroller.addEventListener?.('scroll', () => {
-      if (!scroller.clientHeight || !items.length) return;
+      if (suspended || !scroller.clientHeight || !items.length) return;
       top = scroller.scrollTop;
       if (frame != null) return;
       frame = win.requestAnimationFrame(() => { frame = null; render(top); });
@@ -409,12 +420,9 @@ function openViewer(url,name){
       const first = items.length;
       for (const item of page) items.push(item);
       atEnd = false;
+      if (suspended) return;
       if (win.getComputedStyle) render(first && scroller.clientHeight ? scroller.scrollTop : top);
-      else for (let i = first; i < items.length; i++) {
-        const card = create(items[i], i);
-        mounted.set(i, card);
-        grid.append(card);
-      }
+      else for (let i = first; i < items.length; i++) grid.append(mount(i));
     }
     function reconcile(page, position, reindex) {
       // A streaming first page may reorder a small number of already-mounted
@@ -444,6 +452,18 @@ function openViewer(url,name){
     }
     return {
       clear, append, reflow, reconcile,
+      suspend() {
+        if (suspended) return;
+        restore = anchor();
+        suspended = true;
+        unmount();
+        pitch = 0;
+      },
+      resume() {
+        if (!suspended) return;
+        suspended = false;
+        append([]);
+      },
       set(page, position = 0) {
         clear();
         if (typeof position === 'number') top = position;
@@ -459,23 +479,151 @@ function openViewer(url,name){
     };
   }
 
-  // Avoid starting requests for cards that cross the window during a fling.
+  // Only compressed, versioned grid previews survive a scroll. An object URL
+  // belongs to exactly one mounted image and is never retained by this cache.
+  function pagePreviews() {
+    const entries = new Map();
+    const budget = 8 * 1024 * 1024;
+    let bytes = 0, timer;
+    function drop(url) {
+      const entry = entries.get(url);
+      if (!entry) return;
+      bytes -= entry.blob.size;
+      entries.delete(url);
+    }
+    function prune() {
+      clearTimeout(timer);
+      const now = Date.now();
+      for (const [url, entry] of entries) {
+        if (bytes <= budget && entries.size <= 96 && entry.expires > now) {
+          timer = setTimeout(prune, entry.expires - now);
+          return;
+        }
+        drop(url);
+      }
+    }
+    return {
+      get(url) {
+        const entry = entries.get(url);
+        if (entry?.expires > Date.now()) return entry.blob;
+        drop(url);
+      },
+      put(url, blob) {
+        drop(url);
+        if (!blob?.size || blob.size > budget) return;
+        entries.set(url, {blob, expires:Date.now() + 60000});
+        bytes += blob.size;
+        prune();
+      },
+      clear() {
+        clearTimeout(timer);
+        entries.clear();
+        bytes = 0;
+      }
+    };
+  }
+
   const pending = new WeakMap();
+  const jobs = new Map();
   const queued = new Set();
   let fetching = 0, scheduled = false;
+  function priority(request) {
+    if (request.immediate) return 0;
+    if (request.queue.strip) return 1;
+    return request.queue.position?.visible === false ? 3 : 2;
+  }
+  function order(a, b) {
+    return priority(a) - priority(b) ||
+      (a.queue.position?.index ?? a.queue.index) - (b.queue.position?.index ?? b.queue.index);
+  }
+  function deliver(request, blob) {
+    if (request.controller.signal.aborted || request.full) return;
+    const {img, url, queue} = request;
+    try {
+      if (queue?.ref) queue.position?.previews.put(url, blob);
+      if (blob) img.src = request.src = URL.createObjectURL(blob);
+      else img.onerror?.();
+    } finally { request.finish(); }
+  }
+  async function fetchGroup(group, cached) {
+    const controller = new AbortController();
+    const {signal} = controller;
+    for (const job of group) {
+      queued.delete(job);
+      job.batch = {group, controller};
+    }
+    fetching++;
+    let blobs = [];
+    try {
+      if (cached) {
+        const items = group.map(job => job.first.queue.ref);
+        const result = await api('/api/gallery/thumb-check', {
+          method:'POST', body:JSON.stringify({items}), signal, redirect:'error'
+        });
+        blobs = cached.map((blob, i) => result.readable[i] === true ? blob : null);
+      } else blobs = [await imageBlob(group[0].url, signal)];
+    } catch (error) {
+      // A failed authorization check must never fall back to the cached image.
+      if (!signal.aborted && error.status === 404 && cached) {
+        for (const job of group) {
+          job.first.queue.position.previews.put(job.url, null);
+          if (job.consumers.size) queued.add(job);
+        }
+      }
+    } finally {
+      fetching--;
+      group.forEach((job, i) => {
+        job.batch = null;
+        if (queued.has(job)) return;
+        if (jobs.get(job.url) === job) jobs.delete(job.url);
+        for (const request of job.consumers) {
+          request.job = null;
+          deliver(request, blobs[i]);
+        }
+      });
+      schedule();
+    }
+  }
   function schedule() {
     if (scheduled || !queued.size) return;
     scheduled = true;
     setTimeout(() => {
       scheduled = false;
-      const jobs = [...queued.values()].sort((a, b) => a.index - b.index);
-      for (const job of jobs) {
-        if (fetching >= job.slots) break;
-        queued.delete(job);
-        fetching++;
-        job.start().finally(() => { fetching--; schedule(); });
+      const ready = [...queued];
+      for (const job of ready) job.first = [...job.consumers].sort(order)[0];
+      ready.sort((a, b) => order(a.first, b.first));
+      for (const job of ready) {
+        if (!queued.has(job)) continue;
+        const queue = job.first.queue;
+        if (fetching >= queue.slots) break;
+        const cache = queue.ref ? queue.position?.previews : null;
+        const blob = cache?.get(job.url);
+        if (!blob) {
+          void fetchGroup([job]);
+          continue;
+        }
+        const group = [job], cached = [blob];
+        for (const other of ready) {
+          if (group.length >= 8) break;
+          if (other === job || !queued.has(other) || !other.first.queue.ref ||
+              other.first.queue.position?.previews !== cache || priority(other.first) !== priority(job.first)) continue;
+          const hit = cache.get(other.url);
+          if (hit) { group.push(other); cached.push(hit); }
+        }
+        void fetchGroup(group, cached);
       }
     }, 0);
+  }
+  function detach(request) {
+    clearTimeout(request.timer);
+    const {job} = request;
+    if (!job) return;
+    request.job = null;
+    job.consumers.delete(request);
+    if (job.consumers.size) return;
+    jobs.delete(job.url);
+    queued.delete(job);
+    if (job.batch?.group.every(item => !item.consumers.size)) job.batch.controller.abort();
   }
   let reading = 0;
   ShelfGrid.reading = () => reading > 0;
@@ -494,13 +642,12 @@ function openViewer(url,name){
   ShelfGrid.release = img => {
     const request = pending.get(img);
     if (request) {
-      clearTimeout(request.timer);
-      queued.delete(request);
+      detach(request);
       request.controller.abort();
       if (request.src) URL.revokeObjectURL(request.src);
       pending.delete(img);
     }
-    img.onerror = null;
+    img.onload = img.onerror = null;
     img.removeAttribute('src');
   };
   async function imageBlob(url, signal) {
@@ -512,20 +659,19 @@ function openViewer(url,name){
     if (pending.has(img)) ShelfGrid.release(img);
     if (!win.fetch || /^(blob|data):/i.test(url)) { img.src = url; return; }
     const controller = new AbortController();
-    const request = {controller, finish:beginPreview(controller.signal)};
+    const request = {img, url, immediate, queue, controller, finish:beginPreview(controller.signal)};
     pending.set(img, request);
-    const start = async () => {
-      try {
-        const blob = await imageBlob(url, controller.signal);
-        if (!controller.signal.aborted && !request.full) img.src = request.src = URL.createObjectURL(blob);
-      } catch (_) {
-        if (!controller.signal.aborted && !request.full) img.onerror?.();
-      } finally { request.finish(); }
-    };
     request.timer = setTimeout(() => {
-      if (!queue) return start();
-      Object.assign(request, queue, {start});
-      queued.add(request);
+      if (!queue) return imageBlob(url, controller.signal).then(
+        blob => deliver(request, blob), () => deliver(request, null));
+      let job = jobs.get(url);
+      if (!job) {
+        job = {url, consumers:new Set()};
+        jobs.set(url, job);
+        queued.add(job);
+      }
+      request.job = job;
+      job.consumers.add(request);
       schedule();
     }, immediate || queue?.first ? 0 : 45);
   };
@@ -544,8 +690,7 @@ function openViewer(url,name){
       await photo.decode();
       if (signal.aborted) return false;
       request.full = true;
-      queued.delete(request);
-      clearTimeout(request.timer);
+      detach(request);
       request.finish();
       if (request.src) URL.revokeObjectURL(request.src);
       img.src = request.src = src;
