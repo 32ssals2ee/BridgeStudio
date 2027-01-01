@@ -6,10 +6,27 @@ const {assignmentOrder,uploadRows} = require('../plugins/toolflow/static/referen
 
 function receiptFixture({storage = new Map(), respond, scene, confirm = () => true} = {}) {
   const nodes = {}, sent = [], replies = [], origin = 'https://studio.invalid';
+  const viewerCalls = [], created = [], pollers = [];
+  let jobData = {};
   const noop = () => {};
-  const element = () => ({dataset:{}, classList:{add:noop}, selectedOptions:[], children:[],
-    append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
-    replaceWith:noop, addEventListener:noop, setAttribute:noop, hasAttribute:()=>false});
+  class Option {
+    constructor(text, value) { this.text = text; this.textContent = text; this.value = value; this.selected = false; }
+  }
+  const element = tag => {
+    const node = {tagName:String(tag || '').toUpperCase(), dataset:{}, classList:{add:noop}, selectedOptions:[],
+      children:[], textContent:'', value:'', style:{}, isConnected:true,
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      insertBefore(child, next) {
+        const index = this.children.indexOf(next);
+        this.children.splice(index < 0 ? this.children.length : index, 0, child);
+        return child;
+      },
+      add(option) { this.children.push(option); if (!this.selectedOptions.length) this.selectedOptions = [option]; },
+      replaceWith:noop, addEventListener:noop, setAttribute:noop, hasAttribute:()=>false};
+    created.push(node);
+    return node;
+  };
   const document = {createElement:element, querySelector:element, getElementById:id => nodes[id] ||= element()};
   const sessionStorage = {get length() { return storage.size; }, key:i => [...storage.keys()][i],
     getItem:key => storage.get(key) ?? null, setItem:(k,v) => storage.set(k,v),
@@ -18,6 +35,7 @@ function receiptFixture({storage = new Map(), respond, scene, confirm = () => tr
     {key:'1.seed',type:'seed',default:'4321'}, {key:'1.seed.action',type:'text',default:'increment'}
   ]};
   async function api(path, {body} = {}) {
+    if (path.startsWith('/api/job?')) return structuredClone(jobData);
     if (path.startsWith('/api/draft?')) {
       const draft_id = new URL(path,origin).searchParams.get('draft_id');
       if (scene && draft_id === scene.draft_id) return structuredClone(scene);
@@ -43,19 +61,31 @@ function receiptFixture({storage = new Map(), respond, scene, confirm = () => tr
   }
   let controls, receive, renders = 0;
   const parent = {postMessage:data => replies.push(data)};
-  const window = {BridgeSDK:{api, createPoller:() => ({stop:noop})}, BridgeHelp:{field:noop},
+  const window = {BridgeSDK:{api, safeUrl:url => url, createPoller(task) {
+    const handle = {stopped:false, stop() { handle.stopped = true; }, tick: () => task({stop:handle.stop})};
+    pollers.push(handle);
+    return handle;
+  }}, BridgeHelp:{field:noop},
     ToolflowPrevizMapping:mapping, addEventListener:(type,fn) => { if (type === 'message') receive = fn; },
     ToolflowChat:{connect:noop}, ToolflowCreative:{connect:noop, snapshot:noop, loaded:noop},
     ToolflowStyles:{connect:() => ({refresh:noop, reset:noop, receive:noop})},
     ToolflowImages:{connect:api => { controls = api; }}, ToolflowReferences:{connect:() => ({update:noop})},
     WorkbenchGrid:{mount:() => { renders++; return {destroy:noop}; }}};
-  const context = require('node:vm').createContext({window, document, Option:function(){}, sessionStorage,
+  const context = require('node:vm').createContext({window, document, Option, sessionStorage,
     parent, location:{origin}, clearTimeout, setTimeout, confirm,
     localStorage:sessionStorage, crypto:require('node:crypto').webcrypto, TextEncoder, btoa});
   for (const name of ['scene-draft','previz','adapter']) {
-    const source = require('node:fs').readFileSync(require.resolve('../plugins/toolflow/static/'+name+'.js'), 'utf8');
+    let source = require('node:fs').readFileSync(require.resolve('../plugins/toolflow/static/'+name+'.js'), 'utf8');
+    if (name === 'adapter') source = source.replace(
+      "await import('/static/library-viewer.js')", 'await __loadViewer()');
     require('node:vm').runInContext(source, context);
   }
+  context.__loadViewer = async () => ({
+    openViewer: async (items, index, trigger) => {
+      viewerCalls.push({items, index, trigger});
+      return true;
+    },
+  });
   window.ToolflowAdapter.startScenes();
   const emit = (action,fields) => receive({origin,source:parent,data:{type:'mimi.previz',version:1,action,...fields}});
   async function close(active = true) {
@@ -71,7 +101,13 @@ function receiptFixture({storage = new Map(), respond, scene, confirm = () => tr
     } else window.ToolflowAdapter.activate(true);
     return controls.state.pending;
   }
-  return {controls, load, sent, fixture, nodes, storage, close, renders:() => renders, submit:() => nodes['ac-submit'].onclick()};
+  async function finishJob(outputs) {
+    jobData = {status:'done', outputs};
+    assert.ok(pollers.length);
+    await pollers.at(-1).tick();
+  }
+  return {controls, load, sent, fixture, nodes, storage, close, renders:() => renders,
+    submit:() => nodes['ac-submit'].onclick(), viewerCalls, created, finishJob};
 }
 
 test('a recovered receipt advances seeds once, redraws and supplies the next submission', async () => {
@@ -685,4 +721,28 @@ test('panel broker pins the live source, flushes parked toolflow on close and re
   message(tool,'saved',{id:tool.received.at(-1).id,ok:false,message:'conflict'});
   await assert.rejects(rejected,/conflict/);
   assert.equal(closed,1);
+});
+
+test('toolflow output preview opens the shared viewer with every generated image and keeps output transfer', async () => {
+  const h = receiptFixture({
+    respond: () => ({prompt_id:'task', seeds:{'1.seed':'4321'}}),
+  });
+  await h.load();
+  await h.submit();
+  await h.finishJob([
+    {filename:'first.png', url:'/image/first.png', work_id:'job:0', kind:'image'},
+    {filename:'second.png', url:'/image/second.png', work_id:'job:1', kind:'image'},
+  ]);
+  const inspect = h.created.find(node => node.textContent === '查看图片');
+  assert.ok(inspect);
+  assert.ok(h.created.some(node => node.textContent === '发到创作中心'));
+  await inspect.onclick();
+  assert.equal(h.viewerCalls.length, 1);
+  const call = h.viewerCalls[0];
+  assert.equal(call.index, 1);
+  assert.equal(call.trigger, inspect);
+  assert.deepEqual(Array.from(call.items, item => item.title), ['first.png', 'second.png']);
+  assert.deepEqual(Array.from(call.items, item => item.src), ['/image/first.png', '/image/second.png']);
+  assert.deepEqual(Array.from(call.items, item => item.scene), ['task', 'task']);
+  assert.deepEqual(Array.from(call.items, item => item.work_id), ['job:0', 'job:1']);
 });

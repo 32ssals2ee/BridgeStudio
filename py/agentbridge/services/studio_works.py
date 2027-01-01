@@ -4,7 +4,7 @@ import json
 
 from .. import plugins, registry, sqlite_util
 from ..output import CliError
-from . import batch_ledger, batch_snapshot, work_assets, work_index
+from . import batch_ledger, batch_snapshot, run_api, work_assets, work_index, work_originals, work_references
 from .studio_edits import _text, require
 from .workflow_fields import _ordered_nodes
 
@@ -28,10 +28,17 @@ def _summary(row):
 
 
 def _list(db, body):
-    require(body.keys() <= {'action', 'cursor', 'limit', 'operation_id', 'q', 'resource', 'recipe', 'output'})
+    related = body.get('action') == 'related'
+    if not related:
+        require(body.keys() <= {'action', 'cursor', 'limit', 'operation_id', 'q', 'resource', 'recipe', 'output'})
     limit = body.get('limit', 30)
     require(type(limit) is int and 1 <= limit <= 100, '每页可查询 1 至 100 件作品')
     where, args = [], {}
+    if related:
+        args['target'], args['url'] = run_api.submission_target()
+        where.extend([work_references.filter_sql(body, args), 'b.target=:target AND b.url=:url',
+                      "j.status='completed'", """EXISTS (SELECT 1 FROM json_each(j.outputs)
+                      WHERE value->>'$.kind'='image' AND value->>'$.type'='output')"""])
     if 'operation_id' in body:
         where.append('j.operation_id=:operation')
         args['operation'] = batch_ledger._identifier(body['operation_id'])
@@ -43,7 +50,7 @@ def _list(db, body):
                             WHERE instr(lower(json_extract(value,'$.filename')),lower(:q))))''')
         args['q'] = query.strip()
     for kind in ('resource', 'recipe'):
-        if kind not in body:
+        if related or kind not in body:
             continue
         ref = work_index.reference(body[kind], kind)
         require(ref and ref == body[kind], '请提供完整的来源标识和版本')
@@ -69,8 +76,15 @@ def _list(db, body):
         args.update(dict(cursor))
     sql = _SUMMARY + (' WHERE ' + ' AND '.join(where) if where else '') + _ORDER + ' LIMIT :limit'
     rows = db.execute(sql, dict(args, limit=limit + 1)).fetchall()
-    return dict(items=[_summary(row) for row in rows[:limit]],
-                next_cursor=rows[limit-1]['job_id'] if len(rows) > limit else None)
+    items = []
+    for row in rows[:limit]:
+        item = plugins.safe_public(_summary(row))
+        if related:
+            item['originals'] = work_originals.originals(db, item, row['output_scope'])
+        items.append(item)
+    if related:
+        batch_ledger._target(args['target'], args['url'])
+    return dict(items=items, next_cursor=rows[limit-1]['job_id'] if len(rows) > limit else None)
 
 
 def _legacy_spec(work):
@@ -137,6 +151,10 @@ def read_work(job_id):
         work['output_current'] = bool(row['output_scope'] and row['output_scope'] == work_index.output_scope())
         url, raw = db.execute('SELECT url, request FROM batches WHERE operation_id=?', (row['operation_id'],)).fetchone()
         request = json.loads(raw)
+        work['sources'] = work_references.sources(db, job_id)
+        work['originals'] = []
+        if request.get('purpose') != 'preview' and (work['target'], url) == run_api.submission_target():
+            work['originals'] = work_originals.originals(db, work, row['output_scope'])
         item = request['items'][row['position']]
         work.update(batch_ledger.work_input(db, job_id))
         work['children'] = [_summary(child) for child in db.execute(_SUMMARY + ' WHERE r.parent_id=?' + _ORDER,
@@ -316,6 +334,9 @@ def _restore(work):
     patch = dict(params=params, materials=work['materials'], references=work['references'],
                  selected=work_index.reference(work['recipe'], 'recipe') or work['selected'])
     groups = _restore_groups(work)
+    for key in ('wardrobe', 'character', 'creativePage', 'applied'):
+        if key in work['draft']:
+            patch[key] = work['draft'][key]
     if groups:
         patch['loraDrafts'] = groups
     require(params or groups, '原记录缺少可回填的工作流字段')
@@ -335,12 +356,14 @@ def execute(body):
     if not plugins.is_local_admin_context():
         raise CliError('forbidden', '仅限本机管理员查看作品记录')
     action = body.get('action')
-    if action == 'list':
+    if action == 'metadata':
+        return _public(work_originals.metadata(body))
+    if action in ('list', 'related'):
         with batch_ledger._ledger() as db:
             if 'resource' in body or 'recipe' in body:
                 work_index.index_legacy(db)
             with sqlite_util.read_tx(db):
-                return plugins.safe_public(_list(db, body))
+                return _list(db, body)
     require(action in ('detail', 'restore', 'extract'), '请选择作品操作')
     work = read_work(body.get('job_id'))
     if action == 'extract':
@@ -355,4 +378,6 @@ def execute(body):
     keys = ('job_id', 'operation_id', 'position', 'workflow', 'status', 'prompt_id', 'code', 'outputs', 'target',
             'created', 'origin', 'children', 'output_current', 'params', 'seeds', 'draw', 'recipe', 'materials', 'references',
             'selected', 'loraDrafts', 'models', 'extracted', 'seed_fields', 'warnings', 'mode', 'template_id', 'graph_hash')
-    return _public(plugins.safe_public({k: work[k] for k in keys if k in work}))
+    result = _public(plugins.safe_public({k: work[k] for k in (*keys, 'sources') if k in work}))
+    result['originals'] = work['originals']
+    return result

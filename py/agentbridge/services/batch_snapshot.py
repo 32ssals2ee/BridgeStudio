@@ -6,7 +6,7 @@ import json
 
 from .. import plugins, registry
 from ..output import CliError, E_BAD_PARAM
-from . import draft, run_api, work_index
+from . import draft, run_api, work_index, work_references
 
 
 def encode(value):
@@ -85,6 +85,8 @@ def capture_draft(request, prepared):
             return {}
         saved = draft.get(request['draft_id'])
         if saved['revision'] != request['revision']:
+            if request.get('bind_sources') is True:
+                raise CliError('draft_conflict', '素材草稿已更新，请重新确认后再提交')
             return {}
         content = saved['content']
         workflow = content.get('workflow')
@@ -93,6 +95,9 @@ def capture_draft(request, prepared):
     if not positions:
         return {}
     links = _draft_links(content)
+    if request.get('purpose') != 'preview':
+        work_references.capture(links, content, request['target'],
+                                frozen=isinstance(prepared, dict) and 'frozen_draft' in prepared)
     inherited = [i for i in positions if 'draw' not in items[i]]
     if inherited and content.get('draw') is not None:
         work_index.validate_draw(content['draw'], len(items), inherited)
@@ -135,6 +140,7 @@ class Snapshots:
         self.objects = {}
         self.inputs = []
         self.rows = []
+        self.executions = {}
 
     def _object(self, raw, digest):
         if digest not in self.objects:
@@ -161,11 +167,13 @@ class Snapshots:
                 return template_id, None, json.loads(row[0])
         return None
 
-    def add(self, db, job_id, result, *, registered):
+    def add(self, db, job_id, result, *, registered, referenced=False):
         graph = result['graph']
         raw = encode(graph)
         graph_hash = hashlib.sha256(raw).hexdigest()
         spec = freeze_spec(result)
+        if referenced:
+            self.executions[job_id] = work_references.execution(spec, result)
         mapping = encode(spec)
         spec_id = hashlib.sha256(mapping).hexdigest()
         self._object(mapping, spec_id)
@@ -197,7 +205,8 @@ class Snapshots:
                        (request['operation_id'], workflow, encode(links).decode()))
         for position, (job_id, _, _) in enumerate(self.rows):
             workflow = request['items'][position]['workflow']
-            work_index.record(db, request, job_id, position, drafts.get(workflow, {}), scope=self.output_scope)
+            work_index.record(db, request, job_id, position, drafts.get(workflow, {}), scope=self.output_scope,
+                              execution=self.executions.get(job_id))
 
 
 def read(db, job_id):
@@ -223,9 +232,12 @@ def read(db, job_id):
             for node, values in graph.items():
                 base[node].setdefault('inputs', {}).update(values)
             graph = base
+        saved = json.loads(row['draft']) if row['draft'] else {}
+        if saved.get('project') or saved.get('applied'):
+            saved = work_references.read(db, job_id, saved)
         return dict(graph=run_api._checked_graph_snapshot(graph, row['graph_hash']),
                     params=json.loads(row['params']), spec=spec, graph_hash=row['graph_hash'],
                     template_id=row['template_id'] or row['graph_hash'], mode=row['mode'] or 'legacy',
-                    draft=json.loads(row['draft']) if row['draft'] else {})
+                    draft=saved)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         raise CliError('ledger_error', '无法核对作品快照') from exc

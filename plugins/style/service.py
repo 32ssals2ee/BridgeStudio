@@ -272,6 +272,7 @@ def _list_styles(data: dict, workflow: str | None = None, *, snapshots=False, st
                 stacks.setdefault(r["workflow"], []).append((name, _stack_key(r["lora"])))
             row.update(
                 workflow=r["workflow"],
+                work_version=_fingerprint(r),
                 extends=r["extends"],
                 chain=r["chain"],
                 lora_count=len(r["lora"]),
@@ -436,7 +437,7 @@ def apply_style(name: str, workflow: str | None = None, dry_run: bool = False, *
     snap = _snapshot_defaults(defaults, list(updates))
     result = dict(name=name, workflow=wf, lora_count=len(stack), lora=stack, params=params,
                   chain=recipe["chain"], undo=snap, instance_id=cfg["active_instance"],
-                  target=target, targets=choices, has_stack=has_stack, revision=stamp)
+                  target=target, targets=choices, has_stack=has_stack, revision=stamp, work_version=_fingerprint(recipe))
     if not updates and not has_stack:
         raise CliError(E_BAD_PARAM, "配方没有可应用的参数")
     if dry_run:

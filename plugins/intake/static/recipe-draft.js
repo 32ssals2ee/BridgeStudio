@@ -315,6 +315,9 @@ window.RecipeDraft = (() => {
       });
     }
     if (!IS_STANDALONE && window.parent.beginRecipeDraft) {
+      if (window.parent.MimiWorks?.related) {
+        container.append(button('查看关联原图', () => window.parent.MimiWorks.related(identity)));
+      }
       container.append(button('从关联作品恢复', () => list()), review);
     }
   }
@@ -327,6 +330,15 @@ window.RecipeDraft = (() => {
       el('div','recipe-meta','当前种子 · ' + (seeds.join(' / ') || '工作流默认')));
   }
 
+  function archiveRef(item) {
+    if (!item.library_id || !item.file || !item.archive_version) return;
+    return {scope:'intake-style', recipe_id:JSON.stringify([item.library_id,item.file]), version:item.archive_version};
+  }
+  function archiveRecipe(item) {
+    const ref = archiveRef(item);
+    const {style_words, artist} = item;
+    if (ref) return {...ref,title:item.title,snapshot:{style_words,artist}};
+  }
   async function verifyArchive(item) {
     const query = new URLSearchParams({q:item.file,limit:200});
     const {items} = await api('/api/intake/styles?' + query);
@@ -468,7 +480,7 @@ window.RecipeDraft = (() => {
         return (draft.reportError || toast)(errText(error),'err');
       }
       try {
-        draft.applyArchive(patch, target.slots?.[0]);
+        draft.applyArchive(patch, target.slots?.[0], archiveRecipe(item));
         if (advice && draft.advice) draft.advice.replaceChildren(advice);
       }
       catch (error) { (draft.reportError || toast)(errText(error),'err'); }
@@ -593,5 +605,5 @@ window.RecipeDraft = (() => {
     actions.append(button('应用画风',()=>begin('style'),true),button('恢复整份草稿',()=>begin('restore')));
     if (compare) actions.append(button('对照生成',()=>begin('compare')));
   }
-  return {mount, works, archive, verifyArchive};
+  return {mount, works, archive, verifyArchive, archiveRef, archiveRecipe};
 })();

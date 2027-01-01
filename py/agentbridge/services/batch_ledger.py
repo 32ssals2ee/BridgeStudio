@@ -16,7 +16,7 @@ from ..comfy import _MEDIA_KIND
 from ..comfy_media import _safe_filename, _safe_subfolder
 from ..filelock import FileLock
 from ..output import CliError, E_BAD_PARAM, E_VALIDATION, E_WF_INVALID
-from . import batch_schedule, batch_snapshot, queue, run_api, work_index
+from . import batch_schedule, batch_snapshot, preview_jobs, queue, run_api, work_index
 from .batch_snapshot import encode as _encode
 
 MAX_BATCH = 50
@@ -108,6 +108,7 @@ def _schema(db):
     """)
     _original_sources(db)
     work_index.schema(db)
+    preview_jobs.schema(db)
     batch_schedule.schema(db)
     db.execute('PRAGMA user_version=3')
 
@@ -145,7 +146,7 @@ def _ledger(capability=None):
     try:
         path = config.global_state_dir('batches') / 'ledger.sqlite3'
         with closing(sqlite_util.connect(path)) as db:
-            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule', _schema)
+            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule-previews', _schema)
             db.row_factory = sqlite3.Row
             yield db
     except (sqlite3.Error, OSError) as exc:
@@ -289,19 +290,28 @@ def _check_prepared(prepared, workflow):
     registry.validate_workflow_value(prepared['params'])
 
 
-def _freeze(db, request, url, prepared):
+def _freeze(db, request, url, prepared, drafts, *, preview):
     target = request['target']
     jobs, snapshots = [], batch_snapshot.Snapshots()
+    if preview:
+        preview_jobs.check_destination(request, url)
     with (run_api.BatchClient(base_url=url) if prepared is _UNPREPARED else nullcontext()) as client:
         for position, item in enumerate(request['items']):
             _target(target, url)
             result = prepared
             if prepared is _UNPREPARED:
+                options = {'expected_template': request['template']} if preview else {}
                 result = run_api.prepare_submission(item['workflow'], item['params'], client=client,
-                                                    include_defaults=True)
+                                                    include_defaults=True, **options)
             _check_prepared(result, item['workflow'])
             job_id = uuid.uuid4().hex
-            graph_hash = snapshots.add(db, job_id, result, registered=prepared is _UNPREPARED)
+            if preview:
+                preview_jobs.tag_outputs(result, job_id)
+            links = drafts.get(item['workflow'], {})
+            referenced = any(links.get(key) or item.get(key) for key in (
+                'project', 'applied', 'materials', 'references', 'selected', 'recipe', 'resource', 'draw'))
+            graph_hash = snapshots.add(db, job_id, result, registered=prepared is _UNPREPARED,
+                                       referenced=referenced and not preview)
             jobs.append((job_id, request['operation_id'], position, item['workflow'], graph_hash))
     _target(target, url)
     return jobs, snapshots
@@ -357,6 +367,8 @@ def _accept(request, prepared, *, preview=False):
                 raise CliError(E_BAD_PARAM, '请核对工作流、参数和抽取结果')
             if 'graph' in request or 'prepared' in request or 'graph' in item or 'prepared' in item:
                 raise CliError(E_BAD_PARAM, '批次请求不能直接指定执行图或预检结果')
+            if 'preview' in item and not preview:
+                raise CliError(E_BAD_PARAM, '请从素材库确认补图目标')
             if 'origin' in item and (prepared is _UNPREPARED or not isinstance(item['origin'], dict)):
                 raise CliError(E_BAD_PARAM, '作品来源只能由接力服务登记')
             if 'draw' in item and item.get('origin', {}).get('action') not in ('retry', 'reseed'):
@@ -382,8 +394,8 @@ def _accept(request, prepared, *, preview=False):
             url = _target(target)
             if factory:
                 prepared = prepared(db, url, digest)
-            jobs, snapshots = _freeze(db, request, url, prepared)
             drafts = {} if _gateway.get() else batch_snapshot.capture_draft(request, prepared)
+            jobs, snapshots = _freeze(db, request, url, prepared, drafts, preview=preview)
             with sqlite_util.immediate_tx(db):
                 db.execute('''INSERT INTO batches(operation_id, batch_id, target, url, created, request_hash, request)
                               VALUES(?,?,?,?,?,?,?)''',
@@ -392,6 +404,8 @@ def _accept(request, prepared, *, preview=False):
                 db.executemany('''INSERT INTO jobs(job_id, operation_id, position, workflow, graph_hash)
                                   VALUES(?,?,?,?,?)''', jobs)
                 snapshots.write(db, request, drafts)
+                if preview:
+                    preview_jobs.record(db, request, jobs)
                 if factory:
                     db.execute('DELETE FROM relay_uploads WHERE operation_id=?', (operation_id,))
             return _summary(db, operation_id)
@@ -757,4 +771,6 @@ def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list
         if on_originals and not stopping():
             if db.execute('SELECT 1 FROM original_pending WHERE error IS NULL LIMIT 1').fetchone():
                 on_originals()
+        if not stopping():
+            preview_jobs.collect(db, stopping, on_error)
         return results

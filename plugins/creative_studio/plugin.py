@@ -9,12 +9,22 @@ from . import vision, skill_library
 
 
 def setup(ctx):
+    from agentbridge.services import preview_files
+    from .previews import Previews
     store = Store(ctx.state_dir('creative_studio'))
     ai = Assistant(store)
     jobs = Jobs(store)
     ctx.register_retire(ai.retire)
     ctx.register_static('/plugin/creative_studio', 'static')
+    ctx.register_route('GET', '/api/creative_studio/preview-file', preview_files.file)
     ctx.register_panel(dict(id='creative_studio', title='创作中心', icon='✎', order=12))
+
+    def work_sources(payload):
+        from .work_sources import resolve
+        return resolve(store, payload)
+
+    ctx.register_capability('creative.work_sources', work_sources, title='核对作品使用的工程修订',
+                            scope='local', admin_only=True, kind='inventory')
 
     def register(name, fn):
         def handle(query, body):
@@ -52,6 +62,7 @@ def setup(ctx):
 
     for name, fn in {
         'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
+        'previews':Previews(store).execute,
         'character-loras':character_loras,
         'character-history':store.character_history, 'character-version':store.character_version,
         'character-restore':store.character_restore,

@@ -64,6 +64,7 @@ function mount(respond, sessionStorage = {getItem:() => null, removeItem() {}}) 
     createElement: tag => new Element(tag),
     querySelectorAll: () => [],
     querySelector(selector) {
+      if (selector === 'meta[name="intake-standalone"]') return null;
       assert.equal(selector, 'dialog.archive-preview[open]');
       return body.all().find(node => node.tagName === 'DIALOG' &&
         String(node.className || '').split(/\s+/).includes('archive-preview') && node.open) || null;
