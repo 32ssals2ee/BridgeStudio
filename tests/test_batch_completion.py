@@ -125,6 +125,13 @@ class CompletionAcceptanceTests(unittest.TestCase):
         reopened = batch.get('old-ledger')
         self.assertEqual(reopened['after_complete'], DEFAULT_COMPLETION)
         with closing(sqlite_util.connect(self.path)) as db:
+            names = {
+                row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'",
+                )
+            }
+            self.assertTrue({'batch_schedule', 'batch_completion', 'preview_items',
+                             'preview_images', 'preview_metadata'}.issubset(names))
             row = db.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='batch_completion'"
             ).fetchone()
