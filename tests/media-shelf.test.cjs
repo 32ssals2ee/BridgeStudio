@@ -4021,3 +4021,24 @@ test('filenameMatches works after a streaming recent page finishes', async () =>
   assert.equal(h.$('shelfLightbox').open, true);
   assert.equal(h.$('shelfDetailName').textContent, 'stream-067.png');
 });
+
+test('filename match opens the same full viewer range as a card and crosses the old 57 boundary', async () => {
+  const items = Array.from({length:78}, (_, index) => row(`card-${100 + index}.png`));
+  items[8] = row('g5roll_scroll_067_cobalt_halo.png');
+  const h = filenameHarness(items);
+  await h.load(true);
+
+  await h.frame(8).click();
+  assert.equal(h.$('shelfPosition').textContent, '9 / 78');
+  h.$('shelfClose').click();
+
+  h.$('shelfResults').scrollTop = 1900; // viewport begins at index 76; search wraps to index 8
+  const matches = h.shelf.filenameMatches('067');
+  assert.deepEqual(Array.from(matches, match => match.label), ['g5roll_scroll_067_cobalt_halo.png']);
+  await matches[0].run();
+  assert.equal(h.$('shelfLightbox').open, true);
+  assert.equal(h.$('shelfPosition').textContent, '9 / 78');
+  for (let step = 0; step < 49; step++) await h.$('shelfNext').onclick();
+  assert.equal(h.$('shelfPosition').textContent, '58 / 78');
+  assert.equal(h.$('shelfDetailName').textContent, 'card-157.png');
+});
