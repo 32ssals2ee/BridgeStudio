@@ -1,3 +1,78 @@
+// 创作统计只在进入时装载。带 ?tab=activity 重开时，面板权限可能还未返回。
+const syncStatsAccess = (() => {
+  const tab = $('#tab-activity'), status = $('#activityStatus');
+  let stats, stylesheet, statsModule, pending, waiting = false, retries = 0;
+  const visible = () => tab.classList.contains('active') && !$('main').hidden;
+  function styles() {
+    return new Promise((resolve, reject) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = '/static/creation-stats.css';
+      link.onload = resolve;
+      link.onerror = () => {
+        link.remove();
+        stylesheet = null;
+        reject(Error('统计样式加载失败'));
+      };
+      document.head.append(link);
+    });
+  }
+  function script() {
+    // 浏览器会缓存失败的模块 URL；只为失败后的重试更换地址。
+    const suffix = retries ? '?retry=' + retries : '';
+    return import('/static/creation-stats.js' + suffix).catch(error => {
+      statsModule = null;
+      retries++;
+      throw error;
+    });
+  }
+  async function start() {
+    status.textContent = '正在加载创作统计…';
+    try {
+      stylesheet ??= styles();
+      statsModule ??= script();
+      const [, {mountStats}] = await Promise.all([stylesheet, statsModule]);
+      if (!visible() || !window.agentBridgePanels.localAdmin()) return;
+      stats = mountStats({api, el:id => document.getElementById(id), reload:load});
+    } catch (error) {
+      if (window.agentBridgePanels.localAdmin()) status.textContent = '创作统计加载失败，请点击刷新重试。' + error.message;
+      return;
+    } finally {
+      pending = null;
+    }
+    return stats.load();
+  }
+  function deny() {
+    stats?.stop();
+    $('#activityData').hidden = true;
+    $('#activityView').disabled = $('#shelfDateOpen').disabled = $('#shelfCalendarYear').disabled = true;
+    status.textContent = '请使用本机管理员面板查看创作统计。';
+  }
+  async function load() {
+    const panels = window.agentBridgePanels;
+    waiting = !panels?.ready();
+    if (waiting) {
+      status.textContent = '正在确认工作台权限…';
+      return;
+    }
+    if (!panels.localAdmin()) {
+      waiting = true;
+      return deny();
+    }
+    if (stats) return stats.load();
+    pending ??= start();
+    return pending;
+  }
+  $('#activityRefresh').onclick = load;
+  window.CreationStats = {load};
+  return panels => {
+    if (!panels.localAdmin()) {
+      waiting = visible();
+      if (stats || visible()) deny();
+    } else if (waiting && visible()) load();
+  };
+})();
+
 // ---------- 导航 ----------
 function activateStudioTab(tab) {
   $('main').scrollTop = 0;
@@ -102,6 +177,7 @@ const syncWorkspaceStartup = (() => {
   return () => {
     const panels = window.agentBridgePanels;
     if (!panels?.ready()) return;
+    syncStatsAccess(panels);
     clearTimeout(pending);
     if (panels.localAdmin() !== true) {
       session = null;

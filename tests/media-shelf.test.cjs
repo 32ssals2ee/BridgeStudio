@@ -5,7 +5,13 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
-const src = name => readFileSync(join(__dirname, '..', 'web', 'static', name), 'utf8');
+function src(name) {
+  const code = readFileSync(join(__dirname, '..', 'web', 'static', name), 'utf8');
+  if (name !== 'creation-stats.js') return code;
+  // Mount the leaf module in the existing synthetic DOM without experimental VM modules.
+  return code.replace('export function mountStats', 'function mountStats') +
+    '\nwindow.CreationStats = mountStats({api, el:document.getElementById, reload:()=>CreationStats.load()});';
+}
 const html = src('index.html');
 const parsed = [...html.matchAll(/<(\w+)\b([^>]*?\bid="([^"]+)"[^>]*)>/g)];
 const plain = value => JSON.parse(JSON.stringify(value));

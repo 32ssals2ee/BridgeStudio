@@ -1,7 +1,5 @@
 // Calendar coordinates are civil dates. The host determines local days and hours.
-(function () {
-  'use strict';
-  const el = id => document.getElementById(id);
+export function mountStats({api, el, reload}) {
   const tab = el('tab-activity'), source = el('activitySource'), kind = el('activityKind');
   const body = el('activityData'), year = el('shelfCalendarYear'), status = el('activityStatus');
   const heatmap = el('shelfHeatmap'), scroll = el('shelfCalendarScroll'), tip = el('shelfDayTip');
@@ -117,8 +115,7 @@
         '统计读取失败，请检查图库目录并刷新。' + error.message;
     }
   }
-  source.onchange = kind.onchange = el('activityRefresh').onclick = load;
-  window.CreationStats = {load};
+  source.onchange = kind.onchange = reload;
 
   function showTip(cell, title, detail, action) {
     const rect = cell.getBoundingClientRect();
@@ -136,12 +133,13 @@
     cell.onpointerleave = cell.onblur = hideTip;
   }
   document.addEventListener('scroll', hideTip, true);
+  function stop() {
+    request?.abort();
+    hideTip();
+    if (editing()) picker.hidePopover();
+  }
   const observer = new MutationObserver(() => {
-    if (!tab.classList.contains('active') || tab.closest('main').hidden) {
-      request?.abort();
-      hideTip();
-      if (editing()) picker.hidePopover();
-    }
+    if (!tab.classList.contains('active') || tab.closest('main').hidden) stop();
   });
   observer.observe(tab, {attributes:true, attributeFilter:['class']});
   observer.observe(tab.closest('main'), {attributes:true, attributeFilter:['hidden']});
@@ -486,4 +484,5 @@
   el('shelfDateCancel').onclick = () => picker.hidePopover();
   el('shelfDateClear').onclick = () => commit(null);
   confirm.onclick = () => commit(draft);
-})();
+  return {load, stop};
+}
