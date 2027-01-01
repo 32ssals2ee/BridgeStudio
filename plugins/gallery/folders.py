@@ -586,8 +586,8 @@ def _build_snapshot(db, home, scope, sources=None, *, progress=None):
                    (snapshot_id, scope, signature, tree_signature, output_signature, revision, now, now + _SNAPSHOT_TTL_NS))
     _drop_expired(db, now)
     if owner:
-        paths = {(s, rel): roots[s] / rel for s, rel, _, _ in fingerprints} if sum(totals) >= _LEASE_MIN_FILES else {}
-        index_watches.finish(owner, snapshot_id, paths, install=True)
+        paths = fingerprints if sum(totals) >= _LEASE_MIN_FILES else ()
+        index_watches.finish(owner, snapshot_id, paths)
     return snapshot_id
 
 
@@ -848,6 +848,12 @@ def _quick_index(db, home, scope, sources, selected, row, progress):
         'SELECT scope,relative,stamp,digest FROM gallery_directories WHERE storage=?', (storage,))}
     roots = {src.scope: src.root for src in selected}
     owner, dirty = index_watches.begin(row['snapshot_id'], roots)
+    if dirty:
+        # Short-name or ambiguous notifications cannot safely identify one
+        # directory. Reconcile only affected roots, never open a reported path.
+        uncertain = {s for s, rel in dirty if (s, rel) not in previous}
+        if uncertain:
+            dirty.update(key for key in previous if key[0] in uncertain)
     if dirty is not None and progress:
         # A completed job is a second invalidation source, even if the OS missed
         # its event. Reuse the already validated, bounded work-index seed.
@@ -862,8 +868,8 @@ def _quick_index(db, home, scope, sources, selected, row, progress):
     delta = _DirectoryDelta(db, storage)
     tree = _windows_signature(selected, progress=progress, previous=previous, dirty=dirty,
                               fingerprints=fingerprints, delta=delta)
-    paths = {(s, rel): roots[s] / rel for s, rel, _, _ in fingerprints}
-    removed = previous.keys() - paths.keys()
+    paths = {(s, rel) for s, rel, _, _ in fingerprints}
+    removed = previous.keys() - paths
     for s, rel in removed:
         delta.compare(sources[s], rel, [])
     if delta.full or (not previous and tree != row['tree_signature']):
@@ -876,9 +882,9 @@ def _quick_index(db, home, scope, sources, selected, row, progress):
         # Adopt a pre-upgrade index after one successful metadata traversal.
         with sqlite_util.immediate_tx(db):
             _save_directories(db, storage, fingerprints)
-    if dirty is not None and paths.keys() != previous.keys():
-        paths = {}
-    index_watches.finish(owner, snapshot, paths if snapshot else {}, install=dirty is None)
+    if dirty is not None and paths != previous.keys():
+        paths.clear()
+    index_watches.finish(owner, snapshot, paths if snapshot else ())
     return snapshot
 
 

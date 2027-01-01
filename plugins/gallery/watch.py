@@ -10,40 +10,9 @@ from agentbridge.output import CliError
 from . import folders
 
 
-class _WindowsChanges:
-    def __init__(self, root, *, recursive=True):
-        import ctypes
-        from ctypes import wintypes
-
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        first = kernel.FindFirstChangeNotificationW
-        first.argtypes = (wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD)
-        first.restype = wintypes.HANDLE
-        self.wait = kernel.WaitForSingleObject
-        self.wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-        self.wait.restype = wintypes.DWORD
-        self.rearm = kernel.FindNextChangeNotification
-        self.rearm.argtypes = (wintypes.HANDLE,)
-        self.release = kernel.FindCloseChangeNotification
-        self.release.argtypes = (wintypes.HANDLE,)
-        # Names (files and directories), size and last write, including descendants.
-        self.handle = first(str(root), recursive, 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x100)
-        if self.handle == wintypes.HANDLE(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def changed(self):
-        # Rearming can immediately surface more changes from the same burst.
-        # Bound the drain so a continuous writer cannot hold up another client.
-        for count in range(8):
-            status = self.wait(self.handle, 0)
-            if status == 258:  # WAIT_TIMEOUT
-                return count > 0
-            if status != 0 or not self.rearm(self.handle):
-                raise OSError('目录通知中断')
-        return True
-
-    def close(self):
-        self.release(self.handle)
+def _WindowsChanges(root):
+    from .win_directory import DirectoryChanges
+    return DirectoryChanges(root)
 
 
 def _subscribe(root):
@@ -93,13 +62,13 @@ class IndexWatches:
             self.retired = True
             self._close()
 
-    def _open(self, paths, recursive):
+    def _open(self, paths):
         for key, path in paths.items():
-            self.handles[key] = _WindowsChanges(path, recursive=recursive)
+            self.handles[key] = _WindowsChanges(path)
 
     def begin(self, key, roots):
-        # Arm a recursive barrier before enumerating. A write between the read
-        # and installation of the per-directory watches must invalidate the lease.
+        # Keep this recursive request from before enumeration until expiry.
+        # A write during the scan invalidates the lease at publication.
         from concurrent.futures import ThreadPoolExecutor
         with self.lock:
             if self.retired or len(roots) > 256:
@@ -114,7 +83,7 @@ class IndexWatches:
                 self._close()
                 self.owner = ThreadPoolExecutor(max_workers=1, thread_name_prefix='gallery-index-watch')
                 try:
-                    self.owner.submit(self._open, roots, True).result()
+                    self.owner.submit(self._open, roots).result()
                 except (OSError, AttributeError):
                     self._close()
                     return None, None
@@ -128,9 +97,14 @@ class IndexWatches:
             return self.owner, dirty
 
     def _changes(self):
-        return {key for key, handle in self.handles.items() if handle.changed()}
+        dirty = set()
+        for scope, handle in self.handles.items():
+            dirty.update((scope, relative) for relative in handle.changed())
+            if len(dirty) > 256:
+                raise OSError('目录变化数量超限')
+        return dirty
 
-    def finish(self, owner, key, paths, *, install):
+    def finish(self, owner, key, paths):
         with self.lock:
             if owner is None or self.owner is not owner:
                 return
@@ -138,14 +112,9 @@ class IndexWatches:
                 self._close()
                 return
             try:
-                if install:
-                    owner.submit(self._open, paths, False).result()
                 if owner.submit(self._changes).result():
                     self._close()
                     return
-                if install:
-                    for root in self.handles.keys() - paths.keys():
-                        self.handles.pop(root).close()
                 self.key = key
             except (OSError, AttributeError):
                 self._close()
