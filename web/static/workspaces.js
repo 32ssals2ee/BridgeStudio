@@ -35,25 +35,36 @@
     return '可选插件';
   }
   function directory(records,query='',{localAdmin=false}={}){
-    const ids=new Set(records.filter(x=>!x.hidden&&!x.button?.hidden).map(x=>x.key));
+    const visible=records.filter(item=>!item.hidden&&(localAdmin===true||
+      (!item.local_admin_only&&!['characters','$plugins'].includes(item.key))));
+    const ids=new Set(visible.filter(x=>!x.button?.hidden).map(x=>x.key));
     const search=query.trim().toLowerCase();
     const groups=new Map(sets.map(([title,icon])=>[title,{title,icon,list:[]}]));
-    for(const item of records){
+    for(const item of visible){
       const {key}=item;
-      if(item.hidden||key==='annotations'||(key==='style'&&ids.has('intake')))continue;
-      if(localAdmin!==true&&(item.local_admin_only || ['characters','$plugins'].includes(key)))continue;
       // The workflow default remains searchable when no editable LoRA is selected.
       if(item.button?.hidden&&!(search&&key==='lora'))continue;
-      if(!search&&key==='previz'&&ids.has('creative_studio'))continue;
       const title=groupTitle(key);
+      const integrated=key==='annotations'||(key==='style'&&ids.has('intake'))||
+        (!search&&key==='previz'&&ids.has('creative_studio'));
+      const plugin=!!item.plugin_id;
+      if(integrated&&!plugin)continue;
       if(search){
-        const terms=[title,item.title,names.get(key),key,words[key],item.keywords,pluginKind(item)].join(' ');
-        if(!terms.toLowerCase().includes(search))continue;
+        const terms=[item.title,names.get(key),key,words[key],item.keywords,pluginKind(item)].join(' ');
+        const pluginQuery=plugin&&'插件'.includes(search);
+        if(!pluginQuery&&!title.includes(search)&&!terms.toLowerCase().includes(search))continue;
+        groups.get(integrated||pluginQuery?'插件':title).list.push(item);
+      }else{
+        if(!integrated&&title!=='插件')groups.get(title).list.push(item);
+        if(plugin||title==='插件')groups.get('插件').list.push(item);
       }
-      groups.get(title).list.push(item);
     }
-    const rank=item=>categories.get(item.key)?.rank ?? categories.size;
-    for(const group of groups.values())group.list.sort((a,b)=>rank(a)-rank(b));
+    const rank=item=>categories.get(item.key)?.rank??categories.size;
+    const pluginRank=item=>item.key==='$plugins'?0:item.service?2:1;
+    for(const group of groups.values()){
+      const order=group.title==='插件'?pluginRank:rank;
+      group.list.sort((a,b)=>order(a)-order(b));
+    }
     return [...groups.values()].filter(group=>group.list.length);
   }
   if(typeof module!=='undefined')module.exports={directory};
@@ -63,14 +74,41 @@
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
     svg.setAttribute('class','ico');svg.setAttribute('aria-hidden','true');use.setAttribute('href',name==='search'?'#st-search':'#bi-'+name);svg.append(use);return svg;
   };
-  let nav,list,search,menu,phone,expanded='',searchOpen=false,options=[],current;
-  let snapshot, localAdmin=false;
+  let nav,list,search,menu,phone,searchOpen=false,options=[],current,activePanel;
+  let snapshot, localAdmin=false, preferences, store, filtered=false;
   const groups=query=>directory(options,query,{localAdmin});
   const compactNav=root.matchMedia('(max-width:900px)');
   const small=()=>compactNav.matches;
   const expandable=group=>group.list.length>1||group.title==='插件';
+  const currentKey=title=>title==='插件'?activePanel:current;
   const dockButton=label=>[...phone.children].find(b=>b.getAttribute('aria-label')===label);
   const sectionFor=title=>[...list.children].find(section=>section.dataset.group===title);
+  const titles=sets.map(([title])=>title);
+
+  function readPreferences(raw){
+    let saved;
+    try{saved=JSON.parse(raw);}catch(error){
+      if(!(error instanceof SyntaxError))throw error;
+    }
+    const collapsed=titles.filter(title=>saved?.collapsed?.[title]===true);
+    return {
+      collapsed:Object.fromEntries(collapsed.map(title=>[title,true])),
+      pinned:titles.includes(saved?.pinned)||saved?.pinned===''?saved.pinned:'创作'
+    };
+  }
+  function mergePreferences(before,ours,theirs){
+    for(const title of titles){
+      if(ours.collapsed[title]!==before.collapsed[title])theirs.collapsed[title]=ours.collapsed[title];
+    }
+    if(ours.pinned!==before.pinned)theirs.pinned=ours.pinned;
+    return theirs;
+  }
+  function remember(title,open){
+    if(small())preferences.pinned=open?title:'';
+    else if(open)delete preferences.collapsed[title];
+    else preferences.collapsed[title]=true;
+    store?.save(preferences);
+  }
 
   function mount(){
     nav=document.querySelector('nav');
@@ -86,6 +124,9 @@
     menu.append(field,list);
     phone=node('div','toolDock');
     nav.append(menu,phone);
+    store=root.WorkbenchGrid?.layoutStore?.('bridge.interface.directory.v1',readPreferences,
+      message=>{if(message)toast(message);},next=>{preferences=next;refreshTabs();},{merge:mergePreferences});
+    preferences=store?.load()||readPreferences(null);
     // Only the search overlay is transient. The narrow group strip occupies its own row.
     const closeOutside=e=>{
       if(searchOpen&&!nav.contains(e.target)){
@@ -101,8 +142,8 @@
       if(e.key==='Escape'&&!e.isComposing){
         e.preventDefault();
         const finding=searchOpen||!!search.value||e.target===search;
-        const title=e.target.closest('.toolGroup')?.dataset.group||e.target.closest('.dockButton')?.getAttribute('aria-label')||expanded;
-        if(!finding)expanded='';
+        const title=e.target.closest('.toolGroup')?.dataset.group||e.target.closest('.dockButton')?.getAttribute('aria-label');
+        if(!finding&&titles.includes(title)&&(!small()||title===preferences.pinned))remember(title,false);
         searchOpen=false;search.value='';refreshTabs();
         const target=small()?dockButton(finding?'查找':title)
           :finding?search:sectionFor(title)?.querySelector('.toolHeading');
@@ -121,11 +162,10 @@
     });
     return true;
   }
-  function choose(x){
+  function choose(x,fromPlugins=false){
     const searched=searchOpen||!!search.value;
     searchOpen=false;search.value='';
-    expanded=groupTitle(x.key);
-    if(x.key==='previz'&&options.some(r=>r.key==='creative_studio')){
+    if(!fromPlugins&&x.key==='previz'&&options.some(r=>r.key==='creative_studio')){
       refreshTabs();root.BridgeWorkshop?.open('构图');return;
     }
     if(x.tab==='set'){
@@ -142,14 +182,15 @@
     for(const group of groups()){
       const b=node('button','dockButton',group.title);b.prepend(symbol(group.icon));
       b.setAttribute('aria-label',group.title);
-      if(group.list.some(x=>current===x.key))b.classList.add('selected');
+      b.dataset.group=group.title;
+      if(group.list.some(x=>currentKey(group.title)===x.key))b.classList.add('selected');
       if(expandable(group)){
-        const open=!searchOpen&&expanded===group.title;
+        const open=!searchOpen&&preferences.pinned===group.title;
         b.setAttribute('aria-controls',menu.id);b.setAttribute('aria-expanded',String(open));
         b.onclick=()=>{
-          expanded=open?'':group.title;
+          remember(group.title,!open);
           searchOpen=false;search.value='';refreshTabs();
-          if(!open)(list.querySelector('.chosen')||list.querySelector('.toolEntry'))?.focus();
+          if(!open)(list.querySelector('.chosen')||list.querySelector('.toolEntry')||dockButton(group.title))?.focus();
         };
       }else b.onclick=()=>choose(group.list[0]);
       phone.append(b);
@@ -171,9 +212,13 @@
     items.inert=!active;
     items.setAttribute('aria-hidden',String(!active));
   }
+  function pluginLight(owner){
+    return root.StudioUI?.pluginStatus?.create?.(owner)||node('small','toolKind','已加载');
+  }
   function paint(){
     list.replaceChildren();
     const needle=search.value.trim().toLowerCase();
+    filtered=!!needle||searchOpen;
     const machine=document.getElementById('machineTrigger');
     if(needle&&machine&&!machine.hidden&&'本机性能 监控 显存 内存 gpu cpu'.includes(needle)){
       const b=node('button','toolHeading','本机性能');
@@ -183,8 +228,10 @@
     }
     const strip=small()&&!searchOpen;
     for(const [index,group] of groups(needle).entries()){
-      if(strip&&(expanded!==group.title||!expandable(group)))continue;
-      const contains=group.list.some(x=>current===x.key);
+      if(strip&&(preferences.pinned!==group.title||!expandable(group)))continue;
+      const plugins=group.title==='插件';
+      const selected=currentKey(group.title);
+      const contains=group.list.some(x=>selected===x.key);
       const head=node('button','toolHeading',group.title);
       head.prepend(symbol(group.icon));
       if(contains)head.classList.add('selected');
@@ -195,29 +242,36 @@
       region.id='tool-region-'+index;
       region.append(content);
       section.append(head,region);list.append(section);
-      if(!expandable(group)&&!needle&&!small()){
-        if(contains)head.setAttribute('aria-current','page');
-        head.onclick=()=>choose(group.list[0]);
-        continue;
-      }
       const mark=node('span','disclose','›');
       mark.setAttribute('aria-hidden','true');
       head.append(mark);
       head.setAttribute('aria-controls',region.id);
       head.onclick=()=>{
         const next=!section.classList.contains('expanded');
-        if(needle||searchOpen)return reveal(section,next);
-        if(next&&current==='gal'&&group.list[0].tab==='gen')return choose(group.list[0]);
-        expanded=next?group.title:'';
-        for(const other of list.querySelectorAll('.toolGroup'))reveal(other,other===section&&next);
+        reveal(section,next);
+        if(!needle&&!searchOpen)remember(group.title,next);
       };
-      reveal(section,!!needle||searchOpen||expanded===group.title);
+      reveal(section,!!needle||searchOpen||strip||!preferences.collapsed[group.title]);
+      let serviceHeading=false;
       for(const x of group.list){
-        const b=node('button','toolEntry',names.get(x.key)||x.title);
+        if(x.service){
+          if(!serviceHeading)content.append(node('div','toolServicesLabel','后台服务'));
+          serviceHeading=true;
+          const row=node('div','toolService',x.title);
+          row.dataset.pluginId=x.plugin_id;
+          row.append(pluginLight(x.plugin_id));
+          content.append(row);
+          continue;
+        }
+        const b=node('button','toolEntry',plugins?x.title:names.get(x.key)||x.title);
         b.title=x.title;b.dataset.key=x.key;
         if(x.optional)b.append(node('small','toolKind',pluginKind(x)));
-        if(x.key===current){b.classList.add('chosen');b.setAttribute('aria-current','page');}
-        b.onclick=()=>choose(x);
+        if(plugins&&x.plugin_id){
+          b.dataset.pluginId=x.plugin_id;
+          b.append(pluginLight(x.plugin_id));
+        }
+        if(x.key===selected){b.classList.add('chosen');b.setAttribute('aria-current','page');}
+        b.onclick=()=>choose(x,plugins);
         content.append(b);
       }
     }
@@ -233,7 +287,7 @@
     const dockLabel=phone.contains(focus)&&focus.getAttribute('aria-label');
     const inList=list.contains(focus);
     const previousGroup=inList&&focus.closest('.toolGroup')?.dataset.group;
-    const offset=sectionFor(expanded)?.querySelector('.toolEntries')?.scrollLeft||0;
+    const offset=sectionFor(preferences.pinned)?.querySelector('.toolEntries')?.scrollLeft||0;
     paint();dock();
     if(small()&&!searchOpen){
       const entries=list.querySelector('.expanded .toolEntries');
@@ -249,7 +303,7 @@
       (target||fallback)?.focus();
     }
   }
-  function updateOptions(panels,local){
+  function updateOptions(panels,local,services){
     snapshot=panels;localAdmin=local;
     root.dispatchEvent?.(new CustomEvent('shelf:access'));
     nav.querySelector('button[data-tab="activity"]').hidden=!local;
@@ -260,9 +314,12 @@
     }
     for(const p of panels){
       if(p.hidden||((p.id==='creative_studio'||p.id==='gallery')&&!local))continue;
-      options.push({key:p.id,title:p.title,keywords:p.keywords,optional:p.optional,official:p.official,local_admin_only:p.local_admin_only});
+      options.push({key:p.id,plugin_id:p.plugin_id||p.id,title:p.title,keywords:p.keywords,optional:p.optional,official:p.official,local_admin_only:p.local_admin_only});
       if(p.id==='creative_studio' && local)options.push({key:'characters',title:'角色库'});
       if(p.id==='intake')options.push({key:'prompts',title:'提示词库'});
+    }
+    for(const service of services){
+      options.push({key:'$service.'+service.id,plugin_id:service.id,title:service.title,service:true});
     }
     if(!local)options=options.filter(x=>x.key!=='activity');
     const ids=new Set(panels.filter(p=>!p.hidden).map(p=>p.id));
@@ -279,24 +336,47 @@
       button.hidden=!ids.has(id)||(id==='creative_studio'&&!local);
     }
   }
-  function selectRoute(active){
-    const previous=current;
+  function markRoute(){
+    for(const section of list.querySelectorAll('.toolGroup')){
+      const key=currentKey(section.dataset.group);
+      let contains=false;
+      for(const button of section.querySelectorAll('.toolEntry')){
+        const selected=button.dataset.key===key;
+        contains ||= selected;
+        if(selected===button.classList.contains('chosen'))continue;
+        button.classList.toggle('chosen',selected);
+        if(selected)button.setAttribute('aria-current','page');
+        else button.removeAttribute('aria-current');
+      }
+      section.querySelector('.toolHeading').classList.toggle('selected',contains);
+    }
+    for(const button of phone.querySelectorAll('[data-group]')){
+      const title=button.dataset.group;
+      const selected=title==='插件'?options.some(item=>item.key===activePanel&&(item.plugin_id||item.key==='$plugins'))
+        :title===groupTitle(current);
+      button.classList.toggle('selected',selected);
+    }
+  }
+  function selectRoute(active,rebuild=false){
+    const previous=activePanel;
     current=active==='previz'&&options.some(x=>x.key==='creative_studio')?'creative_studio':active;
     if(current==='style'&&options.some(x=>x.key==='intake'))current='intake';
     if(current==='annotations')current='gal';
     if(current==='set'&&localAdmin&&document.getElementById('pluginSettingsGroup')?.getAttribute('aria-pressed')==='true'){
       current='$plugins';
     }
-    if(previous!==current){
+    activePanel=active==='set'?current:active;
+    if(previous!==activePanel){
       search.value='';searchOpen=false;
-      if(!previous||groupTitle(previous)!==groupTitle(current))expanded=groupTitle(current);
     }
-    refreshTabs();
+    if(rebuild||filtered!==!!(search.value.trim()||searchOpen))refreshTabs();
+    else markRoute();
   }
-  root.BridgeDirectory=function(panels,active,local){
+  root.BridgeDirectory=function(panels,active,local,services=[]){
     if(!nav&&!mount())return;
-    if(panels!==snapshot||local!==localAdmin)updateOptions(panels,local===true);
-    selectRoute(active);
+    const changed=panels!==snapshot||local!==localAdmin;
+    if(changed)updateOptions(panels,local===true,services);
+    selectRoute(active,changed);
     const record=options.find(x=>x.key===active);
     workspaceShell.activate(active,names.get(active)||record?.title,localAdmin);
   };
