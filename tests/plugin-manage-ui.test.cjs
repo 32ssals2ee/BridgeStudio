@@ -70,24 +70,44 @@ function pluginItem(overrides = {}) {
   }, overrides);
 }
 
-function manageHarness() {
+function manageHarness({withStudio = false} = {}) {
   const elements = new Map();
   const get = id => {
     if (!elements.has(id)) elements.set(id, new El(id));
     return elements.get(id);
   };
   const state = { catalog: [], localAdmin: true, calls: [], confirmations: [], toasts: [], panelsRefreshed: 0, loadExtrasCalls: 0, opened: [], confirmResult: true };
+  const windowListeners = new Map();
+  const storage = new Map();
+  const lights = () => {
+    const out = [];
+    const visit = node => {
+      if (node?.dataset?.pluginLight) out.push(node);
+      for (const child of node?.children || []) visit(child);
+    };
+    for (const node of elements.values()) visit(node);
+    return out;
+  };
   const upload = new El();
   upload.append(get('pluginPackageFile'), get('pluginPackageInstall'));
   const context = {
     console, Promise, JSON, Array, Object, String, Number,
     document: {
       readyState: 'complete',
+      hidden: false,
       getElementById: get,
       createElement: tag => new El('', tag),
       addEventListener() {},
+      querySelectorAll: selector => selector === '.sui-light[data-plugin-light]' ? lights() : [],
     },
     location: {protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:8196'},
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+    addEventListener(type, fn) { (windowListeners.get(type) || windowListeners.set(type, []).get(type)).push(fn); },
+    removeEventListener(type, fn) { windowListeners.set(type, (windowListeners.get(type) || []).filter(item => item !== fn)); },
     toast: msg => state.toasts.push(String(msg)),
     loadExtras: async snapshot => { state.loadExtrasCalls += 1; state.extras = snapshot; },
     confirm: msg => { state.confirmations.push(String(msg)); return state.confirmResult !== false; },
@@ -103,10 +123,16 @@ function manageHarness() {
     ready: () => true,
     list: () => [],
     open: () => true,
+    localAdmin: () => state.localAdmin,
   };
-  context.window.BridgeSDK = {safeOpen: (url, opts) => { state.opened.push({url, opts}); return {}; }};
+  context.window.BridgeSDK = {safeOpen: (url, opts) => { state.opened.push({url, opts}); return {}; },
+    isAuthLost: () => false};
   context.window.open = (url, target, features) => { state.opened.push({url, target, features}); return {}; };
   vm.createContext(context);
+  if (withStudio) {
+    vm.runInContext(read('workbench-grid.js'), context);
+    vm.runInContext(read('studio-ui.js'), context);
+  }
   vm.runInContext(read('plugin-manage.js'), context);
   return {
     context, get, state,
@@ -1250,4 +1276,59 @@ test('loaded declarative settings button focuses the matching authorized setting
   await new Promise(setImmediate);
   assert.equal(entry.focused, true);
   assert.equal(h.state.toasts.some(text => text.includes('设置暂不可用')), false);
+});
+
+test('plugin management renders shared status lights in rows and detail, including transient stop and recovery', async () => {
+  const h = manageHarness({withStudio:true});
+  const ready = pluginItem({id:'alpha', name:'Alpha', lifecycle:'loaded'});
+  const busy = pluginItem({id:'busy', name:'Busy', lifecycle:'running', worker:{active:2}});
+  const off = pluginItem({id:'off', name:'Off', status:'disabled', enabled:false, loaded:false, lifecycle:'disabled'});
+  h.setCatalog([ready, busy, off], true);
+  assert.equal(await h.mgr.load(), true);
+  const box = h.get('pluginManageBox');
+  const lightFor = id => allByClass(rowFor(box, id), 'sui-light')[0];
+  for (const [id, text, tone] of [['alpha','已加载','ready'],['busy','运行中','active'],['off','已禁用','off']]) {
+    const light = lightFor(id);
+    assert.ok(light, id);
+    assert.equal(light.textContent, text, id);
+    assert.equal(light.title, text, id);
+    assert.equal(light.dataset.pluginId, undefined);
+    assert.equal(light.dataset.pluginLight, id);
+    assert.equal(light.dataset.tone, tone, id);
+    assert.equal(light.attrs.role, 'status', id);
+    assert.equal(light.attrs['aria-label'], text, id);
+  }
+  assert.equal(allByClass(box, 'pm-badge').length, 0, 'canonical status span replaces the old badge');
+
+  buttonFor(rowFor(box, 'busy'), '查看').click();
+  const detailLight = allByClass(h.get('pluginDetailBody'), 'sui-light')[0];
+  assert.equal(detailLight.dataset.pluginLight, 'busy');
+  assert.equal(detailLight.textContent, '运行中');
+  assert.equal(detailLight.title, '运行中');
+  h.get('pluginDetailDialog').close();
+
+  const fresh = {...ready};
+  let rejectDisable;
+  h.setHandler(path => {
+    if (path === '/api/plugins/disable') {
+      return new Promise((_, reject) => { rejectDisable = reject; });
+    }
+    if (path === '/api/plugins') return Promise.resolve({catalog:[fresh, busy, off], local_admin:true, panels:[]});
+    if (path === '/api/plugin-settings') return Promise.resolve({plugins:[]});
+    return Promise.resolve({});
+  });
+  buttonFor(rowFor(box, 'alpha'), '关闭').click();
+  await new Promise(setImmediate);
+  assert.equal(rejectDisable instanceof Function, true);
+  assert.equal(lightFor('alpha').textContent, '停止中');
+  assert.equal(lightFor('alpha').dataset.tone, 'wait');
+  assert.equal(lightFor('alpha').attrs['aria-label'], '停止中');
+  rejectDisable(new Error('模拟断线'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lightFor('alpha').textContent, '已加载');
+  assert.equal(lightFor('alpha').dataset.tone, 'ready');
+  assert.ok(h.state.calls.some(call => call.path === '/api/plugins/disable'));
+  assert.equal(h.state.calls.some(call => call.path.includes('/api/tasks')), false);
+  assert.equal(h.context.window.StudioUI.pluginStatus.ticket().epoch > 0, true);
 });
