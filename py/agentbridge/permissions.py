@@ -22,7 +22,7 @@ from .output import CliError
 # 旧版官方插件：视为全权，不做门面拦截（保持向后兼容）。
 TRUSTED_BUILTINS = frozenset((
     "agent_gateway", "annotations", "batch", "civitai_hub", "creative_studio",
-    "extractor", "gallery", "hello", "image", "intake", "lora", "lora_hub",
+    "extractor", "gallery", "image", "intake", "lora", "lora_hub",
     "meta", "models", "preset", "previz", "prompt",
     "queue", "run", "setup", "status", "studio", "style", "tag_library",
     "toolflow", "web", "workflow",

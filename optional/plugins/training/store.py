@@ -62,7 +62,7 @@ def child(root, name):
     if os.path.lexists(path):
         info = path.lstat()
         require(not pathsafe.is_reparse_info(info) and (path.is_dir() or info.st_nlink == 1),
-                '训练目录存在链接或文件已替换。', 'forbidden')
+                '训练目录存在链接或文件已替换。', 'conflict')
     return path
 
 

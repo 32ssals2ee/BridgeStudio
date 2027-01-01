@@ -2271,6 +2271,10 @@
       if (pair !== owner || request !== owner.diffRequest) return;
       if (filters().missing === 'pending') session.refreshPending = true;
       host.replaceChildren();
+      if (!data.fields?.length) {
+        host.append(node('div', 'hint', '两张图都没有可比较的生成参数。'));
+        return;
+      }
       var head = node('div', 'ms-line');
       head.append(node('strong', '', '参数差异 · ' + data.changed + ' 项不同'));
       var onlyDiff = true;

@@ -436,14 +436,14 @@ test('diagnostic errors stay visible and only third-party API 1 needs migration'
   assert.match(box.textContent, /读取诊断失败/);
   assert.doesNotMatch(box.textContent, /当前没有插件异常/);
   h.setCatalog([pluginItem({api:1, official:false, compatible:false}),
-    pluginItem({id:'hello', api:1, official:true, compatible:true})], false);
+    pluginItem({id:'legacy_official', api:1, official:true, compatible:true})], false);
   await h.mgr.load();
   assert.equal(h.get('pluginDiagHint').textContent, '');
   buttonFor(rowFor(box, 'alpha'), '查看').click();
   assert.match(h.get('pluginDetailBody').textContent, /备份.*API 2 独立进程/);
   h.get('pluginDetailDialog').close();
   buttonFor(box, '已安装（2）').click();
-  buttonFor(rowFor(box, 'hello'), '查看').click();
+  buttonFor(rowFor(box, 'legacy_official'), '查看').click();
   assert.doesNotMatch(h.get('pluginDetailBody').textContent, /旧插件迁移/);
 });
 

@@ -12,7 +12,7 @@
 
 第三方插件使用 API 2 和 [进程 SDK 1](workers.md)。直接复制[最小调用示例](../examples/plugins/sdk_demo/plugin.py)及其[清单](../examples/plugins/sdk_demo/manifest.json)即可读取已授权的工作流整理信息。
 
-以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 `plugins/textsize/`，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。随包的 [hello 示例](../plugins/hello/README.md)使用官方 API 1 兼容入口。第三方插件需要独立进程版 API 2。
+以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 `plugins/textsize/`，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。仓库的 `examples/plugins/hello/` 仅供阅读旧 API 1 接口。该示例已移出发行包及内置信任名单。
 
 ## 将旧插件迁移到独立进程
 
@@ -73,7 +73,7 @@ def setup(ctx):
 
 ## 验证注册结果
 
-启动开发副本，在已登录的浏览器中访问同源的 `/api/textsize/status`，检查返回的 `online` 是否为 `true`。在其他插件的处理函数中调用 `plugins.call_capability("textsize.count", {"text": " 雨夜 "}, plugin="textsize")["result"]`，结果应为 `{"chars": 2}`。使用前先 `from agentbridge import plugins`。
+启动开发副本，在插件管理中启用 `textsize`。在已登录的浏览器中访问同源的 `/api/textsize/status`，检查返回的 `online` 是否为 `true`。在其他插件的处理函数中调用 `plugins.call_capability("textsize.count", {"text": " 雨夜 "}, plugin="textsize")["result"]`，结果应为 `{"chars": 2}`。使用前先 `from agentbridge import plugins`。
 
 ## 随包同进程模块的工作台面板
 
@@ -94,7 +94,7 @@ def setup(ctx):
 
 ## 运行隔离测试
 
-在源码根目录执行下列离线回归。插件管理测试会将上面的两个文件复制到临时目录，验证 API 2 示例和 API 1 的 `hello` 能加载、调用、重载和关闭。
+在源码根目录执行下列离线回归。插件管理测试在临时目录中验证 API 2 示例的加载、调用、重载和关闭，并用独立夹具验证内置模块的 API 1 兼容性。
 
 ```powershell
 python -I -B -X utf8 tests/offline.py tests/test_static_gates.py

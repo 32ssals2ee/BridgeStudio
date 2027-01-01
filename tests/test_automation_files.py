@@ -44,7 +44,6 @@ from agentbridge.services import (
 CAP_PROVIDERS = {
     "batch.accept": "batch",
     "prompt.random": "prompt",
-    "wordstats.count": "wordstats",
     "gallery.favorite": "gallery",
 }
 

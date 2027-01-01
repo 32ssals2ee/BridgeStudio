@@ -82,7 +82,7 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 
 处理器调用 `ctx.call_capability('workflow.meta', {}, plugin='workflow')`，返回 `{plugin, name, result}`。使用稳定资源 ID 和版本、分页小对象或已提交的任务 ID。设置通过 `ctx.settings.get` 和 `get_all` 读取。临时文件写到 `ctx.temp_dir()`，每次请求结束清理。私有文件用 `ctx.facade.fs_write` 等门面管理，相对目录为实例下的 `.state/plugin_data/<id>`。门面文件和外部服务的成功写入独立提交。用户资源由资源服务管理。
 
-旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。随包 hello 仍由官方 API 1 入口加载。第三方 API 1 插件按[旧插件迁移步骤](plugin-dev.md)适配，并核对[原实例资料](plugin-management.md)。
+旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。第三方 API 1 插件按[旧插件迁移步骤](plugin-dev.md)适配，并核对[原实例资料](plugin-management.md)。
 
 ## 按需启动与外部工具适配
 
@@ -102,8 +102,8 @@ SDK 1 在 `api: 2` 基础上声明 `sdk: 1`。照示例填写作者、三段式�
 
 ## 运行词频示例
 
-1. 在独立开发副本中，把 `plugins/hello/wordstats/` 复制到空缺的 `plugins/wordstats/`。确认清单的 `id` 与顶层目录同名。[示例清单](../plugins/hello/wordstats/manifest.json)
-2. 启动该副本，打开「管理 → 设置 → 插件与账号 → 插件管理」，确认 `wordstats` 已加载。在已登录的同源上下文向 `POST /api/wordstats/count` 发送下方 JSON，或由插件调用 `wordstats.count` 并指定提供方 `wordstats`。
+1. 词频示例仅保留在开发仓库。在独立开发副本中，把仓库的 `examples/plugins/wordstats/` 复制到空缺的 `plugins/wordstats/`。确认清单的 `id` 与顶层目录同名。
+2. 启动该副本，打开「管理 → 设置 → 插件与账号 → 插件管理」，手动启用 `wordstats`。在已登录的同源上下文向 `POST /api/wordstats/count` 发送下方 JSON，或由插件调用 `wordstats.count` 并指定提供方 `wordstats`。
 3. 检查结果中 `total` 为 3、`unique` 为 2，`top` 中 `rain` 出现两次。此示例按中英文逗号和换行拆分，合并大小写与连续空白。`limit` 默认为 20，允许 1 至 100 的整数。
 
 ```json

@@ -128,7 +128,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertFalse(self.cli('upgrade', '--package', out, *target, code=2)['ok'])
         self.untouched()
 
-    def stage_tool_package(self, pid='hello', **overrides):
+    def stage_tool_package(self, pid='console', **overrides):
         source = dict(self.source)
         if overrides:
             key = f'plugins/{pid}/manifest.json'
@@ -151,18 +151,18 @@ class PluginPackageTests(unittest.TestCase):
         receipt = (staging / pkg.RECEIPT).read_bytes()
         self.assertEqual(plugin_receipt.verify(staging, self.host), json.loads(receipt))
         folder = staging / 'files'
-        plugin_receipt.verify_tree(folder, 'hello', self.host)
+        plugin_receipt.verify_tree(folder, 'console', self.host)
         write(folder, pkg.RECEIPT, receipt)
-        plugin_receipt.verify_tree(folder, 'hello', self.host)
+        plugin_receipt.verify_tree(folder, 'console', self.host)
         with self.assertRaises(CliError):
-            plugin_receipt.verify_tree(folder, 'console', self.host)
+            plugin_receipt.verify_tree(folder, 'civitai_hub', self.host)
         write(folder, pkg.RECEIPT, b'{}')
         with self.assertRaises(CliError):
-            plugin_receipt.verify_tree(folder, 'hello', self.host)
+            plugin_receipt.verify_tree(folder, 'console', self.host)
         (folder / pkg.RECEIPT).unlink()
         write(folder, '__pycache__/plugin.pyc', b'cache')
         with self.assertRaises(CliError):
-            plugin_receipt.verify_tree(folder, 'hello', self.host)
+            plugin_receipt.verify_tree(folder, 'console', self.host)
 
     def test_host_requires_trusted_exact_inventory(self):
         staging = self.stage_tool_package('console')
@@ -211,7 +211,7 @@ class PluginPackageTests(unittest.TestCase):
                 plugin_receipt.verify(staging, self.host)
 
     def test_host_rejects_incompatible_official_packages(self):
-        for pid, overrides in [('console', {'api': 3}), ('hello', {'min_framework_version': '99.0.0'})]:
+        for pid, overrides in [('console', {'api': 3}), ('civitai_hub', {'min_framework_version': '99.0.0'})]:
             staging = self.stage_tool_package(pid, **overrides)
             with self.assertRaises(CliError) as error:
                 plugin_receipt.verify(staging, self.host)

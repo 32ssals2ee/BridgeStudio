@@ -2178,6 +2178,61 @@ test('comparison sends full refs and renders an explicit empty prompt difference
   assert.doesNotMatch(content, /反向提示词/);
 });
 
+test('comparison distinguishes no parsed fields from identical parsed fields', async () => {
+  const h = harness({items:[row('plain-a.png'), row('plain-b.png')]}), {$, log} = h;
+  await h.load(true);
+  const requests = [];
+  const replies = [
+    {changed:0, fields:[], identical:true, a:{parsed:true}, b:{parsed:true}},
+    {changed:0, fields:[
+      {key:'workflow_name', label:'工作流', a:'moss', b:'moss', changed:false},
+      {key:'settings.steps', label:'设置 · steps', a:'20', b:'20', changed:false},
+    ], identical:true, a:{parsed:true}, b:{parsed:true}},
+  ];
+  h.post = (name, body) => {
+    assert.equal(name, 'diff');
+    requests.push(plain(body));
+    return replies.shift();
+  };
+  const diff = $('shelfCompareDiff'), toggle = $('shelfDiffToggle');
+  h.shelf.compareImages([row('plain-a.png'), row('plain-b.png')]);
+  assert.equal(toggle.hidden, false);
+  toggle.click();
+  for (let i = 0; i < 5 && !cardText(diff).includes('两张图都没有可比较'); i++) await turn();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0], {
+    a:{scope:'A', relative:'plain-a.png', version:'v-1'},
+    b:{scope:'A', relative:'plain-b.png', version:'v-1'},
+  });
+  assert.equal(diff.hidden, false);
+  assert.equal(diff.children.length, 1);
+  assert.equal(diff.children[0].classList.contains('hint'), true);
+  assert.equal(diff.children[0].textContent, '两张图都没有可比较的生成参数。');
+  assert.equal(diff.querySelectorAll('table').length, 0);
+
+  h.shelf.close();
+  h.shelf.compareImages([row('same-a.png'), row('same-b.png')]);
+  toggle.click();
+  for (let i = 0; i < 5 && !cardText(diff).includes('已解析字段没有差异'); i++) await turn();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], {
+    a:{scope:'A', relative:'same-a.png', version:'v-1'},
+    b:{scope:'A', relative:'same-b.png', version:'v-1'},
+  });
+  assert.match(cardText(diff), /参数差异 · 0 项不同/);
+  assert.match(cardText(diff), /已解析字段没有差异/);
+  assert.doesNotMatch(cardText(diff), /两张图都没有可比较/);
+  assert.equal(diff.querySelectorAll('table').length, 1);
+  const showAll = diff.querySelectorAll('button')[0];
+  assert.equal(showAll.textContent, '仅看差异');
+  showAll.click();
+  assert.equal(showAll.textContent, '显示全部');
+  assert.match(cardText(diff), /工作流 moss moss/);
+  assert.match(cardText(diff), /设置 · steps 20 20/);
+  assert.deepEqual(log.writes.map(write => write.name), ['diff', 'diff'],
+    'comparison sends only read-only diff requests, without batch writes');
+});
+
 test('batch prompt preview keeps each item first line and shows field values with keep, override and clear', async () => {
   const h = harness({items:[
     row('a.png', {manual:{positive:'saved'}, manual_fields:['positive'],

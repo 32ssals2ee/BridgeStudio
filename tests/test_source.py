@@ -18,19 +18,60 @@ for key in list(os.environ):
 os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT),
                   EXTRACTOR_HOME=str(HOME / 'extractor'), INTAKE_STATE=str(HOME), INTAKE_VAULT=str(HOME))
 (HOME / 'config.json').write_text('{}')
-from agentbridge import plugins
+from agentbridge import permissions, plugins
 from agentbridge.output import CliError
 import server
 import upgrade
 
 
 class PluginUpgradeTests(unittest.TestCase):
+    HELLO_FILES = {
+        'plugins/hello/README.md': b'# legacy hello\n',
+        'plugins/hello/manifest.json': b'{"id":"hello","version":"1.0.0","api":1}\n',
+        'plugins/hello/plugin.py': b'def setup(ctx):\n    ctx.register_route("GET", "/api/hello", lambda q: {})\n',
+        'plugins/hello/wordstats/manifest.json': b'{"id":"wordstats","version":"1.0.0","api":2}\n',
+        'plugins/hello/wordstats/plugin.py': b'def setup(ctx):\n    pass\n',
+    }
+
+    def _legacy_source_fixture(self, base, *, include_inventory=True):
+        source, target = base / 'new-source', base / 'old-source'
+        new_files = {'README.md': b'new source\n'}
+        if include_inventory:
+            new_files['tools/optional-plugins.json'] = (ROOT / 'tools/optional-plugins.json').read_bytes()
+        for rel, data in new_files.items():
+            path = source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        allowed = set(new_files)
+        manifest = {'profile': 'source', 'version': '0.33.1',
+                    'files': {rel: upgrade.sha256(source / rel) for rel in allowed}}
+        (source / upgrade.MANIFEST).write_text(json.dumps(manifest), encoding='utf-8')
+        old_files = dict(self.HELLO_FILES)
+        old_files['README.md'] = b'old source\n'
+        for rel, data in old_files.items():
+            path = target / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        old_manifest = {'profile': 'source', 'version': '0.33.0',
+                        'files': {rel: upgrade.sha256(target / rel) for rel in old_files}}
+        (target / upgrade.MANIFEST).write_text(json.dumps(old_manifest), encoding='utf-8')
+        (target / 'config.json').write_text('{"active_instance":"local"}', encoding='utf-8')
+        (target / '.state').mkdir(exist_ok=True)
+        (target / '.state/user.txt').write_bytes(b'private')
+        return source, target, allowed
+
+    @staticmethod
+    def _tree(root, *, backup=False):
+        return {path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob('*') if path.is_file()
+                and (backup or path.relative_to(root).parts[:2] != ('.state', 'backup'))}
+
     def test_verified_overlay_preserves_plugin_choices(self):
         source, target = HOME / 'bundle', HOME / 'install'
         removed = 'plugins/previz/previz_core/store.py'
         managed = 'plugins/console/plugin.py'
         core = 'plugins/intake/plugin.py'
-        disabled = 'plugins/hello/plugin.py'
+        disabled = 'plugins/civitai_hub/plugin.py'
         files = {}
         for name in (removed, managed, core, disabled):
             path = source / name
@@ -41,7 +82,7 @@ class PluginUpgradeTests(unittest.TestCase):
         (source / upgrade.MANIFEST).write_bytes(manifest)
         (target / managed).parent.mkdir(parents=True)
         (target / managed).write_bytes(b'independent')
-        (target / 'config.json').write_text(json.dumps({'disabled_plugins': ['hello']}))
+        (target / 'config.json').write_text(json.dumps({'disabled_plugins': ['civitai_hub']}))
         registry = target / '.state/plugin_registry.json'
         registry.parent.mkdir()
         record = {'version': '1.0.0', 'archive': 'previz-old'}
@@ -65,6 +106,8 @@ class PluginUpgradeTests(unittest.TestCase):
         self.assertEqual((target / managed).read_bytes(), b'independent')
         self.assertEqual(registry.read_bytes(), before)
         self.assertEqual((target / upgrade.MANIFEST).read_bytes(), manifest)
+        self.assertEqual(json.loads((target / 'config.json').read_text())['disabled_plugins'],
+                         ['civitai_hub'])
 
     def test_custom_state_preserved_during_cleanup(self):
         source, target = HOME / 'maintenance', HOME / 'original'
@@ -98,6 +141,97 @@ class PluginUpgradeTests(unittest.TestCase):
         self.assertFalse((target / 'plugins/previz').exists())
         self.assertEqual(asset.read_bytes(), b'kept')
 
+    def test_source_upgrade_dry_run_and_exact_legacy_hello_archive(self):
+        with tempfile.TemporaryDirectory(dir=HOME) as temp:
+            source, target, allowed = self._legacy_source_fixture(Path(temp))
+            before = self._tree(target)
+            with patch.dict(os.environ, AGENT_BRIDGE_HOME=''), \
+                    patch.object(upgrade, '_source_names', return_value=allowed):
+                plan = upgrade.upgrade(source, target, force=True, dry_run=True)
+                self.assertEqual(self._tree(target), before)
+                self.assertEqual(plan['archived_plugins'], ['plugins/hello'])
+                self.assertEqual((plan['from_version'], plan['to_version']), ('0.33.0', '0.33.1'))
+                self.assertEqual(plan['updated'], ['README.md'])
+                self.assertEqual(plan['added'], ['tools/optional-plugins.json'])
+                backup = Path(plan['backup_dir'])
+                self.assertTrue(backup.is_relative_to(target / '.state/backup'))
+                self.assertFalse(backup.exists())
+
+                result = upgrade.upgrade(source, target, force=True)
+            self.assertEqual(result['archived_plugins'], ['plugins/hello'])
+            backup = Path(result['backup_dir'])
+            self.assertFalse((target / 'plugins/hello').exists())
+            self.assertEqual(
+                {path.relative_to(backup / 'plugins/hello').as_posix(): path.read_bytes()
+                 for path in (backup / 'plugins/hello').rglob('*') if path.is_file()},
+                {rel.removeprefix('plugins/hello/'): data for rel, data in self.HELLO_FILES.items()},
+            )
+            self.assertEqual((target / 'README.md').read_bytes(), b'new source\n')
+            self.assertEqual((target / upgrade.MANIFEST).read_bytes(),
+                             (source / upgrade.MANIFEST).read_bytes())
+            self.assertEqual((target / 'config.json').read_bytes(), b'{"active_instance":"local"}')
+            self.assertEqual((target / '.state/user.txt').read_bytes(), b'private')
+
+    def test_source_upgrade_keeps_modified_extra_or_preserved_hello_and_requires_inventory_marker(self):
+        for mode in ('modified', 'extra', 'preserved', 'no-inventory', 'unprofiled'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=HOME) as temp:
+                source, target, allowed = self._legacy_source_fixture(
+                    Path(temp), include_inventory=mode != 'no-inventory')
+                if mode == 'modified':
+                    (target / 'plugins/hello/plugin.py').write_bytes(b'local edit')
+                elif mode == 'extra':
+                    (target / 'plugins/hello/notes.txt').write_bytes(b'extra')
+                elif mode == 'preserved':
+                    registry = target / '.state/plugin_registry.json'
+                    registry.write_text(json.dumps({
+                        'packages': {'hello': {'official': True, 'version': '1.0.0', 'previous': []}},
+                        'removed': {},
+                    }), encoding='utf-8')
+                elif mode == 'unprofiled':
+                    old = json.loads((target / upgrade.MANIFEST).read_bytes())
+                    old.pop('profile', None)
+                    (target / upgrade.MANIFEST).write_text(json.dumps(old), encoding='utf-8')
+                with patch.dict(os.environ, AGENT_BRIDGE_HOME=''), \
+                        patch.object(upgrade, '_source_names', return_value=allowed):
+                    plan = upgrade.upgrade(source, target, force=True, dry_run=True)
+                    self.assertEqual(plan['archived_plugins'], [])
+                    self.assertTrue((target / 'plugins/hello').is_dir())
+                    result = upgrade.upgrade(source, target, force=True)
+                self.assertEqual(result['archived_plugins'], [])
+                self.assertTrue((target / 'plugins/hello/plugin.py').is_file())
+                if mode == 'modified':
+                    self.assertEqual((target / 'plugins/hello/plugin.py').read_bytes(), b'local edit')
+                if mode == 'extra':
+                    self.assertEqual((target / 'plugins/hello/notes.txt').read_bytes(), b'extra')
+                self.assertEqual((target / 'config.json').read_bytes(), b'{"active_instance":"local"}')
+
+    def test_source_upgrade_failure_restores_moved_hello_and_updated_files(self):
+        with tempfile.TemporaryDirectory(dir=HOME) as temp:
+            source, target, allowed = self._legacy_source_fixture(Path(temp))
+            before = self._tree(target)
+            real_copy = upgrade._atomic_copy
+
+            def fail_manifest(src, dst):
+                if Path(src) == source / upgrade.MANIFEST and Path(dst) == target / upgrade.MANIFEST:
+                    raise OSError('simulated manifest publish failure')
+                return real_copy(src, dst)
+
+            with patch.dict(os.environ, AGENT_BRIDGE_HOME=''), \
+                    patch.object(upgrade, '_source_names', return_value=allowed), \
+                    patch.object(upgrade, '_atomic_copy', side_effect=fail_manifest):
+                with self.assertRaises(OSError):
+                    upgrade.upgrade(source, target, force=True)
+            self.assertEqual(self._tree(target), before)
+            self.assertTrue((target / 'plugins/hello').is_dir())
+            self.assertEqual((target / 'README.md').read_bytes(), b'old source\n')
+            self.assertFalse((target / 'tools/optional-plugins.json').exists())
+
+            with patch.dict(os.environ, AGENT_BRIDGE_HOME=''), \
+                    patch.object(upgrade, '_source_names', return_value=allowed):
+                retried = upgrade.upgrade(source, target, force=True)
+            self.assertEqual(retried['archived_plugins'], ['plugins/hello'])
+            self.assertFalse((target / 'plugins/hello').exists())
+
 
 class SourceTests(unittest.TestCase):
     @classmethod
@@ -107,6 +241,18 @@ class SourceTests(unittest.TestCase):
     def test_load(self):
         self.assertFalse(plugins.errors())
         self.assertTrue({'intake', 'extractor', 'style'} <= {c.plugin_id for c in self.contexts})
+
+    def test_release_omits_repository_only_examples_and_identity(self):
+        import source_release
+        names = source_release.source_names(release=True)
+        for prefix in ('plugins/hello/', 'examples/plugins/hello/', 'examples/plugins/wordstats/'):
+            self.assertFalse(any(name.startswith(prefix) for name in names), prefix)
+        self.assertNotIn('hello', source_release.PLUGINS)
+        self.assertFalse(permissions.is_trusted('hello'))
+        self.assertNotIn('hello', permissions.OFFICIAL_PLUGINS)
+        self.assertNotIn('hello', permissions.CORE_PLUGINS)
+        self.assertNotIn('hello', {ctx.plugin_id for ctx in self.contexts})
+        self.assertNotIn('wordstats', {ctx.plugin_id for ctx in self.contexts})
 
     def test_signatures(self):
         async def pair(q, body):

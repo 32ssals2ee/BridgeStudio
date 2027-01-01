@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 测试隔离、任务回执与核对 · `b7246d9` | [平台夹具](../tests/test_plugin_platform.py)、[任务记录](../plugins/creative_studio/jobs.py)、[出图界面](../plugins/creative_studio/static/app.js) | 在模块开始时创建夹具，成对恢复环境、模块与导入路径。相同本地 ID 只提交一次。 |
 | 能力索引、影响提示与目录复用 · `66c0861` | [宿主](../py/agentbridge/plugins.py)、[目录](../py/agentbridge/plugin_catalog.py)、[插件管理页](../web/static/plugin-manage.js) | 启停、重载、卸载和恢复时同步发布索引。只复用处理函数的参数个数，每次调用仍检查权限。 |
-| 兼容性与发布回归 · `0a5dd4a` | [开发指南](plugin-dev.md)、[管理测试](../tests/test_plugin_management.py)、[发布运行器](../tests/run_release.py) | 新插件使用 API 2，保留 API 1 的 hello。测试直接复制开发指南中的示例，调整示例时同步核对测试和离线手册。 |
+| 兼容性与发布回归 · `0a5dd4a` | [开发指南](plugin-dev.md)、[管理测试](../tests/test_plugin_management.py)、[发布运行器](../tests/run_release.py) | 新插件使用 API 2，旧 API 1 示例仅在开发仓库中保留。测试直接复制开发指南中的示例，调整示例时同步核对测试和离线手册。 |
 
 ## 增加一项跨插件功能
 

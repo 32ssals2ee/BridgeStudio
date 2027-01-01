@@ -27,15 +27,24 @@ def main():
             path = app / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        # Register a trivial, deterministic handler in the disposable example only.
-        with (app / 'plugins/hello/plugin.py').open('a', encoding='utf8') as example:
-            example.write('\n    ctx.register_capability("bench.echo", lambda p: {"ok": True}, title="Echo")\n')
+        # Build an independent in-process probe in the disposable installation.
+        probe = app / 'plugins' / 'bench_probe'
+        probe.mkdir(parents=True)
+        (probe / 'manifest.json').write_text(json.dumps({
+            'id': 'bench_probe', 'name': 'Benchmark Probe', 'version': '1.0.0',
+            'api': 1, 'entry': 'plugin.py',
+        }), encoding='utf8')
+        (probe / 'plugin.py').write_text(
+            'def setup(ctx):\n'
+            '    ctx.register_capability("bench.echo", lambda p: {"ok": True}, title="Echo")\n',
+            encoding='utf8')
         for name in list(os.environ):
             if name.upper().startswith(('AGENT_BRIDGE_', 'COMFY', 'INTAKE_', 'EXTRACTOR_', 'TAG_LIBRARY_', 'PREVIZ_')):
                 del os.environ[name]
         os.environ.update(AGENT_BRIDGE_HOME=str(home), AGENT_BRIDGE_ROOT=str(app))
         sys.path[:0] = [str(app / 'py'), str(app / 'web')]
-        from agentbridge import plugins
+        from agentbridge import permissions, plugins
+        permissions.OFFICIAL_PLUGINS = permissions.OFFICIAL_PLUGINS | {'bench_probe'}
         loaded = plugins.discover()
         try:
             if plugins.errors() or not plugins.capability_providers('asset.source'):
@@ -45,7 +54,7 @@ def main():
                     'plugins': len(loaded), 'capabilities_including_probe': len(plugins.capabilities()),
                     'lookup_us': measure(lambda: plugins.capability_providers('asset.source'), 10000),
                     'missing_us': measure(lambda: plugins.capability_providers('bench.missing'), 10000),
-                    'dispatch_us': measure(lambda: plugins.call_capability('bench.echo', {}, plugin='hello'), 5000),
+                    'dispatch_us': measure(lambda: plugins.call_capability('bench.echo', {}, plugin='bench_probe'), 5000),
                     'catalog_us': measure(plugins.catalog, 15),
                 }))
         finally:

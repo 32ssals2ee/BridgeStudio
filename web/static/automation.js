@@ -2,7 +2,7 @@
 window.MimiAutomation = (() => {
   'use strict';
   const labels = {generate:'生成 · 当前工作流', idle:'等待队列空闲', prompt:'提示词池 · 随机抽词',
-    images:'检查正式图片数', tags:'检查词数 · 需启用 wordstats', upscale:'放大 2 倍 · PNG',
+    images:'检查正式图片数', tags:'检查去重词数', upscale:'放大 2 倍 · PNG',
     organize:'按流程整理副本', favorite:'图库 · 收藏上一步图片'};
   const states = {ready:'待执行', waiting:'等待批次', failed:'失败', skipped:'已跳过',
     completed:'已完成', cancelled:'已停止', confirm:'缺少模型 · 等待确认'};

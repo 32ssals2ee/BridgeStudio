@@ -38,7 +38,6 @@ PAGES = [
     ('扩展', 'bridge-share', 'BridgeShare 分享与接收', 'docs/bridge-share.md'),
     ('扩展', 'bot', 'AstrBot 适配器', 'companions/astrbot_plugin_studio_inbox/README.md'),
     ('开发', 'plugins', '插件开发', 'docs/plugin-dev.md'),
-    ('开发', 'hello', 'API 1 兼容示例', 'plugins/hello/README.md'),
     ('开发', 'kano', '平台功能与测试', 'docs/platform-features.md'),
     ('开发', 'workers', '独立进程', 'docs/workers.md'),
     ('开发', 'ai-upgrade', '给 AI 的版本升级', 'docs/ai-upgrade.md'),
