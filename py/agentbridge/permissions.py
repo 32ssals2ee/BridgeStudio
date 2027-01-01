@@ -23,13 +23,14 @@ from .output import CliError
 TRUSTED_BUILTINS = frozenset((
     "agent_gateway", "annotations", "batch", "civitai_hub", "creative_studio",
     "extractor", "gallery", "hello", "image", "intake", "lora", "lora_hub",
-    "meta", "models", "preset", "previz", "prompt", "qqcollect", "qqinbox",
+    "meta", "models", "preset", "previz", "prompt",
     "queue", "run", "setup", "status", "studio", "style", "tag_library",
     "toolflow", "web", "workflow",
 ))
 
 # 发行版持有执行身份。新官方插件可同进程执行，门面仍按各自的声明授权。
-OFFICIAL_PLUGINS = TRUSTED_BUILTINS | {
+OFFICIAL_PANELS = frozenset(("qqcollect", "qqinbox"))
+OFFICIAL_PLUGINS = TRUSTED_BUILTINS | OFFICIAL_PANELS | {
     "console", "webui", "node_manager", "model_hub", "env_manager", "training", "anima_tags",
 }
 CORE_PLUGINS = frozenset((
@@ -42,6 +43,14 @@ SDK_CAPABILITIES = frozenset({
     ("workflow", "workflow.meta"), ("gallery", "gallery.list"), ("intake", "asset.libraries"),
     ("intake", "asset.source"),
 })
+
+# 发行收据固定身份，清单再按路由收窄。普通 SDK 仍只接受上面的只读集合。
+_INTAKE = {"intake:asset.inspect", "intake:asset.libraries", "intake:asset.contribute"}
+PANEL_CAPABILITIES = {
+    "qqinbox": _INTAKE,
+    "qqcollect": _INTAKE | {"intake:asset.list", "intake:asset.source", "run:run.submit",
+                            "extractor:prompt.libraries", "extractor:prompt.save", "annotations:annotations.update"},
+}
 
 BOOL_KEYS = ("git", "python", "shell", "storage", "system", "metrics", "gallery")
 ALLOWED_KEYS = frozenset(("fs", "http", "capabilities") + BOOL_KEYS)
@@ -117,7 +126,7 @@ def url_origin(url: str, *, declaration: bool = False, max_length: int = 2048) -
         return None
 
 
-def validate_permissions(raw) -> dict | None:
+def validate_permissions(raw, plugin_id=None) -> dict | None:
     """校验 manifest.permissions；缺省返回 None（表示未声明）。"""
     if raw is None:
         return None
@@ -130,8 +139,11 @@ def validate_permissions(raw) -> dict | None:
     out: dict = {}
     if "capabilities" in raw:
         calls = raw["capabilities"]
+        allowed = PANEL_CAPABILITIES.get(plugin_id)
+        if allowed is None:
+            allowed = {p + ":" + name for p, name in SDK_CAPABILITIES}
         if (not isinstance(calls, list) or len(calls) > 64 or
-                any(not isinstance(key, str) or tuple(key.split(":")) not in SDK_CAPABILITIES for key in calls)):
+                any(not isinstance(key, str) or key not in allowed for key in calls)):
             raise ManifestError("清单 permissions.capabilities 只能申请宿主开放的 provider:capability")
         out["capabilities"] = sorted(set(calls))
     if "fs" in raw:

@@ -76,7 +76,7 @@ def build(home, packages, output, sdk, setup=None):
         raise ValueError('Use Windows and select a new .zip file')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='build-') as work:
-        version, files = source_release.checked_source()
+        version, files = source_release.release_source()
         work = Path(work)
         root = work / 'BridgeStudio'
         for name, data in files.items():
