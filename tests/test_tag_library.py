@@ -1,6 +1,7 @@
 """画师与图鉴插件：数据层、查询、校对、导入、Anima、锁、HTTP 与 CLI。"""
 from __future__ import annotations
 
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -56,6 +57,57 @@ from agentbridge_plugin_tag_library.tag_library_core.errors import TagLibraryErr
 from agentbridge_plugin_tag_library.tag_library_core.service import TagLibraryService  # noqa: E402
 TAG_ROUTES = {(method, path): handler for method, path, handler in plugins.all_routes()
               if path.startswith("/api/tag_library/v1/")}
+
+
+class MockSnapshotOwner:
+    def __init__(self, plugin_id="mock_snapshot", *, sdk=1, execution="process",
+                 on_demand=True, http=True):
+        self.plugin_id = plugin_id
+        self.manifest = {
+            "sdk": sdk, "execution": execution,
+            "worker": {"on_demand": on_demand, "max_concurrency": 1},
+        }
+        self.http = http
+        self.facade = self
+
+    def has(self, name, mode=None):
+        return self.http if name == "http" else False
+
+
+class MockSnapshotBox:
+    def __init__(self, owner=None, *, caps=None, handler=None):
+        self.owner = owner or MockSnapshotOwner()
+        self.owners = [self.owner]
+        self.caps = [{
+            "plugin": self.owner.plugin_id, "version": 1, "kind": "action",
+            "scope": "local", "admin_only": True,
+        }] if caps is None else caps
+        self.handler = handler
+        self.calls = []
+        self.contexts = []
+        self.visible = True
+        self.live = True
+
+    def browser(self):
+        return "live" if self.live else None
+
+    def providers(self, name):
+        if name == hf_tags.SNAPSHOT and self.visible:
+            return list(self.caps)
+        return []
+
+    def loaded(self):
+        return list(self.owners)
+
+    def capability(self, name, payload=None, *, plugin=None):
+        self.calls.append((name, dict(payload or {}), plugin))
+        self.contexts.append((plugins.current_role(), plugins.current_remote(),
+                              plugins.browser_session_revoked()))
+        if self.handler is not None:
+            result = self.handler(dict(payload or {}), plugin)
+        else:
+            result = {"closed": True}
+        return {"plugin": plugin, "name": name, "result": result}
 
 
 def wait_job(svc, job_id, timeout=8.0):
@@ -223,6 +275,11 @@ class CoreTests(unittest.TestCase):
     def test_repo_has_no_upstream_anima_data_and_fts_schema_unindexed(self):
         import source_release
         files = source_release.collect()
+        optional_dir = ROOT / "optional" / "plugins" / "anima_tags"
+        if optional_dir.is_dir():
+            for path in optional_dir.rglob("*"):
+                if path.is_file() and "__pycache__" not in path.parts:
+                    files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         needles = (
             "".join(["adc4b6df", "2824a95c", "7993bbbf", "417e15f2", "55846c85", "89eb1f38", "0ab3f337", "844550b8"]),
             "".join(["7d0865fd", "9e881a85", "b6b0e31d", "9086028e", "f331c881"]),
@@ -230,7 +287,7 @@ class CoreTests(unittest.TestCase):
             "".join(["ANIMA", "提示词", "生成器"]),
         )
         for name, data in files.items():
-            if not name.startswith(("plugins/tag_library/", "plugins/anima_tags/", "tests/")):
+            if not name.startswith(("plugins/tag_library/", "optional/plugins/anima_tags/", "tests/")):
                 continue
             text = data.decode("utf-8-sig", "replace")
             for needle in needles:
@@ -947,7 +1004,7 @@ class ImportTests(Base):
         self.assertTrue(anima_result["applied"])
 
 
-class HfTagsTests(Base):
+class SnapshotDownloadTests(Base):
     def setUp(self):
         super().setUp()
         self.svc.imports_dir.mkdir(parents=True)
@@ -962,101 +1019,208 @@ class HfTagsTests(Base):
         self.addCleanup(fixture.stop)
         self.apply_snapshot([dict(id=2,name="old",category=4,post_count=5)])
 
-    def test_online_source_redirect_permission_and_disable(self):
-        import requests
-        pid = 'anima_tags'
-        source = CTX.consume_service('anima_tags.snapshot.v1', provider_plugin=pid)
-        route = TAG_ROUTES['POST', '/api/tag_library/v1/anima-tags']
-        self.assertTrue(route.local_browser_only)
-        self.assertFalse(source.facade.trusted)
-        catalog = {item['id']: item for item in plugins.catalog()}
-        self.assertEqual(catalog[pid]['group'], 'extension')
-        self.assertTrue(any(dep['provider'] == pid and dep['available']
-                            for dep in catalog['tag_library']['dependencies']))
-        for kwargs in (dict(role='viewer'), dict(remote='203.0.113.2')):
-            self.assertFalse(parse_response(call_route('GET', 'status', **kwargs))[2]['data']['hf_online'])
-        with patch.object(source.facade, 'has', return_value=False):
-            self.assertFalse(parse_response(call_route('GET', 'anima-tags'))[2]['data']['hf_online'])
-            self.assertEqual(call_route('POST', 'anima-tags')[0], 503)
-        with plugins.request_context('viewer', 'localhost'), self.assertRaises(CliError):
-            source.open(hf_tags.REVISION, None)
+    @contextlib.contextmanager
+    def provider_scope(self, box):
+        with patch.object(plugins, "capability_providers", side_effect=box.providers), \
+                patch.object(plugins, "discover", side_effect=box.loaded), \
+                patch.object(plugins, "call_capability", side_effect=box.capability):
+            with plugins.request_context("admin", "127.0.0.1", browser_check=box.browser):
+                yield box
 
-        self.apply_snapshot(
-            [dict(id=3, name='personal', category=0, post_count=4)],
-            translations={'personal': dict(translated='校对词', category='hair', classification_revision=1,
-                                           classification_decision_id='kept')},
-            decisions_list=[dict(id='kept', tag_name='personal', status='adopted', rules_version=3,
-                                 reason='manual', evidence_fingerprint='ev-x', created_at=1, resolved_at=2)])
+    @staticmethod
+    def reply(offset, block, eof):
+        return {
+            "offset": offset,
+            "block": base64.urlsafe_b64encode(block).decode("ascii"),
+            "eof": eof,
+        }
 
-        def reply(location=None):
-            response = requests.Response()
-            response.status_code = 302 if location else 200
-            if location:
-                response.headers['Location'] = location
-            response._content = self.path.read_bytes()
-            response._content_consumed = True
-            return response
+    def test_online_provider_discovery_requires_one_authorized_durable_capability(self):
+        route = TAG_ROUTES["POST", "/api/tag_library/v1/anima-tags"]
+        self.assertIs(route.local_browser_only, True)
+        self.assertIs(route.recheck_admin, True)
+        owner = MockSnapshotOwner()
+        box = MockSnapshotBox(owner)
+        self.assertIsNone(hf_tags.online_source(CTX))
+        with patch.object(plugins, "capability_providers", side_effect=box.providers), \
+                patch.object(plugins, "discover", side_effect=box.loaded), \
+                patch.object(plugins, "call_capability", side_effect=box.capability):
+            for role, remote in (("viewer", "127.0.0.1"), ("admin", "203.0.113.9")):
+                with plugins.request_context(role, remote):
+                    self.assertIsNone(hf_tags.online_source(CTX))
+            with plugins.request_context("admin", "127.0.0.1", browser_check=lambda: None):
+                self.assertIsNone(hf_tags.online_source(CTX))
+            with plugins.request_context("admin", "127.0.0.1", browser_check=box.browser):
+                self.assertIs(hf_tags.online_source(CTX), owner)
+                self.assertEqual(box.calls, [])
 
-        def download():
-            result = parse_response(call_route('POST', 'anima-tags', body={'proxy_port': 7890}))[2]
-            return wait_job(self.svc, result['data']['job_id'])
+        invalid_caps = [
+            [],
+            [{"plugin": "mock_snapshot", "version": 2, "kind": "action", "scope": "local", "admin_only": True}],
+            [{"plugin": "mock_snapshot", "version": 1, "kind": "source", "scope": "local", "admin_only": True}],
+            [{"plugin": "mock_snapshot", "version": 1, "kind": "action", "scope": "any", "admin_only": True}],
+            [{"plugin": "mock_snapshot", "version": 1, "kind": "action", "scope": "local", "admin_only": False}],
+            [{"plugin": "mock_snapshot", "version": 1, "kind": "action", "scope": "local", "admin_only": True},
+             {"plugin": "other_snapshot", "version": 1, "kind": "action", "scope": "local", "admin_only": True}],
+        ]
+        for caps in invalid_caps:
+            with self.subTest(caps=caps):
+                self.assertIsNone(hf_tags.online_source(CTX))
+                with self.provider_scope(MockSnapshotBox(caps=caps)):
+                    self.assertIsNone(hf_tags.online_source(CTX))
 
-        with patch.object(requests.Session, 'get', return_value=reply('https://unlisted.hf.co/f')) as get:
-            self.assertEqual(download()['error']['code'], 'permission_denied')
-            self.assertEqual(get.call_count, 1)
-        cdn = 'https://cas-bridge.xethub.hf.co/snapshot'
-        with patch.object(requests.Session, 'get', autospec=True, side_effect=[reply(cdn), reply()]) as get:
-            self.assertEqual(download()['result']['new_tags'], 1)
-            session, address = get.call_args.args
-            self.assertEqual(address, cdn)
-            self.assertFalse(session.trust_env)
-            self.assertEqual(session.proxies, {'https': 'http://127.0.0.1:7890'})
-            self.assertFalse(get.call_args.kwargs['allow_redirects'])
-        self.addCleanup(plugins.set_enabled, pid, True)
-        self.assertFalse(plugins.set_enabled(pid, False)['loaded'])
-        self.assertFalse(source.available(hf_tags.REVISION))
-        self.assertFalse(parse_response(call_route('GET', 'anima-tags'))[2]['data']['hf_online'])
-        self.assertEqual(call_route('POST', 'anima-tags')[0], 503)
-        self.assertTrue(self.svc.status()['hf_ready'])
-        self.assertEqual(self.svc.cli_search('new')['items'][0]['name'], 'new_artist')
-        self.assertEqual(self.svc.cli_search('personal')['items'][0]['translated'], '校对词')
-        decision = parse_response(call_route('GET', 'decision', q={'id': ['kept']}))[2]['data']['decision']
-        self.assertEqual((decision['status'], decision['reason']), ('adopted', 'manual'))
-        offline = parse_response(call_route('POST', 'anima-tags', body={'path': str(self.path)}))[2]
-        self.assertEqual(wait_job(self.svc, offline['data']['job_id'])['result']['new_tags'], 0)
-        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
-        self.assertTrue(parse_response(call_route('GET', 'status'))[2]['data']['hf_online'])
-        with patch.object(requests.Session, 'get', return_value=reply()):
-            self.assertEqual(download()['result']['new_tags'], 0)
+        for changes in (
+            {"owners": []},
+            {"owner": MockSnapshotOwner(sdk=0)},
+            {"owner": MockSnapshotOwner(execution="inprocess")},
+            {"owner": MockSnapshotOwner(on_demand=False)},
+            {"owner": MockSnapshotOwner(http=False)},
+        ):
+            with self.subTest(changes=changes):
+                candidate = changes.get("owner", owner)
+                probe = MockSnapshotBox(candidate)
+                if "owners" in changes:
+                    probe.owners = []
+                with self.provider_scope(probe):
+                    self.assertIsNone(hf_tags.online_source(CTX))
+                    self.assertEqual(probe.calls, [])
 
-    def test_retired_source_rolls_back_during_indexing(self):
-        pid = 'anima_tags'
-        source = CTX.consume_service('anima_tags.snapshot.v1', provider_plugin=pid)
+        with self.provider_scope(box):
+            self.assertTrue(parse_response(call_route("GET", "anima-tags"))[2]["data"]["hf_online"])
+            self.assertTrue(self.svc.status()["hf_online"])
+            box.visible = False
+            self.assertFalse(parse_response(call_route("GET", "anima-tags"))[2]["data"]["hf_online"])
+            status, _, envelope, _ = parse_response(call_route("POST", "anima-tags"))
+            self.assertEqual((status, envelope["error"]["code"]), (503, "source_unavailable"))
+            self.assertEqual(box.calls, [])
+
+    def test_mock_online_snapshot_streams_exact_blocks_with_admin_context(self):
+        raw = self.path.read_bytes()
+
+        def stream(payload, plugin):
+            if payload.get("close") is True:
+                return {"closed": True}
+            return self.reply(payload["offset"], raw if payload["offset"] == 0 else b"", True)
+
+        box = MockSnapshotBox(handler=stream)
+        with self.provider_scope(box):
+            started = hf_tags.start(self.svc, {"proxy_port": 7890})
+            result = wait_job(self.svc, started["job_id"])
+        self.assertEqual(result["status"], "done", result)
+        self.assertEqual(result["result"]["new_tags"], 1)
+        self.assertEqual(len(box.calls), 1)
+        name, payload, plugin = box.calls[0]
+        self.assertEqual((name, plugin), (hf_tags.SNAPSHOT, "mock_snapshot"))
+        self.assertEqual(set(payload), {"revision", "transfer", "offset", "proxy_port"})
+        self.assertEqual(payload["revision"], hf_tags.REVISION)
+        self.assertRegex(payload["transfer"], r"^[0-9a-f]{32}$")
+        self.assertEqual((payload["offset"], payload["proxy_port"]), (0, 7890))
+        self.assertEqual(box.contexts, [("admin", "127.0.0.1", False)])
+        self.assertTrue(self.svc.status()["hf_ready"])
+        self.assertEqual(self.svc.cli_search("new")["items"][0]["name"], "new_artist")
+
+    def _rollback_during_indexing(self, mode):
+        raw = self.path.read_bytes()
+
+        def stream(payload, plugin):
+            if payload.get("close") is True:
+                return {"closed": True}
+            return self.reply(0, raw, True)
+
+        box = MockSnapshotBox(handler=stream)
         entered, release = threading.Event(), threading.Event()
         rebuild = dbmod.rebuild_fts
 
         def pause(conn):
             rebuild(conn)
             entered.set()
-            self.assertTrue(release.wait(10))
+            if not release.wait(10):
+                raise RuntimeError("rollback pause timed out")
 
-        def snapshot(port):
-            yield self.path.read_bytes()
-
-        with patch.object(source, '_stream', snapshot), \
-                patch.object(dbmod, 'rebuild_fts', pause):
-            job = parse_response(call_route('POST', 'anima-tags'))[2]['data']
+        with patch.object(dbmod, "rebuild_fts", pause), self.provider_scope(box):
+            job = hf_tags.start(self.svc, {})
             try:
                 self.assertTrue(entered.wait(5))
-                self.assertEqual(call_route('POST', 'anima-tags')[0], 409)
-                self.assertTrue(plugins.reload_plugin(pid)['loaded'])
+                if mode == "generation":
+                    box.owners[:] = [MockSnapshotOwner()]
+                    box.owner = box.owners[0]
+                elif mode == "retired":
+                    box.owners[:] = []
+                else:
+                    box.live = False
             finally:
                 release.set()
-            self.assertEqual(wait_job(self.svc, job['job_id'])['status'], 'cancelled')
-        self.assertFalse(self.svc.status()['hf_ready'])
-        self.assertEqual(self.svc.status()['total_tags'], 1)
-        self.assertFalse(source.available(hf_tags.REVISION))
-        self.assertTrue(parse_response(call_route('GET', 'anima-tags'))[2]['data']['hf_online'])
+            result = wait_job(self.svc, job["job_id"])
+        self.assertEqual(result["status"], "cancelled", result)
+        self.assertFalse(self.svc.status()["hf_ready"])
+        self.assertEqual(self.svc.status()["total_tags"], 1)
+
+    def test_generation_change_rolls_back_during_indexing(self):
+        self._rollback_during_indexing("generation")
+
+    def test_retired_provider_rolls_back_during_indexing(self):
+        self._rollback_during_indexing("retired")
+
+    def test_revoked_admin_session_rolls_back_during_indexing(self):
+        self._rollback_during_indexing("revoked")
+
+    def test_mock_snapshot_validates_blocks_and_closes_only_still_owned_transfers(self):
+        bad_replies = [
+            ("wrong offset", lambda p: dict(self.reply(1, b"abcd", False))),
+            ("bad base64", lambda p: {"offset": 0, "block": "***", "eof": False}),
+            ("short block", lambda p: self.reply(0, b"abc", False)),
+            ("oversized block", lambda p: self.reply(0, b"1234567", False)),
+            ("early eof", lambda p: self.reply(0, b"abcd", True)),
+            ("non-boolean eof", lambda p: {"offset": 0, "block": base64.urlsafe_b64encode(b"abcd").decode(), "eof": 0}),
+            ("non-object result", lambda p: []),
+        ]
+        for label, result in bad_replies:
+            with self.subTest(label=label):
+                def handler(payload, plugin, result=result):
+                    if payload.get("close") is True:
+                        return {"closed": True}
+                    return result(payload)
+
+                box = MockSnapshotBox(handler=handler)
+                with patch.multiple(hf_tags, SIZE=8, CHUNK=4, MAX_BLOCK=6), self.provider_scope(box):
+                    with self.assertRaises(TagLibraryError) as caught:
+                        list(hf_tags._download(CTX, box.owner, None, lambda: None))
+                self.assertEqual(caught.exception.code, "bad_file")
+                close_calls = [payload for _, payload, _ in box.calls if payload.get("close") is True]
+                self.assertEqual(len(close_calls), 1)
+                self.assertEqual(set(close_calls[0]), {"revision", "transfer", "close"})
+                self.assertEqual(close_calls[0]["transfer"], box.calls[0][1]["transfer"])
+
+        raw = bytes(range(8))
+
+        def blocks(payload, plugin):
+            if payload.get("close") is True:
+                return {"closed": True}
+            start = payload["offset"]
+            return self.reply(start, raw[start:start + 4], start + 4 == len(raw))
+
+        box = MockSnapshotBox(handler=blocks)
+        with patch.multiple(hf_tags, SIZE=8, CHUNK=4, MAX_BLOCK=6), self.provider_scope(box):
+            chunks = list(hf_tags._download(CTX, box.owner, 7890, lambda: None))
+        self.assertEqual(chunks, [raw[:4], raw[4:]])
+        self.assertEqual(len(box.calls), 2)
+        self.assertEqual([call[1]["offset"] for call in box.calls], [0, 4])
+        self.assertTrue(all(call[1]["proxy_port"] == 7890 for call in box.calls))
+        self.assertFalse(any(call[1].get("close") is True for call in box.calls))
+
+        for mutation in ("generation", "revoked"):
+            with self.subTest(partial=mutation):
+                box = MockSnapshotBox(handler=blocks)
+                with patch.multiple(hf_tags, SIZE=8, CHUNK=4, MAX_BLOCK=6), self.provider_scope(box):
+                    stream = hf_tags._download(CTX, box.owner, None, lambda: None)
+                    self.assertEqual(next(stream), raw[:4])
+                    if mutation == "generation":
+                        box.owners[:] = [MockSnapshotOwner()]
+                    else:
+                        box.live = False
+                    before = len(box.calls)
+                    stream.close()
+                self.assertEqual(len(box.calls), before)
 
     def test_merge_keeps_existing_and_repeating_is_safe(self):
         for added in (1, 0):
@@ -1096,13 +1260,9 @@ class HfTagsTests(Base):
     def test_bad_digest_cancel_and_access(self):
         for extra in (dict(role="viewer"), dict(remote="203.0.113.20")):
             self.assertEqual(call_route("POST","anima-tags",**extra)[0], 403)
-        for body in ({"url":"https://example.org"}, {"proxy_port": -1}):
+        for body in ({"url":"https://example.org"}, {"proxy_port": -1},
+                     {"proxy_port": True}, {"path": str(self.path), "mode": "replace"}):
             self.assertEqual(call_route("POST","anima-tags",body=body)[0], 400)
-        source = CTX.consume_service("anima_tags.snapshot.v1", provider_plugin="anima_tags")
-        for url in ('https://other.example.org/tags.sqlite', 'http://huggingface.co/tags.sqlite',
-                    'https://user@huggingface.co/f', 'https://huggingface.co:444/f'):
-            with self.subTest(url=url), self.assertRaises(CliError):
-                source._checked_url(url)
         with patch.object(hf_tags, "SHA256", "0"*64):
             job = hf_tags.start(self.svc, {"path":str(self.path)})
             self.assertEqual(wait_job(self.svc, job["job_id"])["status"], "error")
@@ -1520,12 +1680,17 @@ class HttpTests(Base):
         admin_data = json.loads(raw)["data"]
         self.assertTrue(admin_data["can_write"])
         self.assertTrue(admin_data["local_admin"])
-        self.assertTrue(admin_data['hf_online'])
+        self.assertFalse(admin_data["hf_online"])
         endpoint = '/api/tag_library/v1/anima-tags'
-        status, _, raw = self.request('GET', endpoint, role='viewer')
-        self.assertFalse(json.loads(raw)['data']['hf_online'])
+        for role in ("viewer", "admin"):
+            status, _, raw = self.request('GET', endpoint, role=role)
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(raw)['data']['hf_online'])
         self.assertEqual(self.request('POST', endpoint, role='viewer', body={})[0], 403)
         self.assertEqual(self.request('POST', endpoint, body={'url': 'blocked'})[0], 400)
+        status, _, raw = self.request('POST', endpoint, body={})
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(raw)["error"]["code"], "source_unavailable")
         # viewer POST forbidden
         status, headers, raw = self.request("POST", "/api/tag_library/v1/import", role="viewer", body={"text": "a", "dry_run": True})
         self.assertEqual(status, 403)
