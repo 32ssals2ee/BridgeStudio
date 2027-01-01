@@ -55,9 +55,12 @@
     return {instance,key,target,label:field.label||key,stack:checkedLoraStack(group.stack),
       model:typeof model==='string'?model:''};
   }
-  function characterPatch(preview,instance,additions){
+  function selectedInstance(){
     const picker=document.getElementById('instanceSel');
-    if(!picker || picker.disabled || picker.value!==instance)throw Error('实例已变化，请重新选择角色');
+    return picker && !picker.disabled ? picker.value : '';
+  }
+  function characterPatch(preview,instance,additions){
+    if(!instance || selectedInstance()!==instance)throw Error('实例已变化，请重新选择角色');
     const {key}=characterTarget(preview,instance);
     if(!Array.isArray(additions))throw Error('请重新确认角色 LoRA');
     return additions.length?{ loraDrafts:{[key]:{append:additions}} }:{};
@@ -183,7 +186,7 @@
     if(!pending||window.agentBridgePanels?.current()!=='creative_studio')return;
     activeFrame().contentWindow.postMessage({type:'creative.mode',mode:pending},location.origin);pending='';
   }
-  window.BridgeWorkshop={workflow,open(mode){
+  window.BridgeWorkshop={workflow,instance:selectedInstance,open(mode){
     pending=mode;
     if(!window.agentBridgePanels?.open('creative_studio')){pending='';return false;}
     if(activeFrame()?.contentWindow.resumeWorkflow)deliver();
@@ -229,9 +232,9 @@
       if(m.action==='creative.inspect'){
         const stack=state.loraStack?checkedLoraStack(state.loraStack):null;
         stackPreview=m.editStack ? window.MimiDraft.snapshot() : null;
-        outfitPreview=m.wardrobe || m.character ? {draft:window.MimiDraft.snapshot(),
-          instance:document.getElementById('instanceSel')?.value,character:!!m.character,doc:frame.contentDocument} : null;
-        const character=m.character?characterTarget(outfitPreview.draft,outfitPreview.instance):undefined;
+        outfitPreview=m.wardrobe || m.characterLoras ? {draft:window.MimiDraft.snapshot(),
+          instance:document.getElementById('instanceSel')?.value,characterLoras:!!m.characterLoras,doc:frame.contentDocument} : null;
+        const characterLoras=m.characterLoras?characterTarget(outfitPreview.draft,outfitPreview.instance):undefined;
         stack?.forEach((row,i)=>{
           const {version}=state.loraStack[i];
           if(version)row.version=version;
@@ -239,7 +242,7 @@
         ticket=crypto.randomUUID();snapshot=current;generation=bus.generation();
         return reply({ticket,workflow:state.wf,slot,params,online:typeof launcher!=='undefined'&&launcher.online,
           negative:!!negative,negativeTarget,
-          stack,stackName:state.loraActiveKey,character});
+          stack,stackName:state.loraActiveKey,characterLoras});
       }
       if(!ticket || m.ticket!==ticket || snapshot!==current || generation!==bus.generation()) throw Error('创作台草稿有变化，请重新确认');
       if(m.action==='creative.lora'){
@@ -293,12 +296,12 @@
       }
       ticket='';stackPreview=null;
       if(typeof m.text!=='string'||typeof m.negative!=='string') throw Error('提示词格式无效');
-      if(m.character || outfitPreview?.character){
+      if(m.characterLoras || outfitPreview?.characterLoras){
         const preview=outfitPreview;
         outfitPreview=null;
-        if(!preview?.character || !m.character || preview.doc!==frame.contentDocument)
+        if(!preview?.characterLoras || !m.characterLoras || preview.doc!==frame.contentDocument)
           throw Error('角色或面板已变化，请重新确认');
-        const patch=characterPatch(preview.draft,preview.instance,m.character.additions);
+        const patch=characterPatch(preview.draft,preview.instance,m.characterLoras.additions);
         if(m.wardrobe)applyOutfit(preview.draft,m.wardrobe,m.text,m.negative,patch);
         else {
           if(m.negative.trim() && !negative)throw Error('当前模式没有唯一可写的反向提示词字段，请核对工作流');

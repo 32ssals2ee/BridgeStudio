@@ -42,7 +42,7 @@ export function openWardrobe(root,{doc,page,actor,target,initial,current,save,in
       await flush();
       current();
       const rev = S.rev;
-      const info = await bridge.request('creative.inspect',{wardrobe:true,character:!!loraLinks});
+      const info = await bridge.request('creative.inspect',{wardrobe:true,characterLoras:!!loraLinks});
       current();
       pageNegative({title:item.title,negative,sections:[]},info);
       const sent=await fillCharacter(info,{text:positive,negative,wardrobe:{actorId:item.id,rev,look}},loraLinks,()=>{

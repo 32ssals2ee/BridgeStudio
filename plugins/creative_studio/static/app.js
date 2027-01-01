@@ -373,7 +373,7 @@ async function fillCharacter(info,payload,links,current,question){
   let tools,review;
   if(links?.length){
     tools=await import('./character-loras.js');
-    review=await tools.review(info.character,[links],rev);
+    review=await tools.review(info.characterLoras,[links],rev);
     messages.push(...review.summary,...review.plans[0].messages);
   }
   current();
@@ -382,7 +382,7 @@ async function fillCharacter(info,payload,links,current,question){
     await tools.recheck(review);
     current();
     if(rev!==S.rev || dirty || saving || conflict)throw Error('工程已更新，请重新核对角色');
-    payload.character={additions:review.plans[0].additions};
+    payload.characterLoras={additions:review.plans[0].additions};
   }
   await bridge.request('creative.fill',{ticket:info.ticket,...payload});
   return true;
@@ -394,8 +394,8 @@ async function send(generating){
   const chosen=generating?s.pages.filter(p=>S.selection.has(p.id)):[];
   const pages=chosen.length?chosen:[pg];
   const groups=pages.map(p=>p.sections.flatMap(section=>section.characterUse?.loraLinks || []));
-  const character=groups.some(links=>links.length);
-  const info=await bridge.request('creative.inspect',character?{character:true}:{});
+  const characterLoras=groups.some(links=>links.length);
+  const info=await bridge.request('creative.inspect',characterLoras?{characterLoras}:{});
   function current(){
     if(pg!==S.p || s!==S.s || mode!==S.mode || S.rev!==rev || dirty || saving || conflict)
       throw Error('页面或工程已变化，请重新预览');
@@ -411,11 +411,11 @@ async function send(generating){
   }
   if(!info.online)throw Error('ComfyUI 离线，当前可以保存、回填或导出文稿');
   let tools,review,models;
-  if(character){
+  if(characterLoras){
     tools=await import('./character-loras.js');
-    review=await tools.review(info.character,groups,rev);
+    review=await tools.review(info.characterLoras,groups,rev);
     current();
-    models={scope:review.scope,target:info.character.target,stack:info.character.stack,
+    models={scope:review.scope,target:info.characterLoras.target,stack:info.characterLoras.stack,
       additions:review.plans.map(item=>item.additions)};
   }
   const plan=pages.map((p,index)=>{
@@ -437,8 +437,8 @@ async function send(generating){
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
       if(review)await tools.recheck(review);
-      const now=await bridge.request('creative.inspect',character?{character:true}:{});
-      if(review && JSON.stringify(now.character)!==JSON.stringify(info.character))throw Error('角色 LoRA 组或实例已切换，请重新预览');
+      const now=await bridge.request('creative.inspect',characterLoras?{characterLoras}:{});
+      if(review && JSON.stringify(now.characterLoras)!==JSON.stringify(info.characterLoras))throw Error('角色 LoRA 组或实例已切换，请重新预览');
       if(now.workflow!==wf||now.slot!==info.slot||JSON.stringify(now.negativeTarget)!==JSON.stringify(info.negativeTarget)||
          JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
       if(plan.length>1){

@@ -417,7 +417,8 @@ class Store:
                 require(type(p['rev']) is int and self.get(con, 'head') == p['rev'], '角色库已更新，请重新选衣', 'conflict')
                 return dict(rev=p['rev'])
             rev, doc = self.read(con)
-        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants', 'wardrobe', 'clothes', 'loraLinks')
+        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants',
+                  'wardrobe', 'clothes', 'lora', 'loraLinks')
         characters = [{key: c[key] for key in fields if key in c} for c in doc['characters'] if c.get('oc')]
         return dict(rev=rev, characters=characters, expressions=doc.get('expressions', []))
 

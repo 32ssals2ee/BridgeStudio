@@ -532,7 +532,7 @@ function useCharacter(actor,selected) {
     const text=checkChoice();
     await flush();
     const selected=choice.loraLinks;
-    const info=await bridge.request('creative.inspect',{character:!!selected});
+    const info=await bridge.request('creative.inspect',{characterLoras:!!selected});
     const sent=await fillCharacter(info,{text,negative:''},selected,()=>{
       if(text!==checkChoice() || selected!==choice.loraLinks)throw Error('角色选择已变化，请重新确认');
     },'将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？');

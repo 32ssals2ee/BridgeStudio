@@ -6,9 +6,9 @@ const weights = row=>'模型 '+row.strength+' / CLIP '+row.clipStrength;
 const issues = {missing:'缺失',ambiguous:'有同名文件'};
 
 function instance() {
-  const picker=window.parent.document.getElementById('instanceSel');
-  if(!picker?.value || picker.disabled)throw Error('实例正在切换或尚未就绪，请稍后重试');
-  return picker.value;
+  const selected=(window.BridgeWorkshop || window.parent.BridgeWorkshop)?.instance?.();
+  if(!selected)throw Error('实例正在切换或尚未就绪，请稍后重试');
+  return selected;
 }
 
 async function catalog(request) {
