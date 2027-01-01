@@ -123,11 +123,48 @@ def load_manifest(root: Path) -> dict | None:
     return data
 
 
-def _source_names() -> set[str]:
+def _source_policy():
     # 只信任维护工具随附的白名单；不加载升级包中的 Python 代码。
     import runpy
-    local = runpy.run_path(str(HERE / 'source_release.py'))
-    return local['source_names'](release=True)
+    return runpy.run_path(str(HERE / 'source_release.py'))
+
+
+def _source_names() -> set[str]:
+    return _source_policy()['source_names'](release=True)
+
+
+def _unchanged_bundle(target, folder, files):
+    root = target / folder
+    entries = set()
+    for name, digest in files.items():
+        path = _inside(target, name)
+        if not path.is_file() or path.stat().st_nlink != 1 or sha256(path) != digest:
+            return False
+        entries.add(path)
+        entries.update(parent for parent in path.parents if parent.is_relative_to(root))
+    # 逐层比对目录项，不遍历额外目录或跟随链接。
+    return all(child in entries for parent in entries if parent.is_dir() for child in parent.iterdir())
+
+
+def _former_bundles(target, old_manifest, new_manifest, preserved):
+    """只迁出与旧发行清单完全相符、现已独立发行的原装目录。"""
+    if not new_manifest or not old_manifest or old_manifest.get('profile') != 'source':
+        return {}
+    policy = _source_policy()
+    if policy['INVENTORY'] not in new_manifest['files']:
+        return {}
+    known = policy['source_names']()
+    old = old_manifest['files']
+    bundles = {}
+    for pid in policy['OPTIONAL']:
+        folder = 'plugins/' + pid
+        files = {name: digest for name, digest in old.items() if name.startswith(folder + '/')}
+        if (pid in preserved or folder + '/manifest.json' not in files
+                or folder + '/plugin.py' not in files or not files.keys() <= known):
+            continue
+        if _unchanged_bundle(target, folder, files):
+            bundles[folder] = files
+    return bundles
 
 
 def _core_plugins() -> set[str]:
@@ -280,10 +317,10 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
     new_manifest = load_manifest(source)
     if new_manifest:
         new_manifest = _verify_source(source, allowed)
-        prune = False
 
     # 先核验完整发行包，保留原始清单供后续装回校验；只缩小复制与清理范围。
     preserved = _preserved_plugins(target)
+    archived = _former_bundles(target, old_manifest, new_manifest, preserved) if backup and prune else {}
     protected = {rel for rel in allowed if rel.startswith('plugins/') and rel.split('/', 2)[1] in preserved}
 
     added, updated, skipped, removed = [], [], [], []
@@ -304,7 +341,7 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
         else:
             updated.append(rel)
 
-    if prune and old_manifest and looks_like_install(source):
+    if prune and not new_manifest and old_manifest and looks_like_install(source):
         for rel, digest in old_manifest['files'].items():
             if (rel not in allowed or rel in protected or not is_managed(rel) or is_protected(rel)
                     or rel.startswith(NEVER_PRUNE_PREFIXES) or _inside(source, rel).is_file()):
@@ -319,6 +356,8 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
     if backup:
         for rel in save:
             _inside(target, backup_rel + '/' + rel)
+        for rel in archived:
+            _inside(target, backup_rel + '/' + rel + '/manifest.json')
     if not dry_run:
         if backup:
             for rel in save:
@@ -326,6 +365,7 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
         done_added: list[str] = []
         done_updated: list[str] = []
         done_removed: list[str] = []
+        moved = []
         try:
             for rel in added + updated:
                 _atomic_copy(_inside(source, rel), _inside(target, rel))
@@ -335,10 +375,22 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
                 if sha256(path) == old_manifest['files'][rel]:
                     path.unlink()
                     done_removed.append(rel)
+            for rel, files in archived.items():
+                if not _unchanged_bundle(target, rel, files):
+                    raise ValueError(f'原装扩展在升级过程中发生变化：{rel}')
+                destination = _inside(target, backup_rel + '/' + rel + '/manifest.json').parent
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                (target / rel).rename(destination)
+                moved.append(rel)
             if new_manifest and source != target:
                 _atomic_copy(_inside(source, MANIFEST), _inside(target, MANIFEST))
         except Exception as cause:
             failures = []
+            for rel in reversed(moved):
+                try:
+                    (target / backup_rel / rel).rename(target / rel)
+                except OSError:
+                    failures.append(rel)
             for rel in reversed(done_added):
                 try:
                     _inside(target, rel).unlink(missing_ok=True)
@@ -362,7 +414,8 @@ def upgrade(source: Path, target: Path, *, dry_run: bool = False, backup: bool =
         'from_version': (old_manifest or {}).get('version'),
         'to_version': (new_manifest or {}).get('version'),
         'added': added, 'updated': updated, 'skipped': skipped, 'removed': removed,
-        'backup_dir': str(target / backup_rel) if backup and save else '',
+        'archived_plugins': list(archived),
+        'backup_dir': str(target / backup_rel) if backup and (save or archived) else '',
     }
 
 
@@ -409,6 +462,8 @@ def main() -> int:
             print(f"  {label}（前 10 个）：" + ", ".join(items[:10]) + (" …" if len(items) > 10 else ""))
     if res["backup_dir"]:
         print(f"  备份：{res['backup_dir']}")
+    if res['archived_plugins']:
+        print('  原装扩展移入升级备份，按需安装同版独立包：' + '、'.join(res['archived_plugins']))
     if not res["dry_run"]:
         print("完成。如果面板/ComfyUI 正在跑，重启它们后生效。")
     return 0
