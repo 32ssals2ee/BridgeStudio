@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from .. import plugins, registry, sqlite_util
 from ..output import CliError
@@ -175,9 +176,9 @@ def perform(db, run, step, data, stopping):
         return step['pool']
     if kind in ('tags', 'images'):
         if kind == 'tags':
-            result = plugins.call_capability('wordstats.count', {'text': data['caption']}, plugin='wordstats')['result']
-            count = result.get('unique')
-            require(type(count) is int, '词频插件返回格式无效')
+            # Keep the original delimiter and normalization rules for saved flows.
+            tags = (' '.join(part.casefold().split()) for part in re.split(r'[,，\r\n]+', data['caption']))
+            count = len({tag for tag in tags if tag})
             label = '去重词数'
         else:
             count = len(data['images'])
