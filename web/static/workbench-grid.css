@@ -31,6 +31,14 @@
   flex:1 1 8em;width:8em;min-width:0;max-width:100%;min-height:30px;padding:4px 6px;
   color:var(--fg);background:var(--field);border:1px solid var(--line);border-radius:8px;font-size:13px;
 }
+:is(#tab-gen,#tab-adapt,body) .wb-tools .wb-focus {
+  width:auto;min-width:0;max-width:min(100%,16em);min-height:30px;padding:4px 8px;
+  background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;
+  font:500 13px/1.5 var(--ui-font);cursor:pointer;text-overflow:ellipsis;
+}
+:is(#tab-gen,#tab-adapt,body) .wb-tools .wb-exit-focus {
+  color:var(--accent);background:var(--accent-soft);border-color:var(--accent);
+}
 .wb-shelf {flex:1 1 180px}
 .wb-notice {font-size:12px;color:var(--warn)}
 :is(#tab-gen,#tab-adapt,body) :is(.wb-tools,.wb-bar,.wb-presets)>button {

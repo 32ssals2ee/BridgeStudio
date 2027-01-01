@@ -172,6 +172,7 @@ function browser(storage) {
     get offsetHeight() { return 70; }
     getBoundingClientRect() { return {top:0, left:0}; }
     setAttribute(name, value) { this[name] = value; }
+    focus() {}
     matches() { return false; }
     setPointerCapture(id) { this.captured = id; }
     hasPointerCapture(id) { return this.captured === id; }
@@ -193,12 +194,12 @@ function browser(storage) {
   const host = node(), toolbar = node();
   const items = cards.map(item => ({...item, label:item.id, node:node()}));
   const mount = (key = 'test') => window.WorkbenchGrid.mount(host, {toolbar, items, key});
-  mount();
+  const api = mount();
   toolbar.children[0].onclick();
   const tile = () => host.children[0];
   const handle = () => tile().children[0].children[0];
   const hide = () => tile().children[0].children[1].onclick();
-  return {window, host, toolbar, mount, tile, handle, hide, items, node};
+  return {window, host, toolbar, mount, api, tile, handle, hide, items, node};
 }
 
 test('named layouts snapshot each breakpoint, reset independently and survive workflow and module changes', () => {
@@ -338,4 +339,114 @@ test('pointer cancellation, escape, lost capture and redraw roll back; a complet
   assert.equal(tile().style.left, position);
   toolbar.children[2].onclick();
   assert.equal(tile().style.left, '0px');
+});
+
+test('focus mode shows one full-width natural module without touching saved layout, presets or hidden list', () => {
+  const key = ['bridge', 'workbench', 'v1'].join('.') + '/test';
+  const saved = {
+    version:1, hidden:['output'],
+    views:{12:[{id:'prompt', x:0, w:8, height:120}, {id:'seed', x:8, w:4, height:null}]},
+    presets:[{name:'工作', hidden:['output'], views:{12:[{id:'prompt', x:0, w:8, height:120}]}}]
+  };
+  const data = new Map([[key, JSON.stringify(saved)]]);
+  const {host, toolbar, mount, items} = browser({
+    getItem:id=>data.get(id), setItem:(id, raw)=>data.set(id, raw)
+  });
+  const picker = toolbar.children[4];
+  const exit = toolbar.children[5];
+  toolbar.children[0].onclick();
+  assert.equal(host.classList.contains('wb-editing'), false);
+  const tile = id => host.children.find(node => node.dataset.wbId === id);
+  const visible = () => [...host.children].filter(node => node.dataset.wbId && !node.classList.contains('wb-hidden'));
+  assert.equal(tile('output').classList.contains('wb-hidden'), true);
+  const hiddenOption = picker.children.find(option => option.value === 'output');
+  assert.equal(hiddenOption.disabled, false);
+  picker.value = 'output';
+  picker.onchange();
+  assert.equal(host.classList.contains('wb-focused'), true);
+  assert.equal(host.dataset.wbFocus, 'output');
+  assert.deepEqual(visible().map(node => node.dataset.wbId), ['output']);
+  assert.equal(tile('output').classList.contains('wb-hidden'), false);
+  assert.equal(tile('output').style.left, '0px');
+  assert.equal(tile('output').style.width, '920px');
+  assert.equal(tile('output').style.height, '210px');
+  assert.equal(host.style.height, '210px');
+  const body = tile('output').children[1];
+  assert.equal(body.classList.contains('wb-fixed'), false);
+  assert.equal(body.style.height, '');
+  assert.equal(toolbar.children[0].hidden, true);
+  assert.equal(toolbar.children[2].hidden, true);
+  assert.equal(toolbar.children[3].hidden, true);
+  assert.equal(picker.hidden, false);
+  assert.equal(exit.hidden, false);
+  assert.equal(data.get(key), JSON.stringify(saved));
+  exit.onclick();
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(host.dataset.wbFocus, '');
+  assert.equal(tile('output').classList.contains('wb-hidden'), true);
+  assert.equal(toolbar.children[0].hidden, false);
+  assert.equal(toolbar.children[3].hidden, true);
+  assert.equal(exit.hidden, true);
+  assert.equal(picker.value, '');
+  assert.equal(data.get(key), JSON.stringify(saved));
+  // A reveal from a shortcut or preset while focused only redirects the temporary view.
+  picker.value = 'prompt';
+  picker.onchange();
+  const api = mount();
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  api.reveal('seed');
+  assert.equal(host.dataset.wbFocus, 'seed');
+  assert.deepEqual(visible().map(node => node.dataset.wbId), ['seed']);
+  assert.equal(data.get(key), JSON.stringify(saved));
+  api.reveal('output');
+  assert.equal(host.dataset.wbFocus, 'output');
+  assert.equal(data.get(key), JSON.stringify(saved));
+  // Removing a focused module is a target disappearance and falls back to normal layout.
+  items.splice(1, 1);
+  mount();
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(host.dataset.wbFocus, '');
+  assert.equal(data.get(key), JSON.stringify(saved));
+});
+
+test('focus survives same-key remount, resets on workflow change, and drops inactive or missing targets', () => {
+  const data = new Map();
+  const {host, toolbar, mount, items} = browser({
+    getItem:id=>data.get(id), setItem:(id, raw)=>data.set(id, raw)
+  });
+  const picker = () => toolbar.children[4];
+  toolbar.children[0].onclick();
+  assert.equal(host.classList.contains('wb-editing'), false);
+  const tile = id => host.children.find(node => node.dataset.wbId === id);
+  const focus = id => { picker().value = id; picker().onchange(); };
+  focus('prompt');
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  mount('test');
+  assert.equal(host.classList.contains('wb-focused'), true);
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  assert.equal(tile('prompt').style.width, '920px');
+  assert.equal(tile('prompt').classList.contains('wb-hidden'), false);
+  assert.equal(host.classList.contains('wb-editing'), false);
+  assert.equal(picker().hidden, false);
+  assert.equal(toolbar.children[0].hidden, true);
+  const other = mount('other');
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(host.dataset.wbFocus, '');
+  focus('prompt');
+  items[0].node.style.display = 'none';
+  other.refresh();
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(picker().children.find(option => option.value === 'prompt').disabled, true);
+  assert.equal(picker().children.find(option => option.value === 'prompt').hidden, true);
+  items[0].node.style.display = '';
+  other.refresh();
+  focus('prompt');
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  toolbar.children[0].onclick();
+  assert.equal(host.classList.contains('wb-editing'), true);
+  assert.equal(picker().hidden, true);
+  assert.equal(toolbar.children[3].hidden, false);
+  toolbar.children[0].onclick();
+  assert.equal(picker().hidden, false);
+  assert.equal(data.size, 0);
 });
