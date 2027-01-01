@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>平面构成与观察</title>
+  <link rel="stylesheet" href="./view.css">
+  <script type="module" src="./view.js"></script>
+</head>
+<body>
+  <header>
+    <nav aria-label="观察方式">
+      <button data-mode="blocks" aria-pressed="true">平面构成</button>
+      <button data-mode="original" aria-pressed="false">原图</button>
+      <button data-mode="gray" aria-pressed="false">灰阶</button>
+      <button data-mode="binary" aria-pressed="false">黑白</button>
+    </nav>
+    <label id="levels" hidden>阈值 <input type="range" id="threshold" min="1" max="255" value="128"><output for="threshold" id="value">128</output></label>
+    <label><input type="checkbox" id="boxes">编译框</label>
+    <button id="pick">＋ 导入成图对照</button>
+    <input hidden id="file" type="file" accept="image/png,image/jpeg,image/webp">
+  </header>
+  <main>
+    <section>
+      <div id="stage"><canvas id="canvas" width="1" height="1" aria-label="预演快照与构成画布"></canvas></div>
+      <div id="compare" hidden>
+        <label>成图 <input type="range" id="split" value="50" min="0" max="100" aria-label="左侧成图占比"> 预览</label>
+        <button id="remove">移除对照</button>
+      </div>
+      <footer><span id="size"></span><span id="status" role="status">等待预演快照…</span></footer>
+    </section>
+    <aside>
+      <div class="heading"><strong>构成图层</strong><span id="count"></span><button id="reset">重置色块</button></div>
+      <div id="layers" role="group" aria-label="图层，前景在上"></div>
+      <div class="editor">
+        <strong id="name">未选中</strong>
+        <div id="detail"></div>
+        <div class="tools"><label><input type="color" id="tint" disabled>色块颜色</label><label><input type="checkbox" id="hide" disabled>隐藏本层</label></div>
+        <p>色块按编译框示意，非最终入模框。换色和隐藏只影响本页预览，不修改原场景。</p>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>
