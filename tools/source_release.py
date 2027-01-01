@@ -205,6 +205,7 @@ GROUPS['plugins/training'] = 'store.py backend.py runner.py README.md'
 GROUPS['plugins/training/static'] = 'index.html app.css app.js'
 GROUPS['tests'] += ' test_training.py training.test.cjs'
 GROUPS['py/agentbridge'] += ' worker_panel.py'
+GROUPS['tests'] += ' test_qq_process.py'
 
 # 开发树和独立打包工具共用完整白名单。正式发行仅带可选包摘要和离线使用说明。
 OPTIONAL = ('qqcollect', 'qqinbox')
