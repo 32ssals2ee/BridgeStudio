@@ -121,7 +121,7 @@ function renderGalleryDetail(meta, item, path) {
     var previewBtn = el('button', 'btn', '预览');
     previewBtn.type = 'button';
     previewBtn.addEventListener('click', function () {
-      openPreview(withToken(previewUrl), item && item.name ? String(item.name) : '预览');
+      openPreview(withToken(previewUrl), item && item.name ? String(item.name) : '预览', 'gallery', previewBtn);
     });
     actions.appendChild(previewBtn);
   }

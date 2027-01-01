@@ -47,29 +47,12 @@ function assetActions(item, trash, dialog, body) {
   }
   if (!item.variants.some(v => v.role === 'original')) return;
   const view = el('button', 'btn', '查看原图');
-  const photo = el('img', 'asset-original');
-  photo.alt = '资源 #' + id + ' 原图';
-  photo.hidden = true;
-  photo.referrerPolicy = 'no-referrer';
   view.onclick = () => {
-    photo.hidden = !photo.hidden;
-    view.textContent = photo.hidden ? '查看原图' : '收起原图';
-    if (!photo.hidden && !photo.hasAttribute('src')) {
-      view.disabled = true;
-      view.textContent = '正在读取原图…';
-      photo.onload = () => { view.disabled = false; view.textContent = '收起原图'; };
-      photo.onerror = () => {
-        photo.hidden = true;
-        photo.removeAttribute('src');
-        view.disabled = false;
-        view.textContent = '重试原图';
-        if (dialog.open && photo.isConnected) toast('原图不可用，请检查资源和存储位置。', 'err');
-      };
-      photo.src = withToken('/api/intake/assets/original?' + new URLSearchParams({id,scope:item.scope}));
-    }
+    const {scope,resource_id,version} = item;
+    const query = new URLSearchParams(resource_id && version ? {scope,resource_id,version} : {scope,id});
+    return openPreview('/api/intake/assets/original?' + query, '资源 #' + id + ' 原图', 'material', view);
   };
   row.append(view);
-  body.append(photo);
 }
 
 function tagEditor(item, body, seq) {

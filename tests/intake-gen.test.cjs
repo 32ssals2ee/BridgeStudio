@@ -74,7 +74,7 @@ function harness(){
     },
     document:{createElement:tag=>new El(tag)},
     toast:(message,kind)=>calls.toasts.push([message,kind]),
-    openPreview:(url,name)=>calls.previews.push([url,name]),
+    openPreview:(...args)=>calls.previews.push(args),
     downloadViaFetch:(url,name)=>calls.downloads.push([url,name]),
     console,
   });
@@ -288,8 +288,9 @@ test('genImageCard renders temp preview URL and disables local import/download',
   assert.equal(card.buttons('导入提示词库')[0].disabled,true);
   assert.equal(card.buttons('下载')[0].disabled,true);
   assert.match(card.buttons('导入画风库')[0].title,/无法导入\/下载/);
-  card.buttons('预览')[0].listeners.click[0]();
-  assert.deepEqual(calls.previews,[[url,'prev.png']]);
+  const preview=card.buttons('预览')[0];
+  preview.listeners.click[0]();
+  assert.deepEqual(calls.previews.slice(),[[url,'prev.png','task',preview]]);
   assert.equal(calls.downloads.length,0);
 });
 

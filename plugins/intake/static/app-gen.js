@@ -402,7 +402,7 @@ function genImageCard(item) {
   previewBtn.type = 'button';
   previewBtn.addEventListener('click', function () {
     if (!url) { toast('这张图没有可用地址', 'warn'); return; }
-    openPreview(withToken(url), name);
+    openPreview(withToken(url), name, 'task', previewBtn);
   });
   actions.appendChild(previewBtn);
 

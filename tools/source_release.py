@@ -84,6 +84,7 @@ GROUPS['tests'] += ' test_group_files.py test_release_privacy.py test_instances.
 GROUPS['py/agentbridge'] += ' model_paths.py'
 GROUPS['web/static'] += ' setup-paths.js'
 GROUPS['web/static'] += ' shelf-viewer.js library-viewer.js library-viewer.css'
+GROUPS['tests'] += ' library-viewer.test.cjs'
 GROUPS['py/agentbridge/services'] += ' prompt_sources.py prompt_tuning.py prompt_native.py prompt_library.py'
 GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'
 GROUPS['py/agentbridge/services'] += ' batch_worker.py'

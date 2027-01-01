@@ -40,7 +40,7 @@ class Node {
   }
 }
 async function panel(extra = {}) {
-  const nodes = {}, calls = [], events = [], listeners = {}, prompts = [];
+  const nodes = {}, calls = [], events = [], listeners = {}, prompts = [], viewerCalls = [];
   for (const match of html.matchAll(/<(\w+) [^>]*id="(\w+)"[^>]*>/g)) {
     const node = nodes[match[2]] = new Node(match[1]);
     for (const field of match[0].matchAll(/(value|min|max|step)="([^"]+)"/g)) node[field[1]] = field[2];
@@ -87,9 +87,17 @@ async function panel(extra = {}) {
   context.BridgeSDK.createPoller = timers.BridgeSDK.createPoller;
   vm.runInNewContext(bindings, context);
   context.BridgeAgentBindings = context.window.BridgeAgentBindings;
-  vm.runInNewContext(script, context);
+  context.__loadViewer = async () => ({
+    openViewer: async (items, index, trigger) => {
+      viewerCalls.push({items, index, trigger});
+      return true;
+    },
+  });
+  vm.runInNewContext(
+    script.replace("await import('/static/library-viewer.js')", 'await __loadViewer()'),
+    context);
   await new Promise(resolve => setImmediate(resolve));
-  return {nodes, calls, events, listeners, context, prompts, state, api, data};
+  return {nodes, calls, events, listeners, context, prompts, state, api, data, viewerCalls};
 }
 
 test('authoritative state publishes to the same-origin host and stops on panel exit', async () => {
@@ -227,7 +235,7 @@ test('job recovery, cancellation, installation and versioned cache cleanup', asy
 });
 
 test('unsynced index falls back to original-bearing library rows, retaining the version', async () => {
-  const {nodes, calls, api} = await panel();
+  const {nodes, calls, api, viewerCalls} = await panel();
   let page = 0;
   api.assets = () => ({scope:'lib', items:page++ ? [{...ref, has_original:true}, {has_original:false}] : []});
   await nodes.search.onclick();
@@ -237,8 +245,24 @@ test('unsynced index falls back to original-bearing library rows, retaining the 
   await nodes.library.find('加入').onclick();
   const preview = nodes.items.children[0].children[0];
   await preview.onclick();
-  assert.match(nodes.viewer.children.at(-1).src, /original.*version=v1/);
+  assert.equal(viewerCalls.length, 1);
+  assert.equal(viewerCalls[0].index, 0);
+  assert.equal(viewerCalls[0].trigger, preview);
+  const opened = Array.from(viewerCalls[0].items);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].title, 'lib · r1 · v1');
+  assert.equal(opened[0].scene, 'material');
+  assert.match(opened[0].src, /original.*version=v1/);
   assert.match(preview.children[0].src, /version=v1&size=320/);
+  assert.equal(nodes.viewer, undefined);
+});
+
+test('training page loads the shared viewer on demand and keeps frozen result versions', () => {
+  assert.match(html, /<script type="module" src="\/static\/library-viewer\.js"><\/script>/);
+  assert.doesNotMatch(html, /id="viewer"/);
+  assert.match(script, /openViewer\(\[\{title:label\(item\),src,scene:'material'\}\],0,preview\)/);
+  assert.equal(script.includes('关闭原图'), false);
+  assert.match(html, /id="snapshot"/);
 });
 
 test('snapshot is independent of the editing form and displays the installed collection', async () => {
@@ -260,17 +284,28 @@ test('snapshot is independent of the editing form and displays the installed col
 
 test('resource collection and picture show frozen results without the training panel', async () => {
   const nodes = new Map();
+  const viewerCalls = [];
   function byId(id) {
     if (!nodes.has(id)) nodes.set(id, new Node('div'));
     return nodes.get(id);
   }
-  const context = vm.createContext({URL, URLSearchParams, location:{pathname:'/'}, addEventListener() {},
+  const context = vm.createContext({URL, URLSearchParams,
+    location:{pathname:'/plugin/intake/', origin:'http://localhost', href:'http://localhost/plugin/intake/'},
+    addEventListener() {},
+    BridgeSDK:{safeUrl:url => /^https?:/.test(String(url)) ? '' : String(url)},
+    __loadViewer:async () => ({openViewer:async (items, index, trigger) => {
+      viewerCalls.push({items, index, trigger});
+      return true;
+    }}),
     document:{body:new Node('body'), createElement:tag => new Node(tag), getElementById:byId, querySelectorAll:() => []},
     Option:class extends Node { constructor(label, value) { super('option', label, value); } }});
   context.window = context.parent = context;
   for (const name of ['logic', 'app-core', 'app-styles', 'app-ingest', 'app-manage']) {
     const file = require.resolve('../plugins/intake/static/' + name + '.js');
-    vm.runInContext(fs.readFileSync(file, 'utf8'), context, {filename:file});
+    let source = fs.readFileSync(file, 'utf8');
+    if (name === 'app-core') source = source.replace(
+      "await import('/static/library-viewer.js')", 'await __loadViewer()');
+    vm.runInContext(source, context, {filename:file});
   }
   const registration = {operation_id:'op', count:2, collection:'sample', dataset:{id:'d', name:'study', revision:3, config},
     result:{name:'trained.safetensors', version:'a'.repeat(64)}};
@@ -293,6 +328,23 @@ test('resource collection and picture show frozen results without the training p
   for (const label of ['炼制结果 · study · v3 · 第 1 / 2 张', '<night>', 'manual', 'trained.safetensors', 'a'.repeat(64)]) {
     assert.ok(body.find(label), label + ' ' + byId('asset-feedback').textContent);
   }
+  const originalView = body.find('查看原图');
+  assert.ok(originalView);
+  await originalView.onclick();
+  assert.equal(viewerCalls.length, 1);
+  const openedAsset = Array.from(viewerCalls[0].items);
+  assert.equal(viewerCalls[0].index, 0);
+  assert.equal(viewerCalls[0].trigger, originalView);
+  assert.equal(openedAsset[0].title, '资源 #4 原图');
+  assert.equal(openedAsset[0].scene, 'material');
+  assert.equal(openedAsset[0].src, '/api/intake/assets/original?scope=lib&resource_id=r1&version=v1');
+  await context.openPreview('/api/gallery/thumb?scope=lib&relative=a.png&size=640', '图库图', 'gallery', originalView);
+  await context.openPreview('/api/progress/image?id=one', '任务图', 'task', originalView);
+  assert.deepEqual(Array.from(viewerCalls.slice(1), call => call.items[0].scene), ['gallery', 'task']);
+  assert.deepEqual(Array.from(viewerCalls.slice(1), call => call.trigger), [originalView, originalView]);
+  const beforeInvalid = viewerCalls.length;
+  await context.openPreview('https://outside.invalid/image.png', '外链', 'material', originalView);
+  assert.equal(viewerCalls.length, beforeInvalid);
   byId('asset-collection').value = '';
   await context.loadAssets();
   assert.equal(byId('asset-registration').children.length, 0);

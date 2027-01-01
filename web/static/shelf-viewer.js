@@ -2,13 +2,14 @@
 (function (win, doc) {
   'use strict';
   const el = id => doc.getElementById(id);
-  const local = () => !!win.agentBridgePanels?.localAdmin?.();
+  const local = () => win.agentBridgePanels?.localAdmin?.() ?? win.StudioImages?.localAdmin === true;
   const assets = '/api/intake/assets';
   const text = value => typeof value === 'string' ? value : '';
   const list = value => Array.isArray(value) ? value : [];
   const sameWork = (a,b) => a?.work_id === b.work_id && a.role === b.role && a.sha256 === b.sha256;
 
   function fromRecord(record = {}) {
+    if (!record) return {};
     const model = text(record.model) || text(record.model?.unet);
     const chain = list(record.model_chain);
     const models = chain.length ? chain.map((name,i) => ({stage:'阶段 ' + (i+1), name})) : model ? [{name:model}] : [];
@@ -64,29 +65,34 @@
       const query = new URLSearchParams({work_id:workRef.work_id, role:workRef.role, sha256:workRef.sha256});
       url = '/api/creative_studio/preview-file?'+query;
       readMetadata = (full,signal) => snapshot(workRef,null,full,signal);
-    } else if (ref) {
+    } else if (work_id) {
+      if (!local()) return;
+      readMetadata ||= (full,signal) => snapshot(null,work_id,full,signal);
+    } else if (ref && (local() || win.INTAKE_STANDALONE)) {
       if (!ref.scope || !(ref.id || ref.resource_id && ref.version)) return;
       const query = new URLSearchParams(ref);
       if (!url.startsWith(assets+'/original?')) preview = assets+'/preview?'+query+'&size=640';
       url = assets+'/original?'+query;
       readMetadata = assetReader(ref);
-    } else if (work_id) {
-      if (!local()) return;
-      readMetadata = (full,signal) => snapshot(null,work_id,full,signal);
+    } else if (ref) {
+      // Only the already supplied preview may be shown. Don't promote it to the original.
+      if (!url.startsWith(assets+'/preview?')) return;
+      preview = '';
     }
     if (!url) return;
     const name = text(entry.title || entry.name).slice(0,180) || '图片 '+(index+1);
     const scene = entry.scene || (work_id ? 'history' : 'material');
     const permissions = entry.capabilities || {};
     const access = local() || !!win.INTAKE_STANDALONE && !!ref;
-    const history = access && typeof readMetadata === 'function';
+    const history = access && permissions.sidebar !== false && typeof readMetadata === 'function';
     const style = permissions.style !== false && (history || ['character','wardrobe','style','material','history'].includes(scene));
     const metadata = permissions.metadata !== false && history;
     const actions = typeof entry.actions === 'function' && permissions.actions !== false;
     const thumb = win.BridgeSDK.safeUrl(entry.thumb) || (workRef ? url+'&size=320' : preview || (entry.image && url));
     return {external:true, previewOnly:true, source:'preview', kind:'image', name, relative:name, url, preview, thumb,
-      scene, readMetadata:history ? readMetadata : null, actions:actions ? entry.actions : null,
-      capabilities:{style,metadata,actions,plugins:local() && permissions.plugins !== false,
+      scene, record:!!ref && !work_id && !workRef, readMetadata:history ? readMetadata : null, actions:actions ? entry.actions : null,
+      capabilities:{style,metadata,actions,sidebar:permissions.sidebar !== false,toolbar:permissions.toolbar !== false,
+        plugins:local() && permissions.plugins !== false && permissions.sidebar !== false,
         thumbnails:permissions.thumbnails !== false, compare:permissions.compare !== false}};
   }
 
@@ -159,19 +165,19 @@
     const ui = win.StudioUI?.viewer;
     const scene = item.scene || (item.external ? 'preview' : 'gallery');
     const caps = item.capabilities || {};
-    const details = !item.previewOnly;
-    const gallery = !item.external && item.kind==='image';
-    const capabilities = {...caps,plugins:local() && caps.plugins !== false && (details || !!item.scene),
+    const details = !item.previewOnly && caps.details !== false;
+    const gallery = !item.external && item.kind==='image' && !item.previewOnly;
+    const capabilities = {...caps,plugins:local() && caps.sidebar !== false && caps.plugins !== false && (details || !!item.scene),
       thumbnails:session.items.length>1 && caps.thumbnails !== false};
     const context = {scene,capabilities};
     const plugins = capabilities.plugins ? ui?.modules(context) || [] : [];
     const modules = [];
-    if (gallery || caps.style) modules.push({id:'style',title:'历史画风'});
-    if (gallery || caps.metadata) modules.push({id:'metadata',title:'完整元数据',collapsed:true});
+    if (gallery ? caps.style !== false : caps.style) modules.push({id:'style',title:gallery || item.record ? '图片记录的画风' : '历史画风'});
+    if (gallery ? caps.metadata !== false : caps.metadata) modules.push({id:'metadata',title:'完整元数据',collapsed:true});
     if (caps.actions) modules.push({id:'actions',title:'图片操作'});
     if (details) modules.push({id:'details',title:'作品详情'});
     modules.push(...plugins);
-    capabilities.sidebar = modules.length>0;
+    capabilities.sidebar = caps.sidebar !== false && modules.length>0;
     const defaults = {order:modules.map(m=>m.id),hidden:[],collapsed:modules.filter(m=>m.collapsed).map(m=>m.id),
       sidebar:'right',toolbar:true,thumbnails:false,promptStyle:'color',openMode:'fit',wheel:'zoom'};
     const options = {scene,modules,defaults,capabilities};
@@ -183,7 +189,7 @@
     const sidebar = modules.some(module=>visible(module.id));
     box.classList.toggle('ms-preview-only',!sidebar);
     box.classList.toggle('ms-left',layout.sidebar==='left');
-    box.classList.toggle('ms-no-tools',!layout.toolbar);
+    box.classList.toggle('ms-no-tools',caps.toolbar===false || !layout.toolbar);
     box.classList.toggle('ms-plain',layout.promptStyle==='plain');
     box.style.setProperty('--viewer-width',layout.width ? layout.width+'px' : 'clamp(312px,29vw,468px)');
     configure.hidden = !ui;
@@ -202,7 +208,7 @@
       const {signal} = request;
       body.replaceChildren();
       try {
-        if (id==='actions') return item.actions(body,{show,close,signal});
+        if (id==='actions') return await item.actions(body,{show,close,signal,button,node,copy});
         const plugin = plugins.find(p=>p.id===id);
         if (plugin) {
           const dispose = plugin.mount(body,{...context,signal,index:session.index,title:item.name});

@@ -618,7 +618,13 @@
       wrapChoice(a);
       wrapChoice(b);
     }
-    controls.append(button('查看大图', () => dialog('生成结果', photo(pictures[b.value]))));
+    const inspect = button('查看图片', guard(async () => {
+      const {openViewer} = await import('/static/library-viewer.js');
+      if (!inspect.isConnected) return;
+      const album = pictures.map(item => ({title:item.filename,src:item.url,scene:'task',work_id:item.work_id}));
+      return openViewer(album,Number(b.value),inspect);
+    }));
+    controls.append(inspect);
     controls.append(button('发到创作中心', () => window.ToolflowCreative.output(pictures[b.value])));
   }
   function watch(id) {
