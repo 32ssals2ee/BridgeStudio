@@ -326,6 +326,10 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
       }
       (groups.get(group) || toolbar).append(action);
     }
+    if(actor?.id && outfit && globalThis.window?.parent?.MimiWorks?.related) {
+      const ids = Object.fromEntries(['scope','setId','styleId','viewId'].filter(k=>look[k]).map(k=>[k,look[k]]));
+      toolbar.append(button('查看关联原图',()=>window.parent.MimiWorks.related({wardrobe:{actorId:actor.id,look:ids}})));
+    }
     detail.append(error,toolbar);
   }
   const start=byId(actors,actorId);

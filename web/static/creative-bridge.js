@@ -44,6 +44,8 @@
     const before=restore?last.before:target?.control.value;
     const params=mappedPrompts({positive,negative:negative || (restore?before:undefined)});
     const wardrobe={...source};
+    const targetId=document.getElementById('instanceSel')?.value;
+    if(targetId)wardrobe.target=targetId;
     if(negative)Object.assign(wardrobe,{negative,before,slot:target.target[0]});
     draft.apply({params,wardrobe},preview);
     toast('已回填角色服装，可撤回');
@@ -186,7 +188,9 @@
         document.getElementById('positive').disabled) throw Error('请先在创作台选择有正向输入的工作流');
       const negative=negativeField(state.detail,variant);
       const negativeTarget=negative?.target||null;
-      const params=collectParams(), current=JSON.stringify([state.wf,slot,variant,negativeTarget,params]);
+      const instance=document.getElementById('instanceSel')?.value;
+      const applied=typeof draftLinks!=='undefined'?draftLinks.applied:undefined;
+      const params=collectParams(), current=JSON.stringify([state.wf,slot,variant,negativeTarget,params,instance,applied]);
       if(m.action==='creative.inspect'){
         const stack=state.loraStack?checkedLoraStack(state.loraStack):null;
         stackPreview=m.editStack ? window.MimiDraft.snapshot() : null;
@@ -197,7 +201,7 @@
         });
         ticket=crypto.randomUUID();snapshot=current;generation=bus.generation();
         return reply({ticket,workflow:state.wf,slot,params,online:typeof launcher!=='undefined'&&launcher.online,
-          negative:!!negative,negativeTarget,
+          negative:!!negative,negativeTarget,...(applied?.length?{applied}:{}),
           stack,stackName:state.loraActiveKey});
       }
       if(!ticket || m.ticket!==ticket || snapshot!==current || generation!==bus.generation()) throw Error('创作台草稿有变化，请重新确认');
@@ -252,6 +256,9 @@
       }
       ticket='';stackPreview=null;
       if(typeof m.text!=='string'||typeof m.negative!=='string') throw Error('提示词格式无效');
+      const project={};
+      if(m.character?.actorId)project.character={...m.character,target:instance};
+      if(m.creativePage?.page)project.creativePage={...m.creativePage,target:instance};
       if(m.wardrobe){
         const preview=outfitPreview, turn=generation;
         outfitPreview=null;
@@ -267,8 +274,15 @@
       const replace=m.negative.trim()!=='';
       if(replace&&!negative)throw Error('当前模式没有唯一可写的反向提示词字段，请核对工作流');
       const prompts=mappedPrompts({positive:m.text,negative:replace?m.negative:undefined});
+      if(Object.keys(project).length){
+        window.MimiDraft.apply({params:prompts,...project},window.MimiDraft.snapshot());
+        reply({ok:true});bus.openTab('gen');toast('已回填本次草稿，可撤回');return;
+      }
       saveUndo();
-      if(typeof draftLinks!=='undefined')delete draftLinks.wardrobe;
+      if(typeof draftLinks!=='undefined'){
+        delete draftLinks.wardrobe;
+        window.WorkReferences?.bind(draftLinks,{params:prompts},null,slot);
+      }
       document.getElementById('positive').value=prompts[slot];
       if(replace){
         setField(negative.control,prompts[negativeTarget[0]]);

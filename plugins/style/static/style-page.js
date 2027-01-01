@@ -105,6 +105,18 @@
     Array.prototype.forEach.call($('grid').children, function (card) {
       card.onclick = function () { use(card.dataset.name); };
       const name = card.dataset.name;
+      const item = state.items.find(row => row.name === name);
+      if (item?.work_version && window.parent?.MimiWorks?.related) {
+        const link = document.createElement('button');
+        link.type = 'button';
+        link.textContent = '查看关联原图';
+        link.onclick = event => {
+          event.stopPropagation();
+          const recipe_id = JSON.stringify([item.workflow,name]);
+          window.parent.MimiWorks.related({recipe:{scope:'workflow-style',recipe_id,version:item.work_version}});
+        };
+        card.append(link);
+      }
       notes?.mount(card,{type:'style',id:notes.key(name),title:name,
         getText:async () => (await api('/api/style/text?name=' + encodeURIComponent(name))).text,
         onJump:() => card.scrollIntoView({block:'center'})});

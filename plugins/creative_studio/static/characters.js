@@ -50,6 +50,8 @@ function viewProfile(actor) {
   for(const [label,value] of fields) {
     if(value)profile.append(el('div','actorFact',hint(label),el('span','',value)));
   }
+  if(window.parent?.MimiWorks?.related)profile.append(btn('查看关联原图',()=>
+    window.parent.MimiWorks.related({character:{actorId:actor.id}})));
   dialog(actor.title,profile,cardActions(actor));
 }
 
@@ -509,7 +511,8 @@ function useCharacter(actor,selected) {
     const info=await bridge.request('creative.inspect',{});
     if(text!==checkChoice())throw Error('角色选择已变化，请重新确认');
     if(!confirm('将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？'))return;
-    await bridge.request('creative.fill',{ticket:info.ticket,text,negative:''});
+    const character={actorId:actor.id,rev:S.rev,choice:{...choice}};
+    await bridge.request('creative.fill',{ticket:info.ticket,text,negative:'',character});
     if(preview.isConnected)modal.close();
   }
   const actions = row(btn(actor.oc?'服装':'公共搭配',()=>openCloset(actor,target)),

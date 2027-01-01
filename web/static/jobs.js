@@ -607,13 +607,14 @@ const batchJobs = (() => {
     const items = structuredClone(batch).map(params=>({workflow,params}));
     const selected = currentTarget();
     $('#go').textContent = '保存草稿…';
+    const binding = window.MimiDraft.hasSources?.() ? {bind_sources:true} : {};
     const saved = await window.MimiDraft.save();
     if(!saved?.draft_id || !Number.isSafeInteger(saved.revision) || saved.revision < 1){
       throw Error('未确认草稿保存结果');
     }
     const target = selected || (await api('/api/instances')).active;
     if(!target) throw Error('请核对当前计算实例');
-    await deliver({operation_id:crypto.randomUUID(),target,draft_id:saved.draft_id,revision:saved.revision,items});
+    await deliver({operation_id:crypto.randomUUID(),target,draft_id:saved.draft_id,revision:saved.revision,items,...binding});
   }
 
   async function run(action){

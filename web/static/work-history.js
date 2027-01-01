@@ -87,6 +87,41 @@
     }
   }
   const all = () => taskButton('全部历史', '', () => list());
+  function originals(items, reload) {
+    const entries = items.flatMap(item => (item.originals || []).map(image => ({item,image})));
+    const ready = entries.filter(entry => entry.image.src);
+    const images = ready.map(({image}) => ({
+      title:image.filename, src:image.src, work_id:image.work_id,
+      readMetadata:async (full,signal) => {
+        const result = await api('/api/studio/works',{method:'POST',signal,
+          body:JSON.stringify({action:'metadata',work_id:image.work_id,full:!!full})});
+        if (result.work_id !== image.work_id) throw Error('作品编号已变化，请重新打开');
+        return result;
+      }
+    }));
+    for (const entry of entries) {
+      const {item,image} = entry;
+      const row = line(taskButton(item.workflow + ' · ' + image.filename, '', () => detail(item.job_id)));
+      if (image.src) {
+        const trigger = button('打开原图', async () => {
+          checkTarget(item);
+          if (!window.StudioImages?.view) return window.StudioImages.open(image.src,image.filename);
+          const viewer = await import('/static/library-viewer.js');
+          checkTarget(item);
+          if (trigger.isConnected) await viewer.openViewer(images,ready.indexOf(entry),trigger);
+        });
+        row.append(trigger);
+      } else if (image.archive_pending) {
+        row.append(button('尚未归档 · 重试',async () => {
+          checkTarget(item);
+          await post('/api/studio/originals',{action:'archive',job_id:item.job_id,output_index:image.output_index});
+          checkTarget(item);
+          return reload();
+        }));
+      } else row.append(taskElement('span','hint','原输出位置已变化'));
+      body.append(row);
+    }
+  }
   function list(filter = {}, previous = []) {
     return navigate({action:'list', ...filter}, ({items, next_cursor}) => {
       if (filter.output && items.length === 1 && !next_cursor && !previous.length) return detail(items[0].job_id);
@@ -102,7 +137,8 @@
         return list(q ? {q} : {});
       };
       tools.append(search, taskElement('button', '', '搜索'));
-      if (filter.output || filter.operation_id || filter.q) tools.append(all());
+      if (filter.action === 'related') tools.replaceChildren(taskElement('strong','','关联原图'),all());
+      else if (filter.output || filter.operation_id || filter.q) tools.append(all());
       body.append(tools);
       if (filter.output) body.append(taskElement('strong', '', filter.output.relative));
       if (filter.operation_id) body.append(taskElement('strong', '', '操作 ' + filter.operation_id));
@@ -110,7 +146,9 @@
       const pages = line();
       if (previous.length) pages.append(taskButton('上一页', '', () => list(previous.at(-1), previous.slice(0, -1))));
       if (next_cursor) pages.append(taskButton('下一页', '', () => list({...filter, cursor:next_cursor}, [...previous, filter])));
-      body.append(...items.map(link), pages);
+      if (filter.action === 'related') originals(items,()=>list(filter,previous));
+      else body.append(...items.map(link));
+      body.append(pages);
     });
   }
   function detail(job_id) {
@@ -135,11 +173,12 @@
         body.append(taskElement('code', '', '#' + seed.node + ' · ' + seed.key + ' = ' + seed.value));
       }
       if (item.status === 'completed') seedControls(item);
+      if (item.originals?.length) originals([item],()=>detail(job_id));
       outputs(item);
       const {operation_id, graph_hash, mode, template_id} = item;
       for (const [title, value] of [['实际参数',item.params], ['抽取结果',item.draw], ['配方',item.recipe],
         ['模型',item.models], ['LoRA 组',item.loraDrafts], ['素材',item.materials], ['参考',item.references], ['选中项',item.selected],
-        ['已入库',item.extracted], ['执行快照',{operation_id, graph_hash, mode, template_id}]]) {
+        ['生成时的来源',item.sources], ['已入库',item.extracted], ['执行快照',{operation_id, graph_hash, mode, template_id}]]) {
         if (value == null || (typeof value === 'object' && !Object.keys(value).length)) continue;
         const section = taskElement('details');
         section.append(taskElement('summary', '', title), taskElement('pre', '', JSON.stringify(value, null, 2)));
@@ -337,6 +376,7 @@
       }
       options.draft_id = saved.draft_id;
       options.revision = saved.revision;
+      if (window.MimiDraft.hasSources?.()) options.bind_sources = true;
     }
     checkTarget(item);
     const request = {operation_id:crypto.randomUUID(), target:item.target};
@@ -371,6 +411,12 @@
     return load();
   }
   window.MimiWorks = {
+    related(identity) {
+      if (!admin()) return;
+      const shelf = $('#shelfLightbox');
+      if (shelf?.open) shelf.close();
+      return open(() => list({...identity, action:'related'}));
+    },
     attach(box, {scope, relative}) {
       if (admin()) box.append(taskButton('作品历史与接力', '', () => open(() => list({output:{scope, relative}}))));
     }

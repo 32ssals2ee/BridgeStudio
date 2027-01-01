@@ -15,6 +15,13 @@ def setup(ctx):
     ctx.register_static('/plugin/creative_studio', 'static')
     ctx.register_panel(dict(id='creative_studio', title='创作中心', icon='✎', order=12))
 
+    def work_sources(payload):
+        from .work_sources import resolve
+        return resolve(store, payload)
+
+    ctx.register_capability('creative.work_sources', work_sources, title='核对作品使用的工程修订',
+                            scope='local', admin_only=True, kind='inventory')
+
     def register(name, fn):
         def handle(query, body):
             require(ctx.is_loopback() and ctx.current_role() == "admin" and ctx.can_write(),

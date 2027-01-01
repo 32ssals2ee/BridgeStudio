@@ -237,7 +237,7 @@ window.beginRecipeDraft = doc => {
         patch.selected = {...selected, ...patch.selected};
       }
     }
-    draft.apply(patch, preview);
+    draft.apply(patch, preview, recipe ? {recipe,image} : undefined);
     panels.openTab('gen');
     toast('已填入创作草稿 · 可撤回');
   }

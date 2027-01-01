@@ -18,6 +18,7 @@ def schema(db):
             PRIMARY KEY(job_id, kind, scope, identity, version)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS work_versions ON work_links(scope, identity, version, kind);
+        CREATE TABLE IF NOT EXISTS work_sources (job_id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;
     ''')
 
 
@@ -96,7 +97,7 @@ def draw_for(item, draft, position):
     return dict(draw, items=entries)
 
 
-def record(db, request, job_id, position, draft, *, scope=None, legacy=False):
+def record(db, request, job_id, position, draft, *, scope=None, legacy=False, execution=None):
     item = request['items'][position]
     origin = {} if legacy else item.get('origin', {})
     if origin.get('action') == 'retry':
@@ -108,6 +109,15 @@ def record(db, request, job_id, position, draft, *, scope=None, legacy=False):
     db.execute('INSERT OR IGNORE INTO work_records VALUES(?,?,?,?,?)',
                (job_id, origin.get('job_id'), origin.get('action'), origin.get('output_index'), scope))
     draft = draft or {}
+    if request.get('purpose') == 'preview':
+        return
+    if execution is not None:
+        from . import work_references
+        draft = work_references.record(db, job_id, draft, execution)
+    elif legacy and (draft.get('applied') or draft.get('project')):
+        from . import work_references
+        draft = work_references.read(db, job_id, draft.copy())
+        work_references.index(db, job_id, draft)
     selected = item.get('selected', draft.get('selected'))
     link(db, job_id, 'recipe', item.get('recipe') or selected)
     link(db, job_id, 'resource', item.get('resource'))
