@@ -12,6 +12,9 @@
     {id: 'zoomReset', label: '适应窗口', desc: '图片恢复适应窗口大小', def: 'Digit0'},
     {id: 'fullscreen', label: '全屏', desc: '进入或退出沉浸看图', def: 'KeyG'},
     {id: 'close', label: '关闭查看器', desc: '关闭图库详情弹层', def: ''},
+    ...[1, 2, 3, 4, 5].map(score => ({
+      id: 'rate' + score, label: '评 ' + score + ' 分', desc: '为当前作品评分', def: 'Digit' + score,
+    })),
   ];
   const ACTION_IDS = ACTIONS.map(a => a.id);
   const DEFAULT_KEYS = Object.freeze(ACTIONS.reduce((out, a) => ({...out, [a.id]: a.def}), {}));
