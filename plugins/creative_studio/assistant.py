@@ -438,6 +438,8 @@ class Assistant:
             else:
                 with self.store.db() as con:
                     require(self.store.get(con, 'internal_assistant', True), '内置 AI 已关闭')
+                    available = {m['id'] for m in self.store.get(con, 'models', [])}
+                    require(all(m['id'] in available for m in chain), '模型已移除，请刷新后重新选择')
             self.tasks[key] = item
         threading.Thread(target=self._worker, args=(item,chain,messages,cards), daemon=True).start()
         return dict(id=key)
@@ -446,7 +448,11 @@ class Assistant:
         analysis = item.pop('analysis', None)
         if not analysis:
             if self._generate(item, chain, messages, cards):
-                item['status'] = 'done'
+                with self.lock:
+                    if item['cancel'].is_set():
+                        item.update(status='stopped', error='已停止')
+                    else:
+                        item['status'] = 'done'
             return
 
         def generate():

@@ -188,7 +188,8 @@ def _command(key, stamp, cwd, thread=None):
             # overrides also prevent inheriting the original workspace's sandbox.
             flags.extend(['--cd', str(cwd)])
             for option in ('agents.enabled', 'memories.use_memories', 'memories.generate_memories',
-                           'features.memories', 'features.multi_agent', 'features.multi_agent_v2',
+                           'features.memories', 'features.memory_tool', 'features.multi_agent', 'features.multi_agent_v2',
+                           'features.browser_use', 'features.computer_use', 'features.plugin_hooks', 'features.codex_hooks',
                            'features.goals', 'features.code_mode', 'features.view_image', 'features.image_generation'):
                 flags.extend(['-c', option + '=false'])
             flags.extend(['resume', _codex_id(thread)])
@@ -285,6 +286,9 @@ def _reply(key, proc, prompt, cwd, thread=None):
             raise AgentError(_INCOMPLETE)
         if key == 'codex':
             if thread is not None:
+                if (kind == 'item.completed' and event['item']['type'] == 'error'
+                        and event['item'].get('severity') == 'warning'):
+                    continue
                 if kind == 'thread.started':
                     if matched or event.get('thread_id') != thread:
                         raise AgentError('Codex 返回的会话与选择不符，已停止。')
@@ -294,6 +298,8 @@ def _reply(key, proc, prompt, cwd, thread=None):
                 if kind in ('item.started', 'item.updated', 'item.completed'):
                     if event['item']['type'] not in ('agent_message', 'reasoning'):
                         raise AgentError('Codex 尝试了文字对话之外的操作，已停止。')
+                elif kind not in ('thread.started', 'turn.started', 'turn.completed'):
+                    raise AgentError(_UNSUPPORTED)
             if kind == 'item.completed':
                 item = event['item']
                 if item['type'] == 'agent_message' and item.get('phase') != 'commentary':
@@ -387,14 +393,18 @@ def _thread_list(proc, params):
 
     request(1, 'initialize', dict(clientInfo=dict(name='mimi_studio', title='MIMI Studio', version='1.0')))
     _write(proc, dict(method='initialized'))
-    return request(2, 'thread/list', params)
+    # Older servers may silently ignore filters. An empty allowlist must match nothing.
+    probe = request(2, 'thread/list', dict(currentAccountOnly=True, includedThreadIds=[], limit=1))
+    if probe['data'] != [] or probe.get('nextCursor'):
+        raise AgentError(_UNSUPPORTED)
+    return request(3, 'thread/list', params)
 
 
 def codex_threads(model, *, cursor=None, thread=None, cancel=None):
     """List only interactive metadata. Recheck account visibility before each resume."""
     if model.get('agent') != 'codex':
         raise AgentError(_UNSUPPORTED)
-    params = dict(currentAccountOnly=True, archived=False, limit=25,
+    params = dict(currentAccountOnly=True, archived=False, limit=25, sortKey='updated_at',
                   sourceKinds=['cli', 'vscode', 'appServer', 'exec'])
     if thread is not None:
         params.update(includedThreadIds=[_codex_id(thread)], limit=1)
@@ -416,11 +426,16 @@ def codex_threads(model, *, cursor=None, thread=None, cancel=None):
         for row in result['data']:
             if row.get('ephemeral') or row.get('parentThreadId') or row['status']['type'] not in ('idle', 'notLoaded'):
                 continue
+            if type(row['updatedAt']) is not int or not 0 <= row['updatedAt'] <= 8640000000000:
+                raise AgentError(_UNSUPPORTED)
             name = row.get('name') or '未命名会话'
             rows.append(dict(id=_codex_id(row['id']), name=' '.join(name.split())[:100], updated=row['updatedAt']))
         if thread is not None and (len(rows) != 1 or rows[0]['id'] != thread):
             raise AgentError('Codex 会话已不可用或正在运行，请重新选择。')
-        return rows, result.get('nextCursor')
+        more = result.get('nextCursor')
+        if more is not None and (not isinstance(more, str) or len(more) > 2048 or '\0' in more):
+            raise AgentError(_UNSUPPORTED)
+        return rows, more
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise AgentError(_UNSUPPORTED) from None
     except (OSError, AgentError) as exc:
