@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -256,6 +257,37 @@ def release_source():
     files[INVENTORY] = json.dumps(inventory, sort_keys=True, indent=2).encode()
     public_contract(files, version)
     return version, files
+
+
+def restore_test_sources(files, optional_dir):
+    """Reassemble the development test inputs in memory, never in the installed tree."""
+    if INVENTORY not in files:
+        raise ValueError('--optional-dir is only for an extracted source or Windows release')
+    import plugin_package
+    from agentbridge import __version__, plugin_receipt
+    from agentbridge.output import CliError
+
+    restored = files.copy()
+    del restored[INVENTORY]
+    for pid in OPTIONAL:
+        package = Path(optional_dir) / f'BridgeStudio-v{__version__}-{pid}.zip'
+        try:
+            meta, tree = plugin_package._archive(package)
+            expected = plugin_receipt._release_files(ROOT, pid)
+        except (CliError, SyntaxError, zipfile.BadZipFile, EOFError, zlib.error, RecursionError) as exc:
+            raise ValueError(f'Cannot verify release package: {package.name}') from exc
+        if meta['id'] != pid or meta['files'] != expected:
+            raise ValueError(f'Plugin does not match this release: {package.name}')
+        del restored[f'docs/{pid}/README.md']
+        for name in expected:
+            restored[f'plugins/{pid}/{name}'] = tree[name]
+    for name, data in restored.items():
+        if name.endswith('.md'):
+            for pid in OPTIONAL:
+                data = data.replace(f'docs/{pid}/README.md'.encode(), f'plugins/{pid}/README.md'.encode())
+            restored[name] = data
+    public_contract(restored, __version__)
+    return restored
 
 
 PRIVATE = {
