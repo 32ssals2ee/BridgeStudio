@@ -210,16 +210,16 @@ def _stream(params, emit, retired):
     if window.slow:
         query['index_batch'] = str(min(4, int(params['index_batch'])))
     try:
-        page = shelf.listing(dict(query, snapshot=snapshot), verify_hint=verify_hint)
+        page = shelf.listing(dict(query, snapshot=snapshot), streaming=True, verify_hint=verify_hint)
     except CliError as exc:
         if exc.code != 'stale':
             raise
         window.check()
         with folders._store() as (db, home):
             snapshot = folders._build_snapshot(db, home, scope, sources, progress=window)
-        page = shelf.listing(dict(query, snapshot=snapshot, index_batch='0'))
+        page = shelf.listing(dict(query, snapshot=snapshot, index_batch='0'), streaming=True)
     if window.offset and page['count'] <= window.offset:
-        page = shelf.listing(dict(query, snapshot=snapshot, offset='0', index_batch='0'))
+        page = shelf.listing(dict(query, snapshot=snapshot, offset='0', index_batch='0'), streaming=True)
     page['retained'] = window.retained(page)
     window.check()
     emit(dict(page=page))

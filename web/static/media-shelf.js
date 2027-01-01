@@ -1341,10 +1341,11 @@
           data.items[0].relative !== target[1] || !['image','video'].includes(data.items[0].kind))) {
         throw Error('标记的作品已移动或不存在，请刷新图库。');
       }
-      const incoming = data.items.map(item => ({...item}));
+      // A fixed page can return an identity-only slot for a replaced original.
+      const incoming = data.items.filter(item => !item.unavailable).map(item => ({...item}));
       if (overlap && (!incoming.length || !rows.length || key(incoming.shift()) !== key(rows.at(-1)))) return load(true);
       if (args.scope && incoming.some(item => hasId(item.scope) && item.scope !== args.scope)) throw Error('目录不匹配，请刷新后重试。');
-      if (prepend && (incoming.length !== pageSize || !sameVersion(rows[0], incoming.pop()) ||
+      if (prepend && (incoming.length + (data.unavailable || 0) !== pageSize || !sameVersion(rows[0], incoming.pop()) ||
           incoming.some(item => loaded.has(key(item))))) throw Error('图库快照已变化');
       if (reset) {
         if (plan) {

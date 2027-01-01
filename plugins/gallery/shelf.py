@@ -589,7 +589,21 @@ def _attach_batches(items, scope):
             item['batch_id'] = batch_id
 
 
-def _readable_page(page, sources, quick):
+def _replacement_readable(source, row):
+    # A fixed cursor may retain a reference only when the replacement at that
+    # same path is itself eligible for this gallery and readable right now.
+    try:
+        path = source.root / folders._relative(row['relative'], metadata=True)
+        current = folders._walk(path, source=source)
+        version = folders.version_for(current)
+        folders._file(path, version, source=source)
+        _readable(path, version)
+        return version != row['version']
+    except (CliError, OSError):
+        return False
+
+
+def _readable_page(page, sources, quick, replacements=None):
     # An immutable ordering is not permission to return cached prompts. Leave
     # holes in that ordering so a bad file cannot hide or repeat the next page.
     available = []
@@ -606,12 +620,18 @@ def _readable_page(page, sources, quick):
             if quick:
                 # Windows directory records omit link counts. Retry via an exact scan.
                 return None
+            if (replacements is not None and isinstance(exc, CliError) and exc.code == 'version_conflict'
+                    and _replacement_readable(sources[row['scope']], row)):
+                # Fixed pages retain their old identity, never its cached content.
+                position = len(available) + len(replacements)
+                replacements.append((position, dict(scope=row['scope'], relative=row['relative'],
+                                                    version=row['version'], unavailable=True)))
             continue
         available.append(entry)
     return available
 
 
-def listing(q, *, verify_hint=False):
+def listing(q, *, streaming=False, verify_hint=False):
     from agentbridge.services import storage
     batch = min(number(q.get('index_batch', '64'), 0, 64), storage.budgets()['index_batch'])
     scope = q.get('scope', '')
@@ -722,7 +742,8 @@ def listing(q, *, verify_hint=False):
                                (snapshot_id,)).fetchone()
             require(stamp, '图库快照已过期，请刷新。')
         next_offset = offset + len(page)
-        page = _readable_page(page, sources, quick or verify_hint)
+        replacements = [] if supplied_snapshot and not streaming and not image_pool else None
+        page = _readable_page(page, sources, quick or verify_hint, replacements)
         if page is not None and not read_marks:
             marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
     if page is None:
@@ -747,6 +768,9 @@ def listing(q, *, verify_hint=False):
             if exc.code not in ('ledger_error', 'ledger_version'):
                 raise
             result['stack_warning'] = '批次账本暂不可用，本页图片单独显示。'
+    if replacements:
+        for position, reference in replacements:
+            items.insert(position, reference)
     return result
 
 
