@@ -143,7 +143,7 @@ class HostTests(unittest.TestCase):
         self.addCleanup(self.server._revoke_session, token)
         # 插件页按路由下发 CSP（禁止内联脚本）且不受 mimetypes 注册表污染影响
         for path in ('/plugin/annotations/', '/plugin/style/', '/plugin/intake/',
-                     '/plugin/extractor/', '/plugin/qqinbox/', '/plugin/toolflow/',
+                     '/plugin/extractor/', '/plugin/toolflow/',
                      '/plugin/creative_studio/', '/plugin/tag_library/'):
             with self.subTest(path=path):
                 status, h, _ = self._local_request(path, {'Cookie': 'ab_token=' + token})

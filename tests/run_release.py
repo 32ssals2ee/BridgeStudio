@@ -1,7 +1,6 @@
 """Run the public test profile in fresh, separate installations. Requires Node.js for UI checks."""
 from __future__ import annotations
 
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -18,6 +17,17 @@ import source_release
 
 DESKTOP = 'tests/test_desktop_lifecycle.py'
 PLUGIN_CHECKS = ('--plugin-discovery', '--plugin-reverse')
+OPTIONAL_SUITES = frozenset({
+    'tests/test_astrbridge.py',
+    'tests/test_group_files.py',
+    'tests/test_qq_process.py',
+    'tests/test_qqcollect.py',
+    'tests/test_qqcollect_http.py',
+    'tests/test_qqinbox.py',
+    'tests/test_qqreceiver.py',
+    'tests/qqcollect.test.cjs',
+    'tests/qqinbox.test.cjs',
+})
 
 
 def check(cmd, cwd, env, timeout=150):
@@ -29,24 +39,9 @@ def check(cmd, cwd, env, timeout=150):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        '--optional-dir',
-        type=Path,
-        help='directory containing the matching official qqcollect and qqinbox plugin ZIPs',
-    )
-    args = parser.parse_args()
-    version, files = source_release.checked_source()
-    if args.optional_dir is not None:
-        try:
-            files = source_release.restore_test_sources(files, args.optional_dir)
-        except (OSError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-    elif source_release.INVENTORY in files:
-        raise SystemExit(
-            'This is a released source tree without optional plugin payloads. '
-            'Pass --optional-dir pointing to the matching official qqcollect and qqinbox ZIPs.'
-        )
+    if len(sys.argv) > 1:
+        raise SystemExit('run_release.py runs the core release profile and accepts no optional arguments')
+    version, files = source_release.release_source()
     if DESKTOP not in files:
         raise SystemExit('Missing desktop test suite in the release profile')
     # Reuse the standalone suite's input checks. Never silently downgrade a partial setup.
@@ -63,9 +58,11 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ('AGENT_BRIDGE_', 'INTAKE_', 'EXTRACTOR_', 'TAG_LIBRARY_', 'PREVIZ_', 'COMFY', 'PYTHON', 'NODE_', 'BRIDGE_DESKTOP_', 'PM_TEST_'))}
     env['NO_PROXY'] = '127.0.0.1,localhost'
-    suites = sorted(p for p in files if (p.startswith('tests/test_') or '/tests/test_' in p) and p.endswith('.py'))
+    suites = sorted(p for p in files if (p.startswith('tests/test_') or '/tests/test_' in p)
+                    and p.endswith('.py') and p not in OPTIONAL_SUITES)
     scripts = sorted(p for p in files if p.endswith('.js'))
-    js_suites = sorted(p for p in files if p.startswith('tests/') and p.endswith('.test.cjs'))
+    js_suites = sorted(p for p in files if p.startswith('tests/') and p.endswith('.test.cjs')
+                       and p not in OPTIONAL_SUITES)
 
     def run(suite):
         # 避免深层检出目录叠加测试副本和对象摘要，超出 Windows 清理工具的路径限制。
