@@ -8,7 +8,6 @@
   "description": "画师、角色、服装、姿势与场景图鉴，支持按需导入词库、预演参考图和测试中心联动",
   "author": "agent-bridge",
   "uses": [
-    {"provider": "anima_tags", "operation": "按需下载 Anima 在线标签快照"},
     {"provider": "extractor", "capability": "prompt.libraries", "operation": "选择提示词库"},
     {"provider": "extractor", "capability": "prompt.save", "operation": "将图鉴标签保存为提示词"}
   ]

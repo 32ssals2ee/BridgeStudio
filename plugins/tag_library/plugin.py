@@ -140,8 +140,9 @@ def setup(ctx):
     ctx.register_route("GET", "/api/tag_library/v1/search", route(get_search))
     ctx.register_route("GET", "/api/tag_library/v1/anima-tags",
                        route(lambda q, b: {"hf_online": hf_tags.online_source(ctx) is not None}))
-    ctx.register_route("POST", "/api/tag_library/v1/anima-tags",
-                       route(lambda q, b: hf_tags.start(svc, b), admin=True, local=True))
+    snapshot = route(lambda q, b: hf_tags.start(svc, b), admin=True, local=True)
+    snapshot.recheck_admin = True
+    ctx.register_route("POST", "/api/tag_library/v1/anima-tags", snapshot)
     ctx.register_route("GET", "/api/tag_library/v1/structure", route(get_structure))
     ctx.register_route("GET", "/api/tag_library/v1/subcategories", route(get_subcategories))
     ctx.register_route("GET", "/api/tag_library/v1/tags", route(get_tags))
