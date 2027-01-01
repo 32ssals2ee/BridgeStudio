@@ -110,6 +110,7 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
     BridgeSDK: {
       api: async url => {
         requests.push(url);
+        if (url === '/api/plugins') return { catalog: [] };
         if (url === '/api/me') return { role: 'admin', local_admin: local };
         if (refs && url === '/api/previz/v1/refs/galleries') return { galleries: refs.galleries || [] };
         if (refs && url.startsWith('/api/previz/v1/refs/groups')) return { items: refs.groups || [], total: (refs.groups || []).length };
@@ -174,7 +175,8 @@ test('a hidden panel starts once and redraws only for edits, visible morphs or r
   assert.equal(p.window.Previz, undefined);
   await Promise.all([p.policy(true),p.policy(true)]);
   assert.deepEqual(p.scripts, ['projections.js','engine.js']);
-  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog']);
+  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog','/api/plugins']);
+  assert.equal(p.nodes.compositionBtn, undefined);
   const {engine} = p.window.Previz;
   const state = engine.state;
   p.tick();
@@ -222,7 +224,8 @@ test('a hidden panel starts once and redraws only for edits, visible morphs or r
   p.tick();
   assert.equal(p.frames.size,0);
   assert.equal(p.window.Previz.engine,engine);
-  assert.equal(p.requests.length,2);
+  // One optional extension check per actual resume, never per animation frame.
+  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog', ...Array(7).fill('/api/plugins')]);
 });
 
 test('standalone visibility and page cache resume retain the scene and engine API invalidation', async () => {
@@ -274,6 +277,21 @@ test('catalog retry reuses scripts and does not duplicate bindings when an in-fl
   const before = p.window.Previz.engine.state.sceneObjects.length;
   p.nodes.addBoxBtn.click();
   assert.equal(p.window.Previz.engine.state.sceneObjects.length,before+1);
+});
+
+test('only an authenticated creative page change dismisses the previous composition proof', async () => {
+  const ticket = 'c'.repeat(32);
+  const p = await previzPage({search:'?creative='+ticket});
+  p.send({type:'scene.load', ticket, page:'one'});
+  let closed = 0;
+  p.nodes.compositionPanel = { close() { closed++; } };
+  p.send({type:'scene.load', ticket:'wrong', page:'two'});
+  p.send({type:'scene.load', ticket, page:'two'}, p.window.top);
+  assert.equal(closed, 0);
+  p.send({type:'scene.load', ticket, page:'two'});
+  assert.equal(closed, 1);
+  assert.equal(p.messages.at(-1).type, 'scene.loaded');
+  assert.equal(p.messages.at(-1).page, 'two');
 });
 
 test('creative autosave flushes dirty state on hide and only runs once after resume', async () => {
