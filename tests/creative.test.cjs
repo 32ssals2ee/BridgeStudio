@@ -2285,9 +2285,17 @@ test('character package export hydrates external previews, reports missing media
   await h.inModal('导出角色包').onclick();
   assert.equal(downloads.length,0);
   assert.match(h.alert(),/超过 12 MiB/);
+});
 
+test('character package export blocks missing resources beyond the pack limit',async()=>{
+  const actor={id:'hero',title:'角色/甲',oc:true,category:'',tags:[],formIds:[],traits:'',clothes:[],wardrobe:{sets:[]}};
+  const h=await characterHarness({characters:[actor]});
+  const downloads=[];
+  h.ctx.confirm=()=>true;
+  h.ctx.download=(name,text)=>downloads.push({name,text});
+  h.ctx.fetch=async()=>({ok:false,headers:{get:()=>''},arrayBuffer:async()=>new ArrayBuffer(0)});
   const tooManyMissing={
-    ...structuredClone(pack),
+    format:'mimi-character-pack',version:1,
     character:{id:'hero',title:'角色/甲',wardrobe:{sets:[{
       id:'missing-set',title:'合成套装',
       previews:[{id:'missing-preview',workRef:{work_id:'missing-one',role:'preview',sha256:'c'.repeat(64)}}],
@@ -2300,11 +2308,20 @@ test('character package export hydrates external previews, reports missing media
     if(path.endsWith('/character-export'))return structuredClone(tooManyMissing);
     throw Error('unexpected '+path);
   };
-  downloads.length=0;h.get('dialogAlert').textContent='';
+  h.titled('编辑角色/甲').onclick();
   await h.inModal('导出角色包').onclick();
   assert.equal(downloads.length,0);
   assert.ok(h.alert());
+});
 
+test('character package export blocks hydrated resources beyond the asset limit',async()=>{
+  const actor={id:'hero',title:'角色/甲',oc:true,category:'',tags:[],formIds:[],traits:'',clothes:[],wardrobe:{sets:[]}};
+  const h=await characterHarness({characters:[actor]});
+  const downloads=[],refBytes=new Uint8Array([0x89,0x50,0x4e,0x47,1,2,3,4]);
+  h.ctx.crypto=globalThis.crypto;h.ctx.btoa=globalThis.btoa;
+  h.ctx.confirm=()=>true;
+  h.ctx.download=(name,text)=>downloads.push({name,text});
+  h.ctx.fetch=async()=>({ok:true,headers:{get:()=> 'image/png'},arrayBuffer:async()=>refBytes.buffer.slice(0)});
   const crypto=require('node:crypto');
   const assets=Array.from({length:1024},(_,index)=>{
     const sha256=crypto.createHash('sha256').update('existing-asset-'+index).digest('hex');
@@ -2322,7 +2339,7 @@ test('character package export hydrates external previews, reports missing media
     if(path.endsWith('/character-export'))return structuredClone(tooManyAssets);
     throw Error('unexpected '+path);
   };
-  downloads.length=0;h.get('dialogAlert').textContent='';
+  h.titled('编辑角色/甲').onclick();
   await h.inModal('导出角色包').onclick();
   assert.equal(downloads.length,0);
   assert.match(h.alert(),/1024|上限/);
