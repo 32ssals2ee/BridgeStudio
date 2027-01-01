@@ -47,6 +47,7 @@ def setup(ctx):
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
+        'plan':jobs.plan, 'prepare':jobs.prepare,
         'submit':jobs.submit, 'jobs':jobs.list, 'refresh':jobs.refresh,
         'models':lambda p:vision.models(store.base), 'inspect':lambda p:vision.inspect(store.base,p)
     }.items():

@@ -248,6 +248,11 @@ function storyboard(s,p){
   if(p.rtl)rows.reverse();
   return [M.positive(s,p),...rows.map((x,i)=>[i+1,x.shot,x.character,x.text,x.dialogue].filter(Boolean).join(' '))].join('\n');
 }
+function pageContent(s,p,mode){
+  const layout=mode==='区域'?JSON.stringify(M.layout(s,p)):null;
+  const prompt=mode==='分镜'?storyboard(s,p):null;
+  return {layout,prompt};
+}
 async function checkRun(){
   const {runAvailable}=await api('availability');
   if(typeof runAvailable!=='boolean')throw Error('无法确认出图插件状态，请重试');
@@ -260,12 +265,70 @@ async function submitPage(payload){
   return result;
 }
 async function confirmedSubmission(button,submit){
+  if(button.disabled||submissions)return;
   button.disabled=true;
   submissions++;
   try{
     try{await checkRun();}catch(e){button.disabled=false;throw e;}
     await submit();
   }finally{submissions--;}
+}
+function planPanel(plan){
+  const count=status=>plan.items.filter(item=>item.status===status).length;
+  const unsent=count('unsent'),unknown=count('uncertain'),failed=count('failed');
+  const received=plan.items.length-unsent-unknown-failed;
+  const summary='已接收 '+received+' · 待核对 '+unknown+' · 未发 '+unsent+(failed?' · 提交失败 '+failed:'');
+  const controls=row(btn('刷新回执',()=>reviewPlan(plan.id)));
+  if(unknown)controls.append(btn('打开任务中心',()=>bridge.request('creative.jobs',{})));
+  else if(unsent&&plan.rev===S.rev){
+    const resume=btn('续提未发 '+unsent+' 页',()=>confirmedSubmission(resume,()=>resumePlan(plan.id,resume)),'primary');
+    controls.prepend(resume);
+  }
+  if(plan.older)controls.append(btn('上一组',()=>reviewPlan(plan.older)));
+  return div(el('strong','',plan.workflow+' · '+plan.mode+' · 工程 #'+plan.rev),div(summary),
+    el('details','',el('summary','','查看页序与回执'),...plan.items.map((item,i)=>
+      div((i+1)+' · '+item.title+' · '+(item.status==='unsent'?'未发':jobLabel(item.status))+' · '+(item.prompt_id||item.id)))),
+    unsent&&plan.rev!==S.rev?hint('工程已变化，请先从历史切回版本 #'+plan.rev+' 再续提。'):null,
+    unknown?hint('请先到任务中心核对未知任务，再刷新回执。'):null,
+    unsent?hint('续提沿用确认时的参数，只发送未发页。'):null,controls);
+}
+async function reviewPlan(id){
+  const {plan}=await api('plan',{id});
+  dialog('核对出图计划',planPanel(plan),btn('出图记录',()=>jobsView()));
+}
+async function resumePlan(id,button){
+  try{
+    await flush();
+    const {plan}=await api('plan',{id});
+    if(plan.rev!==S.rev)throw Error('工程已变化，请核对原版本');
+    if(plan.items.some(item=>item.status==='uncertain'))return await reviewPlan(id);
+    const info=await bridge.request('creative.inspect',{});
+    if(info.workflow!==plan.workflow)throw Error('请先切回工作流 '+plan.workflow);
+    if(!info.online)throw Error('ComfyUI 离线，请稍后续提');
+    await submitPlan(plan);
+  }catch(e){button.disabled=false;notify(e.message+'，请先核对出图记录');}
+}
+async function submitPlan(plan){
+  const {rev,workflow,mode}=plan;
+  const pending=plan.items.filter(item=>item.status==='unsent');
+  const series=S.doc.series.find(s=>s.pages.some(p=>p.id===plan.items[0].page));
+  const pages=new Map(series?.pages.map(page=>[page.id,page]));
+  for(const [i,item] of pending.entries()){
+    if(dirty||saving||S.rev!==rev)throw Error('工程已变化，已停止提交');
+    const page=pages.get(item.page);
+    if(!page)throw Error('原页面不存在，请核对工程版本');
+    const result=await submitPage({plan:plan.id,id:item.id,page:item.page,rev,workflow,
+      ...pageContent(series,page,mode),confirm:true});
+    $('body').append(div(item.title+' · '+jobLabel(result.status)));
+    if(result.code==='capability_not_found'||result.status==='uncertain'){
+      await jobsView();
+      const remaining=pending.length-i-1;
+      const reason=result.status==='uncertain'?'回执未知，请先核对':'出图插件 run 不可用';
+      notify(reason+'，已停止提交。'+(remaining?'后续 '+remaining+' 页尚未发送。':''));
+      return;
+    }
+  }
+  await jobsView();
 }
 async function send(generating){
   await flush();const rev=S.rev;
@@ -280,34 +343,36 @@ async function send(generating){
   const chosen=s.pages.filter(p=>S.selection.has(p.id));
   if(!info.online)throw Error('ComfyUI 离线，当前可以保存、回填或导出文稿');
   const plan=(chosen.length?chosen:[pg]).map(p=>{
-    const layout=mode==='区域'?JSON.stringify(M.layout(s,p)):null;
-    const prompt=mode==='分镜'?storyboard(s,p):null;
+    const {layout,prompt}=pageContent(s,p,mode);
     const value=layout||prompt||M.positive(s,p);
     if(!value.trim())throw Error(p.title+' 没有可用的提示词');
     const args={...params,[info.slot]:value};
     if(layout)delete args.__studio_words;
     if(p.negative&&info.negative)args.negative=p.negative;
-    return {id:M.id(),page:p.id,rev,workflow:wf,params:args,layout,prompt,title:p.title,confirm:true};
+    return {page:p.id,rev,workflow:wf,params:args,layout,prompt,title:p.title,confirm:true};
   });
-  const commit=btn('确认提交 '+plan.length+' 页',()=>confirmedSubmission(commit,async()=>{
+  const history=plan.length>1?await api('plan',{pages:plan.map(item=>item.page)}):{};
+  const repeat=history.plan;
+  const commit=btn(repeat?'另画一组':'确认提交 '+plan.length+' 页',()=>confirmedSubmission(commit,async()=>{
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
       const now=await bridge.request('creative.inspect',{});
       if(now.workflow!==wf||JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
-      for(const [i,p] of plan.entries()){
-        const result=await submitPage(p);
-        $('body').append(div(p.title+' · '+jobLabel(result.status)));
-        if(result.code==='capability_not_found'){
-          await jobsView();
-          const remaining=plan.length-i-1;
-          notify('出图插件 run 不可用，已停止提交。'+(remaining?'后续 '+remaining+' 页尚未发送。':''));
-          return;
-        }
+      if(plan.length>1){
+        const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,
+          items:plan.map(({page})=>({id:M.id(),page})),confirm:true});
+        return await submitPlan(group);
       }
+      const result=await submitPage({...plan[0],id:M.id()});
       await jobsView();
-    }catch(e){notify(e.message+'，请先核对出图记录');}
-  }),'primary');
-  dialog('出图确认 · '+wf,hint('按页序提交，使用下列参数。真实节点和模型尚未验证。'),
+      if(result.code==='capability_not_found')notify('出图插件 run 不可用，已停止提交。');
+    }catch(e){
+      notify(e.message+'，请先核对出图记录');
+      $('body').append(btn('核对出图记录',()=>jobsView(),'primary'));
+    }
+  }),repeat?'':'primary');
+  dialog('出图确认 · '+wf,...(repeat?[planPanel(repeat)]:[]),
+    hint(repeat?'另画一组会重新提交以下全部页面。':'按页序提交，使用下列参数。真实节点和模型尚未验证。'),
     ...plan.map(x=>el('pre','',x.title+'\n'+JSON.stringify(x.params,null,2))),commit);
 }
 const jobReasons=new Map([
@@ -324,8 +389,8 @@ function jobAdvice(job){
 }
 const jobLabel=k=>({queued:'已排队',uncertain:'回执未知，请先核对',failed:'未提交',error:'失败',done:'已完成',cancelled:'已取消'})[k]||k;
 async function jobsView(offset=0,previous=[]){
-  const {items,next}=await api('jobs',{offset});
-  dialog('出图记录',...items.map(j=>{
+  const {items,next,plan}=await api('jobs',{offset});
+  dialog('出图记录',...(plan?[planPanel(plan)]:[]),...items.map(j=>{
     const advice=jobAdvice(j);
     const line=el('details','',el('summary','',j.title+'  ·  '+jobLabel(j.status)+'  ·  '+j.workflow+'   #'+j.rev),
       Number.isFinite(j.stamp)?hint('提交时间 '+new Date(j.stamp*1000).toLocaleString()):null,
@@ -374,7 +439,7 @@ async function boot(){
   window.resumeWorkflow=run(receiveWorkflow);
   bridge.post('creative.ready',{});
   $('commands').replaceChildren(btn('资料',()=>document.body.classList.toggle('toggleLeft')),
-    btn('历史',revisions),btn('出图记录',()=>jobsView()),btn('AI',()=>document.body.classList.toggle('toggleRight')),
+    btn('历史',revisions),btn('出图记录与续提',()=>jobsView()),btn('AI',()=>document.body.classList.toggle('toggleRight')),
     btn('设置',settingsView));
   await window.resumeWorkflow();
 }
