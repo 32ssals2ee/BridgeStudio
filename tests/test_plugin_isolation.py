@@ -40,7 +40,8 @@ class Isolation(unittest.TestCase):
         stack.enter_context(patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]))
         import source_release
         cls.app = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='bridge-host-')))
-        for rel, data in source_release.collect().items():
+        files = source_release.collect()
+        for rel, data in files.items():
             path = cls.app / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
@@ -57,7 +58,8 @@ class Isolation(unittest.TestCase):
         from agentbridge import plugins, config, permissions, plugin_logs, plugin_packages
         from agentbridge.output import CliError
         import server
-        cls.official = set(source_release.PLUGINS)
+        cls.release_plugins = set(source_release.PLUGINS)
+        cls.official = {name.split('/')[1] for name in files if name.startswith('plugins/')}
 
     def setUp(self):
         self.stack = contextlib.ExitStack()
@@ -107,7 +109,13 @@ class Isolation(unittest.TestCase):
         self.assertEqual(err.exception.code, code)
 
     def test_host_owns_identity_and_entry_points(self):
-        self.assertEqual(self.official, permissions.OFFICIAL_PLUGINS)
+        self.assertLessEqual(self.official, self.release_plugins)
+        self.assertLessEqual(self.official, permissions.OFFICIAL_PLUGINS)
+        optional = permissions.OFFICIAL_PLUGINS - self.official
+        if optional:
+            receipt = self.app / 'tools/optional-plugins.json'
+            self.assertTrue(receipt.is_file())
+            self.assertEqual(set(json.loads(receipt.read_text(encoding='utf-8'))), optional)
         for pid in permissions.CORE_PLUGINS:
             with self.subTest(pid=pid):
                 self.assertEqual(self.catalog(pid)['group'], 'core')
@@ -167,8 +175,13 @@ class Isolation(unittest.TestCase):
                 self.assertNotIn('synthetic-private-detail', str(plugins.errors()) + str(plugin_logs.tail()))
                 with self.error('bad_param'):
                     plugins.reload_plugin('fault_demo')
-                with self.error('worker_disabled'):
-                    plugins.call_route(route, {}, {})
+                for _ in range(4):
+                    with self.error('capability_not_found'):
+                        plugins.call_capability('fault_demo.run')
+                    with self.error('worker_disabled'):
+                        plugins.call_route(route, {}, {})
+                self.assertFalse(fault._worker._children)
+                self.assertEqual(fault.store.all(), {'last': 'ok'})
                 self.assertIs(good._worker.idle[0], healthy_child)
                 self.assertEqual(plugins.call_capability('sdk_demo.count')['result'], {'count': 0})
                 self.assertIn('libraries', plugins.call_capability('asset.libraries', plugin='intake')['result'])
@@ -186,6 +199,8 @@ class Isolation(unittest.TestCase):
                 fault = next(c for c in plugins.discover() if c.plugin_id == 'fault_demo')
                 self.assertTrue(plugins.set_enabled('fault_demo', True)['loaded'])
                 self.assertEqual(len(plugins.capability_providers('fault_demo.run')), 1)
+                self.assertEqual(plugins.call_capability('fault_demo.run')['result']['items'], [])
+                self.assertEqual(fault.store.all(), {'last': 'ok'})
 
     def test_real_restart_corrupt_private_data_and_uninstall(self):
         fault = self.example('fault_demo')

@@ -13,7 +13,7 @@
 | 导入画师、角色、服装或姿势 | [素材中心](../plugins/tag_library/README.md) · [画风库与提示词库](../plugins/intake/README.md) |
 | 导入工作流、查节点或选模型 | [工作流工具台](../plugins/toolflow/README.md) · [工作流适配](workflow-adaptation.md) · [LoRA 中心](../plugins/lora_hub/README.md) |
 | 在 ComfyUI 保存、读图与分享 | [节点安装与输出](../companions/ComfyUI-Image-Meta-Inspector/README.md) · [BridgeShare](bridge-share.md) |
-| 从站点或群聊整理素材 | [Civitai 中心](../plugins/civitai_hub/README.md) · [独立采集器](../plugins/qqcollect/README.md) · [采集箱](../plugins/qqinbox/README.md) · [AstrBot 适配器](../companions/astrbot_plugin_studio_inbox/README.md) |
+| 从站点或群聊整理素材 | [Civitai 中心](../plugins/civitai_hub/README.md) · [独立采集器](../docs/qqcollect/README.md) · [采集箱](../docs/qqinbox/README.md) · [AstrBot 适配器](../companions/astrbot_plugin_studio_inbox/README.md) |
 
 ## 维护实例
 

@@ -68,6 +68,8 @@ def _check_changes(base):
     changes = iter(delta.decode('utf-8').split('\0'))
     before, after = {}, {}
     for status, name in zip(changes, changes):
+        if name.startswith('optional/'):
+            continue
         if status != 'A':
             before[name] = git('show', f'{base}:{name}')
         if status != 'D':

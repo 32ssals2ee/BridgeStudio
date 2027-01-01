@@ -4,7 +4,7 @@
 
 ## 与 Studio 配对
 
-在[群聊采集箱](../../plugins/qqinbox/README.md)打开「连接设置」，先生成专用密钥，再在 AstrBot 中逐项配置。
+在[群聊采集箱](../../docs/qqinbox/README.md)打开「连接设置」，先生成专用密钥，再在 AstrBot 中逐项配置。
 
 | 字段 | 要求 |
 |---|---|

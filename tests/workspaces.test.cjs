@@ -35,12 +35,13 @@ test('panel registration order cannot change primary navigation or duplicate int
   const records = panels('custom_tool', 'activity', 'queue', 'style', 'model_hub', 'extractor',
     'prompts', 'tag_library', 'toolflow', 'gal', 'intake', 'annotations', 'lora_hub', 'set', 'workflow');
   const groups = directory(records);
-  assert.deepEqual(titles(groups), workspaces);
+  assert.deepEqual(titles(groups), [...workspaces, '插件']);
   assert.deepEqual(groupKeys(groups[0]), ['workflow', 'toolflow', 'queue']);
   assert.deepEqual(groupKeys(groups[1]), ['extractor']);
   assert.deepEqual(groupKeys(groups[2]).sort(), ['intake', 'lora_hub', 'prompts', 'tag_library']);
   assert.deepEqual(groupKeys(groups[3]), ['gal', 'activity']);
-  assert.deepEqual(groupKeys(groups[4]).sort(), ['custom_tool', 'model_hub', 'set']);
+  assert.deepEqual(groupKeys(groups[4]).sort(), ['model_hub', 'set']);
+  assert.deepEqual(groupKeys(groups[5]), ['custom_tool']);
   assert.deepEqual(keys(directory(records, '  CUSTOM_TOol  ')), ['custom_tool']);
   assert.deepEqual(keys(directory(records, '日历')), ['activity']);
   assert.deepEqual(directory(records, 'unknown tool'), []);
@@ -61,13 +62,12 @@ test('training requires a registered panel owned by a local training provider an
   for (const snapshot of [{capabilities}, {capabilities, localAdmin:false},
     {capabilities, localAdmin:'false'}, {localAdmin:true}]) {
     const ordinary = directory(records, '', snapshot);
-    assert.deepEqual(titles(ordinary), ['管理']);
-    assert.deepEqual(keys(ordinary).sort(), records.map(item => item.key).sort());
+    assert.deepEqual(titles(ordinary), ['插件']);
+    assert.deepEqual(keys(ordinary).sort(), records.slice(0, 3).map(item => item.key).sort());
   }
   const groups = directory(records, '', local);
-  assert.deepEqual(titles(groups), ['管理', '炼制']);
-  assert.deepEqual(groupKeys(groups[0]).sort(), ['forge_extra', 'training']);
-  assert.deepEqual(groupKeys(groups[1]).sort(), ['forge', 'forge.dataset']);
+  assert.deepEqual(titles(groups), ['插件']);
+  assert.deepEqual(groupKeys(groups[0]).sort(), ['forge', 'forge.dataset', 'forge_extra']);
   assert.deepEqual(keys(directory(records, '炼制', local)).sort(), ['forge', 'forge.dataset']);
   assert.deepEqual(directory(records.slice(2), '炼制', local), []);
   assert.deepEqual(directory(records, '炼制', {localAdmin:true, capabilities:[]}), []);

@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import zipfile
-import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +52,7 @@ GROUPS = {
     'plugins/console/static': 'index.html app.css app.js',
     'plugins/qqinbox': 'inbox.py receiver.py README.md',
     'plugins/qqinbox/static': 'index.html app.css app.js',
-    'companions/astrbot_plugin_studio_inbox': 'main.py bridge.py _conf_schema.json metadata.yaml README.md',
+    'companions/astrbot_plugin_studio_inbox': 'README.md',
     'plugins/intake': 'prompt_cards.py prompt_fragments.py capabilities.py standalone.py README.md',
     'plugins/intake/intake_core': '__init__.py api.py api_ingest.py api_catalog.py api_export.py assets.py contribution.py inspect_media.py availability.py errors.py importer.py libraries.py lib_io.py lib_md.py lib_dedupe.py lib_registry.py lib_styles.py style_render.py lib_prompts.py metadata.py node_push.py resources.py thumbs.py',
     'plugins/extractor': 'mix.py mix_drafts.py',
@@ -78,10 +77,10 @@ GROUPS = {
     'plugins/toolflow/static': 'index.html app.css app.js adapter.css adapter.js',
     'tools': 'source_release.py build_manual.py plugin_package.py portable.py runtime-win64.json upgrade.py launch.py ui2api.py harden_firewall.ps1 verify_release.py',
     'companions/ComfyUI-Image-Meta-Inspector': '__init__.py nodes.py parsers.py web/image_meta_inspector.js README.md',
-    'tests': 'maintenance_smoke.py civitai_ui.test.cjs bridge-sdk.test.cjs shelf-keys.test.cjs test_builtin_workflows.py test_tray.py test_desktop_host_integration.py theme.test.cjs test_lorahub.py test_lorahub_catalog.py test_lorahub_files.py test_lorahub_manager.py test_lorahub_draft.py lorahub.test.cjs lorahub_draft.test.cjs run_release.py test_source.py test_studio.py test_assets.py test_rebuild.py test_workers.py test_plugin_package.py test_host.py test_intake_paths.py test_mix.py test_launcher.py test_inspector.py test_qqinbox.py test_qqreceiver.py test_astrbridge.py test_contribution.py test_inspect_media.py test_qqcollect.py test_qqcollect_http.py qqcollect.test.cjs studio.test.cjs qqinbox.test.cjs test_agent_gateway.py test_jobs.py jobs.test.cjs test_queue_memory.py test_annotations.py annotations.test.cjs test_desktop_lifecycle.py test_reroll_http.py test_reroll_mapping.py test_reroll_queue.py test_reroll_drafts.py reroll.test.cjs test_gallery_shelf.py test_gallery_folders.py test_gallery_metadata.py test_gallery_drag.py media-shelf.test.cjs shelf-library.test.cjs test_merged_host.py offline.py test_setup_flow.py test_toolflow_import.py test_core_utils.py test_static_gates.py test_style_recipe.py test_update.py update-ui.test.cjs test_tag_library.py tag-library.test.cjs intake-gen.test.cjs test_previz.py previz.test.cjs previz-golden.json setup-wizard.test.cjs qa-ui-regressions.test.cjs test_lora_presets_api.py plugin-manage-ui.test.cjs test_plugin_management.py',
+    'tests': 'maintenance_smoke.py civitai_ui.test.cjs bridge-sdk.test.cjs shelf-keys.test.cjs test_builtin_workflows.py test_tray.py test_desktop_host_integration.py theme.test.cjs test_lorahub.py test_lorahub_catalog.py test_lorahub_files.py test_lorahub_manager.py test_lorahub_draft.py lorahub.test.cjs lorahub_draft.test.cjs run_release.py test_source.py test_studio.py test_assets.py test_rebuild.py test_workers.py test_plugin_package.py test_host.py test_intake_paths.py test_mix.py test_launcher.py test_inspector.py test_contribution.py test_inspect_media.py studio.test.cjs test_agent_gateway.py test_jobs.py jobs.test.cjs test_queue_memory.py test_annotations.py annotations.test.cjs test_desktop_lifecycle.py test_reroll_http.py test_reroll_mapping.py test_reroll_queue.py test_reroll_drafts.py reroll.test.cjs test_gallery_shelf.py test_gallery_folders.py test_gallery_metadata.py test_gallery_drag.py media-shelf.test.cjs shelf-library.test.cjs test_merged_host.py offline.py test_setup_flow.py test_toolflow_import.py test_core_utils.py test_static_gates.py test_style_recipe.py test_update.py update-ui.test.cjs test_tag_library.py tag-library.test.cjs intake-gen.test.cjs test_previz.py previz.test.cjs previz-golden.json setup-wizard.test.cjs qa-ui-regressions.test.cjs test_lora_presets_api.py plugin-manage-ui.test.cjs test_plugin_management.py',
     'plugins/civitai_hub/tests': 'test_assets_link.py test_buzz.py test_client.py test_daily.py test_generate.py test_http.py test_media.py test_proxy.py',
 }
-GROUPS['tests'] += ' test_group_files.py test_release_privacy.py test_instances.py test_gitmirror.py test_tasks_downloads.py test_plugin_platform.py test_workflow_gallery_extra.py test_console_webui.py test_update_notes.py test_node_ops.py test_model_hub.py test_env_ops.py kano-ui.test.cjs'
+GROUPS['tests'] += ' test_release_privacy.py test_instances.py test_gitmirror.py test_tasks_downloads.py test_plugin_platform.py test_workflow_gallery_extra.py test_console_webui.py test_update_notes.py test_node_ops.py test_model_hub.py test_env_ops.py kano-ui.test.cjs'
 GROUPS['py/agentbridge'] += ' model_paths.py'
 GROUPS['web/static'] += ' setup-paths.js'
 GROUPS['web/static'] += ' shelf-viewer.js library-viewer.js library-viewer.css'
@@ -246,9 +245,8 @@ GROUPS['plugins/training'] = 'store.py backend.py runner.py README.md'
 GROUPS['plugins/training/static'] = 'index.html app.css app.js'
 GROUPS['tests'] += ' test_training.py training.test.cjs'
 GROUPS['py/agentbridge'] += ' worker_panel.py'
-GROUPS['tests'] += ' test_qq_process.py'
 
-# 开发树和独立打包工具共用完整白名单。正式发行仅带可选包摘要和离线使用说明。
+# 可选插件路径仅供独立打包和旧安装迁移。核心构建只读取已发布的收据和说明。
 OPTIONAL = ('qqcollect', 'qqinbox')
 INVENTORY = 'tools/optional-plugins.json'
 
@@ -266,7 +264,7 @@ def source_names(*, release=False):
 def collect() -> dict[str, bytes]:
     # 从已解压的源码包重建时，忽略后来装入的扩展，保留本版收据。
     files = {}
-    for rel in sorted(source_names(release=(ROOT / INVENTORY).is_file())):
+    for rel in sorted(source_names(release=True)):
         path = ROOT / rel
         if (path.resolve() != path or not path.is_file() or not path.is_relative_to(ROOT)
                 or '..' in path.parts or path.is_symlink()):
@@ -279,55 +277,7 @@ def collect() -> dict[str, bytes]:
 
 
 def release_source():
-    version, files = checked_source()
-    if INVENTORY in files:
-        return version, files
-    inventory = {}
-    for pid in OPTIONAL:
-        prefix = f'plugins/{pid}/'
-        package = {k[len(prefix):]: files.pop(k) for k in list(files) if k.startswith(prefix)}
-        inventory[pid] = {k: hashlib.sha256(v).hexdigest() for k, v in package.items()}
-        files[f'docs/{pid}/README.md'] = package['README.md'].replace(
-            b'(../toolflow/', b'(../../plugins/toolflow/')
-    for name, data in files.items():
-        if name.endswith('.md'):
-            for pid in OPTIONAL:
-                data = data.replace(f'plugins/{pid}/README.md'.encode(), f'docs/{pid}/README.md'.encode())
-            files[name] = data
-    files[INVENTORY] = json.dumps(inventory, sort_keys=True, indent=2).encode()
-    public_contract(files, version)
-    return version, files
-
-
-def restore_test_sources(files, optional_dir):
-    """Reassemble the development test inputs in memory, never in the installed tree."""
-    if INVENTORY not in files:
-        raise ValueError('--optional-dir is only for an extracted source or Windows release')
-    import plugin_package
-    from agentbridge import __version__, plugin_receipt
-    from agentbridge.output import CliError
-
-    restored = files.copy()
-    del restored[INVENTORY]
-    for pid in OPTIONAL:
-        package = Path(optional_dir) / f'BridgeStudio-v{__version__}-{pid}.zip'
-        try:
-            meta, tree = plugin_package._archive(package)
-            expected = plugin_receipt._release_files(ROOT, pid)
-        except (CliError, SyntaxError, zipfile.BadZipFile, EOFError, zlib.error, RecursionError) as exc:
-            raise ValueError(f'Cannot verify release package: {package.name}') from exc
-        if meta['id'] != pid or meta['files'] != expected:
-            raise ValueError(f'Plugin does not match this release: {package.name}')
-        del restored[f'docs/{pid}/README.md']
-        for name in expected:
-            restored[f'plugins/{pid}/{name}'] = tree[name]
-    for name, data in restored.items():
-        if name.endswith('.md'):
-            for pid in OPTIONAL:
-                data = data.replace(f'docs/{pid}/README.md'.encode(), f'plugins/{pid}/README.md'.encode())
-            restored[name] = data
-    public_contract(restored, __version__)
-    return restored
+    return checked_source()
 
 
 PRIVATE = {

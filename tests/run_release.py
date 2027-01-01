@@ -1,7 +1,6 @@
 """Run the public test profile in fresh, separate installations. Requires Node.js for UI checks."""
 from __future__ import annotations
 
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -29,24 +28,12 @@ def check(cmd, cwd, env, timeout=150):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        '--optional-dir',
-        type=Path,
-        help='directory containing the matching official qqcollect and qqinbox plugin ZIPs',
-    )
-    args = parser.parse_args()
-    version, files = source_release.checked_source()
-    if args.optional_dir is not None:
-        try:
-            files = source_release.restore_test_sources(files, args.optional_dir)
-        except (OSError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-    elif source_release.INVENTORY in files:
-        raise SystemExit(
-            'This is a released source tree without optional plugin payloads. '
-            'Pass --optional-dir pointing to the matching official qqcollect and qqinbox ZIPs.'
-        )
+    if len(sys.argv) > 1:
+        raise SystemExit('run_release.py runs the core release profile and accepts no optional arguments')
+    version, files = source_release.release_source()
+    leaked = sorted(name for name in files if name.startswith('optional/'))
+    if leaked:
+        raise SystemExit('Optional payload leaked into core release profile: ' + leaked[0])
     if DESKTOP not in files:
         raise SystemExit('Missing desktop test suite in the release profile')
     # Reuse the standalone suite's input checks. Never silently downgrade a partial setup.
@@ -63,7 +50,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ('AGENT_BRIDGE_', 'INTAKE_', 'EXTRACTOR_', 'TAG_LIBRARY_', 'PREVIZ_', 'COMFY', 'PYTHON', 'NODE_', 'BRIDGE_DESKTOP_', 'PM_TEST_'))}
     env['NO_PROXY'] = '127.0.0.1,localhost'
-    suites = sorted(p for p in files if (p.startswith('tests/test_') or '/tests/test_' in p) and p.endswith('.py'))
+    suites = sorted(p for p in files if (p.startswith('tests/test_') or '/tests/test_' in p)
+                    and p.endswith('.py'))
     scripts = sorted(p for p in files if p.endswith('.js'))
     js_suites = sorted(p for p in files if p.startswith('tests/') and p.endswith('.test.cjs'))
 

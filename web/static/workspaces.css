@@ -158,6 +158,8 @@ nav .toolHeading.selected {background:var(--accent-soft)}
 .toolGroup.expanded .toolRegion {grid-template-rows:1fr; opacity:1; visibility:visible}
 .toolGroup.expanded .toolEntries {transform:none}
 nav .toolEntry {padding:7px 8px 7px 40px; min-height:36px; font-weight:450; font-size:13px}
+nav .toolEntry:has(.toolKind) {flex-direction:column; align-items:flex-start; gap:2px}
+nav .toolKind {font-size:12px; font-weight:400}
 nav .toolEntry::before {content:""; background:var(--line); width:1px; position:absolute; left:20px; inset-block:-2px}
 nav .toolEntry.chosen, nav .toolEntry.chosen:hover, .dockButton:is(.selected,[aria-expanded=true]) {
   color:var(--accent); font-weight:650; background:var(--accent-soft);
@@ -172,17 +174,30 @@ nav .toolEntry.chosen::before {background:currentColor; width:3px; height:16px; 
 @keyframes nav-mark {from {opacity:0; transform:scaleY(.15)}}
 @media(max-width:900px) {
   nav.organized {position:relative; display:block; z-index:18}
-  .toolDock {display:flex; align-items:center; justify-content:space-around}
-  .toolDock .dockButton {flex:1; min-width:0; font-size:12px; white-space:nowrap}
+  .toolDock {display:flex; align-items:center; overflow-x:auto; scrollbar-width:thin}
+  .toolDock .dockButton {flex:1; min-width:42px; font-size:12px; white-space:nowrap}
+  .toolDock .dockButton:focus-visible {outline-offset:-2px}
   nav.organized .toolDirectory {
     position:absolute; bottom:100%; inset-inline:0; background:var(--panel); padding:12px 16px;
     max-height:66dvh; border:1px solid var(--rim); border-radius:16px 16px 0 0; box-shadow:0 -8px 28px #09142621;
     visibility:hidden; transform:translateY(14px); opacity:0; pointer-events:none;
   }
   /* A collapsed drawer must keep even its expanded groups out of the tab order. */
-  nav.organized:not(.directoryOpen) .toolRegion {visibility:inherit}
-  nav.organized.directoryOpen .toolDirectory {visibility:visible; transform:none; opacity:1; pointer-events:auto}
+  nav.organized:not(.directoryOpen,.directoryPinned) .toolRegion {visibility:inherit}
+  nav.organized:is(.directoryOpen,.directoryPinned) .toolDirectory {visibility:visible; transform:none; opacity:1; pointer-events:auto}
   nav.organized .toolList button {flex-direction:row; justify-content:flex-start; text-align:left; min-height:40px; font-size:14px}
-  :root[data-motion=on] nav.organized .toolDirectory {transition:transform .26s var(--ease),opacity .18s,visibility 0s linear .26s}
+  nav.organized.directoryPinned .toolDirectory {
+    position:static; padding:0; border:0; border-radius:0; box-shadow:none; max-height:none;
+  }
+  .directoryPinned :is(.toolFind,.toolHeading), .directoryPinned .toolEntry::before {display:none}
+  .directoryPinned .toolList {padding:0; overflow:visible}
+  .directoryPinned .toolRegion {grid-template-columns:minmax(0,1fr)}
+  .directoryPinned .toolEntries {
+    flex-direction:row; overflow-x:auto; scrollbar-width:thin; overscroll-behavior-inline:contain;
+  }
+  nav.organized.directoryPinned .toolEntry {
+    width:auto; max-width:100%; padding:5px 10px; align-items:center; gap:6px;
+  }
+  :root[data-motion=on] nav.organized:not(.directoryPinned) .toolDirectory {transition:transform .26s var(--ease),opacity .18s,visibility 0s linear .26s}
   :root[data-motion=on] nav.organized.directoryOpen .toolDirectory {transition-delay:0s}
 }

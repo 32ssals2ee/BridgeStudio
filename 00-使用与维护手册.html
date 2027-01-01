@@ -2061,7 +2061,7 @@ python -I -B -X utf8 tests/run_release.py</code></pre>
 </ol>
 <h3 id="ai-upgrade-4">发布与复查</h3>
 <p>按用户授权的发布范围检查 Git 工作树、提交、<code>vA.B.C</code> 标签和 GitHub Release。正式发行附件包括安装器、两个 ZIP 和 <code>SHA256SUMS</code>。记录最终提交、文件名、摘要、测试范围及剩余问题。发布后按附件名称与摘要重新核对。</p>
-<p>设置页使用 <code>https://api.github.com/repos/LeafOwO/BridgeStudio/releases/latest</code> 查询正式发布。联网时验证显示版本、说明与下载地址；断网时检查「无法链接至 GitHub」提示和手动恢复。</p></section><section id="build"><a class="back" href="#home">回到首页 ↑</a><h2>发行指南 · 源码包、Windows 便携包与安装器</h2><div class="toc"><a href="#build-1">公开白名单与构建依赖</a><a href="#build-2">修改前后检查</a><a href="#build-3">同步手册并跑开发检查</a><a href="#build-4">准备 Windows 构建环境</a><a href="#build-5">构建并核对三个发行附件</a><a href="#build-6">Windows 安装器</a><a href="#build-7">构建 QQ 可选包</a><a href="#build-8">在两个新解包目录验收</a><a href="#build-9">单插件维护与回退</a><a href="#build-10">记录验收结果</a></div><p>这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读<a href="#care">日常维护</a>。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。</p>
+<p>设置页使用 <code>https://api.github.com/repos/LeafOwO/BridgeStudio/releases/latest</code> 查询正式发布。联网时验证显示版本、说明与下载地址；断网时检查「无法链接至 GitHub」提示和手动恢复。</p></section><section id="build"><a class="back" href="#home">回到首页 ↑</a><h2>发行指南 · 源码包、Windows 便携包与安装器</h2><div class="toc"><a href="#build-1">公开白名单与构建依赖</a><a href="#build-2">修改前后检查</a><a href="#build-3">同步手册并跑开发检查</a><a href="#build-4">准备 Windows 构建环境</a><a href="#build-5">构建并核对三个发行附件</a><a href="#build-6">Windows 安装器</a><a href="#build-7">可选插件与核心回归</a><a href="#build-8">在两个新解包目录验收</a><a href="#build-9">单插件维护与回退</a><a href="#build-10">记录验收结果</a></div><p>这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读<a href="#care">日常维护</a>。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。</p>
 <h3 id="build-1">公开白名单与构建依赖</h3>
 <p><code>tools/source_release.py</code> 用 <code>GROUPS</code> 和 <code>PLUGINS</code> 明确列出公开文件。新文档、静态资源或测试放进目录并不会自动进包；先在对应组登记，再验证两个 ZIP。源码档顶层为 <code>agent-bridge</code>，Windows 档为 <code>BridgeStudio</code>。后者在同一套公开文件上增加锁定的 Python、依赖、桌面组件和维护程序。以各自 <code>MANIFEST.json</code> 的 <code>files</code> 为准，清单不把自己计入文件数。</p>
 <p><code>tools/runtime-win64.json</code> 固定 Windows 运行时与包文件摘要；<code>companions/desktop/build.py</code> 固定 SDK 材料。<code>tools/portable.py</code> 先构建桌面，再由 <code>companions/desktop/build_removal.py</code> 将清单模板嵌入卸载器，最后写含实际卸载器摘要的清单。直接修改发布 ZIP 或把一份 EXE 换到另一份包中都会破坏对应关系。独立核验整个 ZIP 的 SHA-256，清单本身不证明发行来源。</p>
@@ -2136,18 +2136,8 @@ if ($LASTEXITCODE) { throw &#x27;安装器验收失败&#x27; }</code></pre>
 <li><strong>旧便携转换</strong>：只能对手选、明确确认且清单命中锁定官方摘要的备份副本执行。转换后核对程序清单，并确认 <code>config.json</code>、<code>.state</code>、其他实例、显式 <code>data_dir</code>、独立安装或显式卸载的可选插件状态及同目录个人文件保留。取消确认、非官方便携包、损坏清单、重叠目录和本地修改冲突都须停止且不覆盖原文件。</li>
 <li><strong>维护路径</strong>：检查升级或修复、占用与中断重试、失败回滚、卸载和重装，以及两套登记各自的卸载入口。自动回归全通过后，再在干净的 Windows 账户实际检查标题为「MIMI Studio 安装程序」的界面、高 DPI、开始菜单、应用列表和卸载入口；私有注册表回归不能代替这项实机检查。不要在真实资料或已登记安装上做实验。</li>
 </ul>
-<h3 id="build-7">构建 QQ 可选包</h3>
-<p>在构建主程序的同一开发副本中分别打包。源码包、便携包和安装器只带 QQ 使用说明及文件摘要。两份 ZIP 和 <code>QQ-SHA256SUMS</code> 单独交付。解包后的完整回归通过 <code>--optional-dir</code> 核验同版收据和摘要，再在临时副本中还原测试输入。</p>
-<div class="lang">powershell</div><pre><code>$qqPackages = Join-Path $out &#x27;optional-qq&#x27;
-New-Item -ItemType Directory -Path $qqPackages -ErrorAction Stop | Out-Null
-$qqSums = foreach ($pluginId in &#x27;qqcollect&#x27;,&#x27;qqinbox&#x27;) {
-    $zip = Join-Path $qqPackages &quot;BridgeStudio-v0.33.1-$pluginId.zip&quot;
-    &amp; $py -I -B -X utf8 tools/plugin_package.py build --plugin $pluginId --out $zip | Out-Host
-    if ($LASTEXITCODE) { throw &quot;构建失败 $pluginId&quot; }
-    $digest = Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop
-    $digest.Hash.ToLowerInvariant() + &#x27; *&#x27; + (Split-Path -Leaf $zip)
-}
-$qqSums | Set-Content -LiteralPath (Join-Path $qqPackages &#x27;QQ-SHA256SUMS&#x27;) -Encoding ascii -ErrorAction Stop</code></pre>
+<h3 id="build-7">可选插件与核心回归</h3>
+<p>群聊采集器和 AstrBot 收件箱独立安装，入口位于「插件」。核心构建仅携带使用说明和已发布的文件摘要。源码、便携版与安装器的构建和验收均可在没有可选插件源码及 ZIP 的环境中完成。可选插件的实现与专项用例在仓库的 optional 目录单独维护。</p>
 <h3 id="build-8">在两个新解包目录验收</h3>
 <p>先独立核对交付归档和可信来源。把两个已验证的 ZIP 解压到不同空目录。以下命令使用上节的变量，临时目录与便携根分离。三个 <code>BRIDGE_DESKTOP_</code> 变量必须一起提供；不用它们时应是 standard，提供完整条件时应显示 windows-full。只在当前测试窗口设置这些变量，完成后关闭这个窗口。</p>
 <div class="lang">powershell</div><pre><code>$unpack = Join-Path $out &#x27;check&#x27;
@@ -2168,12 +2158,12 @@ $rebuilt = Join-Path $unpack &#x27;rebuilt-source.zip&#x27;
 &amp; $py -I -B -X utf8 (Join-Path $src &#x27;tools\source_release.py&#x27;) --out $rebuilt
 if ($LASTEXITCODE) { throw &#x27;源码重建失败&#x27; }
 if ((Get-FileHash $rebuilt).Hash -ne (Get-FileHash $sourceZip).Hash) { throw &#x27;源码重建摘要不一致&#x27; }
-&amp; $py -I -B -X utf8 (Join-Path $src &#x27;tests\run_release.py&#x27;) --optional-dir $qqPackages
+&amp; $py -I -B -X utf8 (Join-Path $src &#x27;tests\run_release.py&#x27;)
 if ($LASTEXITCODE) { throw &#x27;解包源码回归失败&#x27; }
 $env:BRIDGE_DESKTOP_SDK = $sdk
 $env:BRIDGE_DESKTOP_RUNTIME = Join-Path $portable &#x27;runtime&#x27;
 $env:BRIDGE_DESKTOP_TEST_ROOT = $desktopTests
-&amp; (Join-Path $portable &#x27;runtime\python.exe&#x27;) -I -B -X utf8 (Join-Path $portable &#x27;tests\run_release.py&#x27;) --optional-dir $qqPackages
+&amp; (Join-Path $portable &#x27;runtime\python.exe&#x27;) -I -B -X utf8 (Join-Path $portable &#x27;tests\run_release.py&#x27;)
 if ($LASTEXITCODE) { throw &#x27;windows-full 测试失败&#x27; }
 &amp; $py -I -B -X utf8 (Join-Path $portable &#x27;tests\maintenance_smoke.py&#x27;) $portable $scratch
 if ($LASTEXITCODE) { throw &#x27;维护夹具失败&#x27; }</code></pre>
