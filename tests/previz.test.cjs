@@ -257,6 +257,21 @@ test('catalog retry reuses scripts and does not duplicate bindings when an in-fl
   assert.equal(p.window.Previz.engine.state.sceneObjects.length,before+1);
 });
 
+test('only an authenticated creative page change dismisses the previous composition proof', async () => {
+  const ticket = 'c'.repeat(32);
+  const p = await previzPage({search:'?creative='+ticket});
+  p.send({type:'scene.load', ticket, page:'one'});
+  let closed = 0;
+  p.nodes.compositionPanel = { close() { closed++; } };
+  p.send({type:'scene.load', ticket:'wrong', page:'two'});
+  p.send({type:'scene.load', ticket, page:'two'}, p.window.top);
+  assert.equal(closed, 0);
+  p.send({type:'scene.load', ticket, page:'two'});
+  assert.equal(closed, 1);
+  assert.equal(p.messages.at(-1).type, 'scene.loaded');
+  assert.equal(p.messages.at(-1).page, 'two');
+});
+
 test('creative autosave flushes dirty state on hide and only runs once after resume', async () => {
   const ticket = 'b'.repeat(32);
   const p = await previzPage({search:'?creative='+ticket});

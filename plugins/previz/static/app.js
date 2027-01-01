@@ -1928,7 +1928,7 @@
   }
 
   // Optional bundled extension. Only share a detached render and compiled rectangles.
-  let compositionCheck = 0;
+  let compositionCheck = 0, compositionScene = 0;
   function hideComposition() {
     compositionCheck++;
     $('compositionBtn')?.remove();
@@ -1949,9 +1949,11 @@
       button.type = 'button';
       button.title = '平面构成与成图对照 · 额外可选插件';
       button.addEventListener('click', async () => {
+        const scene = compositionScene;
         const pending = refreshComposition();
         const request = compositionCheck;
         await pending;
+        if (scene !== compositionScene) return;
         if (!button.isConnected) toast('构成观察不可用，请检查插件状态');
         else if (request === compositionCheck && visible) openComposition();
       });
@@ -2113,6 +2115,9 @@
       const m=ev.data;
       if(ev.source!==window.parent || ev.origin!==location.origin || m?.ticket!==ticket) return;
       if(m.type==='scene.load' && !restoring) {
+        // The creative parent reuses this iframe across pages; never carry a proof across scenes.
+        compositionScene++;
+        $('compositionPanel')?.close();
         push(true);restoring=true;
         try{
           const project=m.project ? (await api('/api/previz/v1/validate',{
