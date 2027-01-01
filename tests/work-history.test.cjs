@@ -71,6 +71,7 @@ function harness(storage = new Map()) {
       if (body.action === 'detail') return h.detail(body.job_id);
       if (body.action === 'restore') return {workflow:'art',patch:h.patch};
       if (body.action === 'extract') return {resource_id:'stored',scope:'s',version:'v',preview_ready:true,...h.receipt};
+      if (body.action === 'usage') return typeof h.usageReply === 'function' ? h.usageReply(body) : h.usageReply;
       throw Error('Unexpected action');
     },
     async api(path){
@@ -327,4 +328,108 @@ test('declined or rejected branch stays editable; unknown upload blocks further 
   assert.equal(h.storage.size,1);
   await h.click('结束核对');
   assert.equal(h.storage.size,0);
+});
+
+test('material usage loads on demand, renders each kind and scope, and opens recent jobs', async () => {
+  const h = harness();
+  h.usageReply = {target:'one',jobs:3,partial:false,items:[
+    {kind:'lora',scope:'',name:'folder/style.safetensors',uses:3,last_used:1030,jobs:[
+      {job_id:'lora-new',workflow:'art',created:1030},
+      {job_id:'lora-mid',workflow:'art',created:1020},
+      {job_id:'lora-old',workflow:'art',created:1010},
+    ]},
+    {kind:'character',scope:'creative',name:'actor-a',uses:1,last_used:1040,jobs:[
+      {job_id:'char-new',workflow:'portrait',created:1040},
+    ]},
+    {kind:'wardrobe',scope:'',name:'shared-set',uses:2,last_used:1020,jobs:[
+      {job_id:'shared-new',workflow:'art',created:1020},
+      {job_id:'shared-old',workflow:'art',created:1010},
+    ]},
+    {kind:'wardrobe',scope:'actor-a',name:'private-set',uses:1,last_used:1010,jobs:[
+      {job_id:'private-old',workflow:'art',created:1010},
+    ]},
+    {kind:'resource',scope:'material',name:'asset-1',uses:2,last_used:1020,jobs:[
+      {job_id:'asset-new',workflow:'art',created:1020},
+      {job_id:'asset-old',workflow:'art',created:1010},
+    ]},
+  ]};
+  await h.open();
+  assert.deepEqual(h.calls.map(call => call.action), ['list','detail']);
+  assert.ok(h.calls.every(call => call.action !== 'usage'));
+
+  await h.click('素材使用记录');
+  assert.deepEqual(h.calls.at(-1), {action:'usage'});
+  const text = h.box.textContent;
+  assert.match(text, /素材使用记录/);
+  assert.match(text, /从最近 16 个批次中查看当前实例的 3 件已完成任务（最多 64 件）/);
+  assert.match(text, /同一素材每件计一次，展开可查看最近 3 件作品/);
+  assert.doesNotMatch(text, /每类最多展示 12 项/);
+  for (const value of [
+    'LoRA','folder/style.safetensors','3 次','角色','actor-a','服装','shared-set','公共款',
+    'private-set','角色 actor-a','素材','asset-1','库 material','2 次',
+  ]) assert.ok(text.includes(value), value);
+  const sections = h.box.querySelectorAll('details');
+  assert.equal(sections.length, 5);
+  assert.match(sections[0].children[0].textContent, /folder\/style\.safetensors.*3 次.*最近 /);
+  assert.equal(sections[0].querySelectorAll('button').length, 3);
+  for (const value of ['lora-new','lora-mid','lora-old','art']) {
+    assert.ok(sections[0].textContent.includes(value), value);
+  }
+
+  await h.click('lora-new');
+  assert.deepEqual(h.calls.at(-1), {action:'detail',job_id:'lora-new'});
+  await h.click('素材使用记录');
+  assert.deepEqual(h.calls.at(-1), {action:'usage'});
+  h.$('#instanceSel').value = 'other';
+  await h.box.button('lora-mid').onclick();
+  assert.ok(h.box.textContent.includes('实例已切换，请刷新素材使用记录。'));
+  assert.deepEqual(h.calls.at(-1), {action:'usage'});
+});
+
+test('material usage reports empty, partial and failure states and retries in place', async () => {
+  const h = harness();
+  await h.open();
+  h.usageReply = {target:'one',jobs:0,partial:false,items:[]};
+  await h.click('素材使用记录');
+  assert.ok(h.box.textContent.includes('近期没有可核对的素材使用记录。'));
+  assert.ok(!h.box.textContent.includes('每类最多展示 12 项'));
+
+  h.usageReply = {target:'one',jobs:16,partial:true,items:[
+    {kind:'resource',scope:'material',name:'item<&>',uses:16,last_used:1000,jobs:[
+      {job_id:'last-job',workflow:'art',created:1000},
+    ]},
+  ]};
+  await h.click('刷新');
+  assert.ok(h.box.textContent.includes('当前实例的 16 件已完成任务'));
+  assert.ok(h.box.textContent.includes('每类最多展示 12 项，缺失或过大的来源记录已略过。'));
+  assert.ok(h.box.textContent.includes('item<&>'));
+
+  h.usageReply = () => {throw Error('账本暂不可读');};
+  await h.click('刷新');
+  assert.ok(h.box.textContent.includes('账本暂不可读'));
+  h.usageReply = {target:'one',jobs:1,partial:false,items:[
+    {kind:'lora',scope:'',name:'recovered.safetensors',uses:1,last_used:1100,jobs:[
+      {job_id:'recovered-job',workflow:'art',created:1100},
+    ]},
+  ]};
+  await h.click('重新读取');
+  assert.ok(h.box.textContent.includes('recovered.safetensors'));
+  assert.ok(!h.box.textContent.includes('账本暂不可读'));
+  assert.equal(h.calls.at(-1).action,'usage');
+});
+
+test('late material usage response cannot overwrite a closed or newer history view', async () => {
+  const h = harness();
+  await h.open();
+  let release;
+  h.usageReply = () => new Promise(resolve => {release = resolve;});
+  const pending = h.click('素材使用记录');
+  await h.click('关闭');
+  await h.queue.onclick();
+  release({target:'one',jobs:1,partial:false,items:[
+    {kind:'lora',scope:'',name:'stale.safetensors',uses:1,last_used:1,jobs:[]},
+  ]});
+  await pending;
+  assert.ok(!h.box.textContent.includes('stale.safetensors'));
+  assert.deepEqual(h.calls.at(-1), {action:'list'});
 });
