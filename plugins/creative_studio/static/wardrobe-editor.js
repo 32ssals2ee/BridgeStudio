@@ -11,7 +11,7 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
       initial:selection || (item && previous(item)?.characterUse.look),actions});
   }
   function actions(choice) {
-    const {actor:item,outfit,style,view,look,positive,negative,tab,link} = choice;
+    const {actor:item,outfit,style,view,look,positive,negative,tab,link,loraLinks} = choice;
     const closet = item.wardrobe || {sets:[]};
     const last = previous(item);
     const available = targets(item);
@@ -25,7 +25,9 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
       const old = prior && (item.oc || prior.scope==='shared') && resolveLook(item,prior,expressions,sharedWardrobe);
       const text = old && !old.missing.length && old.negative===section.characterUse.negative ? old.positive : null;
       const title = section?.title || [...('角色 · '+item.title)].slice(0,256).join('');
-      insertSection({title,text:positive,characterUse:{id:item.id,look,negative}},section,text,'穿戴服装');
+      const characterUse={id:item.id,look,negative};
+      if(loraLinks)characterUse.loraLinks=structuredClone(loraLinks);
+      insertSection({title,text:positive,characterUse},section,text,'穿戴服装');
     }
     if(available.length>1) {
       const picker = select(available.map(s=>[s.id,'第 '+(page.sections.indexOf(s)+1)+' 段 · '+s.title]),last.id,id=>{
@@ -44,14 +46,14 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
       await flush();
       current();
       const rev = S.rev;
-      const info = await bridge.request('creative.inspect',{wardrobe:true});
+      const info = await bridge.request('creative.inspect',{wardrobe:true,characterLoras:!!loraLinks});
       current();
       pageNegative({title:item.title,negative,sections:[]},info);
-      if(!confirm('将「'+item.title+' · '+outfit.title+'」写入 '+info.workflow+' 的本次草稿？将替换正向正文和本次提供的反向词。'))return;
-      if(rev!==S.rev || dirty || saving)throw Error('工程已更新，请重新选衣');
-      await bridge.request('creative.fill',{ticket:info.ticket,text:positive,negative,
-        wardrobe:{actorId:item.id,rev,look}});
-      if(root.isConnected)modal.close();
+      const sent=await fillCharacter(info,{text:positive,negative,wardrobe:{actorId:item.id,rev,look}},loraLinks,()=>{
+        current();
+        if(rev!==S.rev || dirty || saving)throw Error('工程已更新，请重新选衣');
+      },'将「'+item.title+' · '+outfit.title+'」写入 '+info.workflow+' 的本次草稿？将替换正向正文和本次提供的反向词。');
+      if(sent && root.isConnected)modal.close();
     }
     if(tab==='oc' && outfit)add('设为默认展示',()=>save(item,{...closet,preset:look},'设置默认展示',look));
     if(tab==='oc' && closet.preset)add('清除默认',()=>{
