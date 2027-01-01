@@ -109,9 +109,10 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
   query.setAttribute('aria-label',query.placeholder);
   query.oninput = ()=>{filter();};
   root.replaceChildren(head,filters,query,catalog,more,note,detail);
-  let actor, sets, category, tag, look, limit;
+  let actor, sets, category, tag, look, limit, includeLinks;
   function switchActor(next,saved) {
     actor = next;
+    includeLinks = !!actor.loraLinks?.length;
     sets = actor.wardrobe?.sets || [];
     category = tag = query.value = '';
     limit = 24;
@@ -257,12 +258,20 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
       if(legacy)detail.append(node('small','hint','旧档编号 · '+legacy));
       detail.append(node('pre','',result.positive));
       if(result.negative)detail.append(node('pre','','反向 · '+result.negative));
+      if(actor.loraLinks?.length) {
+        const toggle=node('input','');
+        toggle.type='checkbox';
+        toggle.checked=includeLinks;
+        toggle.onchange=()=>{includeLinks=toggle.checked;drawDetail();};
+        detail.append(node('label','',toggle,'带入关联 LoRA'),node('pre','',actor.loraLinks.map(item=>
+          item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n')));
+      }
     }
     if(look.setId && missing.length)detail.append(node('div','hint',missing.join('、')+'已移除，请重新选择。'));
     const toolbar = line();
     const error = node('div','lookError');
     error.setAttribute('role','alert');
-    const selection = {actor,look:{...look},...result};
+    const selection = {actor,look:{...look},...result,loraLinks:includeLinks?actor.loraLinks:undefined};
     for(const {title,run,primary,edit} of actions(selection)) {
       const action = button(title,async()=>{
         if(action.disabled || root.inert || !action.isConnected)return;

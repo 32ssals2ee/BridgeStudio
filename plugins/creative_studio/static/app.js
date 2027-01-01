@@ -253,6 +253,8 @@ function editor(){
   root.append(el('strong','sub','反向提示词'),area(pg.negative,'留空时沿用创作台设置',v=>{pg.negative=v;change();}));
   for(const section of pg.sections){
     const use=section.characterUse;
+    if(use?.loraLinks?.length)root.append(hint(section.title+' · 关联 LoRA'),
+      el('pre','',use.loraLinks.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n')));
     if(use?.look && use.negative)root.append(hint(section.title+' · 随装反向'),el('pre','',use.negative));
   }
 }
@@ -365,28 +367,63 @@ async function submitPlan(plan){
   }
   await jobsView();
 }
+async function fillCharacter(info,payload,links,current,question){
+  const rev=S.rev;
+  const messages=[question];
+  let tools,review;
+  if(links?.length){
+    tools=await import('./character-loras.js');
+    review=await tools.review(info.character,[links],rev);
+    messages.push(...review.summary,...review.plans[0].messages);
+  }
+  current();
+  if(!confirm(messages.join('\n')))return false;
+  if(review){
+    await tools.recheck(review);
+    current();
+    if(rev!==S.rev || dirty || saving || conflict)throw Error('工程已更新，请重新核对角色');
+    payload.character={additions:review.plans[0].additions};
+  }
+  await bridge.request('creative.fill',{ticket:info.ticket,...payload});
+  return true;
+}
 async function send(generating){
   await flush();const rev=S.rev;
   if(generating)await checkRun();
-  const info=await bridge.request('creative.inspect',{}),pg=S.p,s=S.s,mode=S.mode;
+  const pg=S.p,s=S.s,mode=S.mode;
+  const chosen=generating?s.pages.filter(p=>S.selection.has(p.id)):[];
+  const pages=chosen.length?chosen:[pg];
+  const groups=pages.map(p=>p.sections.flatMap(section=>section.characterUse?.loraLinks || []));
+  const character=groups.some(links=>links.length);
+  const info=await bridge.request('creative.inspect',character?{character:true}:{});
+  function current(){
+    if(pg!==S.p || s!==S.s || mode!==S.mode || S.rev!==rev || dirty || saving || conflict)
+      throw Error('页面或工程已变化，请重新预览');
+  }
+  current();
   const params=structuredClone(info.params),wf=info.workflow;
   if(mode==='区域'&&params.quality_prefix)throw Error('发送布局前请在创作台清空外部质量前缀');
   if(!generating){
     const negative=pageNegative(pg,info);
     const note=negative?'反向提示词 → '+info.negativeTarget[0]:'反向提示词沿用创作台设置';
-    if(confirm('将当前内容写入 '+wf+' 的本次草稿？\n'+note)){
-      await bridge.request('creative.fill',{ticket:info.ticket,text:output(),negative});
-    }
-    return;
+    return fillCharacter(info,{text:output(),negative},groups[0],current,
+      '将当前内容写入 '+wf+' 的本次草稿？\n'+note);
   }
-  const chosen=s.pages.filter(p=>S.selection.has(p.id));
   if(!info.online)throw Error('ComfyUI 离线，当前可以保存、回填或导出文稿');
-  const pages=chosen.length?chosen:[pg];
-  const plan=pages.map(p=>{
+  let tools,review,models;
+  if(character){
+    tools=await import('./character-loras.js');
+    review=await tools.review(info.character,groups,rev);
+    current();
+    models={scope:review.scope,target:info.character.target,stack:info.character.stack,
+      additions:review.plans.map(item=>item.additions)};
+  }
+  const plan=pages.map((p,index)=>{
     const {layout,prompt}=pageContent(s,p,mode);
     const value=layout||prompt||M.positive(s,p);
     if(!value.trim())throw Error(p.title+' 没有可用的提示词');
     const args={...params,[info.slot]:value};
+    if(models?.additions[index].length)args[models.target[0]]=[...models.stack,...models.additions[index]];
     if(layout)delete args.__studio_words;
     const negative=pageNegative(p,info);
     if(negative)args[info.negativeTarget[0]]=negative;
@@ -394,19 +431,22 @@ async function send(generating){
       layout,prompt,title:p.title,confirm:true};
   });
   const history=plan.length>1?await api('plan',{pages:plan.map(item=>item.page)}):{};
+  current();
   const repeat=history.plan;
   const commit=btn(repeat?'另画一组':'确认提交 '+plan.length+' 页',()=>confirmedSubmission(commit,async()=>{
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
-      const now=await bridge.request('creative.inspect',{});
+      if(review)await tools.recheck(review);
+      const now=await bridge.request('creative.inspect',character?{character:true}:{});
+      if(review && JSON.stringify(now.character)!==JSON.stringify(info.character))throw Error('角色 LoRA 组或实例已切换，请重新预览');
       if(now.workflow!==wf||now.slot!==info.slot||JSON.stringify(now.negativeTarget)!==JSON.stringify(info.negativeTarget)||
          JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
       if(plan.length>1){
         const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,
-          negative_target:info.negativeTarget,items:plan.map(({page})=>({id:M.id(),page})),confirm:true});
+          negative_target:info.negativeTarget,items:plan.map(({page})=>({id:M.id(),page})),models,confirm:true});
         return await submitPlan(group);
       }
-      const result=await submitPage({...plan[0],id:M.id()});
+      const result=await submitPage({...plan[0],id:M.id(),models});
       await jobsView();
       if(result.code==='capability_not_found')notify('出图插件 run 不可用，已停止提交。');
     }catch(e){
@@ -416,11 +456,13 @@ async function send(generating){
   }),repeat?'':'primary');
   dialog('出图确认 · '+wf,...(repeat?[planPanel(repeat)]:[]),
     hint(repeat?'另画一组会重新提交以下全部页面。':'按页序提交，使用下列参数。真实节点和模型尚未验证。'),
+    ...(review?[el('pre','',review.summary.join('\n'))]:[]),
     ...plan.map((x,i)=>{
       const field=x.negative_target?.[0];
       const source=M.negative(pages[i]).trim()?'本页':'沿用创作台设置';
       const note=field?' · 反向提示词 → '+field+'（'+source+'）':'';
-      return el('pre','',x.title+note+'\n'+JSON.stringify(x.params,null,2));
+      const remarks=review?.plans[i].messages || [];
+      return el('pre','',[x.title+note,...remarks,JSON.stringify(x.params,null,2)].join('\n'));
     }),commit);
 }
 const jobReasons=new Map([

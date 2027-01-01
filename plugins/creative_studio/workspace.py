@@ -1,5 +1,6 @@
 """Local, versioned projects. Private preferences are never part of project history."""
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -190,6 +191,32 @@ def validate_image(image):
             '请使用小于 100 万字符的 PNG、JPEG 或 WebP 预览')
 
 
+def validate_character_loras(item):
+    if 'loraLinks' not in item:
+        return
+    from agentbridge import models_ops
+    from agentbridge.services.lora import LORA_EXTS, relative_lora
+
+    links = item['loraLinks']
+    require(isinstance(links, list) and len(links) <= 128, '每个角色最多关联 128 条 LoRA')
+    seen = set()
+    for link in links:
+        require(isinstance(link, dict) and set(link) == {'name', 'strength', 'clipStrength'}, '请检查角色 LoRA')
+        name = text(link['name'], 512)
+        require(relative_lora(name) and name == name.strip() and name.lower().endswith(LORA_EXTS),
+                '请从 LoRA 清单选择完整相对文件名')
+        parts = models_ops._normalize_rel(name)
+        require(all(not re.match(r'^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:[.]|$)', part, re.I)
+                    for part in parts), 'LoRA 文件名无效')
+        key = '/'.join(parts).lower()
+        require(key not in seen, '请移除重复关联的 LoRA')
+        seen.add(key)
+        for field in ('strength', 'clipStrength'):
+            value = link[field]
+            require(type(value) in (int, float) and abs(value) < 2**53 and math.isfinite(value),
+                    '请填写有效的模型和 CLIP 权重')
+
+
 def validate_character_use(section):
     # 已插入的是正文快照。删除档案或表情后仍可读取、编辑和保存原稿。
     if 'expressionId' in section:
@@ -199,6 +226,7 @@ def validate_character_use(section):
         choice = section['characterUse']
         require(isinstance(choice, dict), '请检查段落的角色来源')
         ident(choice.get('id'))
+        validate_character_loras(choice)
         if 'look' in choice:
             validate_look(choice['look'])
             text(choice.get('negative', ''), MAX_PROMPT_CHARS)
@@ -238,6 +266,7 @@ def validate(doc, old=None):
         if 'variants' in c:
             validate_variants(c['variants'])
         validate_wardrobe(c, group)
+        validate_character_loras(c)
         if 'image' in c:
             validate_image(c['image'])
         for line in c.get("clothes", []):
@@ -388,7 +417,7 @@ class Store:
                 require(type(p['rev']) is int and self.get(con, 'head') == p['rev'], '角色库已更新，请重新选衣', 'conflict')
                 return dict(rev=p['rev'])
             rev, doc = self.read(con)
-        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants', 'wardrobe', 'clothes')
+        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants', 'wardrobe', 'clothes', 'loraLinks')
         characters = [{key: c[key] for key in fields if key in c} for c in doc['characters'] if c.get('oc')]
         return dict(rev=rev, characters=characters, expressions=doc.get('expressions', []))
 
