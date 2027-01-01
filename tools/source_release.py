@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello image intake lora lora_hub meta models preset prompt '
-           'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
-           'console webui node_manager model_hub env_manager training anima_tags').split()
+           'creative_studio previz queue run setup status studio style tag_library toolflow web workflow '
+           'console webui node_manager model_hub env_manager').split()
 GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
     'plugins/creative_studio/static': ('index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js characters.js '
@@ -50,8 +50,6 @@ GROUPS = {
     'plugins/model_hub/static': 'index.html app.css app.js',
     'plugins/env_manager/static': 'index.html app.css app.js',
     'plugins/console/static': 'index.html app.css app.js',
-    'plugins/qqinbox': 'inbox.py receiver.py README.md',
-    'plugins/qqinbox/static': 'index.html app.css app.js',
     'companions/astrbot_plugin_studio_inbox': 'README.md',
     'plugins/intake': 'prompt_cards.py prompt_fragments.py capabilities.py standalone.py README.md',
     'plugins/intake/intake_core': '__init__.py api.py api_ingest.py api_catalog.py api_export.py assets.py contribution.py inspect_media.py availability.py errors.py importer.py libraries.py lib_io.py lib_md.py lib_dedupe.py lib_registry.py lib_styles.py style_render.py lib_prompts.py metadata.py node_push.py resources.py thumbs.py',
@@ -65,9 +63,6 @@ GROUPS = {
     'plugins/previz/previz_core': '__init__.py errors.py catalog.py schema.py store.py checks.py cdp.py headless.py refs.py service.py',
     'plugins/previz/data': 'projections.json poses.json views.json scenes.json modules.json render_modes.json sample_spec.json',
     'plugins/previz/static': 'index.html app.css projections.js engine.js app.js headless.html headless.js',
-    'plugins/qqcollect': 'README.md',
-    'plugins/qqcollect/qqcollect_core': '__init__.py config.py store.py qce.py textscan.py service.py integration.py thumbs.py groupfiles.py file_jobs.py transfers.py',
-    'plugins/qqcollect/static': 'index.html app.css app.js logic.js',
     'plugins/tag_library': 'README.md',
     'plugins/tag_library/tag_library_core': '__init__.py errors.py taxonomy.py text.py db.py query.py decisions.py importers.py anima.py hf_tags.py service.py',
     'plugins/tag_library/data': 'taxonomy.json static_tag_data.seed.json general_card_registry.seed.json',
@@ -242,23 +237,27 @@ GROUPS['web/static'] += ' work-history.js work-history.css'
 GROUPS['tests'] += ' test_batch_snapshot.py test_studio_works.py work-history.test.cjs'
 GROUPS['docs'] += ' work-history.md'
 GROUPS['docs'] += ' contracts-v1.md contracts-v1.json'
-GROUPS['plugins/training'] = 'store.py backend.py runner.py README.md'
-GROUPS['plugins/training/static'] = 'index.html app.css app.js'
-GROUPS['tests'] += ' test_training.py training.test.cjs'
 GROUPS['py/agentbridge'] += ' worker_panel.py'
 
 # 可选插件路径仅供独立打包和旧安装迁移。核心构建只读取已发布的收据和说明。
-OPTIONAL = ('qqcollect', 'qqinbox')
 INVENTORY = 'tools/optional-plugins.json'
+OPTIONAL = json.loads((ROOT / INVENTORY).read_bytes())
+
+
+def optional_names(pid):
+    return set(OPTIONAL[pid]['files'])
 
 
 def source_names(*, release=False):
     groups = {**GROUPS, **{f'plugins/{p}': 'manifest.json plugin.py ' + GROUPS.get(f'plugins/{p}', '') for p in PLUGINS}}
     names = {(Path(folder) / name).as_posix() for folder, group in groups.items() for name in group.split()}
     if release:
-        names = {name for name in names if not name.startswith(tuple(f'plugins/{p}/' for p in OPTIONAL))}
-        names.update(f'docs/{p}/README.md' for p in OPTIONAL)
+        names.update(('docs/qqcollect/README.md', 'docs/qqinbox/README.md'))
         names.add(INVENTORY)
+    else:
+        # Only the migration planner needs the former bundled locations.
+        for pid in OPTIONAL:
+            names.update(f'plugins/{pid}/{name}' for name in optional_names(pid))
     return names
 
 
@@ -327,16 +326,19 @@ def public_contract(files, version):
             raise ValueError('Document version mismatch: ' + key)
     if INVENTORY in files:
         inventory = json.loads(files[INVENTORY])
-        if set(inventory) != set(OPTIONAL) or set(files) != source_names(release=True):
+        if (set(inventory) != set(OPTIONAL) or set(PLUGINS).intersection(inventory)
+                or set(files) != source_names(release=True)):
             raise ValueError('Invalid optional plugin inventory')
-        for pid, hashes in inventory.items():
-            prefix = f'plugins/{pid}/'
-            expected = {name[len(prefix):] for name in source_names() if name.startswith(prefix)}
-            if set(hashes) != expected or not all(re.fullmatch('[0-9a-f]{64}', h) for h in hashes.values()):
+        for pid, entry in inventory.items():
+            hashes = entry['files']
+            if (not re.fullmatch('[a-z0-9][a-z0-9_-]{0,40}', pid)
+                    or set(entry) != {'official', 'files'} or type(entry['official']) is not bool
+                    or not {'plugin.py', 'manifest.json'} <= set(hashes)
+                    or any(not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', part)
+                           for name in hashes for part in name.split('/'))
+                    or not all(re.fullmatch('[0-9a-f]{64}', h) for h in hashes.values())):
                 raise ValueError('Invalid file inventory: ' + pid)
     for plugin in PLUGINS:
-        if INVENTORY in files and plugin in OPTIONAL:
-            continue
         meta = json.loads(files[f'plugins/{plugin}/manifest.json'])
         if meta['id'] != plugin or not meta['version']:
             raise ValueError('Invalid plugin: ' + plugin)
@@ -368,7 +370,7 @@ def checked_source():
 def build(out=None):
     version, files = release_source()
     manifest = dict(version=version, profile='source', files={k: hashlib.sha256(v).hexdigest() for k, v in files.items()})
-    print(f'v{version}: {len(files)} files, {len(PLUGINS) - len(OPTIONAL)} bundled plugins, {len(OPTIONAL)} optional, audit OK')
+    print(f'v{version}: {len(files)} files, {len(PLUGINS)} bundled plugins, {len(OPTIONAL)} optional, audit OK')
     if out:
         files['MANIFEST.json'] = json.dumps(manifest, sort_keys=True, indent=2).encode()
         with zipfile.ZipFile(out, 'x') as z:

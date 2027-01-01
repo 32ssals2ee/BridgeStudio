@@ -28,7 +28,8 @@ from agentbridge.plugin_receipt import (
 
 
 def _plugin_id(pid):
-    _require(pid in source_release.PLUGINS and re.fullmatch('[a-z0-9][a-z0-9_-]{0,40}', pid),
+    _require((pid in source_release.PLUGINS or pid in source_release.OPTIONAL)
+             and re.fullmatch('[a-z0-9][a-z0-9_-]{0,40}', pid),
              f'not a release plugin: {pid!r}')
     return pid
 
@@ -42,6 +43,8 @@ def _describe(pid, files):
 
 
 def _bundled_files(pid):
+    if pid in source_release.OPTIONAL:
+        return source_release.optional_names(pid)
     # Sources with no top-level MANIFEST still have the release path list.
     prefix = f'plugins/{pid}/'
     allowed = {'manifest.json', 'plugin.py'}
@@ -109,16 +112,18 @@ def _archive(path):
     return _validate(pid, tree), tree
 
 
-def build_plugin(pid, out, *, dry_run=False):
+def build_plugin(pid, out, *, dry_run=False, selected=None):
     prefix = f'plugins/{_plugin_id(pid)}/'
-    _, selected = source_release.checked_source()
+    if selected is None:
+        _, selected = source_release.checked_source()
     if pid in source_release.OPTIONAL:
         # Only an explicit standalone build reads the separately maintained source.
         directory = ROOT / 'optional' / 'plugins' / pid
         _require(directory.resolve() == directory, 'invalid optional plugin directory')
         files = _tree(directory)
-        expected = _json(selected[source_release.INVENTORY])[pid]
+        expected = _json(selected[source_release.INVENTORY])[pid]['files']
         _require(_hashes(files) == expected, 'optional source differs from the release inventory')
+        source_release.audit(files)
     else:
         files = {name[len(prefix):]: data for name, data in selected.items() if name.startswith(prefix)}
     meta = _describe(pid, files)
@@ -146,6 +151,26 @@ def build_plugin(pid, out, *, dry_run=False):
                 os.link(tmp, out)
     return dict(action='build', dry_run=dry_run, path=str(out), id=pid, version=meta['version'],
                 file_count=len(files), sha256=hashlib.sha256(data.getbuffer()).hexdigest())
+
+
+def build_repository(out):
+    """Publish complete, individually downloadable packages and their local index together."""
+    out = Path(out).absolute()
+    _require(out.parent.is_dir() and not os.path.lexists(out), 'select a new repository directory')
+    _, selected = source_release.checked_source()
+    packages = []
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix='.repository-') as work:
+        staged = Path(work) / 'plugin_repository'
+        staged.mkdir()
+        for pid in source_release.OPTIONAL:
+            filename = pid + '.zip'
+            package = build_plugin(pid, staged / filename, selected=selected)
+            meta, _ = _archive(staged / filename)
+            packages.append(dict(id=pid, version=meta['version'], file=filename,
+                                 sha256=package['sha256'], api=meta['api'], min_framework_version=meta['min_host']))
+        (staged / 'index.json').write_bytes(_encode(dict(version=1, packages=packages)))
+        staged.rename(out)
+    return dict(path=str(out), packages=packages)
 
 
 def _constants(path):
@@ -299,6 +324,7 @@ def verify_installed(pid, target):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('repository').add_argument('--out', required=True, type=Path)
     for name in ('build', 'install', 'upgrade', 'rollback', 'verify'):
         cmd = sub.add_parser(name)
         if name != 'verify':
@@ -319,7 +345,9 @@ def main(argv=None):
             cmd.add_argument('--to-version')
     args = parser.parse_args(argv)
     try:
-        if args.command == 'build':
+        if args.command == 'repository':
+            result = build_repository(args.out)
+        elif args.command == 'build':
             result = build_plugin(args.plugin, args.out, dry_run=args.dry_run)
         elif args.command == 'rollback':
             result = rollback_plugin(args.plugin, args.target, dry_run=args.dry_run, to_version=args.to_version)
