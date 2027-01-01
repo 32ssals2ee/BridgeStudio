@@ -42,8 +42,6 @@ body > .copilot-panel:not([hidden]) {
   bottom:134px;
   bottom:calc(anchor(--workspace-actions top, 70px) + 64px);
   top:12px;
-  margin-top:auto;
-  height:fit-content;
-  max-height:calc(100dvh - 150px);
-  max-height:calc(100dvh - anchor-size(--workspace-actions height, 70px) - 80px);
+  max-height:none;
+  align-content:start;
 }
