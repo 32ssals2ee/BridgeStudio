@@ -509,6 +509,7 @@ $('#feOpenToolflow').onclick = () => {
     ['常规', ['envHealthCard','instanceManagerCard','gitMirrorCard','experience','themePicker','updateCard']],
     ['工作流与模型', ['defWfSel','lmToggle','feOpenToolflow']],
     ['图库', ['shortcutCard']],
+    ['原图存储', ['originalStorage']],
     ['插件与账号', ['pluginManageCard','pluginSettingsCard','civitaiAccountCard']],
     ['维护', ['cfgBox','devToggle']]
   ];
@@ -519,6 +520,9 @@ $('#feOpenToolflow').onclick = () => {
       buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === index)));
       for (const [,group] of sections) for (const id of group) {
         document.getElementById(id)?.closest('.card')?.classList.toggle('settings-away', !ids.includes(id));
+      }
+      if (ids.includes('originalStorage')) {
+        import('/static/original-storage.js').then(module => module.openSettings()).catch(error => toast(error.message));
       }
     };
     nav.append(button); return button;
