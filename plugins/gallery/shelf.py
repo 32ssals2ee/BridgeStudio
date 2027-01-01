@@ -365,6 +365,9 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
         data['thumb'] = '/api/gallery/thumb?' + query
     if full:
         data.update(auto=auto, manual=manual, settings=auto.get('settings', {}))
+    if full or manual:
+        # The list already carries abbreviated effective values. Preserve their provenance too.
+        data['manual_fields'] = [name for name in ('positive', 'negative') if name in manual]
     return data
 
 

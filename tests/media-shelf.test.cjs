@@ -1735,3 +1735,175 @@ test('comparison sends full refs and renders an explicit empty prompt difference
   assert.match(content, /harbour/);
   assert.doesNotMatch(content, /反向提示词/);
 });
+
+test('batch prompt preview keeps each item first line and shows field values with keep, override and clear', async () => {
+  const h = harness({items:[
+    row('a.png', {manual:{positive:'saved'}, manual_fields:['positive'],
+      auto:{source:'comfyui',positive:'auto',negative:'noise'},
+      positive:'saved', negative:'noise'}),
+    row('b.png', {metadata_pending:true, missing_positive:false, manual_fields:[],
+      auto:{}, manual:{}, source:'', positive:'', negative:''}),
+  ]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  const ui = await openPrompts(h);
+  const rows = ui.dialog.querySelectorAll('li');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].textContent, 'Output / a.png');
+  assert.equal(rows[1].textContent, 'Output / b.png');
+  assert.ok(rows.every(row => row.children.length === 2 &&
+    row.children.every(child => child.tagName === 'DIV')));
+  assert.match(rows[0].children[0].textContent, /saved/);
+  assert.match(rows[0].children[0].textContent, /保留/);
+  assert.match(rows[0].children[1].textContent, /noise/);
+  assert.match(rows[0].children[1].textContent, /保留/);
+  assert.match(rows[1].children[0].textContent, /待解析/);
+  assert.match(rows[1].children[0].textContent, /保留/);
+  assert.ok(ui.apply.disabled && ui.fields.every(field => field.disabled));
+
+  ui.checks[0].toggle(true);
+  ui.fields[0].value = 'override';
+  ui.fields[0].oninput();
+  assert.match(rows[0].children[0].textContent, /覆盖为 override/);
+  assert.match(rows[1].children[0].textContent, /覆盖为 override/);
+  assert.match(rows[0].children[1].textContent, /保留/);
+
+  ui.checks[1].toggle(true);
+  assert.match(rows[0].children[1].textContent, /清空/);
+  assert.match(ui.apply.textContent, /清空负向词/);
+  ui.checks[0].toggle(false);
+  assert.match(rows[0].children[0].textContent, /saved/);
+  assert.match(rows[0].children[0].textContent, /保留/);
+  assert.doesNotMatch(rows[0].children[0].textContent, /覆盖为 override/);
+  assert.match(rows[0].children[1].textContent, /清空/);
+
+  await ui.submit();
+  assert.deepEqual(log.writes[0], {name:'batch', action:'prompts',
+    items:[{scope:'A',relative:'a.png',version:'v-1'},{scope:'A',relative:'b.png',version:'v-1'}],
+    negative:''});
+  assert.ok(!('positive' in log.writes[0]));
+  assert.doesNotMatch(src('shelf-prompts.js'), /\binnerHTML\b/);
+});
+
+test('failed prompt retry prefills submitted fields unchecked and can resend negative-only intent', async () => {
+  const h = harness({items:[row('a.png'),row('b.png'),row('c.png'),row('d.png')]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  const first = await openPrompts(h);
+  first.checks[0].toggle(true);
+  first.fields[0].value = 'evening';
+  first.fields[0].oninput();
+  first.checks[1].toggle(true);
+  h.post = () => ({
+    success:1, failed:3,
+    results:[{ok:true},{ok:false,error:'版本已变化'},{ok:false,error:'来源已移除'},{ok:false,error:'文件缺失'}],
+  });
+  await first.submit();
+  assert.deepEqual(log.writes[0], {name:'batch', action:'prompts',
+    items:h.items.map(({scope,relative,version}) => ({scope,relative,version})),
+    positive:'evening', negative:''});
+
+  const retry = await openPrompts(h);
+  const lines = retry.dialog.querySelectorAll('li');
+  assert.equal(lines.length, 3);
+  assert.match(lines[0].textContent, /^Output \/ b\.png · 版本已变化$/);
+  assert.match(lines[1].textContent, /^Output \/ c\.png · 来源已移除$/);
+  assert.match(lines[2].textContent, /^Output \/ d\.png · 文件缺失$/);
+  assert.ok(retry.checks.every(check => !check.checked));
+  assert.ok(retry.fields.every(field => field.disabled));
+  assert.deepEqual(retry.fields.map(field => field.value), ['evening','']);
+  assert.ok(retry.apply.disabled);
+  assert.match(lines[0].children[0].textContent, /保留/);
+  assert.match(lines[0].children[1].textContent, /保留/);
+  retry.checks[0].toggle(true);
+  assert.match(lines[0].children[0].textContent, /覆盖为 evening/);
+  retry.checks[0].toggle(false);
+
+  retry.checks[1].toggle(true);
+  h.post = () => ({success:3, failed:0, results:[{ok:true},{ok:true},{ok:true}]});
+  await retry.submit();
+  assert.deepEqual(log.writes[1], {name:'batch', action:'prompts',
+    items:log.writes[0].items.slice(1), negative:''});
+  assert.ok(!('positive' in log.writes[1]));
+  assert.equal($('shelfSelectedCount').textContent, '已选 0 / 100');
+});
+
+test('failed prompt retry input is isolated when the selected set changes', async () => {
+  const h = harness({items:[row('a.png'),row('b.png'),row('c.png')]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  const first = await openPrompts(h);
+  first.checks[0].toggle(true);
+  first.fields[0].value = 'evening';
+  first.fields[0].oninput();
+  h.post = () => ({success:1, failed:2,
+    results:[{ok:true},{ok:false,error:'文件缺失'},{ok:false,error:'文件缺失'}]});
+  await first.submit();
+  assert.match($('shelfSelectedCount').textContent, /2 \/ 100/);
+  h.frame(0).click();
+  assert.match($('shelfSelectedCount').textContent, /3 \/ 100/);
+  const changed = await openPrompts(h);
+  assert.deepEqual(changed.fields.map(field => field.value), ['','']);
+  assert.ok(changed.checks.every(check => !check.checked));
+  assert.ok(changed.apply.disabled);
+  changed.cancel.click();
+  await changed.done;
+  assert.equal(log.writes.length, 1);
+});
+
+test('prompt batch handles the 100 item cap, rejects non-string refs and retries only partial failures', async () => {
+  const valid = Array.from({length:101}, (_, i) => row(`item-${String(i).padStart(3, '0')}.png`));
+  const invalid = [
+    row('numeric-version.png', {version:1}),
+    row('numeric-scope.png', {scope:7}),
+    row('numeric-relative.png', {relative:9}),
+  ];
+  const h = harness({items:[...invalid, ...valid]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSource').value = '*';
+  await h.load(true);
+  $('shelfSelectMode').click();
+  $('shelfSelectAll').click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 100 / 100');
+  const first = await openPrompts(h);
+  const preview = first.dialog.querySelectorAll('li');
+  assert.equal(preview.length, 100);
+  const previewText = cardText(first.dialog);
+  assert.doesNotMatch(previewText, /numeric-(?:version|scope|relative)\.png/);
+  assert.match(preview[0].textContent, /item-000\.png$/);
+  assert.match(preview[99].textContent, /item-099\.png$/);
+  assert.ok(preview.every(row => row.children.length === 2));
+  first.checks[0].toggle(true);
+  first.fields[0].value = 'night';
+  first.fields[0].oninput();
+  h.post = (name, body) => {
+    assert.equal(name, 'batch');
+    assert.equal(body.items.length, 100);
+    assert.ok(body.items.every(item => typeof item.scope === 'string' &&
+      typeof item.relative === 'string' && typeof item.version === 'string'));
+    return {success:95, failed:5, results:body.items.map((_, i) =>
+      i < 95 ? {ok:true} : {ok:false,error:'文件缺失'})};
+  };
+  await first.submit();
+  assert.equal(log.writes[0].items.length, 100);
+  assert.match($('shelfSelectedCount').textContent, /5 \/ 100/);
+
+  const retry = await openPrompts(h);
+  const failed = retry.dialog.querySelectorAll('li');
+  assert.equal(failed.length, 5);
+  assert.deepEqual(failed.map(line => line.textContent), [
+    'Output / item-095.png · 文件缺失',
+    'Output / item-096.png · 文件缺失',
+    'Output / item-097.png · 文件缺失',
+    'Output / item-098.png · 文件缺失',
+    'Output / item-099.png · 文件缺失',
+  ]);
+  assert.equal(retry.fields[0].value, 'night');
+  assert.ok(retry.checks.every(check => !check.checked));
+  assert.ok(retry.apply.disabled);
+  retry.cancel.click();
+  await retry.done;
+});

@@ -9,8 +9,9 @@
     trash_id == null ? [scope, relative] : [scope, relative, trash_id]);
   const ref = ({scope, relative, version, trash_id}) => ({scope, relative, version,
     ...(trash_id != null ? {trash_id} : {})});
-  const versioned = item => item.kind !== 'json' && !item.external && !!item.scope && !!item.relative &&
-    item.version != null && item.version !== '';
+  const hasId = value => typeof value === 'string' && !!value.trim();
+  const versioned = item => item.kind !== 'json' && !item.external &&
+    hasId(item.scope) && hasId(item.relative) && hasId(item.version);
   const read = (name, args, signal) => api(base + name + (args ? '?' + new URLSearchParams(args) : ''),
     {cache:'no-store', signal});
   const selected = new Map(), errors = new Map(), cards = new Map(), loaded = new Map();
@@ -363,6 +364,7 @@
     return false;
   }
   let selecting = false, bulkOpen = false, restoreTools = false, marquee = null;
+  let failedPrompts;
   const results = el('shelfResults');
   const view = win.ShelfGrid({grid, scroller:results, create:createCard,
     dispose(figure, item) {
@@ -428,6 +430,13 @@
     card.error.title = card.error.textContent;
   }
   function syncSelection() {
+    if (failedPrompts && failedPrompts.origin !== instance.value) selected.clear();
+    if (failedPrompts && !sameSelection(failedPrompts.refs)) {
+      for (const item of failedPrompts.refs) {
+        if (!sameVersion(item, selected.get(key(item)))) errors.delete(key(item));
+      }
+      failedPrompts = null;
+    }
     const mode = selecting || trash;
     el('shelfInspire').disabled = busy || !!listRequest || !!inspiration || mode;
     el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
@@ -959,6 +968,9 @@
         const data = await read('sources', null, signal);
         if (signal.aborted) return true;
         if (!Array.isArray(data?.items)) throw Error('目录接口不可用');
+        if (refresh.keepFailures && original && original !== '*' && !data.items.some(item => item.scope === original)) {
+          throw Error('来源目录已移除，请重新选择目录。');
+        }
         if (!plan && period?.source && original !== '*' && !data.items.some(item => item.scope === original)) {
           el('shelfDateChip').hidden = false;
           locating = true;
@@ -1028,9 +1040,9 @@
           data.items[0].relative !== target[1] || !['image','video'].includes(data.items[0].kind))) {
         throw Error('标记的作品已移动或不存在，请刷新图库。');
       }
-      const incoming = data.items.map(item => ({...item, scope:item.scope || args.scope}));
+      const incoming = data.items.map(item => ({...item}));
       if (overlap && (!incoming.length || !rows.length || key(incoming.shift()) !== key(rows.at(-1)))) return load(true);
-      if (args.scope && incoming.some(item => item.scope !== args.scope)) throw Error('目录不匹配，请刷新后重试。');
+      if (args.scope && incoming.some(item => hasId(item.scope) && item.scope !== args.scope)) throw Error('目录不匹配，请刷新后重试。');
       if (prepend && (incoming.length !== pageSize || !sameVersion(rows[0], incoming.pop()) ||
           incoming.some(item => loaded.has(key(item))))) throw Error('图库快照已变化');
       if (reset) {
@@ -1039,7 +1051,7 @@
           signature = JSON.stringify([trash,filters()]);
         }
         clearGrid();
-        if (!refresh.keepFailures || signature !== filterKey) { selected.clear(); errors.clear(); }
+        if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
         status('');
         resume = null;
         firstOffset = Number(data.offset ?? args.offset ?? 0);
@@ -1161,6 +1173,7 @@
     if (busy || listRequest || !items.length || items.length > maxBatch || items.some(item =>
       !versioned(item) || (action === 'restore') !== (item.trash_id != null))) return false;
     const {confirmed, ...payload} = options;
+    const origin = instance.value;
     if (action === 'recycle' && !confirmed && !win.confirm(`将 ${items.length} 项移入回收站？可从当前目录的回收站恢复。`)) return false;
     busy = true; syncSelection();
     const needsRefresh = (more || firstOffset > 0) && (action === 'recycle' || action === 'restore');
@@ -1170,6 +1183,10 @@
       let result, problem;
       try { result = await post(base + 'batch', {action, items:items.map(ref), ...payload}); }
       catch (err) { problem = message(err); }
+      if (action === 'prompts' && (!selecting || !active() || origin !== instance.value)) {
+        refreshDue = active();
+        return false;
+      }
       items.forEach((item, i) => {
         const id = key(item), receipt = result?.results?.[i];
         if (receipt?.ok === true) {
@@ -1183,6 +1200,9 @@
       if (['recycle','restore'].includes(action) && items.some((item, i) => result?.results?.[i]?.ok &&
           sources.some(src => src.default && src.scope === item.scope))) outputChanged();
       const failed = failures.length;
+      if (action === 'prompts') {
+        failedPrompts = failed ? {origin, refs:selection().map(ref), updates:options} : null;
+      }
       const hint = action === 'prompts' ? '失败项已保留，可在补录窗口核对' : '请查看卡片提示';
       const text = failed ? `${items.length - failed} 项完成，${failed} 项失败 · ${hint}` : `已完成 ${items.length} 项`;
       const notice = el('shelfNotice');
@@ -1388,6 +1408,9 @@
   }
   function sameVersion(a,b) {
     return b && a.scope === b.scope && a.relative === b.relative && a.version === b.version;
+  }
+  function sameSelection(refs) {
+    return refs.length === selected.size && refs.every(item => sameVersion(item, selected.get(key(item))));
   }
   async function saveEdit(clear) {
     const item = current;
@@ -2033,13 +2056,13 @@
     if (promptButton.disabled || busy || listRequest || !selecting || trash || !selected.size) return;
     const items = selection(), refs = items.map(ref), origin = instance.value;
     const unchanged = () => active() && !doc.hidden && !away && instance.value === origin && selecting && !trash &&
-      !busy && !listRequest && items.length === selected.size && items.every((item, i) =>
-        versioned(item) && sameVersion(item, refs[i]) && item === selected.get(key(item)));
+      !busy && !listRequest && sameSelection(refs) && items.every(item => versioned(item) && item === selected.get(key(item)));
     promptButton.disabled = true;
     try {
       const {choosePrompts} = await import('/static/shelf-prompts.js');
-      if (!unchanged()) return;
-      const updates = await choosePrompts({items, errorFor:item => errors.get(key(item)),
+      if (!unchanged()) return status('所选作品已变化，请重新核对。', true);
+      const retry = failedPrompts && failedPrompts.origin === origin ? failedPrompts.updates : undefined;
+      const updates = await choosePrompts({items, retry, errorFor:item => errors.get(key(item)),
         sourceName:scope => sources.find(src => src.scope === scope)?.name || scope});
       if (!updates) return;
       if (!unchanged()) return status('所选作品已变化，请重新核对。', true);

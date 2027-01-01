@@ -486,15 +486,15 @@ class GalleryShelfTests(unittest.TestCase):
         known = self.get('detail', **pending_refs['a.png'])
         self.assertFalse(known['metadata_pending'])
         self.assertFalse(known['missing_positive'])
-        plain_detail = self.get('detail', **pending_refs['plain.png'])
-        self.assertFalse(plain_detail['metadata_pending'])
-        self.assertTrue(plain_detail['missing_positive'])
-        self.assertEqual(plain_detail['source'], '')
 
         left = self.get('list', missing='pending', **opts)
         self.assertEqual(left['count'], 1)
         self.assertEqual(left['items'][0]['name'], 'plain.png')
         self.assertNotIn('a.png', {item['name'] for item in left['items']})
+        plain_detail = self.get('detail', **pending_refs['plain.png'])
+        self.assertFalse(plain_detail['metadata_pending'])
+        self.assertTrue(plain_detail['missing_positive'])
+        self.assertEqual(plain_detail['source'], '')
         unknown = self.get('list', missing='unrecognized', **opts)
         self.assertEqual([item['name'] for item in unknown['items']], ['plain.png'])
         missing = self.get('list', missing='positive', **opts)
@@ -1091,6 +1091,37 @@ class GalleryShelfTests(unittest.TestCase):
             with self.assertRaises(CliError):
                 self.post('batch', action='prompts', items=items, positive='x')
         self.assertEqual(self.get('detail', **item)['manual'], {})
+
+    def test_batch_prompts_requires_complete_string_refs_and_list_reports_manual_fields(self):
+        item = ref(self.first())
+        invalid = [
+            dict(item, scope=1),
+            dict(item, relative=['night', 'a.png']),
+            dict(item, version=None),
+            dict(item, version=7),
+            {key: value for key, value in item.items() if key != 'version'},
+            dict(item, trash_id=None),
+            dict(item, unexpected=True),
+        ]
+        result = self.post('batch', action='prompts', items=[*invalid, item], positive='batch')
+        self.assertEqual(result['success'], 1)
+        self.assertEqual(result['failed'], len(invalid))
+        self.assertEqual([receipt['ok'] for receipt in result['results']],
+                         [False] * len(invalid) + [True])
+        self.assertTrue(all(receipt.get('code') == 'bad_param' for receipt in result['results'][:-1]))
+        detail = self.get('detail', **item)
+        self.assertEqual(detail['manual'], {'positive': 'batch'})
+        listed = self.get('list', kind='image')['items'][0]
+        self.assertEqual(listed['manual_fields'], ['positive'])
+        self.assertEqual(listed['positive'], 'batch')
+
+        self.post('edit', **item, negative='keep')
+        listed = self.get('list', kind='image')['items'][0]
+        self.assertEqual(listed['manual_fields'], ['positive', 'negative'])
+        self.post('edit', **item, positive=None)
+        listed = self.get('list', kind='image')['items'][0]
+        self.assertEqual(listed['manual_fields'], ['negative'])
+        self.assertEqual(listed['positive'], 'orchard')
 
     def test_stale_version_is_not_a_write_target(self):
         stale = ref(self.first())

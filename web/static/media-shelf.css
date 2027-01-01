@@ -95,7 +95,10 @@
 .ms-prompts h2, .ms-prompts p { margin:0; }
 .ms-prompts h2 { font-size:18px; }
 .ms-prompts p, .ms-prompts ul { font-size:13px; color:var(--dim); overflow-wrap:anywhere; }
-.ms-prompts ul { padding-left:20px; margin:6px 0; max-height:16vh; overflow:auto; }
+.ms-prompts ul { padding-left:20px; margin:6px 0; max-height:24dvh; overflow:auto; }
+.ms-prompts li { color:var(--fg); line-height:1.5; }
+.ms-prompts li + li { margin-top:8px; border-top:1px solid var(--line); padding-top:8px; }
+.ms-prompts li div { white-space:pre-wrap; color:var(--dim); }
 .ms-prompts label, .ms-prompts footer { display:flex; align-items:center; gap:8px; }
 .ms-prompts input { width:auto; }
 .ms-prompts textarea { width:100%; resize:vertical; }
