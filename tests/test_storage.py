@@ -12,6 +12,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_previews
@@ -75,6 +76,64 @@ class Space(unittest.TestCase):
                     self.get(ROUTE)
                 self.assertEqual(error.exception.code, 'forbidden')
                 self.reject('forbidden', 'plan', category='gallery')
+
+    def test_thumbnail_routes_keep_legacy_admin_get_and_browser_only_post(self):
+        import server
+        http = HTTPServer(('127.0.0.1', 0), server.Handler)
+        thread = threading.Thread(target=http.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(http.shutdown)
+        session = server._new_session('admin')
+        self.addCleanup(server._revoke_session, session)
+        origin = 'http://127.0.0.1:' + str(http.server_port)
+        cookie = server._cookie_header(session).split(';', 1)[0]
+        ref = {key: values[0] for key, values in self.gallery.items()}
+        payload = json.dumps({'items': [ref]}).encode('utf-8')
+
+        with closing(HTTPConnection(*http.server_address, timeout=5)) as client:
+            client.request(
+                'GET', test_previews.THUMB + '?' + urlencode(dict(ref, size=320)),
+                headers={'Authorization': 'Bearer ' + session, 'Sec-Fetch-Site': 'same-origin'},
+            )
+            response = client.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 200, body[:200])
+            self.assertEqual(body[:4], b'RIFF')
+            self.assertEqual(response.getheader('Content-Type'), 'image/webp')
+
+        with closing(HTTPConnection(*http.server_address, timeout=5)) as client:
+            client.request(
+                'POST', '/api/gallery/thumb-check', payload,
+                {'Authorization': 'Bearer ' + session, 'Origin': origin,
+                 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'},
+            )
+            response = client.getresponse()
+            response.read()
+            self.assertEqual(response.status, 403, 'browser-only POST must reject bearer auth')
+
+        with closing(HTTPConnection(*http.server_address, timeout=5)) as client:
+            client.request(
+                'POST', '/api/gallery/thumb-check', payload,
+                {'Cookie': cookie, 'Origin': origin, 'Sec-Fetch-Site': 'same-origin',
+                 'Content-Type': 'application/json'},
+            )
+            response = client.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 200, body[:200])
+            self.assertEqual(json.loads(body)['data'], {'readable': [True]})
+
+        server._revoke_session(session)
+        with closing(HTTPConnection(*http.server_address, timeout=5)) as client:
+            client.request(
+                'POST', '/api/gallery/thumb-check', payload,
+                {'Cookie': cookie, 'Origin': origin, 'Sec-Fetch-Site': 'same-origin',
+                 'Content-Type': 'application/json'},
+            )
+            response = client.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 401, body[:200])
 
     def test_categories_and_content_not_filenames(self):
         root = config.state_dir('plugin_data/sample')
