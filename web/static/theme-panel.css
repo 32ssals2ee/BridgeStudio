@@ -69,6 +69,12 @@
 :root[data-bridge-panel] :is(.modalbox,dialog,.modal-card,.toast,#toast){background:var(--frost);backdrop-filter:blur(24px) saturate(150%);box-shadow:var(--elevation);border-radius:17px}
 :root[data-bridge-panel] dialog::backdrop{background:#09162c66;backdrop-filter:blur(10px)}
 :root[data-bridge-panel] :is(button,.btn,input:not([type=checkbox],[type=radio],[type=range]),select,textarea){border-radius:10px}
+:root[data-bridge-panel]:is([data-appearance=custom],[data-appearance=preview]) :is(.panel,.card,dialog,.modal-card,.modalbox) {
+  border-radius:var(--r);
+}
+:root[data-bridge-panel]:is([data-appearance=custom],[data-appearance=preview]) :is(button,.btn,input:not([type=checkbox],[type=radio],[type=range],[type=color]),select,textarea) {
+  font-size:var(--ui-size); border-radius:var(--r-sm);
+}
 :root[data-bridge-panel]:not([data-bridge-panel=qqcollect])[data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img{transition:scale .23s var(--ease)}
 :root[data-bridge-panel]:not([data-bridge-panel=qqcollect])[data-motion=on] :is(.card,.thumb,.entry,.style-card,.gallery) img:hover{scale:1.025}
 [data-bridge-panel=extractor] :is(#mixBox,#nativeBox) :is(label,.hint,#mixStatus,#nativeStatus,.muted) {color:var(--dim)}

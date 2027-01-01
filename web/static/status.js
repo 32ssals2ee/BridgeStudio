@@ -21,8 +21,11 @@ function statusDelay(){
 async function refreshStatus(){
   if(pollSt.busy || pollSt.paused) return;
   pollSt.busy = true;
+  const plugins = typeof window !== 'undefined' && window.StudioUI?.pluginStatus;
+  const ticket = plugins?.ticket?.();
   try{
     const d = await api('/api/status');
+    plugins?.tasks?.(d.plugin_tasks, ticket, d.instance?.id);
     const dot=$('#dot'), hdr=$('#hdr');
     const running = Number(d.queue && d.queue.running) || 0;
     const pending = Number(d.queue && d.queue.pending) || 0;
@@ -42,6 +45,7 @@ async function refreshStatus(){
     if(!pollMon.queued){ pollMon.active=false; clearTimeout(pollMon.timer); $('#monitorCard').style.display='none'; }
     pollSt.fail = 0;
   }catch(e){
+    plugins?.tasks?.([], ticket, ticket?.instance);
     renderLauncher(null);
     $('#dot').className='dot off';
     if(e && e.status===401){

@@ -114,6 +114,7 @@ try{
     <label class="themeControl" title="切换界面主题"><svg class="ico" aria-hidden="true"><use href="#bi-theme"/></svg>
       <select id="toolbarTheme" aria-label="界面主题">
         <option value="system">跟随系统</option><option value="ink">冷墨</option><option value="porcelain">瓷白</option><option value="dusk">暮色</option>
+        <option value="ocean">海夜</option><option value="sage">青瓷</option><option value="linen">暖纸</option><option value="custom">自定义</option>
       </select>
     </label>
     <button id="shareBtn" class="hbtn" title="在手机上打开（一次性二维码）" aria-label="配对"><svg class="ico" aria-hidden="true"><use href="#bi-share"/></svg><span>配对</span></button>
@@ -657,14 +658,35 @@ try{
         </select></label>
       </div>
       <div class="card theme-card">
-        <div class="row"><h2>界面主题 <button type="button" class="fieldHelp" aria-label="界面主题说明" data-help="配色保存在当前浏览器。选择「跟随系统」时，浅色模式使用瓷白，深色模式使用冷墨。">?</button></h2><span class="theme-note"><span class="theme-swatch" aria-hidden="true"></span>冷墨、瓷白与暮色</span></div>
+        <div class="row"><h2>界面主题 <button type="button" class="fieldHelp" aria-label="界面主题说明" data-help="配色保存在当前浏览器。选择「跟随系统」时，浅色模式使用瓷白，深色模式使用冷墨。">?</button></h2><span class="theme-note"><span class="theme-swatch" aria-hidden="true"></span>外观设置仅保存在此浏览器</span></div>
         <label class="f" for="themePicker">配色模式</label>
         <select id="themePicker">
           <option value="system">跟随系统</option>
           <option value="ink">冷墨</option>
           <option value="porcelain">瓷白</option>
           <option value="dusk">暮色</option>
+          <option value="ocean">海夜 · 深色</option>
+          <option value="sage">青瓷 · 浅色</option>
+          <option value="linen">暖纸 · 浅色</option>
+          <option value="custom">自定义</option>
         </select>
+        <details id="themeEditor">
+          <summary>自定义外观与插件状态灯</summary>
+          <div class="appearance-grid" id="themeLayout"></div>
+          <div id="themeColors"></div>
+          <div class="appearance-actions">
+            <div id="themeResult" role="status"></div>
+            <div class="row">
+              <button type="button" id="themePreview">预览</button>
+              <button type="button" id="themeSave" class="primary">保存并使用</button>
+              <button type="button" id="themeCancel">取消预览</button>
+              <button type="button" id="themeReset">恢复默认</button>
+              <button type="button" id="themeImport">导入</button>
+              <input id="themeFile" type="file" accept=".json,application/json" hidden>
+              <button type="button" id="themeExport">导出</button>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="card settings-away" id="originalStorage">
