@@ -632,18 +632,19 @@ def apply_values(graph: dict, spec: dict, values: dict) -> dict:
             inputs[inp_name] = coerce(f, val)
 
     if chain_entries is not None:
-        from .services.lora import rebuild_chain
+        from .services.lora import LORA_EXTS, rebuild_chain
 
         g = rebuild_chain(g, chain_entries)
-        # 不能让旧索引将已指定的文件回退成另一个目录下的同名模型。
         active = (entry for entry in chain_entries if entry["active"])
         for index, entry in enumerate(active, 1):
-            name = entry["name"].replace("\\", "/")
-            if not name.lower().endswith(".safetensors"):
+            name = entry["name"].strip().replace("\\", "/")
+            # 带目录的文件必须精确匹配。裸文件名沿用原有的 safetensors 校验。
+            exact_suffixes = LORA_EXTS if "/" in name else (".safetensors",)
+            if not name.lower().endswith(exact_suffixes):
                 continue
             node = g.get(f"ab_lora_1_{index}")
             if node and node["inputs"]["lora_name"].replace("\\", "/") != name:
-                raise CliError(E_BAD_PARAM, "LoRA 相对名未精确匹配，请重新确认映射")
+                raise CliError(E_BAD_PARAM, "LoRA 相对名未精确匹配，请重新选择模型并确认完整相对路径")
 
     validate_workflow_value(g)
     return g
