@@ -610,6 +610,8 @@ class Store:
                     entries[-1].update(rev=snapshot_rev, parent=parent, stamp=stamp,
                                        title=label, name=actor.get('title', ''))
                     continue
+                if len(entries) >= limit:
+                    break
                 if signature in seen_signatures:
                     active_signature = None
                     continue
@@ -619,8 +621,6 @@ class Store:
                                     name=actor.get('title', ''),
                                     current=not entries and signature == current_signature,
                                     summary=_character_summary(actor), _signature=signature))
-                if len(entries) >= limit:
-                    break
             for entry in entries:
                 entry.pop('_signature')
             return dict(rev=head, id=key, items=entries)

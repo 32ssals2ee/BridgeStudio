@@ -174,6 +174,7 @@ def _build_package(doc, actor):
         publicSets=[dict(id=item['id'], title=item['title']) for item in pack['sharedWardrobe']],
         expressions=[dict(id=item['id'], title=item['title']) for item in pack['expressions']],
     )
+    require(len(missing) <= MAX_MISSING, '角色包缺失清单超过 1000 条上限')
 
     assets = {}
     _embed_inline_previews(pack['character'], assets)
@@ -393,6 +394,14 @@ def _prepare_import(doc, package):
     source_id = ident(character.get('id'))
     source_title = text(character.get('title'), 256).strip()
     require(source_title, '角色包缺少角色名称')
+    raw_forms = character.get('formIds', [])
+    require(isinstance(raw_forms, list) and len(raw_forms) < 3000, '请检查关联形态')
+    seen_forms = set()
+    for form_id in raw_forms:
+        reference = ident(form_id)
+        require(reference != source_id, '不能关联角色自身')
+        require(reference not in seen_forms, '关联形态重复')
+        seen_forms.add(reference)
 
     used = _all_ids(doc)
     package_ids = set()
@@ -404,10 +413,10 @@ def _prepare_import(doc, package):
         _collect_ids(item, package_ids, ordered_package_ids)
 
     destination_characters = {item['id']: item for item in doc.get('characters', [])}
-    if isinstance(character.get('formIds'), list):
+    if 'formIds' in character:
         forms = []
         for form_id in character['formIds']:
-            if isinstance(form_id, str) and form_id in destination_characters and form_id != source_id:
+            if form_id in destination_characters:
                 forms.append(form_id)
             else:
                 _add_missing(missing, 'form', str(form_id), '关联形态不在当前角色库')

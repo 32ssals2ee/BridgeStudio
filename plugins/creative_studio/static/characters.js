@@ -5,6 +5,7 @@ const tagsOf = value=>[...new Set(value.split(/[,，、\n]/).map(x=>x.trim()).fi
 const searchable = actor=>[actor.title,actor.alias,actor.ip,actor.traits,actor.info,actor.category,...(actor.tags || [])];
 const linkedModels = actor=>actor.loraLinks?.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n');
 const CHARACTER_PACK_FORMAT='mimi-character-pack',CHARACTER_PACK_LIMIT=12*1024*1024;
+const CHARACTER_PACK_ASSET_LIMIT=1024,CHARACTER_PACK_MISSING_LIMIT=1000;
 
 function packLocalURL(path) {
   return typeof globalThis.withToken==='function' ? globalThis.withToken(path) : path;
@@ -123,6 +124,10 @@ async function hydrateCharacterPackage(pack) {
     if(!seen.has(key)){seen.add(key);unique.push(item);}
   }
   pack.missing=unique;
+  if(pack.assets.length>CHARACTER_PACK_ASSET_LIMIT)
+    throw Error('角色包例图超过 '+CHARACTER_PACK_ASSET_LIMIT+' 张上限，请减少例图后重试');
+  if(pack.missing.length>CHARACTER_PACK_MISSING_LIMIT)
+    throw Error('角色包缺失资源超过 '+CHARACTER_PACK_MISSING_LIMIT+' 条上限，请整理角色资料后重试');
   return pack;
 }
 
