@@ -189,8 +189,10 @@ canvas.onclick = event => {
   if (hits.length) select(hits[event.altKey ? (hits.indexOf(selected) + 1) % hits.length : 0]);
 };
 $('pick').onclick = () => $('file').click();
+$('file').oncancel = () => $('pick').focus({preventScroll:true});
 $('remove').onclick = () => { clearProof(); paint(); };
 $('file').onchange = async () => {
+  $('pick').focus({preventScroll:true});
   const file = $('file').files[0]; $('file').value = '';
   if (!file || !width) return;
   pending?.removeAttribute('src'); pending = null;

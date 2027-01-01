@@ -4,10 +4,11 @@
   function position() {
     if (!launcher) return;
     const host = shelf?.open && page?.route === 'gal' ? shelf.querySelector('.ms-view') || shelf : document.body;
-    if (launcher.parentNode !== host) {
-      host.append(launcher);
-      if (panel) host.append(panel.box);
-    }
+    const toolbar = host === document.body && page?.route === 'gal'
+      ? document.querySelector('#tab-gal .ms-heading') : null;
+    const buttonHost = toolbar || host;
+    if (launcher.parentNode !== buttonHost) buttonHost.append(launcher);
+    if (panel && panel.box.parentNode !== host) host.append(panel.box);
     panel?.contextChanged();
   }
   // A modal gallery makes controls outside its own top layer inert.
@@ -26,6 +27,7 @@
           const {mount} = await import('/static/copilot-panel.js');
           if (page && window.agentBridgePanels.localAdmin()) {
             panel ??= mount(launcher);
+            position();
             panel.toggle(page, task);
           }
         } catch (error) { toast(error.message); }
