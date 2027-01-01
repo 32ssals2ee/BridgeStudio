@@ -1,7 +1,7 @@
 let galleryVersion=0, gallerySearch;
-async function loadGallery(reset=false){
+async function loadGallery(reset=false, options){
   if(window.MediaShelf?.load){
-    const handled=await window.MediaShelf.load(reset);
+    const handled=await window.MediaShelf.load(reset, undefined, false, options);
     if(handled!==false)return;
   }
   return loadGalleryLegacy(reset);

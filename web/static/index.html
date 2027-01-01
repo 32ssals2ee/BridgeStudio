@@ -382,6 +382,8 @@ try{
             <button id="shelfMarked" class="ms-only" aria-pressed="false">● 已标记</button>
             <button id="shelfTagged" class="ms-only" aria-pressed="false">＃ 有标签</button>
             <button id="shelfClassify" class="ms-only" aria-expanded="false" aria-controls="shelfCriteria">分类与筛选 ▾</button>
+            <button id="shelfSearches" type="button" class="ms-only" aria-haspopup="dialog">历史与方案</button>
+            <button id="shelfInspire" type="button" class="ms-only" title="从当前筛选的全部图片中随机打开一张">随机灵感</button>
             <select id="galKind" aria-label="媒体类型"><option value="">全部媒体</option><option value="image">图片</option><option value="video">视频</option><option value="json">工作流 JSON</option></select>
           </div>
           <div id="shelfCriteria" class="ms-only" hidden>
@@ -405,6 +407,7 @@ try{
             <div class="ms-line">
               <input type="search" id="shelfTag" class="ms-only" placeholder="多个标签用逗号隔开" aria-label="标签筛选">
               <select id="shelfMatch" aria-label="标签匹配方式"><option value="all">包含全部标签</option><option value="any">包含任一标签</option></select>
+              <input type="search" id="shelfExcludeTag" placeholder="排除任一标签，逗号分隔" aria-label="排除标签">
               <button id="shelfReset">清空条件</button>
               <button id="shelfNotes">跨库标记与翻译设置</button>
             </div>

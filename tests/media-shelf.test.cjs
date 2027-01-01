@@ -141,8 +141,13 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   // Run the on-demand dialog in the same DOM without requiring experimental VM modules.
   context.loadPrompts = async () => vm.runInContext(
     src('shelf-prompts.js').replace('export function', 'function') + '\n({choosePrompts})', context);
+  let searches;
+  context.loadSearch = async () => searches ??= vm.runInContext(
+    '(() => {' + src('shelf-search.js').replaceAll('export ', '') +
+    '\nreturn {rememberQuery, showSearch, sampleImage};})()', context);
   for (const f of files) {
-    const code = src(f).replace("import('/static/shelf-prompts.js')", 'loadPrompts()');
+    const code = src(f).replace("import('/static/shelf-prompts.js')", 'loadPrompts()')
+      .replace("import('/static/shelf-search.js')", 'loadSearch()');
     vm.runInContext(code,context,{filename:f});
   }
   return Object.assign(h,{doc,events,winEvents,context,storage:store,shortcuts:context.GalleryShortcuts,
@@ -286,6 +291,191 @@ test('late responses cannot replace a new source, and retrieval failures hide ol
   assert.match($('activityStatus').textContent,/刷新/);
 });
 
+async function searches(h) {
+  await h.$('shelfSearches').click();
+  const dialog = h.doc.body.querySelectorAll('dialog').at(-1);
+  assert.ok(dialog.open);
+  const [heading, form, info, saved, historyHeading, history] = dialog.children;
+  return {saved, history, info, clear:historyHeading.children[1], close:heading.children[1],
+    save(name) { form.firstElementChild.value = name; form.onsubmit({preventDefault(){}}); }};
+}
+
+test('successful nonempty queries are recent, deduplicated, removable and instance-local', async () => {
+  const h = harness(), {$} = h;
+  $('instanceSel').value = 'one';
+  h.get = (name,q) => {if (name === 'list' && q.q === 'failed') throw Error('offline');};
+  for (const query of ['river','sky',' river ','failed','  ']) {
+    $('galQuery').value = query;
+    await h.load(true);
+  }
+  const ui = await searches(h);
+  assert.deepEqual(ui.history.children.map(row=>row.firstElementChild.textContent), ['river','sky']);
+  ui.history.firstElementChild.children[1].click();
+  await ui.history.firstElementChild.firstElementChild.click();
+  assert.equal($('galQuery').value,'sky');
+  $('instanceSel').value = 'two';
+  const other = await searches(h);
+  assert.ok(other.clear.disabled); other.close.click();
+  $('instanceSel').value = 'one';
+  const again = await searches(h);
+  assert.equal(again.history.children.length,1);
+  h.confirm = false; again.clear.click(); assert.ok(!again.clear.disabled);
+  h.confirm = true; again.clear.click(); assert.ok(again.clear.disabled);
+});
+
+test('named filters round-trip the exact subfolder, dates, marks, order and missing selector after restart', async () => {
+  const h = calendarHarness(), {$} = h;
+  h.get = (name,q) => name === 'list' ? {items:[row('sub/a.png')],folders:[{name:'sub',count:1}]} : undefined;
+  h.shelf.openPeriod({scope:'A',kind:'image',date_from:'2024-01-01',date_to:'2024-01-31'});
+  await h.loading;
+  $('shelfFolders').children.at(-1).click(); await turn();
+  $('galQuery').value = 'sky'; $('shelfTag').value = 'summer, spring'; $('shelfFamily').value = 'MOSS';
+  $('shelfExcludeTag').value = 'draft,red';
+  $('shelfColor').value = 'red'; $('shelfTone').value = 'blue'; $('shelfMatch').value = 'any';
+  $('shelfMissing').value = 'positive'; $('shelfSort').value = 'oldest';
+  for (const id of ['onlyFavorites','shelfMeta','shelfMarked','shelfTagged','shelfNoted']) $(id).ariaPressed = 'true';
+  await h.load(true);
+  const expected = h.log.reads.at(-1).q;
+  assert.equal(expected.folder,'sub');
+  assert.equal(expected.exclude_tag,'draft,red');
+  const ui = await searches(h);
+  ui.save('January'); ui.close.click();
+  const reopened = harness();
+  reopened.get = h.get;
+  for (const [key,value] of h.storage) reopened.storage.set(key,value);
+  await reopened.load(true);
+  const next = await searches(reopened);
+  reopened.confirm = false; next.save('January');
+  await next.saved.firstElementChild.firstElementChild.click();
+  assert.deepEqual(reopened.log.reads.at(-1).q,expected);
+  assert.equal(reopened.$('shelfNotice').textContent,'');
+  assert.equal(expected.date_from,'2024-01-01');
+  assert.equal(reopened.$('shelfDates').textContent,'2024-01-01 至 2024-01-31');
+  await reopened.load(true);
+  assert.deepEqual(reopened.log.reads.at(-1).q,expected);
+  reopened.confirm = true;
+  const edit = await searches(reopened); edit.save('January');
+  assert.equal(edit.saved.children.length,1);
+  edit.saved.firstElementChild.children[1].click(); assert.equal(edit.saved.children.length,0);
+});
+
+test('unavailable named sources preserve the current view and continuation, even with disabled storage', async () => {
+  const h = harness(), {$,log} = h;
+  h.storage.set('mimi.gallery.search.v1.', '{broken');
+  $('shelfSource').value='B';
+  h.get = (name,q) => name === 'list' ? {items:[row(q.offset+'.png',{scope:q.scope})],more:true,snapshot:q.scope} : undefined;
+  await h.load(true);
+  const ui = await searches(h);
+  h.context.localStorage.setItem = () => {throw Error('denied');};
+  ui.save('B'); assert.match(ui.info.textContent,/仅本页/); ui.close.click();
+  $('shelfSource').value='A'; await $('shelfSource').onchange();
+  const original=h.card(0);
+  const get = h.get;
+  h.get = (name,q) => { if (name === 'list') throw Error('source offline'); };
+  const failed = await searches(h);
+  await failed.saved.firstElementChild.firstElementChild.click();
+  assert.equal(h.card(0),original);
+  assert.equal($('shelfSource').value,'A');
+  h.get = get;
+  for (const removed of [false,true]) {
+    if (removed) h.sources.pop(); else h.sources[1].available=false;
+    const retry = await searches(h);
+    await retry.saved.firstElementChild.firstElementChild.click();
+    assert.equal(log.reads.at(-1).name,'sources');
+    assert.match($('shelfNotice').textContent,/移除或离线/);
+    assert.equal($('shelfSource').value,'A'); assert.equal(h.card(0),original);
+  }
+  await h.load(false); assert.equal(log.reads.at(-1).q.snapshot,'A');
+});
+
+test('excluded tags reset and are disabled and uncounted when annotations are absent', async () => {
+  for (const noNotes of [false,true]) {
+    const h = harness({noNotes}), {$,log} = h;
+    $('shelfExcludeTag').value = ' red，blue ';
+    await h.load(true);
+    assert.equal(log.reads.at(-1).q.exclude_tag,'red，blue');
+    assert.equal($('shelfExcludeTag').disabled,noNotes);
+    assert.equal($('shelfClassify').textContent.includes(' · 1'),!noNotes);
+    await $('shelfReset').click();
+    assert.ok(!('exclude_tag' in log.reads.at(-1).q));
+    assert.equal($('shelfExcludeTag').value,'');
+  }
+});
+
+function inspirationHarness(count) {
+  const h = harness();
+  h.items = Array.from({length:count}, (_,i) => row('frame-' + i + '.png'));
+  h.context.Math = Object.create(Math);
+  h.context.Math.random = () => 0.9999;
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    const offset = Number(q.offset);
+    const items = q.image_pool ? h.items.slice(offset,offset+1) : [row('video.mp4'), ...h.items.slice(0,47)];
+    return {snapshot:'pinned', items, offset, count:q.image_pool ? count : count+1, more:count>47};
+  };
+  return h;
+}
+
+test('inspiration reaches unloaded results, avoids repeats and keeps the original mixed list', async () => {
+  const h = inspirationHarness(101), {$,log} = h;
+  $('shelfExcludeTag').value = 'draft'; $('shelfMissing').value = 'unrecognized';
+  await h.load(true);
+  const initial = h.card(0);
+  await $('shelfInspire').click();
+  const pool = log.reads.filter(r => r.q.image_pool);
+  assert.deepEqual(pool.map(r=>r.q.offset),['0','100']);
+  for (const {q} of pool) {
+    assert.deepEqual([q.snapshot,q.limit,q.index_batch,q.kind,q.folder,q.exclude_tag,q.missing],
+      ['pinned','1','0','','','draft','unrecognized']);
+  }
+  assert.equal($('shelfDetailName').textContent,'frame-100.png');
+  $('shelfClose').click();
+  await $('shelfInspire').click();
+  assert.equal($('shelfDetailName').textContent,'frame-99.png');
+  assert.equal(log.writes.length,0);
+  await log.notes.at(-1).onFavorite(true);
+  assert.equal(log.writes.at(-1).items[0].relative,'frame-99.png');
+  $('shelfDetailTransfer').click();
+  assert.equal(log.drafts[0].positive,'sky');
+  assert.equal(h.card(0),initial);
+  assert.equal($('galMeta').textContent,'作品  48 / 102');
+  assert.equal($('more').hidden,false);
+});
+
+test('inspiration handles empty, single, expired, replaced, changing and superseded image pools', async () => {
+  const empty = inspirationHarness(0);
+  await empty.load(true); await empty.$('shelfInspire').click();
+  assert.match(empty.$('shelfNotice').textContent,/没有图片/);
+  const only = inspirationHarness(1);
+  await only.load(true);
+  for (let i=0; i<2; i++) {
+    await only.$('shelfInspire').click();
+    assert.equal(only.$('shelfDetailName').textContent,'frame-0.png');
+    only.$('shelfClose').click();
+  }
+  for (const change of ['expired','count','version','snapshot','video','filter','instance']) {
+    const h = inspirationHarness(3), {$,log} = h, original = h.get;
+    await h.load(true);
+    h.get = (name,q) => {
+      const data = original(name,q);
+      if (name === 'list' && q.offset === '2') {
+        if (change === 'expired') throw Error('快照已过期');
+        if (change === 'count') data.count++;
+        if (change === 'version') data.items = [row('frame-2.png',{version:'changed'})];
+        if (change === 'snapshot') data.snapshot = 'other';
+        if (change === 'video') data.items = [row('other.mp4')];
+        if (change === 'filter') $('galQuery').value = 'another';
+        if (change === 'instance') $('instanceSel').value = 'other';
+      }
+      return data;
+    };
+    await $('shelfInspire').click();
+    assert.ok(!$('shelfLightbox').open,change);
+    assert.equal(log.writes.length,0);
+    if (!['filter','instance'].includes(change)) assert.match($('shelfNotice').textContent,/刷新/);
+  }
+});
+
 test('missing metadata uses the current snapshot, explicit indexing and stable paging', async () => {
   const h = harness(), {$,log} = h;
   let snapshot = 'current';
@@ -309,6 +499,7 @@ test('missing metadata uses the current snapshot, explicit indexing and stable p
   await $('shelfPendingBuild').click();
   assert.deepEqual(log.reads.slice(beforeBuild).map(entry => entry.name),['sources','list']);
   const build = log.reads.at(-1).q;
+  assert.equal(build.refresh,'1');
   assert.deepEqual([build.snapshot,build.index_batch,build.missing],[undefined,'64','pending']);
   await h.load(false);
   assert.equal(log.reads.at(-1).q.snapshot,'rebuilt');
@@ -316,6 +507,9 @@ test('missing metadata uses the current snapshot, explicit indexing and stable p
   await $('shelfSource').onchange();
   const switched = log.reads.at(-1).q;
   assert.deepEqual([switched.scope,switched.snapshot,switched.index_batch],['B',undefined,'0']);
+  await h.load(true, {rescan:true});
+  assert.equal(log.reads.at(-1).q.refresh,'1');
+  assert.equal(log.reads.at(-1).q.snapshot,undefined);
   $('shelfMissing').value='unrecognized'; await $('shelfMissing').onchange();
   await $('shelfMeta').click();
   assert.equal(log.reads.at(-1).q.missing,undefined);

@@ -429,6 +429,7 @@
   }
   function syncSelection() {
     const mode = selecting || trash;
+    el('shelfInspire').disabled = busy || !!listRequest || !!inspiration || mode;
     el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
     el('shelfExport').hidden = trash;
     grid.classList.toggle('ms-selecting', mode);
@@ -763,12 +764,11 @@
   function clearFilters() {
     for (const id of ['onlyFavorites', 'shelfMeta', ...Object.values(markSwitches)]) el(id).setAttribute('aria-pressed','false');
     for (const id of ['galKind', 'shelfFamily', ...Object.values(choices)]) el(id).selectedIndex = 0;
-    el('shelfTag').value = el('galQuery').value = '';
+    el('shelfTag').value = el('shelfExcludeTag').value = el('galQuery').value = '';
   }
   el('shelfReset').onclick = () => {
     clearFilters();
-    period = null;
-    el('shelfDateChip').hidden = true;
+    showPeriod(null);
     return load(true);
   };
   function classification() {
@@ -784,6 +784,12 @@
   }
   el('shelfFamily').onchange = () => load(true);
   let period = null;
+  function showPeriod(dates) {
+    period = dates;
+    el('shelfDateChip').hidden = !period;
+    if (period) el('shelfDates').textContent = period.date_from === period.date_to ? period.date_from :
+      period.date_from + ' 至 ' + period.date_to;
+  }
   function openPeriod({scope, kind, date_from, date_to}) {
     if (legacy || busy) return false;
     // A statistics drilldown covers the whole source, including its subfolders.
@@ -792,14 +798,12 @@
     folder = '';
     clearFilters();
     el('galKind').value = kind;
-    period = {date_from, date_to, source:scope || '*'};
+    showPeriod({date_from, date_to, source:scope || '*'});
     modes();
-    el('shelfDates').textContent = date_from === date_to ? date_from : date_from + ' 至 ' + date_to;
     return win.agentBridgePanels.openTab('gal');
   }
   el('shelfDateReset').onclick = () => {
-    period = null;
-    el('shelfDateChip').hidden = true;
+    showPeriod(null);
     el('galQuery').focus();
     return load(true);
   };
@@ -807,15 +811,107 @@
     const chosen = el('shelfSource').value;
     const scope = chosen === '*' ? '' : chosen;
     if (trash) return {scope};
+    const excluded = el('shelfExcludeTag').value.trim();
     return {scope, ...(scope ? {folder} : {}),
       ...(period ? {date_from:period.date_from, date_to:period.date_to} : {}),
       ...(el('shelfMeta').getAttribute('aria-pressed') === 'true' ? {meta:'1'} : {}),
       ...classification(),
       ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}),
+      ...(excluded ? {exclude_tag:excluded} : {}),
       q:el('galQuery').value.trim(), kind:el('galKind').value,
       fav:pressed('onlyFavorites') ? '1' : '0', tag:el('shelfTag').value.trim()};
   }
+  const searchModule = () => import('/static/shelf-search.js');
+  const searches = el('shelfSearches');
+  searches.onclick = async () => {
+    if (legacy || busy || trash || listRequest || !active()) return;
+    const origin = instance.value;
+    const ready = () => active() && !busy && !trash && !listRequest && origin === instance.value;
+    searches.disabled = true;
+    try {
+      const {showSearch} = await searchModule();
+      if (!ready()) return;
+      showSearch({instance:origin, filter:filters(), node, button, apply({query, plan}) {
+        if (!ready()) return status('图库已切换，请重新选择。', true);
+        if (typeof gallerySearch !== 'undefined') clearTimeout(gallerySearch);
+        if (plan) return load(true, undefined, false, {plan});
+        el('galQuery').value = query;
+        return load(true);
+      }});
+    } catch (error) { status('无法打开搜索历史 · ' + message(error), true); }
+    finally { searches.disabled = false; }
+  };
+  const planChoices = {kind:'galKind', family:'shelfFamily', ...choices};
+  const planSwitches = {fav:'onlyFavorites', meta:'shelfMeta', ...markSwitches};
+  function planFilters(plan, available) {
+    if ((plan.scope && typeof plan.folder !== 'string') || (!plan.scope && plan.folder != null) ||
+        typeof plan.kind !== 'string' || typeof plan.tag !== 'string' || !['0','1'].includes(plan.fav)) {
+      throw Error('筛选方案已损坏，请重新保存。');
+    }
+    if (plan.scope && !available.some(src => src.scope === plan.scope && src.available !== false)) {
+      throw Error('方案来源已移除或离线，已保留当前视图。');
+    }
+    const filter = {scope:plan.scope};
+    const names = ['folder','date_from','date_to','q','tag','exclude_tag', ...Object.keys(planChoices), ...Object.keys(planSwitches)];
+    for (const name of names) {
+      const value = plan[name];
+      if (value == null) continue;
+      const options = planChoices[name] && el(planChoices[name]).options;
+      if (typeof value !== 'string' || (options && !Array.from(options).some(opt => opt.value === value)) ||
+          (planSwitches[name] && !['0','1'].includes(value))) throw Error('筛选方案已损坏，请重新保存。');
+      filter[name] = value;
+    }
+    return filter;
+  }
+  function applyPlan(filter, available) {
+    clearFilters();
+    setSources(available, filter.scope || '*');
+    folder = filter.folder || '';
+    showPeriod(filter.date_from ? {date_from:filter.date_from, date_to:filter.date_to} : null);
+    for (const [name, id] of Object.entries(planChoices)) if (filter[name]) el(id).value = filter[name];
+    for (const [name, id] of Object.entries(planSwitches)) el(id).setAttribute('aria-pressed', String(filter[name] === '1'));
+    el('galQuery').value = filter.q;
+    el('shelfTag').value = filter.tag || '';
+    el('shelfExcludeTag').value = filter.exclude_tag || '';
+  }
+  let inspiration, lastPick;
+  el('shelfInspire').onclick = async () => {
+    if (legacy || busy || listRequest || inspiration || selecting || trash || !active() || box.open) return;
+    const filter = filters(), signature = JSON.stringify([trash,filter]);
+    if (signature !== filterKey) return status('筛选已变化，请等待列表更新。');
+    if (!snapshot) return status('请先刷新图库，再抽取图片。', true);
+    const origin = instance.value, generation = snapshot;
+    const request = inspiration = new AbortController();
+    const valid = () => !request.signal.aborted && generation === snapshot && origin === instance.value &&
+      active() && !doc.hidden && !away && !selecting && !trash && !busy && !box.open &&
+      signature === JSON.stringify([trash,filters()]);
+    const page = offset => {
+      if (!valid()) throw Error('筛选已变化');
+      return read('list', {...filter, image_pool:1, snapshot:generation, offset, limit:1, index_batch:0}, request.signal);
+    };
+    syncSelection();
+    const indicator = '正在抽取图片…';
+    status(indicator);
+    try {
+      const {sampleImage} = await searchModule();
+      const item = await sampleImage(page, generation, lastPick, sameVersion);
+      if (!valid()) return;
+      if (!item) return status('当前筛选下没有图片。');
+      if (!versioned(item) || (filter.scope && item.scope !== filter.scope)) throw Error('图片来源或版本已变化');
+      const local = loaded.get(key(item));
+      if (local && !sameVersion(item, local)) throw Error('作品已换版');
+      status('');
+      if (await open(local || item)) lastPick = ref(item);
+    } catch (err) {
+      if (valid()) status(message(err) + '，请刷新图库后重试。', true);
+    } finally {
+      if (el('shelfNotice').textContent === indicator) status('');
+      inspiration = null;
+      syncSelection();
+    }
+  };
   function endPage() {
+    inspiration?.abort();
     snapshot = ''; more = false; el('more').hidden = true;
   }
   function refreshMetadata(options = {}) {
@@ -825,7 +921,10 @@
     if (legacy) return false;
     // A filter can change before its debounced search fires.
     if (!reset && filterKey !== JSON.stringify([trash, filters()])) reset = true;
-    if (reset) {
+    const plan = refresh.plan;
+    const origin = instance.value;
+    const priorView = plan && JSON.stringify([trash,filters()]);
+    if (reset && !plan) {
       prepend = false;
       rememberPosition();
       endPage();
@@ -846,22 +945,26 @@
     el('more').disabled = true;
     grid.setAttribute('aria-busy','true');
     if (initialized) syncSelection();
-    let locating = false;
+    let locating = false, available;
     try {
       if (reset) {
         const data = await read('sources', null, signal);
         if (signal.aborted) return true;
         if (!Array.isArray(data?.items)) throw Error('目录接口不可用');
-        if (period?.source && original !== '*' && !data.items.some(item => item.scope === original)) {
+        if (!plan && period?.source && original !== '*' && !data.items.some(item => item.scope === original)) {
           el('shelfDateChip').hidden = false;
           locating = true;
           throw Error('来源目录已移除，请清除日期筛选后刷新图库。');
         }
-        setSources(data.items, target?.[0] || original);
-        if (period) period.source = null;
-        modes();
+        available = data.items;
+        if (!plan) {
+          setSources(available, target?.[0] || original);
+          if (period) period.source = null;
+          modes();
+        }
       }
-      const filter = filters(), signature = JSON.stringify([trash,filter]);
+      const filter = plan ? planFilters(plan, available) : filters();
+      let signature = JSON.stringify([trash,filter]);
       if (target) {
         const [scope, relative] = target;
         locating = true;
@@ -869,7 +972,7 @@
       }
       // A restored view can start deep in a fresh snapshot. Load its neighbours
       // directly and page backwards on demand instead of replaying every page.
-      const anchor = reset && !target && resume?.signature === signature ? resume : null;
+      const anchor = reset && !target && !plan && resume?.signature === signature ? resume : null;
       // Start each block on a complete row so prepending it keeps the same column.
       const columns = anchor?.columns || view.columns;
       const block = Math.ceil(limit / columns) * columns;
@@ -880,6 +983,7 @@
         {...filter, offset:reset ? start : pageStart,
           limit:anchor?.index >= limit ? limit * 3 : pageSize, ...(!reset && snapshot ? {snapshot} : {})};
       const budget = indexLimit(true);
+      if (!trash && !target && (refresh.rescan || refresh.build)) args.refresh = '1';
       if (!trash && !target && refresh.snapshot && original === (filter.scope || '*')) args.snapshot = refresh.snapshot;
       if (!trash && budget < 64) args.index_batch = budget;
       // Keep membership stable between pages. Only a deliberate build drains the pending view.
@@ -902,7 +1006,9 @@
         data = await read('list', {...args, snapshot:data.snapshot}, signal);
       }
       if (signal.aborted) return true;
-      if (signature !== JSON.stringify([trash,filters()])) { endPage(); return true; }
+      if (plan) {
+        if (origin !== instance.value || priorView !== JSON.stringify([trash,filters()])) return true;
+      } else if (signature !== JSON.stringify([trash,filters()])) { endPage(); return true; }
       if (args.snapshot && data?.snapshot !== args.snapshot) throw Error('图库快照已变化');
       if (!Array.isArray(data?.items)) throw Error('作品列表不可用');
       if (reset && !trash && data.output_revision) {
@@ -920,6 +1026,10 @@
       if (prepend && (incoming.length !== pageSize || !sameVersion(rows[0], incoming.pop()) ||
           incoming.some(item => loaded.has(key(item))))) throw Error('图库快照已变化');
       if (reset) {
+        if (plan) {
+          applyPlan(filter, available);
+          signature = JSON.stringify([trash,filters()]);
+        }
         clearGrid();
         if (!refresh.keepFailures || signature !== filterKey) { selected.clear(); errors.clear(); }
         status('');
@@ -932,9 +1042,10 @@
       }
       annotations = !trash && data.annotations !== false;
       const criteria = ['tag','meta','missing','noted','color','tone','sort','family'].filter(key => filter[key]);
+      if (annotations && filter.exclude_tag) criteria.push('exclude_tag');
       el('shelfClassify').textContent = '分类与筛选' + (criteria.length ? ' · ' + criteria.length : '') + ' ▾';
       el('shelfNotes').hidden = !annotations;
-      for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch']) {
+      for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch','shelfExcludeTag']) {
         el(id).disabled = !annotations;
       }
       const page = [];
@@ -964,6 +1075,10 @@
       const indexing = args.tone ? '继续分析主色' : '继续构建索引';
       el('shelfPendingBuild').textContent = `${indexing} · ${data.pending || 0} 项待提取`;
       summary();
+      if (reset && !trash && !target && !refresh.edited && filter.q && origin === instance.value) {
+        searchModule().then(module => module.rememberQuery(origin, filter.q))
+          .catch(() => status('搜索历史暂时不可用。', true));
+      }
       if (target && session === oldFocus && !doc.hidden && active()) {
         status('已定位 ' + target[1] + ' · 刷新图库返回列表');
         void open(rows[0], rows);
@@ -971,6 +1086,7 @@
       return true;
     } catch (err) {
       if (signal.aborted) return true;
+      if (plan) { status(message(err), true); return true; }
       if (!trash && /快照|snapshot|stale|重新加载|已过期/i.test(message(err))) {
         if (refresh.snapshot) return load(true, undefined, false, {...refresh, snapshot:''});
         endPage(); status('图库快照已失效，请刷新图库后再继续。', true); return true;
@@ -1797,6 +1913,7 @@
     if (box.open) box.close();
   }
   function leave() {
+    lastPick = null;
     close(); clearTimeout(tagTimer); if (typeof gallerySearch !== 'undefined') clearTimeout(gallerySearch);
     listRequest?.abort();
     if (!legacy) endPage();
@@ -1812,7 +1929,9 @@
   };
   el('shelfFolderForm').onsubmit = e => { e.preventDefault(); return changeSource('add'); };
   el('shelfSourceRemove').onclick = () => changeSource('remove');
-  el('shelfTag').oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
+  for (const id of ['shelfTag','shelfExcludeTag']) {
+    el(id).oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
+  }
   el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
   el('shelfPendingBuild').onclick = () => load(true, undefined, false, {build:true});
   let densityFrame;
@@ -2083,8 +2202,8 @@
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
   function refreshMarkFilters() {
-    const {marked, tagged, noted, tag, color} = filters();
-    if (!(marked || tagged || noted || tag || color)) return;
+    const {marked, tagged, noted, tag, exclude_tag, color} = filters();
+    if (!(marked || tagged || noted || tag || exclude_tag || color)) return;
     clearTimeout(tagTimer);
     tagTimer = setTimeout(() => { if (active()) load(true); }, 180);
   }

@@ -619,6 +619,36 @@ class GalleryShelfTests(unittest.TestCase):
         with self.assertRaises(CliError):
             self.post('edit', **item, positive='x' * 1_000_001)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory records')
+    def test_reopen_checks_directory_records_and_refresh_checks_files(self):
+        folders = sys.modules[self.routes['GET', 'list'].__module__].folders
+        picture(self.output / 'nested' / '雨🌙.png', 'moon')
+        first = self.get('list')
+        with patch.object(folders, '_tree_entries', wraps=folders._tree_entries) as walk:
+            self.assertEqual(self.get('list', kind='image')['snapshot'], first['snapshot'])
+            walk.assert_not_called()
+            self.assertEqual(self.get('list', refresh=1)['snapshot'], first['snapshot'])
+            walk.assert_called_once()
+        with patch.object(folders, '_windows_signature', side_effect=PermissionError('offline')):
+            with self.assertRaises(CliError):
+                self.get('list')
+        os.link(self.src, self.other / 'external.png')
+        self.assertNotIn('a.png', [r['name'] for r in self.get('list')['items']])
+
+    def test_reopen_rejects_expired_snapshot_and_revoked_access(self):
+        folders = sys.modules[self.routes['GET', 'list'].__module__].folders
+        first = self.get('list')
+        with plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError) as denied:
+            self.get('list', snapshot=first['snapshot'])
+        self.assertEqual(denied.exception.code, 'forbidden')
+        with folders._store() as (db, _):
+            db.execute('UPDATE gallery_snapshots SET expires_ns=0')
+            db.commit()
+        with self.assertRaises(CliError) as expired:
+            self.get('list', snapshot=first['snapshot'])
+        self.assertEqual(expired.exception.code, 'stale')
+        self.assertNotEqual(self.get('list')['snapshot'], first['snapshot'])
+
     def test_only_explicit_snapshot_pins_paging_and_revision_invalidates_it(self):
         folders = sys.modules[self.routes['GET', 'list'].__module__].folders
         first = self.get('list', limit=1)
@@ -1093,6 +1123,57 @@ class GalleryShelfTests(unittest.TestCase):
             invoke('clear')
         self.assertTrue(invoke('clear', confirm=True)['cleared'])
         self.assertEqual(invoke('search', query='海洋')['ready'], 0)
+
+    def test_image_pool_preserves_current_directory_and_filters_on_unloaded_pages(self):
+        picture(self.output / 'direct.png', 'orchard')
+        (self.output / 'recipe.json').write_text(json.dumps(dict(positive='one', negative='two')))
+        scope = self.get('sources')['items'][0]['scope']
+        for i in range(53):
+            picture(self.output / 'night' / f'sky-{i:02}.png', 'orchard')
+        page = self.get('list', scope=scope, folder='', index_batch=0)
+        pool = dict(scope=scope, snapshot=page['snapshot'], image_pool=1, limit=1, sort='name')
+        direct = self.get('list', folder='', **pool)
+        self.assertEqual((direct['count'], direct['items'][0]['name']), (1, 'direct.png'))
+        self.assertEqual(direct['pending'], 1)
+        mixed = self.get('list', scope=scope, folder='', snapshot=page['snapshot'])
+        self.assertEqual({row['kind'] for row in mixed['items']}, {'image', 'video', 'json'})
+        self.assertEqual(self.get('list', folder='', **pool)['count'], 1)
+        for kind in ('video', 'json'):
+            self.assertEqual(self.get('list', folder='', kind=kind, **pool)['count'], 0)
+        recursive = self.get('list', folder='', kind='image', **pool)
+        self.assertEqual(recursive['count'], 55)
+        last = self.get('list', folder='night', offset=53, **pool)
+        self.assertEqual((last['count'], last['items'][0]['relative']), (54, 'night/sky-52.png'))
+        self.assertEqual(self.get('list', folder='', q='sky-', **pool)['count'], 53)
+        self.assertEqual(self.get('list', folder='', fav=1, **pool)['count'], 0)
+
+    def test_exclude_tags_combine_with_positive_filters_and_pagination(self):
+        for i in range(5):
+            picture(self.output / f'item-{i}.png', 'harbour')
+        rows = self.get('list', q='harbour', sort='name')['items']
+        items = [ref(row) for row in rows]
+        self.post('batch', action='favorite', items=items[:4], enabled=True)
+        for item, labels in zip(items, [['Blue', '草稿'], ['Blue', 'sea'], ['sea'], ['Blue', 'red'], ['sea']]):
+            self.post('batch', action='tags', items=[item], mode='set', tags=labels)
+        query = dict(tag='blue,sea', exclude_tag='  草稿，RED,red ', q='harbour', fav=1, meta=1, sort='name')
+        self.assertEqual(self.get('list', **query)['count'], 1)
+        first = self.get('list', **query, match='any', limit=1)
+        last = self.get('list', **query, match='any', limit=1, offset=1, snapshot=first['snapshot'])
+        self.assertEqual([(p['count'], p['more']) for p in (first,last)], [(2,True),(2,False)])
+        self.assertEqual([p['items'][0]['name'] for p in (first,last)], ['item-1.png','item-2.png'])
+        self.assertEqual(self.get('list', exclude_tag='blue')['count'], 4)
+        self.assertEqual(self.get('list', tag='sea', exclude_tag='SEA')['count'], 0)
+        self.assertEqual(self.get('list', exclude_tag='')['count'], 7)
+        for invalid in (','.join(map(str, range(17))), 'x' * 41):
+            with self.assertRaises(CliError):
+                self.get('list', exclude_tag=invalid)
+
+    def test_exclusion_without_annotations_preserves_direct_folder_scope(self):
+        scope = self.first()['scope']
+        with patch.object(plugins, 'call_capability', side_effect=CliError('capability_not_found','disabled')):
+            page = self.get('list', scope=scope, folder='', exclude_tag='blue')
+        self.assertFalse(page['annotations'])
+        self.assertEqual([r['name'] for r in page['items']], ['test.mp4'])
 
     def test_thumbnail_and_tag_search(self):
         row = ref(self.first())
