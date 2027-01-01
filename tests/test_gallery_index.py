@@ -76,6 +76,59 @@ class GalleryIndex(unittest.TestCase):
         with g.shelf_index('', scope, quick=True) as (snapshot, _, _):
             return snapshot
 
+    def test_sparse_missing_prompt_count_probes_media_keys_without_scanning_catalog(self):
+        shelf = importlib.import_module(g.__package__ + '.shelf')
+        snapshot = '1' * 32
+        storage = '2' * 32
+        scope = 's'
+        relative = [f'f{index:06}.png' for index in range(444)]
+        with g._store() as (catalog, _):
+            with g.sqlite_util.immediate_tx(catalog):
+                catalog.execute('INSERT INTO gallery_versions VALUES(?,?,0)', (snapshot, storage))
+                catalog.execute('INSERT INTO gallery_totals VALUES(?,?,?,?)', (snapshot, 100_000, 0, 0))
+                catalog.executemany(
+                    'INSERT INTO media_index VALUES(?,?,?,?,?,?,?)',
+                    ((storage, scope, name, f'v{index}', 1, 1, 'image')
+                     for index, name in enumerate(relative)),
+                )
+                catalog.executemany(
+                    'INSERT INTO media_index VALUES(?,?,?,?,?,?,?)',
+                    ((storage, scope, f'x{index:06}.png', f'x{index}', 1, 1, 'image')
+                     for index in range(444, 100_000)),
+                )
+
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('''CREATE TABLE media(scope TEXT, relative TEXT, version TEXT,
+                          parser INTEGER, auto TEXT, manual TEXT,
+                          PRIMARY KEY(scope, relative, version))''')
+            db.executemany(
+                'INSERT INTO media VALUES(?,?,?,?,?,?)',
+                ((scope, name, f'v{index}', shelf.PARSER_VERSION, '{}', None)
+                 for index, name in enumerate(relative)),
+            )
+            db.create_function('blank_prompt', 1, lambda value: not str(value or '').strip())
+            db.execute('ATTACH DATABASE ? AS catalog', (str(self.index),))
+            args = dict(snapshot=snapshot, storage=storage, kind='image',
+                        parser=shelf.PARSER_VERSION, missing='positive')
+            condition = (
+                'NOT ' + shelf._PENDING + ''' AND blank_prompt(coalesce(
+                    json_extract(CASE WHEN json_valid(m.manual) THEN m.manual END, '$.positive'),
+                    json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END, '$.positive')))'''
+            )
+            where = ' WHERE i.snapshot_id=:storage AND i.kind=:kind'
+            progress = [0]
+
+            def tick():
+                progress[0] += 1
+                return 0
+
+            db.set_progress_handler(tick, 100)
+            count, pending = shelf._sparse_counts(db, where, args, condition)
+            db.set_progress_handler(None, 0)
+        self.assertEqual((count, pending), (444, 99_556))
+        self.assertLess(progress[0], 2_000,
+                        'sparse metadata count scanned the 100k catalog instead of probing the 444 cache rows')
+
     def versions(self):
         with closing(sqlite3.connect(self.index)) as db:
             return db.execute(
