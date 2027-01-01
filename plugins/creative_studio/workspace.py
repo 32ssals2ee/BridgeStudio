@@ -268,6 +268,40 @@ def validate_character_use(section):
             text(choice.get(key, ''))
 
 
+def validate_default_choice(choice):
+    require(isinstance(choice, dict) and type(choice.get('includeLoras')) is bool, '请检查角色默认搭配')
+    if 'look' in choice:
+        require(set(choice) == {'look', 'includeLoras'}, '请检查默认服装')
+        validate_look(choice['look'])
+        require(set(choice['look']) <= {'scope', 'setId', 'styleId', 'viewId', 'previewId', 'expressionId', *VARIANT_KEYS},
+                '请检查默认服装选项')
+    else:
+        require(set(choice) <= {'includeLoras', 'expressionId', 'clothes', *VARIANT_KEYS}, '请检查默认特征')
+        if 'expressionId' in choice:
+            ident(choice['expressionId'])
+        for key in (*VARIANT_KEYS, 'clothes'):
+            text(choice.get(key, ''))
+
+
+def validate_cast_templates(templates):
+    titles = set()
+    for template in templates:
+        title = template['title'].strip().lower()
+        require(title and title not in titles, '多人模板名称为空或重复')
+        titles.add(title)
+        rows = template.get('rows')
+        require(isinstance(rows, list) and 2 <= len(rows) <= 50, '每个多人模板需要 2 至 50 个角色段落')
+        actors = set()
+        for row in rows:
+            require(isinstance(row, dict) and set(row) == {'title', 'text', 'characterUse'}, '请检查模板角色段落')
+            text(row['title'], 256)
+            require(text(row['text'], MAX_PROMPT_CHARS).strip(), '模板角色正文不能为空')
+            validate_character_use(row)
+            actors.add(row['characterUse']['id'])
+        require(len(actors) >= 2, '多人模板至少需要两个不同角色')
+        text(page_negative({'sections': rows}), MAX_PROMPT_CHARS, '模板反向提示词总长度超限')
+
+
 def validate(doc, old=None):
     require(isinstance(doc, dict) and doc.get('version') == 1)
     seen = set()
@@ -308,10 +342,13 @@ def validate(doc, old=None):
             validate_variants(c['variants'])
         validate_wardrobe(c, group, public_ids)
         validate_character_loras(c)
+        if 'defaultChoice' in c:
+            validate_default_choice(c['defaultChoice'])
         if 'image' in c:
             validate_image(c['image'])
         for line in c.get("clothes", []):
             text(line)
+    validate_cast_templates(group(doc, 'castTemplates', 200, optional=True))
     for item in group(doc, "skills", 200):
         validate_skill(item)
     for series in group(doc, 'series', 300, 1):
@@ -405,6 +442,7 @@ CHARACTER_FIELDS = (
     ('image', '参考图'),
     ('lora', 'LoRA 备注'),
     ('loraLinks', '关联 LoRA'),
+    ('defaultChoice', '默认搭配'),
     ('wardrobe', '专属衣柜'),
     ('sharedWardrobe', '公共搭配'),
 )
@@ -551,7 +589,7 @@ class Store:
                 return dict(rev=p['rev'])
             rev, doc = self.read(con)
         fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants',
-                  'sharedWardrobe', 'wardrobe', 'clothes', 'lora', 'loraLinks')
+                  'sharedWardrobe', 'wardrobe', 'clothes', 'lora', 'loraLinks', 'defaultChoice')
         shared = doc.get('sharedWardrobe', {})
         characters = []
         for actor in doc['characters']:

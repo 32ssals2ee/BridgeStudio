@@ -101,7 +101,7 @@ function tile(title,photo,active,choose) {
 }
 function options(values){return [...new Set(values.filter(Boolean))].map(name=>[name,name]);}
 
-export function mountWardrobe(root,{characters,expressions=[],actorId,initial,actions,sharedWardrobe,tab}) {
+export function mountWardrobe(root,{characters,expressions=[],actorId,initial,actions,sharedWardrobe,tab,includeLoras}) {
   if(!document.querySelector('link[data-wardrobe]')) {
     const sheet = document.createElement('link');
     sheet.rel = 'stylesheet';
@@ -126,8 +126,16 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
   let actor, sets, category, tag, look, limit, active, links, linkedOnly, includeLinks;
   const selectionFor = set=>active==='oc' ? {setId:set.id} : {scope:'shared',setId:set.id};
   const resolve = choice=>resolveLook(actor,choice,expressions,sharedWardrobe);
-  function switchActor(next,saved,requested=active) {
-    if(actor!==next)includeLinks=!!next.loraLinks?.length;
+  function switchActor(next,saved,requested,include) {
+    if(actor!==next) {
+      const preset=next.defaultChoice;
+      if(!saved && !requested && (next.oc || preset?.look?.scope==='shared')) {
+        saved=preset?.look;
+        include ??= preset?.includeLoras;
+      }
+      if(!saved && !requested)requested=active;
+      includeLinks=include ?? !!next.loraLinks?.length;
+    } else if(include!==undefined)includeLinks=include;
     actor = next;
     const copies = actor.sharedWardrobe?.sets || [];
     const catalogSets = sharedWardrobe?.sets || [];
@@ -181,6 +189,9 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
     }),dropdown('标签',[['','全部标签'],...tags],'',value=>{tag=value;filter();}),
     button('随机搭配',shuffle));
     if(active==='oc' && actor.wardrobe?.preset)filters.append(button('恢复默认展示',()=>switchActor(actor,actor.wardrobe.preset)));
+    const preset=actor.defaultChoice;
+    if(preset?.look && (actor.oc || preset.look.scope==='shared'))filters.append(button('恢复默认搭配',()=>
+      switchActor(actor,preset.look,undefined,preset.includeLoras)));
     refresh();
   }
   function matches(set,style) {
@@ -373,5 +384,5 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
     detail.append(error,toolbar);
   }
   const start=byId(actors,actorId);
-  switchActor(start || actors[0] || {title:'',clothes:[]},start || !actors.length ? initial : null,tab);
+  switchActor(start || actors[0] || {title:'',clothes:[]},start || !actors.length ? initial : null,tab,includeLoras);
 }
