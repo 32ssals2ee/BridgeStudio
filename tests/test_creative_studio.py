@@ -751,6 +751,107 @@ class Creative(unittest.TestCase):
             vision._expire()
         self.assertIsNone(vision._session)
 
+    def test_character_expressions_variants_and_legacy_round_trip(self):
+        doc = self.state['doc']
+        doc['characters'] = [
+            dict(id='old-char', title='旧角色', alias='', ip='', info='', traits='银发',
+                 clothes=['旧衣'], lora=''),
+            dict(id='new-char', title='新角色', alias='别名', ip='', info='', traits='金瞳',
+                 clothes=['校服', '斗篷'], lora='',
+                 variants=dict(hair=['短发', '双马尾'], age=['少女'], accessories=['眼镜'], other=['持剑'])),
+        ]
+        doc['expressions'] = [
+            dict(id='face-a', title='微笑', text='gentle smile'),
+            dict(id='face-b', title='Cry', text='tears'),
+        ]
+        self.pg['sections'][0].update(
+            text='sky',
+            characterUse=dict(id='new-char', hair='双马尾', age='少女', accessories='眼镜', other='持剑',
+                              clothes='斗篷', expressionId='face-a'))
+        self.pg['sections'][1].update(text='gentle smile', expressionId='face-a')
+        saved = self.store.save(self.state)
+        self.assertEqual(saved['rev'], 2)
+
+        reopened = ws.Store(self.store.base).state()
+        self.assertEqual(reopened['rev'], 2)
+        persisted = reopened['doc']
+        self.assertEqual(persisted['expressions'], doc['expressions'])
+        self.assertEqual(persisted['characters'][1]['variants'],
+                         dict(hair=['短发', '双马尾'], age=['少女'], accessories=['眼镜'], other=['持剑']))
+        self.assertEqual(persisted['series'][0]['pages'][0]['sections'][0]['characterUse'],
+                         self.pg['sections'][0]['characterUse'])
+        self.assertEqual(persisted['series'][0]['pages'][0]['sections'][1]['expressionId'], 'face-a')
+        self.assertEqual(ws.positive(persisted['series'][0], persisted['series'][0]['pages'][0]),
+                         'sky\ngentle smile')
+
+        legacy = json.loads(json.dumps(persisted))
+        legacy.pop('expressions')
+        legacy['characters'] = [dict(id='old-char', title='旧角色', clothes=['旧衣'])]
+        page = legacy['series'][0]['pages'][0]
+        page['sections'] = [dict(id='legacy-section', title='正文', text='旧稿', locked=False)]
+        migrated = ws.Store(self.store.base).save(
+            dict(doc=legacy, rev=reopened['rev'], label='旧档兼容'))
+        self.assertEqual(migrated['rev'], 3)
+        legacy_state = ws.Store(self.store.base).state()
+        self.assertNotIn('expressions', legacy_state['doc'])
+        self.assertEqual(legacy_state['doc']['characters'][0]['title'], '旧角色')
+        self.assertEqual(legacy_state['doc']['series'][0]['pages'][0]['sections'][0]['text'], '旧稿')
+        self.assertNotIn('characterUse', legacy_state['doc']['series'][0]['pages'][0]['sections'][0])
+        self.assertNotIn('expressionId', legacy_state['doc']['series'][0]['pages'][0]['sections'][0])
+
+    def test_character_metadata_validation_rejects_bad_shapes_atomically(self):
+        def character(**extra):
+            return dict(id='c1', title='角色', clothes=[], **extra)
+
+        def expression(**extra):
+            return {**dict(id='e1', title='表情', text='微笑'), **extra}
+
+        cases = {
+            'expressions_not_list': lambda d: d.update(expressions={}),
+            'duplicate_name_ignores_case_space': lambda d: d.update(expressions=[
+                dict(id='e1', title='Smile', text='a'), dict(id='e2', title=' smile ', text='b')]),
+            'blank_expression': lambda d: d.update(expressions=[expression(text=' \n ')]),
+            'duplicate_expression_id': lambda d: d.update(expressions=[
+                expression(), expression(title='另一个')]),
+            'expression_overlong': lambda d: d.update(expressions=[expression(text='x' * 32001)]),
+            'too_many_expressions': lambda d: d.update(expressions=[
+                expression(id='e%d' % i, title='表情%d' % i) for i in range(501)]),
+            'variants_not_object': lambda d: d.update(characters=[character(variants=[])]),
+            'unknown_variant_group': lambda d: d.update(characters=[character(variants={'eyes': ['蓝']})]),
+            'variant_clothes_group': lambda d: d.update(characters=[character(variants={'clothes': ['外套']})]),
+            'variant_values_not_list': lambda d: d.update(characters=[character(variants={'hair': '短发'})]),
+            'variant_blank_option': lambda d: d.update(characters=[character(variants={'hair': ['短发', ' ']})]),
+            'variant_multiline_option': lambda d: d.update(characters=[character(variants={'hair': ['短\n发']})]),
+            'variant_duplicate_option': lambda d: d.update(characters=[character(variants={'hair': ['短发', '短发']})]),
+            'variant_overlong_option': lambda d: d.update(characters=[
+                character(variants={'hair': ['x' * 32001]})]),
+            'too_many_variant_options': lambda d: d.update(characters=[
+                character(variants={'hair': ['x%d' % i for i in range(201)]})]),
+            'bad_expression_marker': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                expressionId='bad id'),
+            'mixed_section_markers': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                expressionId='e1', characterUse={'id': 'c1'}),
+            'bad_character_use_type': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                characterUse='c1'),
+            'missing_character_use_id': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                characterUse={}),
+            'bad_character_variant_text': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                characterUse={'id': 'c1', 'hair': 12}),
+            'bad_character_expression_marker': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                characterUse={'id': 'c1', 'expressionId': 'bad id'}),
+            'bad_character_clothes_text': lambda d: d['series'][0]['pages'][0]['sections'][0].update(
+                characterUse={'id': 'c1', 'clothes': ['外套']}),
+        }
+        before = self.store.state()
+        for name, mutate in cases.items():
+            candidate = json.loads(json.dumps(before))
+            mutate(candidate['doc'])
+            with self.subTest(name=name), self.assertRaises(CliError):
+                self.store.save(candidate)
+            after = self.store.state()
+            self.assertEqual(after['rev'], before['rev'])
+            self.assertEqual(after['doc'], before['doc'])
+
 
 if __name__=='__main__':
     unittest.main()
