@@ -21,6 +21,7 @@ try{
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/theme.css">
 <link rel="stylesheet" href="/static/studio.css">
+<link rel="stylesheet" href="/plugin/intake/prompt-fragments.css">
 <link rel="stylesheet" href="/static/panel.css">
 <link rel="stylesheet" href="/static/workspaces.css">
 <link rel="stylesheet" href="/static/desk.css">
@@ -212,7 +213,7 @@ try{
       </div>
       <div id="composerGrid"></div>
       <div class="card" id="promptBox">
-        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-pen-line"/></svg><label for="positive">提示词正文</label> <button type="button" class="fieldHelp" aria-label="提示词正文说明" data-help="在这里写主体、环境和构图。正文下方标出对应工作流节点。若工作流拆分了多段提示词，可按各段用途单独填写。反向词留空时沿用工作流默认值。">?</button></h2><button class="link" id="undoDraft"><svg class="ico" aria-hidden="true"><use href="#bi-undo"/></svg>撤回填入</button><button id="clearDraft">清空</button></div>
+        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-pen-line"/></svg><label for="positive">提示词正文</label> <button type="button" class="fieldHelp" aria-label="提示词正文说明" data-help="在这里写主体、环境和构图。正文下方标出对应工作流节点。若工作流拆分了多段提示词，可按各段用途单独填写。反向词留空时沿用工作流默认值。">?</button></h2><button class="link" id="undoDraft"><svg class="ico" aria-hidden="true"><use href="#bi-undo"/></svg>撤回填入</button><button id="clearDraft">清空</button><button type="button" class="btn" id="promptFragmentOpen" hidden aria-haspopup="dialog">插入提示词片段</button></div>
         <div class="hint" id="promptTarget"></div>
         <textarea aria-label="提示词正文" id="positive" placeholder="描述你想要的画面…"></textarea>
         <div id="triggerPreview" class="hint" aria-live="polite" hidden></div>
@@ -1276,6 +1277,8 @@ try{
 </dialog>
 <script src="/static/work-references.js" defer></script>
 <script src="/static/desk.js" defer></script>
+<script src="/plugin/intake/prompt-fragments.js" defer></script>
+<script src="/static/prompt-fragments.js" defer></script>
 <script src="/static/studio-chain.js" defer></script>
 <script src="/static/shelf-tools.js" defer></script>
 <link rel="stylesheet" href="/static/work-history.css">

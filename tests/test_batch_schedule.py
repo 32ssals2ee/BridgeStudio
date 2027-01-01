@@ -1,5 +1,6 @@
 """Independent backend checks for per-item batch priority and scheduled starts."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 import hashlib
@@ -50,6 +51,21 @@ def iso_at(epoch, offset_minutes=None, *, millis=False):
 
 def iso_in(seconds, offset_minutes=None, *, millis=False):
     return iso_at(math.ceil(time.time()) + seconds, offset_minutes, millis=millis)
+
+
+class _ScheduleClock:
+    def __init__(self, epoch):
+        self.epoch = epoch
+
+    def time(self):
+        return self.epoch
+
+
+@contextmanager
+def schedule_clock(epoch):
+    clock = _ScheduleClock(epoch)
+    with patch.object(batch_schedule, 'time', clock), patch.object(batch_ledger, 'time', clock):
+        yield clock
 
 
 def request_for(operation_id, *, seeds=(101,), priority=_MISSING,
@@ -138,17 +154,6 @@ class ScheduleBase(unittest.TestCase):
 
 
 class ScheduleLedgerTests(ScheduleBase):
-    def schedule_clock(self, due):
-        # Keep the real clock for locks, HTTP and the restarted worker.
-        scheduler = patch.object(batch_schedule, 'time', wraps=time)
-        clock = scheduler.start()
-        self.addCleanup(scheduler.stop)
-        ledger_clock = patch.object(batch_ledger, 'time', clock)
-        ledger_clock.start()
-        self.addCleanup(ledger_clock.stop)
-        clock.time.return_value = due - 1
-        return clock
-
     def test_priority_front_positions_and_dispatch_order(self):
         self.accept('high-first', seeds=(21,), priority='high')
         self.accept('low', seeds=(22,), priority='low')
@@ -186,49 +191,49 @@ class ScheduleLedgerTests(ScheduleBase):
             self.assertTrue(self.summary(name)['finished'])
 
     def test_schedule_absolute_time_gate_and_clear(self):
-        due = math.floor(time.time())
-        clock = self.schedule_clock(due)
+        due = math.ceil(time.time()) + 1
         stamps = [iso_at(due), iso_at(due, 480), iso_at(due, -300)]
-        for index, stamp in enumerate(stamps):
-            state = self.accept(f'due-{index}', seeds=(31 + index,),
-                                priority='high', scheduled_at=stamp)
-            self.assertEqual((state['priority'], state['scheduled_at'],
-                              state['schedule_version'], state['queue_position']),
-                             ('high', stamp, 0, None))
+        with schedule_clock(due - 1) as clock:
+            for index, stamp in enumerate(stamps):
+                state = self.accept(f'due-{index}', seeds=(31 + index,),
+                                    priority='high', scheduled_at=stamp)
+                self.assertEqual((state['priority'], state['scheduled_at'],
+                                  state['schedule_version'], state['queue_position']),
+                                 ('high', stamp, 0, None))
 
-        ready = self.accept('ready', seeds=(30,), priority='normal')
-        self.assertEqual(ready['queue_position'], 1)
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), [30])
-        self.finish_first()
-
-        clock.time.return_value = due
-        self.assertEqual([self.summary(f'due-{index}')['queue_position']
-                          for index in range(3)], [1, 2, 3])
-        expected = [30, 31, 32, 33]
-        for count in range(2, len(expected) + 1):
+            ready = self.accept('ready', seeds=(30,), priority='normal')
+            self.assertEqual(ready['queue_position'], 1)
             batch.recover()
-            self.assertEqual(self.posted_seeds(), expected[:count])
-            if count < len(expected):
-                self.finish_first()
-        self.finish_first()
-        batch.recover()
+            self.assertEqual(self.posted_seeds(), [30])
+            self.finish_first()
 
-        future = iso_at(due + 3600, 480, millis=True)
-        later = self.accept('later', seeds=(34,), priority='normal', scheduled_at=future)
-        self.assertEqual(later['scheduled_at'], future)
-        self.assertIsNone(later['queue_position'])
-        boosted = self.control('later', 'priority', 0, priority='front')
-        self.assertEqual((boosted['priority'], boosted['scheduled_at'],
-                          boosted['schedule_version'], boosted['queue_position']),
-                         ('front', future, 1, None))
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), expected)
-        cleared = self.control('later', 'schedule', 1, scheduled_at=None)
-        self.assertEqual((cleared['scheduled_at'], cleared['schedule_version'],
-                          cleared['queue_position']), (None, 2, 1))
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), expected + [34])
+            clock.epoch = due
+            self.assertEqual([self.summary(f'due-{index}')['queue_position']
+                              for index in range(3)], [1, 2, 3])
+            expected = [30, 31, 32, 33]
+            for count in range(2, len(expected) + 1):
+                batch.recover()
+                self.assertEqual(self.posted_seeds(), expected[:count])
+                if count < len(expected):
+                    self.finish_first()
+            self.finish_first()
+            batch.recover()
+
+            future = iso_at(due + 3600, 480, millis=True)
+            later = self.accept('later', seeds=(34,), priority='normal', scheduled_at=future)
+            self.assertEqual(later['scheduled_at'], future)
+            self.assertIsNone(later['queue_position'])
+            boosted = self.control('later', 'priority', 0, priority='front')
+            self.assertEqual((boosted['priority'], boosted['scheduled_at'],
+                              boosted['schedule_version'], boosted['queue_position']),
+                             ('front', future, 1, None))
+            batch.recover()
+            self.assertEqual(self.posted_seeds(), expected)
+            cleared = self.control('later', 'schedule', 1, scheduled_at=None)
+            self.assertEqual((cleared['scheduled_at'], cleared['schedule_version'],
+                              cleared['queue_position']), (None, 2, 1))
+            batch.recover()
+            self.assertEqual(self.posted_seeds(), expected + [34])
 
     def test_legacy_compatibility_mixed_priority_and_adjustment(self):
         batch.accept(request_for('legacy', seeds=(41, 42)))
@@ -357,27 +362,27 @@ class ScheduleLedgerTests(ScheduleBase):
         self.assertTrue(state['finished'])
 
     def test_freeze_crossing_due_still_accepts_as_ready(self):
-        due = math.floor(time.time())
-        clock = self.schedule_clock(due)
+        due = math.ceil(time.time()) + 1
         stamp = iso_at(due, 480)
         original_prepare = run_api.prepare_submission
         crossed = []
 
         def slow_prepare(*args, **kwargs):
             prepared = original_prepare(*args, **kwargs)
-            clock.time.return_value = due + 0.15
+            clock.epoch = due + 0.15
             crossed.append(True)
             return prepared
 
-        with patch.object(run_api, 'prepare_submission', side_effect=slow_prepare):
-            accepted = batch.accept(request_for('freeze-due', seeds=(340,),
-                                                priority='high', scheduled_at=stamp))
-        self.assertTrue(crossed)
-        self.assertEqual((accepted['scheduled_at'], accepted['schedule_version'],
-                          accepted['queue_position']),
-                         (stamp, 0, 1))
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), [340])
+        with schedule_clock(due - 1) as clock:
+            with patch.object(run_api, 'prepare_submission', side_effect=slow_prepare):
+                accepted = batch.accept(request_for('freeze-due', seeds=(340,),
+                                                    priority='high', scheduled_at=stamp))
+            self.assertTrue(crossed)
+            self.assertEqual((accepted['scheduled_at'], accepted['schedule_version'],
+                              accepted['queue_position']),
+                             (stamp, 0, 1))
+            batch.recover()
+            self.assertEqual(self.posted_seeds(), [340])
 
     def test_busy_upstream_skips_preflight(self):
         self.accept('busy-preflight', seeds=(350,), priority='high')
@@ -685,48 +690,50 @@ class ScheduleLedgerTests(ScheduleBase):
         self.assertEqual(self.posted_seeds(), [170, 171])
 
     def test_restart_after_due_runs_only_due_high_task(self):
-        due = math.floor(time.time())
-        clock = self.schedule_clock(due)
+        due = math.ceil(time.time()) + 1
         due_stamp = iso_at(due, 480)
         later = iso_at(due + 3600, -300, millis=True)
-        self.accept('normal', seeds=(180,), priority='normal')
-        due_payload = request_for('scheduled-due', seeds=(181,),
-                                  priority='high', scheduled_at=due_stamp)
-        accepted_due = batch.accept(due_payload)
-        self.accept('scheduled-later', seeds=(182,), priority='high', scheduled_at=later)
-        self.api.running.append([0, 'external', {'1': {'class_type': 'Draw', 'inputs': {}}}, {}])
-        batch.recover()
-        self.assertEqual(self.api.posts, [])
+        with schedule_clock(due - 1) as clock:
+            self.accept('normal', seeds=(180,), priority='normal')
+            due_payload = request_for('scheduled-due', seeds=(181,),
+                                      priority='high', scheduled_at=due_stamp)
+            accepted_due = batch.accept(due_payload)
+            self.accept('scheduled-later', seeds=(182,), priority='high', scheduled_at=later)
+            self.api.running.append(
+                [0, 'external', {'1': {'class_type': 'Draw', 'inputs': {}}}, {}]
+            )
+            batch.recover()
+            self.assertEqual(self.api.posts, [])
 
-        clock.time.return_value = due
-        self.api.running.clear()
-        retried = batch.accept(due_payload)
-        self.assertEqual((retried['batch_id'], retried['scheduled_at'],
-                          retried['schedule_version'], retried['queue_position'],
-                          retried['counts']),
-                         (accepted_due['batch_id'], due_stamp, 0, 1, {'accepted': 1}))
-        command = [sys.executable, '-B', '-X', 'utf8', 'tests/offline.py',
-                   'tests/test_batch_schedule.py', '--resume-once']
-        child = subprocess.run(
-            command, cwd=ROOT, capture_output=True, timeout=25,
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-        )
-        self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
-        self.assertEqual(self.posted_seeds(), [181])
-        self.assertEqual(self.summary('scheduled-due')['scheduled_at'], due_stamp)
-        self.assertEqual(self.summary('scheduled-later')['items'][0]['status'], 'accepted')
-        self.assertIsNone(self.summary('scheduled-later')['queue_position'])
+            clock.epoch = due
+            self.api.running.clear()
+            retried = batch.accept(due_payload)
+            self.assertEqual((retried['batch_id'], retried['scheduled_at'],
+                              retried['schedule_version'], retried['queue_position'],
+                              retried['counts']),
+                             (accepted_due['batch_id'], due_stamp, 0, 1, {'accepted': 1}))
+            command = [sys.executable, '-B', '-X', 'utf8', 'tests/offline.py',
+                       'tests/test_batch_schedule.py', '--resume-once', str(due)]
+            child = subprocess.run(
+                command, cwd=ROOT, capture_output=True, timeout=25,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+            self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+            self.assertEqual(self.posted_seeds(), [181])
+            self.assertEqual(self.summary('scheduled-due')['scheduled_at'], due_stamp)
+            self.assertEqual(self.summary('scheduled-later')['items'][0]['status'], 'accepted')
+            self.assertIsNone(self.summary('scheduled-later')['queue_position'])
 
-        self.finish_first()
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), [181, 180])
-        self.finish_first()
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), [181, 180])
-        cleared = self.control('scheduled-later', 'schedule', 0, scheduled_at=None)
-        self.assertEqual((cleared['schedule_version'], cleared['queue_position']), (1, 1))
-        batch.recover()
-        self.assertEqual(self.posted_seeds(), [181, 180, 182])
+            self.finish_first()
+            batch.recover()
+            self.assertEqual(self.posted_seeds(), [181, 180])
+            self.finish_first()
+            batch.recover()
+            self.assertEqual(self.posted_seeds(), [181, 180])
+            cleared = self.control('scheduled-later', 'schedule', 0, scheduled_at=None)
+            self.assertEqual((cleared['schedule_version'], cleared['queue_position']), (1, 1))
+            batch.recover()
+            self.assertEqual(self.posted_seeds(), [181, 180, 182])
 
 
 class ScheduleHTTPTests(ScheduleBase):
@@ -867,7 +874,8 @@ def resume_once():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--resume-once']:
-        resume_once()
+    if len(sys.argv) == 3 and sys.argv[1] == '--resume-once':
+        with schedule_clock(float(sys.argv[2])):
+            resume_once()
         raise SystemExit(0)
     unittest.main()
