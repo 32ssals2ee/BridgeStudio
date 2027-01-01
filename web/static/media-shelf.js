@@ -429,6 +429,7 @@
   }
   function syncSelection() {
     const mode = selecting || trash;
+    el('shelfInspire').disabled = busy || !!listRequest || !!inspiration || mode;
     el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
     el('shelfExport').hidden = trash;
     grid.classList.toggle('ms-selecting', mode);
@@ -873,7 +874,44 @@
     el('shelfTag').value = filter.tag || '';
     el('shelfExcludeTag').value = filter.exclude_tag || '';
   }
+  let inspiration, lastPick;
+  el('shelfInspire').onclick = async () => {
+    if (legacy || busy || listRequest || inspiration || selecting || trash || !active() || box.open) return;
+    const filter = filters(), signature = JSON.stringify([trash,filter]);
+    if (signature !== filterKey) return status('筛选已变化，请等待列表更新。');
+    if (!snapshot) return status('请先刷新图库，再抽取图片。', true);
+    const origin = instance.value, generation = snapshot;
+    const request = inspiration = new AbortController();
+    const valid = () => !request.signal.aborted && generation === snapshot && origin === instance.value &&
+      active() && !doc.hidden && !away && !selecting && !trash && !busy && !box.open &&
+      signature === JSON.stringify([trash,filters()]);
+    const page = offset => {
+      if (!valid()) throw Error('筛选已变化');
+      return read('list', {...filter, image_pool:1, snapshot:generation, offset, limit:1, index_batch:0}, request.signal);
+    };
+    syncSelection();
+    const indicator = '正在抽取图片…';
+    status(indicator);
+    try {
+      const {sampleImage} = await searchModule();
+      const item = await sampleImage(page, generation, lastPick, sameVersion);
+      if (!valid()) return;
+      if (!item) return status('当前筛选下没有图片。');
+      if (!versioned(item) || (filter.scope && item.scope !== filter.scope)) throw Error('图片来源或版本已变化');
+      const local = loaded.get(key(item));
+      if (local && !sameVersion(item, local)) throw Error('作品已换版');
+      status('');
+      if (await open(local || item)) lastPick = ref(item);
+    } catch (err) {
+      if (valid()) status(message(err) + '，请刷新图库后重试。', true);
+    } finally {
+      if (el('shelfNotice').textContent === indicator) status('');
+      inspiration = null;
+      syncSelection();
+    }
+  };
   function endPage() {
+    inspiration?.abort();
     snapshot = ''; more = false; el('more').hidden = true;
   }
   function refreshMetadata(options = {}) {
@@ -1875,6 +1913,7 @@
     if (box.open) box.close();
   }
   function leave() {
+    lastPick = null;
     close(); clearTimeout(tagTimer); if (typeof gallerySearch !== 'undefined') clearTimeout(gallerySearch);
     listRequest?.abort();
     if (!legacy) endPage();

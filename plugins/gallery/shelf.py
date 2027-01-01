@@ -524,6 +524,7 @@ def listing(q):
     scope = q.get('scope', '')
     kind = q.get('kind', '')
     require(kind in ('', 'image', 'video', 'json'))
+    image_pool = q.get('image_pool') == '1'
     folder = text(q.get('folder', ''), 2048)
     dates = _date_filter(q)
     family = q.get('family', '')
@@ -587,21 +588,24 @@ def listing(q):
             args['prefix'] = folder + '/' if folder else ''
             candidates += ' AND substr(i.relative,1,length(:prefix))=:prefix'
             tail = 'substr(i.relative,length(:prefix)+1)'
-            sub = f"substr({tail},1,instr({tail},'/')-1)"
-            # Direct files group under the empty child. Include them in the
-            # confirmed move count without joining or parsing their metadata.
-            for child, count, media_count in db.execute(
+            if not image_pool:
+                # Direct files group under the empty child and count towards a folder move.
+                sub = f"substr({tail},1,instr({tail},'/')-1)"
+                children_query = (
                     f"SELECT {sub} AS child, COUNT(*), SUM(kind IN ('image','video')) "
                     "FROM catalog.media_index i WHERE snapshot_id=:snapshot AND scope=:scope "
-                    "AND substr(relative,1,length(:prefix))=:prefix GROUP BY child ORDER BY child COLLATE NOCASE",
-                    args):
-                folder_media_count += media_count
-                if child:
-                    children.append(dict(name=child, count=count))
+                    "AND substr(relative,1,length(:prefix))=:prefix GROUP BY child ORDER BY child COLLATE NOCASE")
+                for child, count, media_count in db.execute(children_query, args):
+                    folder_media_count += media_count
+                    if child:
+                        children.append(dict(name=child, count=count))
             if not (dates or term or tag or favorite_only or family or meta_only or kind or tone or missing):
                 candidates += f" AND instr({tail},'/')=0"
         if kind:
             candidates += ' AND i.kind=:kind'
+        # Narrow the existing folder scope only after deciding direct vs recursive.
+        if image_pool:
+            candidates += " AND i.kind='image'"
         if exact:
             candidates += ' AND i.relative=:file'
         if favorite_only:
@@ -613,7 +617,9 @@ def listing(q):
         if sort in ('name', 'reverse'):
             db.create_function('filename', 1, lambda rel: rel.rsplit('/', 1)[-1])
 
-        _enrich(db, candidates, args, sources)
+        # Sampling must not change the matches between counting and picking.
+        if not image_pool:
+            _enrich(db, candidates, args, sources)
         with sqlite_util.read_tx(db):
             page, count, pending = _read_page(db, candidates, args, star, marks, family, meta_only)
             stamp = db.execute('SELECT output_signature FROM catalog.gallery_snapshots WHERE snapshot_id=?',

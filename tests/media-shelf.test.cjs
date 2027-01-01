@@ -137,8 +137,8 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
     src('shelf-prompts.js').replace('export function', 'function') + '\n({choosePrompts})', context);
   let searches;
   context.loadSearch = async () => searches ??= vm.runInContext(
-    '(() => {' + src('shelf-search.js').replaceAll('export function', 'function') +
-    '\nreturn {rememberQuery, showSearch};})()', context);
+    '(() => {' + src('shelf-search.js').replaceAll('export ', '') +
+    '\nreturn {rememberQuery, showSearch, sampleImage};})()', context);
   for (const f of files) {
     const code = src(f).replace("import('/static/shelf-prompts.js')", 'loadPrompts()')
       .replace("import('/static/shelf-search.js')", 'loadSearch()');
@@ -393,6 +393,80 @@ test('excluded tags reset and are disabled and uncounted when annotations are ab
     await $('shelfReset').click();
     assert.ok(!('exclude_tag' in log.reads.at(-1).q));
     assert.equal($('shelfExcludeTag').value,'');
+  }
+});
+
+function inspirationHarness(count) {
+  const h = harness();
+  h.items = Array.from({length:count}, (_,i) => row('frame-' + i + '.png'));
+  h.context.Math = Object.create(Math);
+  h.context.Math.random = () => 0.9999;
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    const offset = Number(q.offset);
+    const items = q.image_pool ? h.items.slice(offset,offset+1) : [row('video.mp4'), ...h.items.slice(0,47)];
+    return {snapshot:'pinned', items, offset, count:q.image_pool ? count : count+1, more:count>47};
+  };
+  return h;
+}
+
+test('inspiration reaches unloaded results, avoids repeats and keeps the original mixed list', async () => {
+  const h = inspirationHarness(101), {$,log} = h;
+  $('shelfExcludeTag').value = 'draft'; $('shelfMissing').value = 'unrecognized';
+  await h.load(true);
+  const initial = h.card(0);
+  await $('shelfInspire').click();
+  const pool = log.reads.filter(r => r.q.image_pool);
+  assert.deepEqual(pool.map(r=>r.q.offset),['0','100']);
+  for (const {q} of pool) {
+    assert.deepEqual([q.snapshot,q.limit,q.index_batch,q.kind,q.folder,q.exclude_tag,q.missing],
+      ['pinned','1','0','','','draft','unrecognized']);
+  }
+  assert.equal($('shelfDetailName').textContent,'frame-100.png');
+  $('shelfClose').click();
+  await $('shelfInspire').click();
+  assert.equal($('shelfDetailName').textContent,'frame-99.png');
+  assert.equal(log.writes.length,0);
+  await log.notes.at(-1).onFavorite(true);
+  assert.equal(log.writes.at(-1).items[0].relative,'frame-99.png');
+  $('shelfDetailTransfer').click();
+  assert.equal(log.drafts[0].positive,'sky');
+  assert.equal(h.card(0),initial);
+  assert.equal($('galMeta').textContent,'作品  48 / 102');
+  assert.equal($('more').hidden,false);
+});
+
+test('inspiration handles empty, single, expired, replaced, changing and superseded image pools', async () => {
+  const empty = inspirationHarness(0);
+  await empty.load(true); await empty.$('shelfInspire').click();
+  assert.match(empty.$('shelfNotice').textContent,/没有图片/);
+  const only = inspirationHarness(1);
+  await only.load(true);
+  for (let i=0; i<2; i++) {
+    await only.$('shelfInspire').click();
+    assert.equal(only.$('shelfDetailName').textContent,'frame-0.png');
+    only.$('shelfClose').click();
+  }
+  for (const change of ['expired','count','version','snapshot','video','filter','instance']) {
+    const h = inspirationHarness(3), {$,log} = h, original = h.get;
+    await h.load(true);
+    h.get = (name,q) => {
+      const data = original(name,q);
+      if (name === 'list' && q.offset === '2') {
+        if (change === 'expired') throw Error('快照已过期');
+        if (change === 'count') data.count++;
+        if (change === 'version') data.items = [row('frame-2.png',{version:'changed'})];
+        if (change === 'snapshot') data.snapshot = 'other';
+        if (change === 'video') data.items = [row('other.mp4')];
+        if (change === 'filter') $('galQuery').value = 'another';
+        if (change === 'instance') $('instanceSel').value = 'other';
+      }
+      return data;
+    };
+    await $('shelfInspire').click();
+    assert.ok(!$('shelfLightbox').open,change);
+    assert.equal(log.writes.length,0);
+    if (!['filter','instance'].includes(change)) assert.match($('shelfNotice').textContent,/刷新/);
   }
 });
 

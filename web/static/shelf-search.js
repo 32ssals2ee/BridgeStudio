@@ -41,6 +41,29 @@ export function rememberQuery(instance, query) {
   write(instance, data);
 }
 
+// The first one-item page supplies both the total and the candidate at offset zero.
+export async function sampleImage(page, snapshot, previous, sameVersion) {
+  const first = await page(0);
+  const total = first.count;
+  if (first.snapshot !== snapshot || !Number.isSafeInteger(total) || total < 0) throw Error('图库快照已变化');
+  if (!total) return null;
+  async function at(offset) {
+    const result = offset ? await page(offset) : first;
+    const item = result.items?.[0];
+    if (result.snapshot !== snapshot || result.count !== total || result.offset !== offset ||
+        result.items?.length !== 1 || item?.kind !== 'image') throw Error('图片范围已变化');
+    return item;
+  }
+  const offset = Math.floor(Math.random() * total);
+  const item = await at(offset);
+  if (total === 1 || !sameVersion(item, previous)) return item;
+  // Conditional on a repeat, pick uniformly from all the other positions.
+  const other = Math.floor(Math.random() * (total - 1));
+  const next = await at(other < offset ? other : other + 1);
+  if (sameVersion(next, previous)) throw Error('图片范围已变化');
+  return next;
+}
+
 export function showSearch({instance, filter, apply, node, button}) {
   const dialog = node('dialog', 'ms-searches');
   dialog.setAttribute('aria-label','搜索历史与筛选方案');

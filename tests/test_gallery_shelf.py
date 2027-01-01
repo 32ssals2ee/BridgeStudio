@@ -1124,6 +1124,29 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertTrue(invoke('clear', confirm=True)['cleared'])
         self.assertEqual(invoke('search', query='海洋')['ready'], 0)
 
+    def test_image_pool_preserves_current_directory_and_filters_on_unloaded_pages(self):
+        picture(self.output / 'direct.png', 'orchard')
+        (self.output / 'recipe.json').write_text(json.dumps(dict(positive='one', negative='two')))
+        scope = self.get('sources')['items'][0]['scope']
+        for i in range(53):
+            picture(self.output / 'night' / f'sky-{i:02}.png', 'orchard')
+        page = self.get('list', scope=scope, folder='', index_batch=0)
+        pool = dict(scope=scope, snapshot=page['snapshot'], image_pool=1, limit=1, sort='name')
+        direct = self.get('list', folder='', **pool)
+        self.assertEqual((direct['count'], direct['items'][0]['name']), (1, 'direct.png'))
+        self.assertEqual(direct['pending'], 1)
+        mixed = self.get('list', scope=scope, folder='', snapshot=page['snapshot'])
+        self.assertEqual({row['kind'] for row in mixed['items']}, {'image', 'video', 'json'})
+        self.assertEqual(self.get('list', folder='', **pool)['count'], 1)
+        for kind in ('video', 'json'):
+            self.assertEqual(self.get('list', folder='', kind=kind, **pool)['count'], 0)
+        recursive = self.get('list', folder='', kind='image', **pool)
+        self.assertEqual(recursive['count'], 55)
+        last = self.get('list', folder='night', offset=53, **pool)
+        self.assertEqual((last['count'], last['items'][0]['relative']), (54, 'night/sky-52.png'))
+        self.assertEqual(self.get('list', folder='', q='sky-', **pool)['count'], 53)
+        self.assertEqual(self.get('list', folder='', fav=1, **pool)['count'], 0)
+
     def test_exclude_tags_combine_with_positive_filters_and_pagination(self):
         for i in range(5):
             picture(self.output / f'item-{i}.png', 'harbour')
