@@ -60,8 +60,9 @@ function paletteHarness(options = {}) {
     budget:options.budget ?? 200, background:options.background ?? 4, sending:options.sending ?? false,
     localAdmin:options.localAdmin ?? true, hasIntake:options.hasIntake ?? true,
     authLost:options.authLost ?? false,
-    opened:[], openTabs:[], requests:[],
+    opened:[], openTabs:[], requests:[], galleryTerms:[],
   };
+  const galleryMatches = options.galleryMatches || (() => []);
   const apiImpl = options.apiImpl || (() => Promise.resolve({
     indexed_only:true, scope:'scope-1', items:[], scanned:0, next_cursor:null,
   }));
@@ -76,7 +77,11 @@ function paletteHarness(options = {}) {
         return apiImpl(call);
       },
     },
-    MediaShelf:{indexLimit:() => state.budget},
+    MediaShelf:{indexLimit:() => state.budget,
+      filenameMatches: term => {
+        state.galleryTerms.push(term);
+        return galleryMatches(term);
+      }},
     MimiPerformance:{snapshot:() => ({backgroundConcurrency:state.background})},
     agentBridgePanels:{
       localAdmin:() => state.localAdmin,
@@ -600,6 +605,94 @@ test('command palette searches indexed images only on request, pages manually an
   assert.equal(h.state.opened[0].row.resource_id, 'r3');
   assert.equal(h.state.opened[0].scope, 'scope-A');
   assert.equal(h.overlay().style.display, 'none');
+});
+
+test('command palette lists current gallery matches on input and keeps them with explicit index results', async () => {
+  const openedGallery = [];
+  const galleryMatches = term => term === '067' ? [
+    {label:'g5roll_scroll_067_cobalt_halo.png', run(){ openedGallery.push('067'); }},
+  ] : [];
+  const resolvers = [];
+  const h = paletteHarness({
+    galleryMatches,
+    apiImpl: () => new Promise(resolve => resolvers.push(resolve)),
+  });
+  h.open();
+  h.type('067');
+  assert.equal(h.state.requests.length, 0, 'typing reads loaded gallery names without an index request');
+  assert.equal(h.state.galleryTerms.at(-1), '067');
+  assert.deepEqual(h.rows().map(h.label), ['g5roll_scroll_067_cobalt_halo.png', '搜索已索引图片中的“067”']);
+  assert.equal(h.rows()[0].children[0].textContent, '当前图库');
+  h.ui().input.dispatch('keydown', {key:'Enter', isComposing:false});
+  assert.deepEqual(openedGallery, ['067']);
+  assert.equal(h.overlay().style.display, 'none');
+  assert.equal(h.state.opened.length, 0);
+
+  h.open();
+  h.type('067');
+  h.rows().find(row => h.label(row) === '搜索已索引图片中的“067”').onclick();
+  await new Promise(setImmediate);
+  assert.equal(h.state.requests.length, 1);
+  assert.deepEqual(h.rows().map(h.label), ['g5roll_scroll_067_cobalt_halo.png']);
+  assert.equal(h.ui().status.textContent, '正在检索已索引图片…');
+  resolvers[0]({
+    indexed_only:true, scope:'scope-A', scanned:3, next_cursor:null,
+    items:[{scope:'scope-A', resource_id:'r1', version:'v1', kind:'image',
+      slug:'indexed-067.png', caption:'', last_status:'available'}],
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(h.rows().map(h.label), ['g5roll_scroll_067_cobalt_halo.png', 'indexed-067.png']);
+  assert.deepEqual(h.rows().map(row => row.children[0].textContent), ['当前图库', '已索引图片']);
+  assert.equal(h.ui().status.textContent, '从新到旧已检索 3 张 · 本页匹配 1 张');
+  h.rows()[1].onclick();
+  assert.equal(h.state.opened.length, 1);
+  assert.equal(h.state.opened[0].row.resource_id, 'r1');
+  assert.equal(h.state.opened[0].scope, 'scope-A');
+  assert.deepEqual(openedGallery, ['067']);
+});
+
+test('command palette guides empty indexes, keeps old replies usable and omits gallery matches after leaving', async () => {
+  const galleryMatches = () => [{label:'loaded-067.png', run(){}}];
+  const legacy = paletteHarness({
+    galleryMatches,
+    apiImpl: async () => ({indexed_only:true, scope:'scope', items:[], scanned:0, next_cursor:null}),
+  });
+  legacy.open();
+  legacy.type('067');
+  legacy.rows().find(row => legacy.label(row) === '搜索已索引图片中的“067”').onclick();
+  await new Promise(setImmediate);
+  assert.match(legacy.ui().status.textContent, /图片索引中暂无图片.*增量扫描.*续扫/);
+  assert.deepEqual(legacy.rows().map(legacy.label), ['loaded-067.png']);
+
+  const pending = paletteHarness({
+    galleryMatches,
+    apiImpl: async () => {
+      throw new Error('图片索引中暂无图片，请到图库 → 索引管理 → 增量扫描 / 续扫。');
+    },
+  });
+  pending.open();
+  pending.type('067');
+  pending.rows().find(row => pending.label(row) === '搜索已索引图片中的“067”').onclick();
+  await new Promise(setImmediate);
+  assert.match(pending.ui().status.textContent, /图片索引中暂无图片.*增量扫描.*续扫/);
+  assert.deepEqual(pending.rows().map(pending.label), ['loaded-067.png', '重新搜索']);
+  assert.equal(pending.rows()[0].children[0].textContent, '当前图库');
+
+  let onGallery = true;
+  const left = paletteHarness({
+    galleryMatches: term => onGallery && term === '067' ? [{label:'loaded-067.png', run(){}}] : [],
+    apiImpl: async () => ({indexed_only:true, scope:'scope', items:[], scanned:0, next_cursor:null}),
+  });
+  left.open();
+  left.type('067');
+  assert.ok(left.rows().some(row => left.label(row) === 'loaded-067.png'));
+  left.ui().input.dispatch('keydown', {key:'Escape', isComposing:false});
+  onGallery = false;
+  left.open();
+  left.type('067');
+  assert.equal(left.rows().some(row => row.children[0].textContent === '当前图库'), false);
+  assert.deepEqual(left.rows().map(left.label), ['搜索已索引图片中的“067”']);
+  assert.equal(left.state.requests.length, 0, 'leaving gallery still requires the explicit index search');
 });
 
 test('command palette chooses 160 or 24 image budget, cancels stale reads and validates index replies', async () => {
