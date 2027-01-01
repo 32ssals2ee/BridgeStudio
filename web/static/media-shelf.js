@@ -2448,7 +2448,7 @@
       if (!canMatchFiles() || rowsInstance !== origin) return;
       const item = loaded.get(id);
       if (searchableImage(item) && item.version === version && displayed()[index] === item) {
-        return open(item, displayed().slice(Math.max(0, index - limit), index + limit + 1));
+        return open(item, displayed());
       }
     }};
   }
