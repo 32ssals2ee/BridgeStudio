@@ -627,6 +627,11 @@ window.MimiDraft=(()=>{
     if(!original || original.detail!==state.detail || original.revision!==current.revision ||
        original.stamp!==stamp() || writing || state.sending) throw changed();
   }
+  async function verifyPreview(preview){
+    checkPreview(preview);
+    await confirmRevision();
+    checkPreview(preview);
+  }
   function preparePatch(patch,preview,source){
     checkPreview(preview);
     if(!isMap(patch) || !Object.keys(patch).length ||
@@ -790,7 +795,7 @@ window.MimiDraft=(()=>{
   };
   const groups=typeof loraParams==='function'?{loraGroups:1,loraParams}:{};
   const hasSources=()=>!!(draftLinks.applied?.length || draftLinks.wardrobe || draftLinks.character || draftLinks.creativePage);
-  return Object.freeze({ready,save:()=>save(),snapshot,apply,checkPreview,hasSources,...groups});
+  return Object.freeze({ready,save:()=>save(),snapshot,apply,checkPreview,verifyPreview,hasSources,...groups});
 })();
 
 async function globalAction(op,question){

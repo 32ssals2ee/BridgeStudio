@@ -100,12 +100,13 @@ export function suggestion(route, facts, task) {
 
 export function draftTarget() {
   const slot = state.detail?.prompt_slot, draft = window.MimiDraft;
-  if (!slot || !draft || !instance() || state.sending || state.loading) return null;
+  if (!slot || !draft || !instance() || !state.wf || state.detail.id !== state.wf || state.sending || state.loading) return null;
   const preview = draft.snapshot();
+  if (preview.content.workflow !== state.wf) throw Error('创作草稿与当前工作流不匹配');
   return {draft, preview, slot, instance:instance(), workflow:state.wf, variant:currentVariant(state.detail)};
 }
 
-export async function applyReply(target, text, active) {
+export async function applyReply(target, text, facts, active) {
   const {draft, preview, slot, workflow, variant} = target;
   function check() {
     if (!active() || !window.agentBridgePanels.localAdmin() || draft !== window.MimiDraft ||
@@ -117,13 +118,16 @@ export async function applyReply(target, text, active) {
   }
   check();
   const label = [target.instance, workflow, preview.draft_id, '修订 ' + preview.revision].join(' · ');
-  if (!confirm('替换创作台正向词？\n' + label + '\n原文\n' + (preview.content.params[slot] || '（空）') + '\n新内容\n' + text)) return false;
+  const source = [facts.页面, facts.画风, facts.版本, facts.角色, facts.工作流,
+    ...(facts.选图 || []).map(item => item.名称 + ' · ' + item.版本)].filter(Boolean).join(' · ');
+  if (!confirm('替换创作台正向词？\n发送时参考 · ' + source + '\n目标 · ' + label +
+      '\n原文\n' + (preview.content.params[slot] || '（空）') + '\n新内容\n' + text)) return false;
   check();
   // Reuse the draft's server revision check for concurrent edits in another window.
   const live = await window.BridgeSDK.api('/api/instances');
   if (live.active !== target.instance) throw Error('后台实例已变化，请刷新后核对草稿');
   check();
-  await draft.save();
+  await draft.verifyPreview(preview);
   check();
   draft.apply({params:mappedPrompts({positive:text,positiveSlot:slot})},preview);
   return true;

@@ -7,6 +7,7 @@ const call = (action, data = {}) => window.BridgeSDK.api('/api/creative_studio/'
 const bindings = window.BridgeAgentBindings;
 const threadLabel = row => row.name + ' · ' + new Date(row.updated * 1000).toLocaleString() + ' · ' + row.id.slice(-8);
 const describe = facts => JSON.stringify(facts,null,2);
+const chatText = rows => rows.map(row => (row.role === 'user' ? '我 · ' : '助手 · ') + row.content).join('\n');
 const visible = () => !document.hidden && window.MimiPerformance?.snapshot().visible !== false;
 
 export function mount(launcher) {
@@ -17,8 +18,18 @@ export function mount(launcher) {
   let detachPreferences;
   let page, session, task, pin, models = [], internal, refreshing = false, changing = false, request = 0;
   const modelFor = owner => models.find(row => row.id === owner.model && (internal || row.agent));
-  const active = owner => owner === session && !box.hidden && visible() && owner.instance === instance() && !picker.disabled &&
+  const active = owner => owner === session && !box.hidden && !box.inert && visible() && owner.instance === instance() && !picker.disabled &&
     window.agentBridgePanels.localAdmin();
+  function recentChat() {
+    if (session.thread || session.history.length || !modelFor(session)) return;
+    let recent;
+    for (const other of sessions.values()) {
+      if (other === session || other.thread || other.busy || !other.replied || !other.history.length ||
+          other.instance !== session.instance || other.model !== session.model) continue;
+      if (!recent || other.replied > recent.replied) recent = other;
+    }
+    return recent;
+  }
   function selectModel(id) {
     if (session.model === id) return;
     session.model = id;
@@ -39,7 +50,7 @@ export function mount(launcher) {
 
   function contextChanged(nextTask) {
     if (nextTask) task = nextTask;
-    if (!session || box.hidden || !visible()) return;
+    if (!session || box.hidden || box.inert || !visible()) return;
     const scope = pin || reference(page);
     ui.summary.textContent = (pin ? '已锁定 · ' + scope.facts.页面 : '跟随当前页') + ' · 参考与对话';
     const learned = preferences(session.instance);
@@ -63,6 +74,10 @@ export function mount(launcher) {
       thread ? '已选 Codex 会话 · ' + threadLabel(thread) + ' · 仅文字续接' :
       model.agent ? '已绑定 · 每次独立文字请求，发送时连接' : '内置 AI · 文字对话';
     ui.codex.hidden = model?.agent !== 'codex';
+    const previous = recentChat();
+    ui.carry.hidden = !previous;
+    ui.carry.disabled = busy;
+    ui.carry.textContent = previous ? '接着聊 · 带入「' + previous.label + '」的最近对话' : '';
     ui.disconnect.hidden = !thread;
     ui.threadStatus.textContent = session.threadStatus || '';
     ui.threads.hidden = !session.choices?.threads.length;
@@ -72,14 +87,14 @@ export function mount(launcher) {
     ui.model.disabled = ui.clear.disabled = ui.pin.disabled = busy;
     ui.list.disabled = ui.more.disabled = ui.threads.disabled = ui.disconnect.disabled = busy;
     ui.refresh.disabled = changing || refreshing;
-    ui.history.textContent = session.history.map(row => (row.role === 'user' ? '我 · ' : '助手 · ') + row.content).join('\n');
+    ui.history.textContent = chatText(session.history);
     if (ui.question.value !== session.question) ui.question.value = session.question;
     if (ui.answer.value !== session.answer) ui.answer.value = session.answer;
     ui.answer.hidden = !session.hasAnswer;
     ui.answer.disabled = !!session.busy;
     ui.apply.hidden = !session.target;
     ui.search.hidden = !session.hasAnswer || page.route !== 'gal';
-    ui.search.disabled = ui.apply.disabled = busy || !session.answer.trim();
+    updateAnswerActions();
     ui.stop.hidden = !session.job;
     ui.retry.hidden = !session.interrupted;
     ui.send.disabled = busy || !model || picker.disabled;
@@ -87,6 +102,9 @@ export function mount(launcher) {
     ui.sentScope.textContent = session.sent?.review || '';
     ui.status.textContent = session.status || '';
     contextChanged();
+  }
+  function updateAnswerActions() {
+    ui.search.disabled = ui.apply.disabled = !!session.busy || changing || refreshing || !session.answer.trim();
   }
   async function refresh(enabled) {
     const turn = ++request;
@@ -114,7 +132,7 @@ export function mount(launcher) {
     observer.disconnect();
     observed?.removeEventListener('load',watchPage);
     observed = null;
-    if (!page || box.hidden || !visible()) return;
+    if (!page || box.hidden || box.inert || !visible()) return;
     if (page.route === 'gen') {
       observer.observe(document.getElementById('flowTitle'),{childList:true});
       return;
@@ -137,12 +155,16 @@ export function mount(launcher) {
     if (!page) {
       request++;
       close();
+      refreshing = false;
+      internal = undefined;
       models = [];
       sessions.clear();
       session = pin = null;
       ui.preferences.replaceChildren();
       ui.scope.textContent = ui.sentScope.textContent = ui.history.textContent = '';
       ui.question.value = ui.answer.value = '';
+      ui.connection.textContent = ui.status.textContent = ui.threadStatus.textContent = '';
+      ui.model.replaceChildren();
       ui.threads.replaceChildren();
       return;
     }
@@ -152,7 +174,7 @@ export function mount(launcher) {
       let model = '';
       try { model = localStorage.getItem(key) || ''; }
       catch { ui.storage.textContent = '无法读取本页助手选择'; }
-      sessions.set(key,{key,instance:instance(),model,question:'',answer:'',history:[]});
+      sessions.set(key,{key,label:page.label,instance:instance(),model,question:'',answer:'',history:[]});
     }
     if (!detachPreferences || session?.instance !== instance()) {
       detachPreferences?.();
@@ -179,15 +201,16 @@ export function mount(launcher) {
     ui.question.focus();
   }
   function resetChat() {
-    Object.assign(session,{history:[],answer:'',hasAnswer:false,sent:null,target:null,status:''});
+    Object.assign(session,{history:[],replied:null,answer:'',hasAnswer:false,sent:null,target:null,status:''});
   }
   function resumeVisible() {
-    if (!visible()) watchPage();
+    if (!visible() || box.inert) watchPage();
     else if (page && !box.hidden) activate(page,task);
   }
   window.addEventListener('mimi:performance',resumeVisible);
   document.addEventListener('visibilitychange',resumeVisible);
   const picker = document.getElementById('instanceSel');
+  new MutationObserver(resumeVisible).observe(box,{attributes:true,attributeFilter:['inert']});
   picker.addEventListener('change',resumeVisible);
   new MutationObserver(resumeVisible).observe(picker,{childList:true,attributes:true,attributeFilter:['disabled']});
   document.getElementById('positive').addEventListener('input',() => {
@@ -206,23 +229,33 @@ export function mount(launcher) {
   ui.refresh.onclick = () => refresh();
   ui.review.ontoggle = () => contextChanged();
   ui.question.oninput = () => { session.question = ui.question.value; };
-  ui.answer.oninput = () => { session.answer = ui.answer.value; render(); };
+  ui.answer.oninput = () => { session.answer = ui.answer.value; updateAnswerActions(); };
   ui.suggest.onclick = () => {
     contextChanged();
     session.question = ui.question.value = ui.suggest.textContent;
     ui.question.focus();
   };
   ui.clear.onclick = () => { resetChat(); session.question = ''; render(); };
+  ui.carry.onclick = () => {
+    const previous = recentChat();
+    if (!previous || !active(session) || session.busy) return;
+    const text = chatText(previous.history);
+    if (!confirm('带入「' + previous.label + '」的对话？下次提问会附上这些消息，参考和目标按本页重新核对。\n' + text)) return;
+    session.history = previous.history.slice();
+    ui.review.open = true;
+    render();
+  };
   ui.internal.onchange = () => refresh(ui.internal.checked);
   ui.model.onchange = () => selectModel(ui.model.value);
   ui.pin.onclick = async () => {
     if (pin) { pin = null; render(); return; }
     const owner = session;
+    const generation = window.agentBridgePanels.generation();
     owner.busy = true;
     render();
     try {
       const resolved = await resolveReference(reference(page));
-      if (active(owner)) {
+      if (active(owner) && generation === window.agentBridgePanels.generation()) {
         pin = resolved;
         owner.status = '';
       }
@@ -231,15 +264,15 @@ export function mount(launcher) {
   };
   async function listThreads(cursor) {
     const owner = session;
-    if (owner.busy || modelFor(owner)?.agent !== 'codex') return;
-    if (!cursor && !confirm('通过已绑定的本机 Codex 读取会话名称、更新时间和标识？')) return;
+    if (!active(owner) || owner.busy || modelFor(owner)?.agent !== 'codex') return;
+    if (!cursor && !confirm('允许已绑定的本机 Codex 通过 app-server 列出当前账号的会话？\n客户端会载入本机配置，面板显示会话名称、更新时间和标识。')) return;
     owner.busy = true;
     owner.threadStatus = '正在连接本机 Codex…';
     render();
     try {
       const data = await call('codex-threads',{model:owner.model,confirm:true,cursor});
       owner.choices = data;
-      owner.threadStatus = data.threads.length ? '已连接 · 选定后发送才会追加消息' : '本页没有可用会话';
+      owner.threadStatus = data.threads.length ? '已读取列表 · 选定后发送才会追加消息' : '本页没有可用会话';
     } catch (error) {
       owner.choices = null;
       owner.threadStatus = error.message;
@@ -285,10 +318,12 @@ export function mount(launcher) {
         owner.job = null;
         owner.busy = false;
         if (result.status !== 'done') throw Error(result.error || '请求已停止');
+        if (owner.thread) owner.threadStatus = '上次续接成功 · 发送时重新核对';
         owner.answer = result.text;
         owner.hasAnswer = true;
         owner.history.push({role:'user',content:owner.sent.question},{role:'assistant',content:result.text});
         owner.history = owner.history.slice(-8);
+        owner.replied = Date.now();
         owner.target = owner.sent.target;
         delete owner.sent.target;
         owner.status = [result.model + ' · 回复已就绪',owner.sent.targetNote,result.cost_error].filter(Boolean).join(' · ');
@@ -296,6 +331,7 @@ export function mount(launcher) {
     } catch (error) {
       if (error.code === 'not_found') { owner.job = null; owner.busy = false; }
       owner.interrupted = !!owner.job;
+      if (owner.thread) owner.threadStatus = owner.job ? '续接结果待查询' : '请核对会话历史后再发送';
       owner.status = error.message;
     } finally {
       owner.polling = false;
@@ -308,7 +344,7 @@ export function mount(launcher) {
     if (!id) return;
     try { await call('poll',{id,stop:true}); }
     catch (error) { if (owner.job === id) owner.status = error.message; }
-    if (active(owner) && owner.job === id) poll(owner);
+    if (active(owner) && owner.job === id) { render(); poll(owner); }
   };
   ui.send.onclick = async () => {
     const owner = session, model = modelFor(owner), question = owner.question.trim();
@@ -327,7 +363,7 @@ export function mount(launcher) {
       catch (error) { targetNote = error.message; }
       if (!target) targetNote ||= '发送时没有可用的创作草稿';
       const resolved = await resolveReference(source);
-      if (!active(owner)) return;
+      if (!active(owner) || generation !== window.agentBridgePanels.generation()) return;
       const learned = preferences(owner.instance);
       const facts = learned.length ? {...resolved.facts,创作偏好:learned} : resolved.facts;
       const payload = {models:[model.id],craft:false,workflow_chat:true,
@@ -347,11 +383,17 @@ export function mount(launcher) {
         '含本页最近 ' + payload.history.length + ' 条消息';
       const targetLabel = target ? '可回填 · ' + [target.instance,target.workflow,target.preview.draft_id,
         '修订 ' + target.preview.revision].join(' · ') : targetNote;
-      const review = [bindings.destination(model),destination,targetLabel,price,cost?.budget?.projected_warning,
+      const review = [bindings.destination(model),destination,targetLabel,price,cost?.budget?.warning,cost?.budget?.projected_warning,
         '本次文本约 ' + estimate.tokens + ' tokens，输出费用未知',payload.prompt].filter(Boolean).join('\n');
       if (!confirm(review)) { owner.status = '已取消发送'; return; }
-      if (!active(owner) || generation !== window.agentBridgePanels.generation()) return;
+      if (!active(owner) || generation !== window.agentBridgePanels.generation() ||
+          describe(preferences(owner.instance)) !== describe(learned)) {
+        owner.status = '页面或偏好已变化，请重新发送';
+        return;
+      }
       owner.status = '正在等待回复';
+      if (thread) owner.threadStatus = '正在核对会话并续接…';
+      render();
       const result = await call('start',{...payload,confirm:true});
       owner.sent = {question,review,resolved,target,targetNote};
       owner.target = null;
@@ -360,8 +402,10 @@ export function mount(launcher) {
       owner.job = result.id;
       if (owner.question.trim() === question) owner.question = '';
       poll(owner);
-    } catch (error) { owner.status = error.message; }
-    finally {
+    } catch (error) {
+      if (thread) owner.threadStatus = '未确认续接结果，请核对会话后再发送';
+      owner.status = error.message;
+    } finally {
       if (!owner.job) owner.busy = false;
       if (!owner.job && owner.status === '正在核对参考和用量…') owner.status = '页面已变化，请重新发送';
       if (owner === session) render();
@@ -377,7 +421,7 @@ export function mount(launcher) {
     render();
     try {
       await resolveReference(owner.sent.resolved);
-      if (!await applyReply(target,answer,current)) return;
+      if (!await applyReply(target,answer,owner.sent.resolved.facts,current)) return;
       owner.target = null;
       owner.status = '已送入创作台，可撤销';
       if (document.getElementById('shelfLightbox')?.open) window.MediaShelf.close();
@@ -388,7 +432,7 @@ export function mount(launcher) {
   };
   ui.search.onclick = () => {
     const query = session.answer.trim(), field = document.getElementById('galQuery');
-    if (!active(session) || !query) return;
+    if (!active(session) || page.route !== 'gal' || session.busy || !query) return;
     if (field.hidden || [...query].length > 256 || /[\r\n]/.test(query)) {
       session.status = field.hidden ? '请先返回图库列表' : '请将回复编辑为 256 字以内的单行关键词';
       render();

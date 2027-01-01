@@ -4,6 +4,7 @@
   border-radius:16px; box-shadow:var(--elevation);
 }
 .copilot-launcher { padding:9px 15px; border-color:var(--accent); }
+.ms-view > :is(.copilot-launcher,.copilot-panel)[inert] { display:none; }
 .copilot-panel:not([hidden]) {
   display:grid; gap:10px; padding:16px; bottom:134px; overflow:auto;
   width:min(396px, 100vw - 36px); max-height:calc(100dvh - 150px); box-sizing:border-box;
