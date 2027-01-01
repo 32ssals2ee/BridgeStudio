@@ -127,6 +127,89 @@ class Creative(unittest.TestCase):
         self.assertEqual(earlier['items'][0]['text'], self.plan['prompt'])
         self.assertEqual(earlier['items'][0]['params']['negative'], self.plan['params']['negative'])
 
+    def page_plan(self):
+        self.s['pages'] += [ws.blank()['series'][0]['pages'][0] for _ in range(2)]
+        items = []
+        for index, page in enumerate(self.s['pages']):
+            page['sections'][0]['text'] = f'row{index}'
+            items.append(dict(id=f'token{index}', page=page['id']))
+        rev = self.store.save(self.state)['rev']
+        return dict(id='group', workflow='moss', mode='写词', rev=rev, confirm=True,
+                    params={'seed':123}, items=items)
+
+    def test_page_plan_reopens_with_original_receipts_and_frozen_parameters(self):
+        plan = self.page_plan()
+        ordered = self.service.prepare(plan)
+        requests = [dict(item, plan=plan['id'], workflow='moss', rev=plan['rev'], confirm=True)
+                    for item in plan['items']]
+        self.assertEqual([item['status'] for item in ordered['items']], ['unsent'] * 3)
+        self.assertEqual(self.service.prepare(plan), ordered)
+        with self.assertRaises(CliError):
+            self.service.prepare(dict(plan, params={'seed':999}))
+        with self.assertRaises(CliError):
+            self.service.submit(requests[1])
+        with patch.object(jobs.plugins, 'call_capability', return_value={'result':{'prompt_id':'pid'}}) as run:
+            for i, request in enumerate(requests):
+                reopened = jobs.Jobs(ws.Store(self.store.base))
+                snapshot = reopened.plan({'id':plan['id']})['plan']
+                self.assertEqual([item['status'] for item in snapshot['items']], ['queued']*i+['unsent']*(3-i))
+                result = reopened.submit(dict(request, params={'seed':999}))
+                self.assertEqual(result, self.service.submit(request))
+                self.assertEqual(run.call_count, i+1)
+                self.assertEqual(run.call_args.args[1]['params'], {'seed':123, 'positive':f'row{i}'})
+        self.assertEqual(self.service.list({})['plan']['items'][0]['prompt_id'], 'pid')
+        other = dict(plan, id='again', items=[dict(item, id='new'+item['id']) for item in plan['items']])
+        with self.assertRaises(CliError):
+            self.service.prepare(other)
+        self.assertEqual(self.service.prepare(dict(other,previous='group'))['older'], 'group')
+        self.assertEqual(self.service.plan({'pages':[r['page'] for r in reversed(requests)]})['plan']['id'], 'again')
+
+    def test_page_plan_conflicts_and_uncertain_claims_never_release_the_next_page(self):
+        plan = self.page_plan()
+        bad = dict(plan, items=list(reversed(plan['items'])))
+        with self.assertRaises(CliError):
+            self.service.prepare(bad)
+        self.assertIsNone(self.service.plan({})['plan'])
+        self.service.prepare(plan)
+        first, second, _ = [dict(item, plan='group', workflow='moss', rev=plan['rev'], confirm=True)
+                            for item in plan['items']]
+        with self.assertRaises(CliError):
+            self.service.submit(dict(first, page=second['page']))
+        def interrupted(*args, **kwargs):
+            self.assertEqual(self.service.submit(first)['status'], 'uncertain')
+            with self.assertRaises(CliError):
+                self.service.submit(second)
+            raise TimeoutError()
+        with patch.object(jobs.plugins, 'call_capability', side_effect=interrupted) as run:
+            result = self.service.submit(first)
+            self.assertEqual((result['status'], result['code']), ('uncertain', 'comfy_timeout'))
+            self.assertEqual(run.call_count, 1)
+        self.assertEqual([item['status'] for item in self.service.plan({})['plan']['items']],
+                         ['uncertain','unsent','unsent'])
+        with self.assertRaises(CliError):
+            self.service.submit(second)
+
+    def test_page_plan_stops_after_edit_and_resumes_after_restoring_original_revision(self):
+        plan = self.page_plan()
+        self.service.prepare(plan)
+        first, second, _ = [dict(item, plan='group', workflow='moss', rev=plan['rev'], confirm=True)
+                            for item in plan['items']]
+        receipt = {'result':{'prompt_id':'pid'}}
+        with patch.object(jobs.plugins, 'call_capability', return_value=receipt):
+            self.assertEqual(self.service.submit(first)['status'], 'queued')
+        self.sec['text'] = 'new'
+        changed = self.store.save(dict(doc=self.state['doc'], rev=plan['rev']))
+        with self.assertRaisesRegex(CliError, '工程已变化'):
+            self.service.prepare(dict(plan, id='stale', previous='group'))
+        with patch.object(jobs.plugins, 'call_capability', return_value=receipt) as run:
+            with self.assertRaisesRegex(CliError, '工程已变化'):
+                self.service.submit(second)
+            run.assert_not_called()
+            self.assertEqual(self.service.list({})['plan']['items'][1]['status'], 'unsent')
+            self.store.save(dict(rev=changed['rev'], restore=plan['rev']))
+            self.assertEqual(self.service.submit(second)['status'], 'queued')
+            self.assertEqual(run.call_count, 1)
+
     def test_unknown(self):
         with patch.object(jobs.plugins,'call_capability',side_effect=TimeoutError):
             self.assertEqual(self.service.submit(self.plan)['status'],'uncertain')

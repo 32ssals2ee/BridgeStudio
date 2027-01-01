@@ -183,6 +183,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS private(k TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS jobs(
                   id TEXT PRIMARY KEY, page TEXT, stamp INTEGER, data TEXT);
+                CREATE TABLE IF NOT EXISTS plans(
+                  id TEXT PRIMARY KEY, rev INTEGER, workflow TEXT, mode TEXT, params TEXT, selection TEXT);
+                CREATE TABLE IF NOT EXISTS plan_pages(
+                  id TEXT PRIMARY KEY, plan TEXT, position INTEGER, page TEXT, title TEXT,
+                  UNIQUE(plan,position), UNIQUE(plan,page));
                 """)
                 con.execute("BEGIN IMMEDIATE")
                 if not con.execute("SELECT 1 FROM revisions LIMIT 1").fetchone():
