@@ -9,7 +9,16 @@ ROUTES = ('state', 'read', 'save', 'suggest', 'start', 'cancel', 'resolve', 'sna
 def setup(ctx):
     from threading import Event
     retired = Event()
-    ctx.register_retire(retired.set)
+
+    def retire():
+        retired.set()
+        # The host has cancelled this worker's tasks. Let the supervisor publish its
+        # final receipt before the worker exits and its process tree is reclaimed.
+        from agentbridge import tasks
+        for task in tasks.list_tasks(plugin=ctx.plugin_id, include_done=False, limit=1):
+            tasks.wait(task['id'], timeout=1.5)
+
+    ctx.register_retire(retire)
 
     def dispatch(action, payload):
         import sqlite3
