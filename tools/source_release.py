@@ -25,7 +25,7 @@ GROUPS = {
     'py/agentbridge': '__init__.py capabilities_builtin.py cli.py comfy.py comfy_media.py web_access.py plugin_catalog.py config.py filelock.py output.py pathsafe.py plugins.py sqlite_util.py win_dpapi.py media_meta.py worker.py worker_child.py registry.py workflow_store.py ws.py tray.py node_catalog.py instances.py gitmirror.py tasks.py downloads.py plugin_logs.py hostinfo.py permissions.py plugin_settings.py plugin_packages.py remote.py node_ops.py models_ops.py env_ops.py env_snapshot.py recipe.py',
     'py/agentbridge/services': '__init__.py applog.py batch.py comfy_log.py gallery.py image.py lora.py meta.py models.py nodes.py presets.py progress.py prompt.py queue.py queue_memory.py run.py run_api.py setup.py workflow_fields.py status.py studio.py update.py web.py workflow.py',
     'web': 'server.py',
-    'web/static': 'index.html plugin-manage.js theme.css theme-panel.css theme.js jobs.css studio.css desk.css desk.js composer.css composer.js shell.js shell.css panel.css panel.js bridge-sdk.js core.js app.js gallery.js jobs.js presets-lora.js settings.js setup.js status.js shelf-keys.js workflow.js media-shelf.js media-shelf.css shelf-reroll.js shelf-reroll.css shelf-library.js shelf-library.css shelf-drag.js platform-ui.js platform-extra.css command-palette.js command-palette.css kano-extras.js',
+    'web/static': 'index.html plugin-manage.js theme.css theme-panel.css theme.js jobs.css studio.css desk.css desk.js composer.css composer.js shell.js shell.css panel.css panel.js bridge-sdk.js core.js app.js gallery.js jobs.js presets-lora.js settings.js setup.js status.js shelf-keys.js workflow.js media-shelf.js media-shelf.css shelf-reroll.js shelf-reroll.css shelf-library.js shelf-library.css shelf-drag.js platform-ui.js platform-extra.css command-palette.js command-palette.css kano-extras.js prompt-fragments.js',
     'workflows/_builtin': 'moss.json moss.api.json anima.json anima.api.json krea2.json krea2.api.json mimi_moss_k2.json mimi_moss_k2.api.json mimi_moss_k2.moss.api.json mimi_moss_k2.k2.api.json mimi_moss_k2_native.json mimi_moss_k2_native.api.json mimi_moss_k2_native.moss.api.json mimi_moss_k2_native.k2.api.json',
     'companions/desktop': 'Desktop.cs Service.cs Removal.cs RemovalFiles.cs RemovalPlan.cs build_removal.py app.manifest app.config build.py desktop_host.py README.md',
     'plugins/annotations': 'store.py translate.py',
@@ -54,7 +54,7 @@ GROUPS = {
     'plugins/qqinbox': 'inbox.py receiver.py README.md',
     'plugins/qqinbox/static': 'index.html app.css app.js',
     'companions/astrbot_plugin_studio_inbox': 'main.py bridge.py _conf_schema.json metadata.yaml README.md',
-    'plugins/intake': 'prompt_cards.py capabilities.py standalone.py README.md',
+    'plugins/intake': 'prompt_cards.py prompt_fragments.py capabilities.py standalone.py README.md',
     'plugins/intake/intake_core': '__init__.py api.py api_ingest.py api_catalog.py api_export.py assets.py contribution.py inspect_media.py availability.py errors.py importer.py libraries.py lib_io.py lib_md.py lib_dedupe.py lib_registry.py lib_styles.py style_render.py lib_prompts.py metadata.py node_push.py resources.py thumbs.py',
     'plugins/extractor': 'mix.py mix_drafts.py',
     'plugins/extractor/terminal_core': '__init__.py errors.py importers.py jsonio.py normalize.py render.py scan.py store.py store_core.py store_volumes.py store_search.py store_settings.py store_migrate.py',
@@ -73,7 +73,7 @@ GROUPS = {
     'plugins/tag_library/tag_library_core': '__init__.py errors.py taxonomy.py text.py db.py query.py decisions.py importers.py anima.py hf_tags.py service.py',
     'plugins/tag_library/data': 'taxonomy.json static_tag_data.seed.json general_card_registry.seed.json',
     'plugins/tag_library/static': 'index.html app.css logic.js app.js',
-    'plugins/intake/static': 'index.html app.css app.js app-core.js app-ingest.js app-styles.js app-gen.js app-gallery.js app-manage.js logic.js',
+    'plugins/intake/static': 'index.html app.css app.js app-core.js app-ingest.js app-styles.js app-gen.js app-gallery.js app-manage.js logic.js prompt-fragments.js prompt-fragments.css',
     'plugins/extractor/static': 'index.html app.css app.js app-core.js app-render.js app-actions.js app-import.js app-pick.js app-wardrobe.js app-native.js core.js',
     'plugins/toolflow/static': 'index.html app.css app.js adapter.css adapter.js',
     'tools': 'source_release.py build_manual.py plugin_package.py portable.py runtime-win64.json upgrade.py launch.py ui2api.py harden_firewall.ps1 verify_release.py',
@@ -85,6 +85,7 @@ GROUPS['tests'] += ' test_group_files.py test_release_privacy.py test_instances.
 GROUPS['py/agentbridge'] += ' model_paths.py'
 GROUPS['web/static'] += ' setup-paths.js'
 GROUPS['web/static'] += ' shelf-viewer.js library-viewer.js library-viewer.css'
+GROUPS['web/static'] += ' context-actions.js context-actions.css'
 GROUPS['tests'] += ' library-viewer.test.cjs'
 GROUPS['py/agentbridge/services'] += ' prompt_sources.py prompt_tuning.py prompt_native.py prompt_library.py'
 GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'

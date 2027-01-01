@@ -30,14 +30,23 @@ test('intake labels preserve JSON, independent conditions and ordinary prompts',
 
 class El {
   constructor(tag){
-    this.tag=tag;this.className='';this.children=[];this.parentNode=null;
+    this.tag=tag;this.id='';this.className='';this.children=[];this.parentNode=null;
     this.attrs={};this.listeners={};this.disabled=false;this.title='';this._text='';
-    this.src='';
+    this.src='';this.value='';this.hidden=false;this.open=false;this.type='';this.placeholder='';
   }
   appendChild(node){node.parentNode=this;this.children.push(node);return node;}
   append(...nodes){for(const node of nodes)this.appendChild(node);}
   removeChild(node){const i=this.children.indexOf(node);if(i>=0)this.children.splice(i,1);node.parentNode=null;}
+  replaceChildren(...nodes){this._text='';this.children=[];this.append(...nodes);}
+  remove(){if(this.parentNode)this.parentNode.removeChild(this);}
+  contains(node){while(node){if(node===this)return true;node=node.parentNode;}return false;}
   addEventListener(type,fn){(this.listeners[type]||(this.listeners[type]=[])).push(fn);}
+  setAttribute(key,value){this.attrs[key]=String(value);if(key==='id')this.id=String(value);}
+  getAttribute(key){return Object.hasOwn(this.attrs,key)?this.attrs[key]:null;}
+  showModal(){this.open=true;}
+  close(){this.open=false;if(typeof this.onclose==='function')this.onclose();}
+  focus(){this.focused=true;}
+  click(){if(this.disabled)return;if(typeof this.onclick==='function')return this.onclick({});for(const fn of this.listeners.click||[])fn({});}
   set textContent(value){this._text=String(value);this.children=[];}
   get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
   set className(value){this._className=String(value);}
@@ -80,6 +89,59 @@ function harness(){
   });
   vm.runInContext(source,context);
   return {context,calls};
+}
+
+function fragmentHarness(){
+  const calls=[],copied=[],toasts=[];
+  const body=new El('body');
+  const document={
+    body,
+    createElement:tag=>new El(tag),
+    getElementById:id=>body.all().find(node=>node.id===id)||null
+  };
+  let scope='scope-intake',failSave=false,rows=[
+    {id:1,category:'光影',text:'暖橙侧光'},
+    {id:2,category:'服装',text:'银白外套'}
+  ];
+  const context=vm.createContext({
+    window:null,document,URL,
+    copyButton:(label,value)=>{
+      const button=new El('button');button.textContent=label;
+      button.onclick=()=>copied.push(value);return button;
+    },
+    toast:(message,kind)=>toasts.push([message,kind]),
+    api:async(path,options={})=>{
+      const body=options.body;
+      calls.push({path,options,body});
+      const url=new URL(path,ORIGIN);
+      if(url.pathname==='/api/intake/prompts/fragments'){
+        assert.equal(options.method,'POST');
+        assert.equal(typeof body,'object');
+        const query=String(body.q||'').toLowerCase(),category=String(body.category||'');
+        const offset=Number(body.offset||0),limit=Number(body.limit||24);
+        const items=rows.filter(row=>(!category||row.category===category)&&
+          (!query||row.text.toLowerCase().includes(query)));
+        return {scope,items:items.slice(offset,offset+limit),total:items.length,
+          categories:['光影','服装','表情','构图']};
+      }
+      if(url.pathname==='/api/intake/prompts/fragments/save'){
+        assert.equal(options.method,'POST');
+        assert.equal(typeof body,'object');
+        if(failSave)throw Error('保存网络失败');
+        if(body.scope!==scope)throw Error('提示词片段库已切换，请刷新。');
+        const duplicate=rows.some(row=>row.category===body.category&&row.text===body.text);
+        if(!duplicate)rows.push({id:rows.length+1,category:body.category,text:body.text});
+        return {created:!duplicate,scope,item:rows.at(-1)};
+      }
+      throw Error('unexpected API '+path);
+    }
+  });
+  context.window=context;
+  const trigger=new El('button');trigger.id='prompt-fragments';body.appendChild(trigger);
+  vm.runInContext(readFileSync(join(__dirname,'../plugins/intake/static/prompt-fragments.js'),'utf8'),context);
+  const settle=async()=>{for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));};
+  return {context,document,body,trigger,calls,copied,toasts,settle,
+    setRows(next){rows=next;},setFailSave(value){failSave=value;},setScope(value){scope=value;}};
 }
 
 test('progress only requests the percentage for the current generation', async () => {
@@ -307,4 +369,74 @@ test('genImageCard keeps local output path actions and rejects unsafe external U
   remote.buttons('预览')[0].listeners.click[0]();
   assert.equal(calls.previews.length,0);
   assert.match(calls.toasts.at(-1)[0],/没有可用地址/);
+});
+
+test('fragment picker posts scoped searches, paginates, copies rows, and keeps failed saves',async()=>{
+  const h=fragmentHarness();
+  h.setRows(Array.from({length:30},(_,index)=>({
+    id:index+1,category:index?'服装':'光影',text:index?'片段 '+(index+1):'暖橙侧光'
+  })));
+  h.trigger.click();
+  await h.settle();
+  const dialog=h.document.getElementById('prompt-fragments-dialog');
+  assert.ok(dialog&&dialog.open);
+  assert.equal(h.calls[0].path,'/api/intake/prompts/fragments');
+  assert.equal(h.calls[0].options.method,'POST');
+  assert.deepEqual(
+    {offset:h.calls[0].body.offset||0,limit:h.calls[0].body.limit},
+    {offset:0,limit:24}
+  );
+  const list=h.document.getElementById('pf-list');
+  list.buttons('复制')[0].click();
+  assert.deepEqual(h.copied,['暖橙侧光']);
+  const next=h.document.getElementById('pf-next');
+  assert.equal(next.hidden,false);
+  next.click();
+  await h.settle();
+  assert.deepEqual(
+    {offset:h.calls.at(-1).body.offset,limit:h.calls.at(-1).body.limit},
+    {offset:24,limit:24}
+  );
+  assert.equal(h.document.getElementById('pf-next').hidden,true);
+  h.document.getElementById('pf-prev').click();
+  await h.settle();
+  assert.equal(h.calls.at(-1).body.offset,0);
+
+  h.document.getElementById('pf-category').value='光影';
+  h.document.getElementById('pf-query').value='暖橙';
+  h.document.getElementById('pf-refresh').click();
+  await h.settle();
+  assert.equal(h.calls.at(-1).body.category,'光影');
+  assert.equal(h.calls.at(-1).body.q,'暖橙');
+  assert.equal(h.calls.at(-1).body.offset,0);
+
+  const fragment='  暖橙侧光\n肩部高光  ';
+  h.document.getElementById('pf-save-category').value='光影';
+  h.document.getElementById('pf-save-text').value=fragment;
+  h.document.getElementById('pf-save').click();
+  await h.settle();
+  const save=h.calls.find(call=>call.path==='/api/intake/prompts/fragments/save');
+  assert.deepEqual(JSON.parse(JSON.stringify(save.body)),
+    {scope:'scope-intake',category:'光影',text:fragment});
+  assert.equal(h.document.getElementById('pf-save-text').value,'');
+
+  h.setFailSave(true);
+  h.document.getElementById('pf-save-text').value='保留失败输入';
+  h.document.getElementById('pf-save').click();
+  await h.settle();
+  assert.equal(h.document.getElementById('pf-save-text').value,'保留失败输入');
+  assert.match(h.document.getElementById('pf-status').textContent,/保存网络失败/);
+  h.setFailSave(false);
+  h.setScope('scope-moved');
+  h.document.getElementById('pf-save-text').value='旧 scope 输入';
+  h.document.getElementById('pf-save').click();
+  await h.settle();
+  assert.equal(h.document.getElementById('pf-save-text').value,'旧 scope 输入');
+  assert.match(h.document.getElementById('pf-status').textContent,/切换|刷新/);
+  const callsBeforeBlank=h.calls.length;
+  h.document.getElementById('pf-save-text').value=' \n ';
+  h.document.getElementById('pf-save').click();
+  await h.settle();
+  assert.equal(h.calls.length,callsBeforeBlank);
+  assert.match(h.document.getElementById('pf-status').textContent,/1 至 4096/);
 });

@@ -164,7 +164,11 @@ function mountBoard(root,doc,page) {
       if(actor.tags?.length>3)meta.append(hint('+'+(actor.tags.length-3)));
       info.append(el('span','actorInfoLink','资料'));
       open.append(info,meta);
-      grid.append(el('article','actorCard',portrait(actor),open,cardActions(actor)));
+      const card=el('article','actorCard',portrait(actor),open,cardActions(actor));
+      card.oncontextmenu=event=>window.StudioActions?.show(event,card,[
+        ['查看资料',open], ...Array.from(card.querySelectorAll('.actorActions button'),button=>[button.textContent,button])
+      ]);
+      grid.append(card);
     }
     if(batch.length)loadPortraits(grid,batch);
     offset+=batch.length;
