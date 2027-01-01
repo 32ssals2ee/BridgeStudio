@@ -389,5 +389,5 @@ body:has(#shelfLightbox[open]) { overflow:hidden; }
 #shelfCriteria:not([hidden]) { display:grid; gap:9px; padding:12px 0 4px; }
 #shelfCriteria label { display:flex; align-items:center; gap:8px; white-space:nowrap; }
 #shelfCriteria select { width:auto; }
-#shelfCriteria #shelfTag { flex:1 1 200px; }
+#shelfCriteria :is(#shelfTag,#shelfExcludeTag) { flex:1 1 200px; }
 #shelfClassify[aria-expanded=true], #shelfFilters button[aria-pressed=true] { color:var(--accent); border-color:currentColor; }

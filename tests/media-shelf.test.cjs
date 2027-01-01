@@ -324,12 +324,14 @@ test('named filters round-trip the exact subfolder, dates, marks, order and miss
   await h.loading;
   $('shelfFolders').children.at(-1).click(); await turn();
   $('galQuery').value = 'sky'; $('shelfTag').value = 'summer, spring'; $('shelfFamily').value = 'MOSS';
+  $('shelfExcludeTag').value = 'draft,red';
   $('shelfColor').value = 'red'; $('shelfTone').value = 'blue'; $('shelfMatch').value = 'any';
   $('shelfMissing').value = 'positive'; $('shelfSort').value = 'oldest';
   for (const id of ['onlyFavorites','shelfMeta','shelfMarked','shelfTagged','shelfNoted']) $(id).ariaPressed = 'true';
   await h.load(true);
   const expected = h.log.reads.at(-1).q;
   assert.equal(expected.folder,'sub');
+  assert.equal(expected.exclude_tag,'draft,red');
   const ui = await searches(h);
   ui.save('January'); ui.close.click();
   const reopened = harness();
@@ -378,6 +380,20 @@ test('unavailable named sources preserve the current view and continuation, even
     assert.equal($('shelfSource').value,'A'); assert.equal(h.card(0),original);
   }
   await h.load(false); assert.equal(log.reads.at(-1).q.snapshot,'A');
+});
+
+test('excluded tags reset and are disabled and uncounted when annotations are absent', async () => {
+  for (const noNotes of [false,true]) {
+    const h = harness({noNotes}), {$,log} = h;
+    $('shelfExcludeTag').value = ' red，blue ';
+    await h.load(true);
+    assert.equal(log.reads.at(-1).q.exclude_tag,'red，blue');
+    assert.equal($('shelfExcludeTag').disabled,noNotes);
+    assert.equal($('shelfClassify').textContent.includes(' · 1'),!noNotes);
+    await $('shelfReset').click();
+    assert.ok(!('exclude_tag' in log.reads.at(-1).q));
+    assert.equal($('shelfExcludeTag').value,'');
+  }
 });
 
 test('missing metadata uses the current snapshot, explicit indexing and stable paging', async () => {

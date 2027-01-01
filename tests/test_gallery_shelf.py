@@ -1124,6 +1124,34 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertTrue(invoke('clear', confirm=True)['cleared'])
         self.assertEqual(invoke('search', query='海洋')['ready'], 0)
 
+    def test_exclude_tags_combine_with_positive_filters_and_pagination(self):
+        for i in range(5):
+            picture(self.output / f'item-{i}.png', 'harbour')
+        rows = self.get('list', q='harbour', sort='name')['items']
+        items = [ref(row) for row in rows]
+        self.post('batch', action='favorite', items=items[:4], enabled=True)
+        for item, labels in zip(items, [['Blue', '草稿'], ['Blue', 'sea'], ['sea'], ['Blue', 'red'], ['sea']]):
+            self.post('batch', action='tags', items=[item], mode='set', tags=labels)
+        query = dict(tag='blue,sea', exclude_tag='  草稿，RED,red ', q='harbour', fav=1, meta=1, sort='name')
+        self.assertEqual(self.get('list', **query)['count'], 1)
+        first = self.get('list', **query, match='any', limit=1)
+        last = self.get('list', **query, match='any', limit=1, offset=1, snapshot=first['snapshot'])
+        self.assertEqual([(p['count'], p['more']) for p in (first,last)], [(2,True),(2,False)])
+        self.assertEqual([p['items'][0]['name'] for p in (first,last)], ['item-1.png','item-2.png'])
+        self.assertEqual(self.get('list', exclude_tag='blue')['count'], 4)
+        self.assertEqual(self.get('list', tag='sea', exclude_tag='SEA')['count'], 0)
+        self.assertEqual(self.get('list', exclude_tag='')['count'], 7)
+        for invalid in (','.join(map(str, range(17))), 'x' * 41):
+            with self.assertRaises(CliError):
+                self.get('list', exclude_tag=invalid)
+
+    def test_exclusion_without_annotations_preserves_direct_folder_scope(self):
+        scope = self.first()['scope']
+        with patch.object(plugins, 'call_capability', side_effect=CliError('capability_not_found','disabled')):
+            page = self.get('list', scope=scope, folder='', exclude_tag='blue')
+        self.assertFalse(page['annotations'])
+        self.assertEqual([r['name'] for r in page['items']], ['test.mp4'])
+
     def test_thumbnail_and_tag_search(self):
         row = ref(self.first())
         with patch.object(Image, 'open', wraps=Image.open) as decode:

@@ -297,7 +297,13 @@ def _sources():
     return {entry['scope']: entry for entry in folders.sources()}
 
 
-def _mark_filter(q):
+def _filter_tags(value):
+    tags = {text(t.strip(), 40).casefold() for t in re.split('[,，]', text(value, 656)) if t.strip()}
+    require(len(tags) <= 16, '最多筛选 16 个标签。')
+    return tags
+
+
+def _mark_filter(q, excluded):
     color = q.get('color', '')
     require(color in ('', 'red', 'orange', 'green', 'blue', 'purple'))
     mode = q.get('match', 'all')
@@ -305,9 +311,8 @@ def _mark_filter(q):
     marked = q.get('marked') == '1'
     tagged = q.get('tagged') == '1'
     noted = q.get('noted') == '1'
-    tags = {text(t.strip(), 40).casefold() for t in re.split('[,，]', text(q.get('tag', ''), 656)) if t.strip()}
-    require(len(tags) <= 16, '最多筛选 16 个标签。')
-    if not (marked or tagged or noted or color or tags):
+    tags = _filter_tags(q.get('tag', ''))
+    if not (marked or tagged or noted or color or tags or excluded):
         return None
 
     def matches(note):
@@ -316,9 +321,11 @@ def _mark_filter(q):
             return False
         if (color and note.get('color') != color) or (noted and not note.get('note')):
             return False
+        actual = {t.casefold() for t in labels}
+        if excluded.intersection(actual):
+            return False
         if not tags:
             return bool(labels) or not tagged
-        actual = {t.casefold() for t in labels}
         return bool(tags & actual) if mode == 'any' else tags <= actual
 
     return matches
@@ -532,7 +539,8 @@ def listing(q):
     if missing and (missing == 'pending' or offset) and 'index_batch' not in q:
         batch = 0
     term = text(q.get('q', ''), 256).strip().casefold()
-    tag = _mark_filter(q)
+    excluded = _filter_tags(q.get('exclude_tag', ''))
+    tag = _mark_filter(q, excluded)
     sort = q.get('sort', 'recent')
     require(sort in _SORTS)
     exact = q.get('file', '')
@@ -550,7 +558,10 @@ def listing(q):
     quick = os.name == 'nt' and not supplied_snapshot and q.get('refresh') != '1'
     with (folders.shelf_index(supplied_snapshot, scope, quick=quick) as (snapshot_id, index, sources),
           database(index.parent) as db):
-        marks, enabled = annotations() if term or tag else ({}, False)
+        read_marks = bool(term or tag)
+        marks, enabled = annotations() if read_marks else ({}, False)
+        if excluded and not enabled:
+            tag = _mark_filter(q, set())
         default = next(src for src in sources.values() if src.default)
         favorites = gallery.load_fav() if not scope or scope == default.scope else set()
         args = dict(snapshot=snapshot_id, scope=scope, kind=kind, tone=tone, file=exact, parser=PARSER_VERSION,
@@ -608,7 +619,7 @@ def listing(q):
             stamp = db.execute('SELECT output_signature FROM catalog.gallery_snapshots WHERE snapshot_id=?',
                                (snapshot_id,)).fetchone()
             require(stamp, '图库快照已过期，请刷新。')
-        if not (term or tag):
+        if not read_marks:
             marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
     if quick:
         # Windows directory records omit link counts. Validate the bounded page

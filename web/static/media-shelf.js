@@ -763,7 +763,7 @@
   function clearFilters() {
     for (const id of ['onlyFavorites', 'shelfMeta', ...Object.values(markSwitches)]) el(id).setAttribute('aria-pressed','false');
     for (const id of ['galKind', 'shelfFamily', ...Object.values(choices)]) el(id).selectedIndex = 0;
-    el('shelfTag').value = el('galQuery').value = '';
+    el('shelfTag').value = el('shelfExcludeTag').value = el('galQuery').value = '';
   }
   el('shelfReset').onclick = () => {
     clearFilters();
@@ -810,11 +810,13 @@
     const chosen = el('shelfSource').value;
     const scope = chosen === '*' ? '' : chosen;
     if (trash) return {scope};
+    const excluded = el('shelfExcludeTag').value.trim();
     return {scope, ...(scope ? {folder} : {}),
       ...(period ? {date_from:period.date_from, date_to:period.date_to} : {}),
       ...(el('shelfMeta').getAttribute('aria-pressed') === 'true' ? {meta:'1'} : {}),
       ...classification(),
       ...(el('shelfFamily').value ? {family:el('shelfFamily').value} : {}),
+      ...(excluded ? {exclude_tag:excluded} : {}),
       q:el('galQuery').value.trim(), kind:el('galKind').value,
       fav:pressed('onlyFavorites') ? '1' : '0', tag:el('shelfTag').value.trim()};
   }
@@ -849,7 +851,7 @@
       throw Error('方案来源已移除或离线，已保留当前视图。');
     }
     const filter = {scope:plan.scope};
-    const names = ['folder','date_from','date_to','q','tag', ...Object.keys(planChoices), ...Object.keys(planSwitches)];
+    const names = ['folder','date_from','date_to','q','tag','exclude_tag', ...Object.keys(planChoices), ...Object.keys(planSwitches)];
     for (const name of names) {
       const value = plan[name];
       if (value == null) continue;
@@ -869,6 +871,7 @@
     for (const [name, id] of Object.entries(planSwitches)) el(id).setAttribute('aria-pressed', String(filter[name] === '1'));
     el('galQuery').value = filter.q;
     el('shelfTag').value = filter.tag || '';
+    el('shelfExcludeTag').value = filter.exclude_tag || '';
   }
   function endPage() {
     snapshot = ''; more = false; el('more').hidden = true;
@@ -1001,9 +1004,10 @@
       }
       annotations = !trash && data.annotations !== false;
       const criteria = ['tag','meta','missing','noted','color','tone','sort','family'].filter(key => filter[key]);
+      if (annotations && filter.exclude_tag) criteria.push('exclude_tag');
       el('shelfClassify').textContent = '分类与筛选' + (criteria.length ? ' · ' + criteria.length : '') + ' ▾';
       el('shelfNotes').hidden = !annotations;
-      for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch']) {
+      for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch','shelfExcludeTag']) {
         el(id).disabled = !annotations;
       }
       const page = [];
@@ -1886,7 +1890,9 @@
   };
   el('shelfFolderForm').onsubmit = e => { e.preventDefault(); return changeSource('add'); };
   el('shelfSourceRemove').onclick = () => changeSource('remove');
-  el('shelfTag').oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
+  for (const id of ['shelfTag','shelfExcludeTag']) {
+    el(id).oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
+  }
   el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
   el('shelfPendingBuild').onclick = () => load(true, undefined, false, {build:true});
   let densityFrame;
@@ -2157,8 +2163,8 @@
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
   function refreshMarkFilters() {
-    const {marked, tagged, noted, tag, color} = filters();
-    if (!(marked || tagged || noted || tag || color)) return;
+    const {marked, tagged, noted, tag, exclude_tag, color} = filters();
+    if (!(marked || tagged || noted || tag || exclude_tag || color)) return;
     clearTimeout(tagTimer);
     tagTimer = setTimeout(() => { if (active()) load(true); }, 180);
   }
