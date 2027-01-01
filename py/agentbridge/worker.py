@@ -76,7 +76,9 @@ def retry_pending() -> int:
     return remaining
 
 
-def encode(value, limit=MAX_FRAME) -> bytes:
+def encode(value, limit=None) -> bytes:
+    if limit is None:
+        limit = MAX_FRAME
     frame = (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode()
     if len(frame) > limit:
         raise FrameLimit('worker JSON 超过帧上限')
@@ -156,12 +158,10 @@ class _Child:
     """管道只由 I/O 线程持有。超时覆盖写和读，不依赖子进程配合退出。"""
 
     def __init__(self, *, panel=False):
-        self.frame_limit = MAX_FRAME
-        self.call_limit = MAX_CALLS
+        self.panel = None
         if panel:
             from . import worker_panel
-            self.frame_limit = worker_panel.MAX_FRAME
-            self.call_limit = worker_panel.MAX_CALLS
+            self.panel = worker_panel
         self.requests = queue.SimpleQueue()
         self.replies = queue.SimpleQueue()
         self.serial = 0
@@ -193,7 +193,8 @@ class _Child:
                 for frame in iter(self.requests.get, None):
                     writer.write(frame)
                     writer.flush()
-                    line = reader.readline(self.frame_limit + 1)
+                    limit = self.panel.MAX_FRAME if self.panel else MAX_FRAME
+                    line = reader.readline(limit + 1)
                     if not line:
                         break
                     self.replies.put(line)
@@ -208,17 +209,20 @@ class _Child:
         self.serial += 1
         tag = {'v': PROTOCOL, 'id': self.serial}
         deadline = time.monotonic() + timeout
-        frame = encode({**tag, **request}, self.frame_limit)
-        for count in range(self.call_limit + 1):
+        limit = self.panel.MAX_FRAME if self.panel else MAX_FRAME
+        calls = self.panel.MAX_CALLS if self.panel else MAX_CALLS
+        pack = partial(encode, limit=limit) if self.panel else encode
+        frame = pack({**tag, **request})
+        for count in range(calls + 1):
             self.requests.put(frame)
             try:
                 line = self.replies.get(timeout=max(0, deadline - time.monotonic()))
                 if line is None:
                     raise CliError('worker_crashed', FAILURES['worker_crashed'])
-                if len(line) > self.frame_limit:
+                if len(line) > limit:
                     raise CliError('worker_limit', FAILURES['worker_limit'])
                 reply = decode(line)
-                encode(reply, self.frame_limit)  # 拒绝转义孤代理字符等无法通过宿主 UTF-8 输出的值。
+                pack(reply)  # 拒绝转义孤代理字符等无法通过宿主 UTF-8 输出的值。
                 if not line.endswith(b'\n') or not isinstance(reply, dict):
                     raise ValueError('frame')
                 for key, value in tag.items():
@@ -244,10 +248,10 @@ class _Child:
                     return reply
                 if starting or set(reply) != {'call'} or not callback:
                     raise ValueError('reply')
-                if count == self.call_limit:
+                if count == calls:
                     break
                 answer = _host_call(callback, reply['call'], deadline)
-                frame = encode({**tag, **answer}, self.frame_limit)
+                frame = pack({**tag, **answer})
             except queue.Empty:
                 phase = '初始化' if starting else '调用'
                 raise CliError('worker_timeout', f'插件进程{phase}超时') from None
@@ -261,7 +265,7 @@ class _Child:
         """进程树停止后释放管道和临时目录。失败仍由 pending 队列接管。"""
         self.requests.put(None)
         if not self.stopped:
-            if self.frame_limit > MAX_FRAME:
+            if self.panel:
                 # 空闲面板读到 EOF 后先执行退役回调。阻塞中的请求仍由进程树兜底。
                 try:
                     self.proc.wait(timeout=0.4)
@@ -723,7 +727,9 @@ class Worker:
             if self.panel:
                 from . import worker_panel
                 limit = worker_panel.MAX_FRAME
-            encode(request, limit)
+                encode(request, limit)
+            else:
+                encode(request)
         except (TypeError, ValueError, RecursionError, OverflowError):
             raise CliError('bad_param', f'插件请求必须是 {limit // (1024 * 1024)} MiB 以内的 JSON') from None
         with self.lock:
