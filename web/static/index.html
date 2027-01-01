@@ -428,7 +428,7 @@ try{
             <button id="shelfMarked" class="ms-only" aria-pressed="false">● 已标记</button>
             <button id="shelfTagged" class="ms-only" aria-pressed="false">＃ 有标签</button>
             <button id="shelfClassify" class="ms-only" aria-expanded="false" aria-controls="shelfCriteria">分类与筛选 ▾</button>
-            <button id="shelfSearches" type="button" class="ms-only" aria-haspopup="dialog">历史与方案</button>
+            <button id="shelfSearches" type="button" class="ms-only" aria-haspopup="dialog" title="保存当前筛选，每次打开自动匹配新作品">智能收藏夹与历史</button>
             <button id="shelfInspire" type="button" class="ms-only" title="从当前筛选的全部图片中随机打开一张">随机灵感</button>
             <button id="shelfStacks" type="button" class="ms-only" aria-pressed="false" title="按生成批次折叠已加载的图片">同批堆叠</button>
             <select id="galKind" aria-label="媒体类型"><option value="">全部媒体</option><option value="image">图片</option><option value="video">视频</option><option value="json">工作流 JSON</option></select>
@@ -443,6 +443,7 @@ try{
                 <option value="black">黑色</option><option value="gray">灰色</option><option value="white">白色</option>
               </select></label>
               <label>标记颜色<select id="shelfColor"><option value="">全部标记色</option><option value="red">红色</option><option value="orange">橙色</option><option value="green">绿色</option><option value="blue">蓝色</option><option value="purple">紫色</option></select></label>
+              <label>评分<select id="shelfRating"><option value="">不限</option><option value="0">未评分</option><option value="5">5 分</option><option value="4">4 分及以上</option><option value="3">3 分及以上</option><option value="2">2 分及以上</option><option value="1">已评分</option></select></label>
               <select id="shelfFamily" class="ms-only" aria-label="模型家族"><option value="">全部模型</option><option>MOSS</option><option>K2</option><option>Anima</option><option>NAI</option><option>NAI 4.5</option><option>NAI 5</option></select>
               <button id="shelfMeta" class="ms-only" aria-pressed="false">带元数据</button>
               <label>缺失信息<select id="shelfMissing">
@@ -477,6 +478,7 @@ try{
         <fieldset id="shelfBulkBar" class="ms-line ms-only" aria-label="批量操作" hidden>
           <div id="shelfNormalActions" class="ms-line">
             <button id="shelfBatchFavorite">收藏</button><button id="shelfBatchUnfavorite">取消收藏</button>
+            <select id="shelfBatchRating" aria-label="批量评分"><option value="">批量评分</option><option value="5">5 分</option><option value="4">4 分</option><option value="3">3 分</option><option value="2">2 分</option><option value="1">1 分</option><option value="0">清除评分</option></select>
             <div id="shelfTagControls" class="ms-line">
               <select id="shelfTagMode" aria-label="标签操作"><option value="add">追加</option><option value="remove">移除</option><option value="set">替换</option></select>
               <input id="shelfTags" aria-label="批量标签" placeholder="多个标签用逗号分隔">
@@ -676,9 +678,10 @@ try{
       </div>
 
       <div class="card" id="shortcutCard">
-        <div class="row"><h2>图库快捷键</h2><button id="shortcutReset" type="button">恢复默认</button></div>
-        
-         <div id="galleryShortcutList" class="shortcut-list"></div>
+        <div class="row"><h2>工作台快捷键</h2><button id="shortcutReset" type="button">全部恢复默认</button></div>
+        <div id="workbenchShortcutList" class="shortcut-list"></div>
+        <h2>图库快捷键</h2>
+        <div id="galleryShortcutList" class="shortcut-list"></div>
         <div class="hint" id="shortcutStatus" role="status" aria-live="polite"></div>
       </div>
 
@@ -1048,6 +1051,11 @@ try{
       <div id="shelfDetailPath"></div>
       <div id="previewExportInfo" class="hint" hidden></div>
       <div id="shelfDetailStatus" role="status"></div>
+      <fieldset id="shelfRate" class="ms-line" aria-label="作品评分" hidden>
+        <span id="shelfScore" aria-live="polite"></span>
+        <div id="shelfScores" class="ms-line"></div>
+        <label><input id="shelfAutoNext" type="checkbox">评分后看下一张</label>
+      </fieldset>
       <div id="shelfModules"></div>
       <div id="shelfModelInfo" hidden></div>
       <div id="shelfDetailPanel" hidden>

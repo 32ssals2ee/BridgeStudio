@@ -1,4 +1,4 @@
-/* Gallery lightbox shortcuts. Bindings live in this browser (localStorage). */
+/* Shared workbench and lightbox shortcuts. Bindings live in this browser. */
 (function (win, doc) {
   'use strict';
   const STORAGE_KEY = 'bridge.gallery.shortcuts.v1';
@@ -12,9 +12,23 @@
     {id: 'zoomReset', label: '适应窗口', desc: '图片恢复适应窗口大小', def: 'Digit0'},
     {id: 'fullscreen', label: '全屏', desc: '进入或退出沉浸看图', def: 'KeyG'},
     {id: 'close', label: '关闭查看器', desc: '关闭图库详情弹层', def: ''},
+    ...[1, 2, 3, 4, 5].map(score => ({
+      id: 'rate' + score, label: '评 ' + score + ' 分', desc: '为当前作品评分', def: 'Digit' + score,
+    })),
   ];
-  const ACTION_IDS = ACTIONS.map(a => a.id);
-  const DEFAULT_KEYS = Object.freeze(ACTIONS.reduce((out, a) => ({...out, [a.id]: a.def}), {}));
+  const WORKBENCH = [
+    {id:'palette', label:'命令与索引搜索', desc:'查找工作流、命令或已索引图片', def:'Ctrl+KeyK'},
+    {id:'gen', label:'打开创作台', desc:'切回创作草稿', def:''},
+    {id:'queue', label:'打开任务中心', desc:'查看队列和失败任务', def:''},
+    {id:'gal', label:'打开图库', desc:'查看本地作品', def:''},
+  ];
+  const ALL = [...ACTIONS, ...WORKBENCH];
+  const ACTION_IDS = ALL.map(a => a.id);
+  const DEFAULT_KEYS = Object.freeze(Object.fromEntries(ALL.map(a => [a.id, a.def])));
+  const galleryKeys = values => Object.fromEntries(ACTIONS.map(a => [a.id, values[a.id]]));
+  const aliases = {ArrowLeft:'prev', PageUp:'prev', ArrowRight:'next', PageDown:'next',
+    ArrowUp:'zoomIn', Equal:'zoomIn', 'Shift+Equal':'zoomIn', NumpadAdd:'zoomIn',
+    ArrowDown:'zoomOut', Minus:'zoomOut', NumpadSubtract:'zoomOut', 'Meta+KeyK':'palette'};
   const MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Meta'];
   const RESERVED_CODES = new Set(['Escape', 'Tab', 'Enter', 'NumpadEnter', 'Space', 'F5', 'F11', 'F12']);
   const RESERVED_CTRL_CODES = new Set([
@@ -124,7 +138,7 @@
         const value = stored[id];
         if (value === '') { next[id] = ''; continue; }
         const normalized = parseCombo(value);
-        if (normalized && baseCode(normalized) !== 'Escape') next[id] = normalized;
+        if (normalized && !isReserved(normalized) && validFor(id, normalized)) next[id] = normalized;
       }
     }
     const used = new Set();
@@ -132,7 +146,7 @@
       const combo = next[id];
       if (!combo) continue;
       if (used.has(combo)) next[id] = used.has(DEFAULT_KEYS[id]) ? '' : DEFAULT_KEYS[id];
-      else used.add(combo);
+      if (next[id]) used.add(next[id]);
     }
     bindings = next;
   }
@@ -154,13 +168,26 @@
   }
 
   function actionForEvent(e) {
+    if (captureId || e?.isComposing || e?.target?.isContentEditable ||
+        ['INPUT','TEXTAREA','SELECT'].includes(e?.target?.tagName)) return '';
     const combo = comboFromEvent(e);
     if (!combo) return '';
     for (const action of ACTIONS) if (bindings[action.id] && bindings[action.id] === combo) return action.id;
-    const id = {ArrowLeft:'prev', PageUp:'prev', ArrowRight:'next', PageDown:'next',
-      ArrowUp:'zoomIn', Equal:'zoomIn', 'Shift+Equal':'zoomIn', NumpadAdd:'zoomIn',
-      ArrowDown:'zoomOut', Minus:'zoomOut', NumpadSubtract:'zoomOut'}[combo];
-    return id && bindings[id] === DEFAULT_KEYS[id] ? id : '';
+    const id = aliases[combo];
+    return id && id !== 'palette' && bindings[id] === DEFAULT_KEYS[id] ? id : '';
+  }
+
+  function workbenchAction(e) {
+    const combo = comboFromEvent(e);
+    if (captureId || !combo) return '';
+    const match = WORKBENCH.find(action => bindings[action.id] === combo);
+    if (match) return match.id;
+    return combo === 'Meta+KeyK' && bindings.palette === DEFAULT_KEYS.palette &&
+      !ACTIONS.some(action=>bindings[action.id]===combo) ? 'palette' : '';
+  }
+
+  function validFor(id, combo) {
+    return !WORKBENCH.some(action => action.id === id) || combo.split('+').some(key=>['Ctrl','Alt','Meta'].includes(key));
   }
 
   function isReserved(combo) {
@@ -180,7 +207,10 @@
     if (!normalized) return {ok: false, reason: 'invalid', message: '这个按键不能用作快捷键，请换一个。'};
     if (baseCode(normalized) === 'Escape') return {ok: false, reason: 'reserved', message: 'Esc 保留给取消 / 关闭，请换一个按键。'};
     if (isReserved(normalized)) return {ok: false, reason: 'reserved', message: '该按键被浏览器或系统占用，请换一个。'};
-    const conflict = ACTIONS.find(action => action.id !== actionId && bindings[action.id] === normalized);
+    if (!validFor(actionId, normalized)) return {ok:false, reason:'invalid', message:'工作台快捷键需要搭配 Ctrl、Alt 或 ⌘。'};
+    const conflict = ALL.find(action => action.id !== actionId && (
+      bindings[action.id] === normalized || (aliases[normalized] === action.id && bindings[action.id] === action.def) ||
+      (normalized === DEFAULT_KEYS[actionId] && aliases[bindings[action.id]] === actionId)));
     if (conflict) return {ok: false, reason: 'conflict', conflict: conflict.id,
       message: `「${label(normalized)}」已用于「${conflict.label}」，请先清除或换一个。`};
     if (bindings[actionId] === normalized) return {ok: true, combo: normalized};
@@ -209,7 +239,7 @@
   }
 
   function focusActionButton(actionId, role = 'key') {
-    const host = doc.getElementById && doc.getElementById('galleryShortcutList');
+    const host = doc.getElementById?.(WORKBENCH.some(a=>a.id===actionId) ? 'workbenchShortcutList' : 'galleryShortcutList');
     if (!host || typeof host.querySelectorAll !== 'function') return;
     const match = [...host.querySelectorAll('button[data-action-id]')].find(button =>
       button.getAttribute('data-action-id') === actionId && button.getAttribute('data-action-role') === role);
@@ -252,7 +282,7 @@
       const result = setKey(id, combo);
       if (!result.ok) { setStatus(result.message || '无法设置该快捷键', true); return; }
       stopCapture(false); renderSettings(); focusActionButton(id, 'key');
-      const action = ACTIONS.find(a => a.id === id);
+      const action = ALL.find(a => a.id === id);
       setStatus(`已把「${action.label}」设为 ${label(combo)}`);
     };
     doc.addEventListener('keydown', captureHandler, true);
@@ -264,7 +294,7 @@
     if (typeof doc.addEventListener !== 'function') return;
     doc.addEventListener('click', e => {
       if (!captureId) return;
-      const host = doc.getElementById && doc.getElementById('galleryShortcutList');
+      const host = doc.getElementById?.(WORKBENCH.some(a=>a.id===captureId) ? 'workbenchShortcutList' : 'galleryShortcutList');
       const target = e && e.target;
       if (host && typeof host.contains === 'function' && target && host.contains(target)) return;
       stopCapture(true);
@@ -275,14 +305,20 @@
   function renderSettings() {
     const host = doc.getElementById && doc.getElementById('galleryShortcutList');
     if (!host) return;
+    const workbench = doc.getElementById('workbenchShortcutList');
+    if (workbench) workbench.replaceChildren();
+    if (workbench && captureId) {
+      const area = WORKBENCH.some(a=>a.id===captureId) ? workbench : host;
+      area.after?.(doc.getElementById('shortcutStatus'));
+    }
     host.replaceChildren();
-    for (const action of ACTIONS) {
+    for (const action of ALL) {
       const row = doc.createElement('div'); row.className = 'shortcut-row';
       const info = doc.createElement('div'); info.className = 'shortcut-info';
       const title = doc.createElement('strong'); title.textContent = action.label;
-      const aliases = {prev:'← / Page Up',next:'→ / Page Down',zoomIn:'↑ / +',zoomOut:'↓ / −'};
+      const alternate = {prev:'← / Page Up',next:'→ / Page Down',zoomIn:'↑ / +',zoomOut:'↓ / −',palette:'⌘ + K'};
       const desc = doc.createElement('span'); desc.className = 'hint';
-      desc.textContent = action.desc + (aliases[action.id] && bindings[action.id]===action.def ? ' · '+aliases[action.id] : '');
+      desc.textContent = action.desc + (alternate[action.id] && bindings[action.id]===action.def ? ' · '+alternate[action.id] : '');
       info.append(title, desc);
       const current = bindings[action.id];
       const key = doc.createElement('button');
@@ -309,7 +345,7 @@
         renderSettings(); focusActionButton(action.id, 'key');
       };
       row.append(info, key, clear);
-      host.append(row);
+      (WORKBENCH.includes(action) ? workbench : host)?.append(row);
     }
     const reset = doc.getElementById && doc.getElementById('shortcutReset');
     if (reset && !reset._galleryShortcutsBound) {
@@ -343,14 +379,15 @@
 
   win.GalleryShortcuts = {
     actions: ACTIONS.map(a => ({...a})),
-    defaults: DEFAULT_KEYS,
+    defaults: Object.freeze(galleryKeys(DEFAULT_KEYS)),
     storageKey: STORAGE_KEY,
-    keys: () => ({...bindings}),
+    keys: () => galleryKeys(bindings),
     keyFor: id => bindings[id] || '',
     label,
     displayFor: id => bindings[id] ? label(bindings[id]) : '未设置',
     comboFromEvent,
     actionForEvent,
+    workbenchAction,
     setKey,
     clearKey,
     resetDefaults,

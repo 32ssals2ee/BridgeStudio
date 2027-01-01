@@ -1249,6 +1249,10 @@ function memoryView(row){
   line.append(badge,taskElement('code','job-id',id),
     taskElement('span','job-source',[source,when,row.run_count>1?('第 '+row.run_count+' 次提交'):'',row.output_count?('输出 '+row.output_count):''].filter(Boolean).join(' · ')),toggle);
   if(row.can_rerun)line.append(taskButton('重跑','',()=>rerunMemory(id)));
+  if(row.status==='error' && row.has_prompt && window.agentBridgePanels?.localAdmin?.()){
+    const target=$('#instanceSel')?.value;
+    if(target)line.append(taskButton('修复后重试','',()=>rerunMemory(id,target)));
+  }
   if(row.error)line.append(taskElement('p','job-notice','失败/取消原因：'+row.error));
   if(row.preview)line.append(taskElement('p','job-notice','提示词：'+row.preview));
   line.append(box);
@@ -1303,7 +1307,8 @@ function renderMemory(){
   for(const row of rows){
     const id=row.prompt_id;
     if(typeof id!=='string'||!id||next.has(id))continue;
-    const key=[row.status,row.source,row.run_count,row.output_count,row.can_rerun,row.error||'',row.preview||''].join('|');
+    const key=[row.status,row.source,row.run_count,row.output_count,row.can_rerun,row.has_prompt,
+      window.agentBridgePanels?.localAdmin?.(),$('#instanceSel')?.value,row.error||'',row.preview||''].join('|');
     let view=memoryRows.get(id);
     if(!view||view.key!==key){
       view?.request?.abort();
@@ -1348,15 +1353,22 @@ async function refreshMemory(){
   if(notice){notice.hidden=true;notice.textContent='';}
   renderMemory();
 }
-async function rerunMemory(pid){
+async function rerunMemory(pid,retryTarget){
   if(memoryBusy)return;
   if(!memoryState?.enabled)return toast('任务记忆功能已关闭');
   const question=pid?`按原参数重跑这条未完成任务？\n\n${pid}`:'按原参数重跑所有未完成任务？\n\n仍在排队/运行或已结束的会自动跳过。';
-  if(!confirm(question))return;
+  if(retryTarget && (!queueActive || !window.agentBridgePanels?.localAdmin?.() || retryTarget!==$('#instanceSel')?.value ||
+     !memoryState.items.some(row=>row.prompt_id===pid && row.status==='error'))){
+    return toast('任务状态或实例已变化，请刷新后重试');
+  }
+  const repair='已修复缺失的节点、模型或输入文件？将重新预检原参数，只重试这一条失败任务。\n\n'+pid;
+  if(!confirm(retryTarget?repair:question))return;
   memoryBusy=true;updateMemoryControls();
   const notice=$('#memoryNotice');
   try{
-    const result=await post('/api/queue/memory/rerun',pid?{prompt_id:pid}:{});
+    const body=pid?{prompt_id:pid}:{};
+    if(retryTarget)Object.assign(body,{retry_failed:true,target:retryTarget});
+    const result=await post('/api/queue/memory/rerun',body);
     const reran=Array.isArray(result?.reran)?result.reran.length:0;
     const failed=Array.isArray(result?.failed)?result.failed:[];
     const skipped=Number(result?.skipped)||0;
@@ -1365,13 +1377,15 @@ async function rerunMemory(pid){
     if(skipped)parts.push(`跳过 ${skipped} 条`);
     if(failed.length)parts.push(`失败 ${failed.length} 条`);
     toast(parts.join(' · ')||'没有需要重跑的任务',4500);
-    if(notice){
+    await refreshQueue();
+    if(notice && queueActive && (!retryTarget || retryTarget===$('#instanceSel')?.value)){
       notice.hidden=!failed.length;
       notice.textContent=failed.length?'部分任务重跑失败：'+failed.map(item=>`${item.prompt_id} · ${item.message||item.code||'失败'}`).join('；'):'';
     }
-    await refreshQueue();
   }catch(e){
     toast('重跑失败：'+e.message,4500);
-    if(notice){notice.hidden=false;notice.textContent='重跑失败：'+e.message;}
+    if(notice && queueActive && (!retryTarget || retryTarget===$('#instanceSel')?.value)){
+      notice.hidden=false;notice.textContent='重跑失败：'+e.message;
+    }
   }finally{memoryBusy=false;updateMemoryControls();}
 }

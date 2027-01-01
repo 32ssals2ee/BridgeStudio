@@ -183,6 +183,36 @@ def prepare(payload, scope):
     return _Prepared(tuple(clauses), tuple(args), sort, limit, context, anchor)
 
 
+def quick_page(db, prepared, scope, checkpoint):
+    """Use the image/date index to bound the rows examined, including when nothing matches."""
+    where = "c.kind='image'"
+    args = list(prepared.args)
+    if prepared.anchor:
+        revision, date, resource_id = prepared.anchor
+        if revision != checkpoint:
+            raise CliError('version_conflict', '索引已变化，请重新搜索。')
+        where += ' AND (c.created_at,c.resource_id) < (?,?)'
+        args.extend((date, resource_id))
+    window = prepared.limit
+    predicate = ' AND '.join(prepared.clauses)
+    rows = db.execute(f'''SELECT c.resource_id, c.version, c.created_at, c.slug, c.caption, c.last_status,
+        ({predicate}) AS matched FROM catalog_items c INDEXED BY catalog_kind WHERE {where}
+        ORDER BY c.created_at DESC, c.resource_id DESC LIMIT ?''', (*args, window + 1))
+    items = []
+    scanned = 0
+    token = None
+    for row in rows:
+        if scanned == window or len(items) == 12:
+            token = _cursor(prepared.context, checkpoint, last['created_at'], last['resource_id'])
+            break
+        last = row
+        scanned += 1
+        if row['matched']:
+            items.append(dict(scope=scope, resource_id=row['resource_id'], version=row['version'], kind='image',
+                              slug=row['slug'], caption=row['caption'], last_status=row['last_status']))
+    return dict(indexed_only=True, scope=scope, items=items, scanned=scanned, next_cursor=token)
+
+
 def query(db, prepared, scope):
     # 新导入可能与边界同秒，且随机资源 ID 会落在边界任意一侧。
     if prepared.anchor:

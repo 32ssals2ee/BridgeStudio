@@ -418,11 +418,13 @@ test('named filters round-trip the exact subfolder, dates, marks, order and miss
   $('shelfExcludeTag').value = 'draft,red';
   $('shelfColor').value = 'red'; $('shelfTone').value = 'blue'; $('shelfMatch').value = 'any';
   $('shelfMissing').value = 'positive'; $('shelfSort').value = 'oldest';
+  $('shelfRating').value = '3';
   for (const id of ['onlyFavorites','shelfMeta','shelfMarked','shelfTagged','shelfNoted']) $(id).ariaPressed = 'true';
   await h.load(true);
   const expected = h.log.reads.at(-1).q;
   assert.equal(expected.folder,'sub');
   assert.equal(expected.exclude_tag,'draft,red');
+  assert.equal(expected.rating,'3');
   const ui = await searches(h);
   ui.save('January'); ui.close.click();
   const reopened = harness();
@@ -436,6 +438,7 @@ test('named filters round-trip the exact subfolder, dates, marks, order and miss
   assert.equal(reopened.$('shelfNotice').textContent,'');
   assert.equal(expected.date_from,'2024-01-01');
   assert.equal(reopened.$('shelfDates').textContent,'2024-01-01 至 2024-01-31');
+  assert.equal(reopened.$('shelfRating').value,'3');
   await reopened.load(true);
   assert.deepEqual(reopened.log.reads.at(-1).q,expected);
   reopened.confirm = true;
@@ -1139,6 +1142,223 @@ test('fallback shortcut matching keeps defaults working without the customizatio
   assert.equal(log.details.at(-1).kind,'video');
   h.key('Numpad4'); await turn();
   assert.equal(log.details.at(-1).kind,'image');
+});
+
+test('rating detail buttons and shortcuts update one exact version without pixel reads or IME/external/failed advance', async () => {
+  const items = [row('a.png',{rating:0}),row('b.png',{rating:0}),row('c.png',{rating:0})];
+  const h = harness({items,noNotes:true}), {$,log} = h;
+  const settle = async () => { for (let i = 0; i < 8; i++) await turn(); };
+  const findNode = (root, predicate) => {
+    const pending = [root];
+    while (pending.length) {
+      const node = pending.shift();
+      if (predicate(node)) return node;
+      pending.push(...(node?.children || []));
+    }
+    return null;
+  };
+  $('instanceSel').value = 'default';
+  h.get = (name) => name === 'list'
+    ? {items:items.slice(0,2),count:3,more:true,pending:0,annotations:false,snapshot:'group-snapshot'} : undefined;
+  let failRating = false;
+  h.post = (name, body) => {
+    if (name !== 'batch' || body.action !== 'rate') throw Error('Unexpected POST ' + name);
+    if (failRating) return {
+      results:body.items.map(() => ({ok:false,code:'permission_denied',error:'评分被拒绝'})),
+      success:0,failed:body.items.length,
+    };
+    for (const item of items) if (body.items.some(ref =>
+      ref.scope === item.scope && ref.relative === item.relative && ref.version === item.version)) item.rating = body.rating;
+    return {results:body.items.map(() => ({ok:true,rating:body.rating})),success:body.items.length,failed:0};
+  };
+  await h.load(true);
+  assert.equal($('gal').children.length,2);
+  await h.frame(0).click();
+  await settle();
+  assert.equal($('shelfRate').hidden,false);
+  assert.equal($('shelfScore').textContent,'未评分');
+  assert.deepEqual($('shelfScores').children.map(choice => choice.value),['1','2','3','4','5','0']);
+  assert.equal($('shelfScores').children[0].title,'评 1 分（1）');
+  assert.equal($('shelfScores').children[4].title,'评 5 分（5）');
+  const detailReads = () => log.reads.filter(read => read.name === 'detail').length;
+  const before = detailReads();
+  await $('shelfScores').children[3].click();
+  await settle();
+  assert.deepEqual(log.writes.at(-1),{
+    name:'batch',action:'rate',rating:4,instance:'default',
+    items:[{scope:'A',relative:'a.png',version:'v-1'}],
+  });
+  assert.equal(items[0].rating,4);
+  assert.equal($('shelfScore').textContent,'4 分');
+  assert.equal($('shelfPosition').dataset.rating,'4 分');
+  assert.equal($('shelfScores').children[3].ariaPressed,'true');
+  assert.equal(detailReads(),before,'rating the open item must not reload metadata or original media');
+  assert.equal(findNode(h.card(0), node => node.classList?.contains('ms-rating')).textContent,'4 分');
+
+  const writes = log.writes.length;
+  h.key('2',{code:'Digit2',isComposing:true});
+  h.key('2',{code:'Digit2',target:Object.assign(new Element('input'),{tagName:'INPUT'})});
+  await settle();
+  assert.equal(log.writes.length,writes);
+
+  $('shelfClose').click();
+  const external = [row('vault.png',{external:true,source:'vault'}),row('upload.png',{external:true,source:'upload'})];
+  await h.shelf.open(external[0],external);
+  assert.equal($('shelfRate').hidden,true);
+  h.key('3',{code:'Digit3'});
+  await settle();
+  assert.equal(log.writes.length,writes);
+  $('shelfClose').click();
+
+  await h.shelf.open(items[0],items.slice(0,2));
+  await settle();
+  $('shelfAutoNext').checked = true;
+  failRating = true;
+  const beforeFailure = detailReads();
+  h.key('2',{code:'Digit2'});
+  await settle();
+  assert.equal(log.writes.at(-1).rating,2);
+  assert.equal($('shelfPosition').textContent,'1 / 2');
+  assert.equal(detailReads(),beforeFailure,'failed rating must not advance');
+  assert.match($('shelfDetailStatus').textContent,/评分被拒绝/);
+
+  failRating = false;
+  h.key('3',{code:'Digit3'});
+  await settle();
+  assert.equal(log.writes.at(-1).rating,3);
+  assert.equal($('shelfPosition').textContent,'2 / 2','auto-next stays inside the two loaded items');
+  assert.equal(log.reads.at(-1).name,'detail');
+  assert.equal(log.reads.at(-1).q.relative,'b.png');
+  assert.equal(log.reads.filter(read => read.name === 'list').length,1,'rating/advance must not reload the catalog page');
+
+  const atLast = detailReads();
+  h.key('4',{code:'Digit4'});
+  await settle();
+  assert.equal($('shelfPosition').textContent,'2 / 2');
+  assert.equal(detailReads(),atLast);
+  assert.match($('shelfDetailStatus').textContent,/已到本组最后一项/);
+});
+
+test('batch rating uses exact refs, refreshes an active rating filter and supports clearing', async () => {
+  const items = [row('a.png',{rating:5}),row('b.png',{rating:5}),row('c.png',{rating:5}),row('d.png',{rating:2})];
+  const h = harness({items,noNotes:true}), {$,log} = h;
+  const settle = async () => { for (let i = 0; i < 8; i++) await turn(); };
+  $('instanceSel').value = 'default';
+  h.get = (name,q) => {
+    if (name !== 'list') return undefined;
+    let found = items.filter(item => !q.scope || item.scope === q.scope);
+    if (q.rating) {
+      const minimum = Number(q.rating);
+      found = found.filter(item => item.kind !== 'json' && (minimum === 0 ? !item.rating : item.rating >= minimum));
+    }
+    return {items:found,count:found.length,more:false,pending:0,annotations:false,snapshot:'rated-snapshot'};
+  };
+  h.post = (name, body) => {
+    assert.equal(name,'batch');
+    assert.equal(body.action,'rate');
+    for (const item of items) {
+      if (body.items.some(ref => ref.scope === item.scope && ref.relative === item.relative && ref.version === item.version)) {
+        item.rating = body.rating;
+      }
+    }
+    return {results:body.items.map(() => ({ok:true,rating:body.rating})),success:body.items.length,failed:0};
+  };
+  await h.load(true);
+  $('shelfRating').value = '5';
+  await $('shelfRating').onchange();
+  assert.equal(log.reads.at(-1).q.rating,'5');
+  assert.equal(log.reads.at(-1).q.index_batch,'0','rating pages stay on the physical snapshot without metadata draining');
+  assert.equal($('gal').children.length,3);
+  $('shelfSelectMode').click();
+  const checkbox = figure => {
+    const pending = [figure];
+    while (pending.length) {
+      const node = pending.shift();
+      if (node?.type === 'checkbox') return node;
+      pending.push(...(node?.children || []));
+    }
+    return null;
+  };
+  for (let index = 0; index < 3; index++) {
+    const box = checkbox(h.card(index));
+    box.checked = true;
+    box.onchange();
+  }
+  $('shelfBatchRating').value = '3';
+  await $('shelfBatchRating').onchange({target:$('shelfBatchRating')});
+  await settle();
+  assert.equal($('shelfBatchRating').value,'','rating selector resets after dispatch');
+  const write = log.writes.at(-1);
+  assert.deepEqual([write.action,write.rating,write.instance],['rate',3,'default']);
+  assert.deepEqual(write.items.map(item => item.relative),['a.png','b.png','c.png']);
+  assert.deepEqual(write.items.map(item => item.version),['v-1','v-1','v-1']);
+  assert.equal(log.reads.at(-1).name,'list');
+  assert.equal(log.reads.at(-1).q.rating,'5');
+  assert.equal(log.reads.at(-1).q.snapshot,'rated-snapshot');
+  assert.equal($('gal').children.length,0,'rated-down items leave the active minimum-score view');
+  assert.deepEqual(items.map(item => item.rating),[3,3,3,2]);
+
+  $('shelfRating').value = '';
+  await $('shelfRating').onchange();
+  assert.equal($('gal').children.length,4);
+  const fourth = checkbox(h.card(3));
+  fourth.checked = true;
+  fourth.onchange();
+  $('shelfBatchRating').value = '0';
+  await $('shelfBatchRating').onchange({target:$('shelfBatchRating')});
+  await settle();
+  assert.equal(log.writes.at(-1).rating,0);
+  assert.equal(items[3].rating,0);
+  assert.equal(checkbox(h.card(3)).checked,false,'successful items leave the selection');
+});
+
+test('rating filter is disabled and cleared for JSON while remaining an indexed filter', async () => {
+  const h = harness({items:[row('a.png',{rating:4}),row('data.json',{kind:'json',rating:0})]}), {$,log} = h;
+  $('shelfRating').value = '4';
+  await $('shelfRating').onchange();
+  assert.equal(log.reads.at(-1).q.rating,'4');
+  assert.equal(log.reads.at(-1).q.index_batch,'0');
+  assert.equal($('shelfRating').disabled,false);
+  assert.match($('shelfClassify').textContent,/ · 1/);
+  $('galKind').value = 'json';
+  await $('galKind').onchange();
+  assert.equal($('shelfRating').disabled,true);
+  assert.equal($('shelfRating').value,'');
+  assert.ok(!('rating' in log.reads.at(-1).q));
+});
+
+test('single rating closes through the active minimum-score view without another media read', async () => {
+  const items = [row('a.png',{rating:5}),row('b.png',{rating:5})];
+  const h = harness({items,noNotes:true}), {$,log} = h;
+  const settle = async () => { for (let i = 0; i < 10; i++) await turn(); };
+  $('instanceSel').value = 'default';
+  h.get = (name,q) => {
+    if (name !== 'list') return undefined;
+    const min = Number(q.rating || 0);
+    const found = min ? items.filter(item => item.rating >= min) : items;
+    return {items:found,count:found.length,more:false,pending:0,annotations:false,snapshot:'one-rating'};
+  };
+  h.post = (name,body) => {
+    assert.equal(name,'batch');
+    for (const item of items) if (body.items.some(ref => ref.relative === item.relative)) item.rating = body.rating;
+    return {results:body.items.map(() => ({ok:true,rating:body.rating})),success:body.items.length,failed:0};
+  };
+  await h.load(true);
+  $('shelfRating').value = '5';
+  await $('shelfRating').onchange();
+  assert.equal($('gal').children.length,2);
+  await h.frame(0).click();
+  await settle();
+  const details = log.reads.filter(read => read.name === 'detail').length;
+  h.key('3',{code:'Digit3'});
+  await settle();
+  assert.equal(log.reads.filter(read => read.name === 'detail').length,details);
+  $('shelfClose').click();
+  await settle();
+  assert.equal(log.reads.at(-1).name,'list');
+  assert.equal(log.reads.at(-1).q.rating,'5');
+  assert.equal($('gal').children.length,1,'closed detail refreshes the active rating filter');
+  assert.deepEqual(items.map(item => item.rating),[3,5]);
 });
 test('comparison follows pointer until locked and resets independent panes',()=>{
   const h=harness(), {$}=h;

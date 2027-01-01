@@ -403,6 +403,11 @@ def api_queue_rerun(query, body):
         raise CliError(E_BAD_PARAM, "不接受查询参数，请在请求体中指定")
     if body is None:
         body = {}
+    if isinstance(body, dict) and "retry_failed" in body:
+        if (set(body) != {"prompt_id", "retry_failed", "target"} or body["retry_failed"] is not True
+                or not isinstance(body["target"], str) or not body["target"]):
+            raise CliError(E_BAD_PARAM, "修复后重试需要确认一条失败任务和当前实例")
+        return queue_memory.rerun_unfinished(queue_memory.require_id(body["prompt_id"]), retry_target=body["target"])
     if not isinstance(body, dict) or body.keys() - {"prompt_id"}:
         raise CliError(E_BAD_PARAM, "请求体只接受可选的 prompt_id")
     pid = body.get("prompt_id")
@@ -414,6 +419,7 @@ def api_queue_rerun(query, body):
 api_queue_memory.no_store = True
 api_queue_memory_detail.no_store = True
 api_queue_rerun.no_store = True
+api_queue_rerun.recheck_admin = True
 
 HANDLERS = {
     'api_job': api_job,

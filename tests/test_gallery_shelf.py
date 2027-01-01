@@ -1,5 +1,6 @@
 """Gallery integration through the real plugin host and an isolated state directory."""
 import base64
+import copy
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
@@ -58,6 +59,7 @@ class GalleryShelfTests(unittest.TestCase):
         data = tempfile.TemporaryDirectory(dir=HOME)
         self.addCleanup(data.cleanup)
         base = Path(data.name)
+        self.base = base
         self.output, self.other = base / 'out', base / 'external'
         self.src = self.output / 'night' / 'a.png'
         picture(self.src, 'orchard')
@@ -76,7 +78,8 @@ class GalleryShelfTests(unittest.TestCase):
             p.mkdir(parents=True, exist_ok=True)
             return p
         for mock in [patch.object(config, 'load', side_effect=load),
-                     patch.object(config, 'state_dir', side_effect=state)]:
+                     patch.object(config, 'state_dir', side_effect=state),
+                     patch.object(config, 'state_root', side_effect=lambda *, cfg=None: base / 'state')]:
             mock.start()
             self.addCleanup(mock.stop)
         context = plugins.request_context('admin', '127.0.0.1')
@@ -1159,6 +1162,219 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(self.post('batch', action='restore', items=[ref(row)])['failed'], 1)
         self.assertEqual(self.get('trash')['count'], 0)
 
+    def _rate(self, items, rating, instance=None):
+        return self.post('batch', action='rate', items=items, rating=rating,
+                         instance=instance or config.load()['active_instance'])
+
+    def shelf_db(self):
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        return shelf.database()
+
+    def test_rating_batch_is_versioned_partial_read_only_and_rejects_sidecars(self):
+        picture(self.output / 'night' / 'b.png', 'sunset')
+        picture(self.output / 'night' / 'c.png', 'quiet')
+        sidecar = self.output / 'workflow.json'
+        sidecar.write_text(json.dumps({'positive': 'cloud', 'negative': 'fog'}), encoding='utf8')
+        self.post('source', action='add', path=str(self.other))
+        rows = self.get('list', limit=100)['items']
+        by_key = {(row['scope'], row['relative'], row['kind']): row for row in rows}
+        default_scope = next(src['scope'] for src in self.get('sources')['items'] if src['default'])
+        extra_scope = next(src['scope'] for src in self.get('sources')['items'] if not src['default'])
+        a = by_key[default_scope, 'night/a.png', 'image']
+        b = by_key[default_scope, 'night/b.png', 'image']
+        c = by_key[default_scope, 'night/c.png', 'image']
+        video = by_key[default_scope, 'test.mp4', 'video']
+        json_item = next(row for row in self.get('list', kind='json')['items']
+                         if row['relative'] == 'workflow.json')
+        other = by_key[extra_scope, 'night/a.png', 'image']
+        self.assertTrue(all(row['rating'] == 0 for row in (a, b, c, video, other)))
+        self.assertNotIn('rating', json_item)
+        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in
+                  (self.output / 'night/a.png', self.output / 'night/b.png', self.output / 'night/c.png',
+                   self.output / 'test.mp4')}
+
+        opened, read_bytes = [], []
+
+        class Guarded:
+            def __init__(self, stream, path):
+                self.stream, self.path = stream, path
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *error):
+                return self.stream.__exit__(*error)
+
+            def fileno(self):
+                return self.stream.fileno()
+
+            def read(self, *args):
+                read_bytes.append(self.path)
+                return self.stream.read(*args)
+
+        original_open = Path.open
+        watched = set(before) | {self.other / 'night/a.png'}
+
+        def tracked(path, mode='r', *args, **kwargs):
+            stream = original_open(path, mode, *args, **kwargs)
+            if path in watched and mode == 'rb':
+                opened.append(path)
+                return Guarded(stream, path)
+            return stream
+
+        with patch.object(Path, 'open', tracked):
+            first = self._rate([ref(a), ref(b), ref(video), ref(c)], 5)
+        self.assertEqual((first['success'], first['failed']), (4, 0))
+        self.assertTrue(all(receipt == {'ok': True, 'rating': 5} for receipt in first['results']))
+        self.assertEqual(sorted(opened), sorted(set(opened)))
+        self.assertEqual(set(opened), watched - {self.other / 'night/a.png'})
+        self.assertEqual(read_bytes, [])
+        for path, state in before.items():
+            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), state)
+
+        stale = dict(ref(a), version='stale-version')
+        extra_field = dict(ref(a), trash_id='not-allowed')
+        missing = dict(ref(a), scope='missing-scope')
+        second = self._rate([ref(a), ref(other), stale, extra_field, ref(json_item), missing], 3)
+        self.assertEqual((second['success'], second['failed']), (2, 4))
+        self.assertEqual([receipt['ok'] for receipt in second['results']], [True, True, False, False, False, False])
+        self.assertEqual([row.get('code') for row in second['results'][2:]],
+                         ['version_conflict', 'bad_param', 'bad_param', 'source_stale'])
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        with shelf.database() as db:
+            rows = db.execute('SELECT scope,relative,version,score FROM ratings ORDER BY scope,relative,version').fetchall()
+        self.assertEqual(len(rows), 5)
+        self.assertEqual({tuple(row)[-1] for row in rows}, {3, 5})
+        self.assertFalse(any(row['relative'] == 'workflow.json' for row in rows))
+        self.assertEqual(self.get('detail', **ref(a))['rating'], 3)
+        self.assertEqual(self.get('list', scope=extra_scope, kind='image')['items'][0]['rating'], 3)
+
+    def test_rating_filters_combine_thresholds_unrated_json_versions_and_pages(self):
+        picture(self.output / 'night' / 'b.png', 'sunset')
+        picture(self.output / 'night' / 'c.png', 'quiet')
+        (self.output / 'workflow.json').write_text(
+            json.dumps({'positive': 'cloud', 'negative': 'fog'}), encoding='utf8')
+        rows = self.get('list', limit=100)['items']
+        by_name = {(row['relative'], row['kind']): row for row in rows}
+        a, b, c = (by_name[('night/a.png', 'image')], by_name[('night/b.png', 'image')],
+                   by_name[('night/c.png', 'image')])
+        video = by_name[('test.mp4', 'video')]
+        self.assertEqual(self._rate([ref(a)], 5)['success'], 1)
+        self.assertEqual(self._rate([ref(b), ref(video)], 3)['success'], 2)
+
+        expected = {0: {'night/c.png'}, 1: {'night/a.png', 'night/b.png', 'test.mp4'},
+                    3: {'night/a.png', 'night/b.png', 'test.mp4'},
+                    4: {'night/a.png'}, 5: {'night/a.png'}}
+        for threshold, names in expected.items():
+            with self.subTest(rating=0 if threshold == 0 else threshold):
+                page = self.get('list', kind='', rating=threshold, limit=100)
+                self.assertEqual({row['relative'] for row in page['items']}, names)
+                self.assertNotIn('workflow.json', {row['relative'] for row in page['items']})
+                self.assertTrue(all(row['kind'] != 'json' for row in page['items']))
+                self.assertEqual(page['count'], len(names))
+        self.assertEqual(self.get('list', kind='video', rating=0)['count'], 0)
+        self.assertEqual(self.get('list', kind='json', rating=0)['count'], 0)
+        self.assertEqual(self.get('list', kind='json', rating=1)['count'], 0)
+        self.assertEqual([row['relative'] for row in self.get('list', kind='video', rating=1)['items']],
+                         ['test.mp4'])
+        # Manual ratings replace the prior score for the same version.
+        self._rate([ref(a)], 4)
+        self.assertEqual(self.get('detail', **ref(a))['rating'], 4)
+        # Combined text, rating and folder filters keep their intersection.
+        self.assertEqual(self.get('list', q='sunset', rating=4)['count'], 0)
+        self.assertEqual(self.get('list', q='sunset', rating=3)['count'], 1)
+        self.assertEqual(self.get('list', q='quiet', rating=0)['count'], 1)
+        self.assertEqual(self.get('list', scope=a['scope'], folder='night', rating=3)['count'], 2)
+        for invalid in ('6', '-1', '01', 'true'):
+            with self.subTest(rating=invalid), self.assertRaises(CliError):
+                self.get('list', rating=invalid)
+        # Pages stay on one snapshot and use the same minimum-score predicate.
+        first = self.get('list', kind='image', rating=1, limit=1, index_batch=0)
+        self.assertTrue(first['more'])
+        seen = [first['items'][0]['relative']]
+        page = self.get('list', kind='image', rating=1, limit=1, offset=1,
+                        snapshot=first['snapshot'], index_batch=0)
+        seen.extend(row['relative'] for row in page['items'])
+        self.assertEqual(set(seen), {'night/a.png', 'night/b.png'})
+        self.assertEqual(self._rate([ref(a)], 0)['success'], 1)
+        self.assertEqual(self.get('detail', **ref(a))['rating'], 0)
+
+        # Ratings bind to the exact file generation. Replacement clears the
+        # visible score without deleting history for the old version.
+        self._rate([ref(a)], 5)
+        old_version = a['version']
+        replacement = self.output / 'replacement.png'
+        picture(replacement, 'changed')
+        os.replace(replacement, self.output / 'night/a.png')
+        refreshed = self.get('list', kind='image', refresh=1, limit=100)
+        new_a = next(row for row in refreshed['items'] if row['relative'] == 'night/a.png')
+        self.assertNotEqual(new_a['version'], old_version)
+        self.assertEqual(new_a['rating'], 0)
+        self.assertEqual(self.get('list', kind='image', rating=5)['count'], 0)
+        self._rate([ref(new_a)], 2)
+        self.assertEqual(self.get('detail', **ref(new_a))['rating'], 2)
+        with self.shelf_db() as db:
+            scores = db.execute('''SELECT version,score FROM ratings
+                                   WHERE scope=? AND relative='night/a.png' ORDER BY score''',
+                                (new_a['scope'],)).fetchall()
+        self.assertEqual([tuple(row) for row in scores], [(new_a['version'], 2), (old_version, 5)])
+
+    def test_rating_migrates_old_shelf_database_and_survives_recycle_restore(self):
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        item = ref(self.first())
+        path = shelf.folders._database_path(shelf.folders._home(), 'shelf.sqlite3')
+        with shelf.database() as db, sqlite_util.immediate_tx(db):
+            db.execute('DROP TABLE ratings')
+        sqlite_util.forget_schema(path, 'gallery.shelf.v3')
+        # Reopening the legacy shelf schema restores only missing DDL, not data.
+        self.assertEqual(self.get('list', kind='image')['items'][0]['rating'], 0)
+        self.assertEqual(self._rate([item], 5)['success'], 1)
+        raw = self.src.read_bytes()
+        recycled = self.post('batch', action='recycle', items=[item])
+        self.assertEqual(recycled['success'], 1)
+        trash = self.get('trash')['items'][0]
+        restored = self.post('batch', action='restore', items=[ref(trash)])
+        self.assertEqual(restored['success'], 1)
+        self.assertEqual(self.src.read_bytes(), raw)
+        current = next(row for row in self.get('list', kind='image')['items']
+                       if row['relative'] == item['relative'])
+        self.assertEqual(current['rating'], 5)
+        self.assertEqual(self.get('list', kind='image', rating=5)['count'], 1)
+
+    def test_rating_instance_switch_rolls_back_whole_batch_and_validates_plan(self):
+        picture(self.output / 'night' / 'b.png', 'sunset')
+        rows = self.get('list', kind='image')['items']
+        items = [ref(row) for row in rows]
+        instance = config.load()['active_instance']
+        for rating in (-1, 6, True, '5', 4.5):
+            with self.subTest(rating=rating), self.assertRaises(CliError):
+                self._rate(items, rating)
+        for bad in (dict(items=[]), dict(items=items * 101), dict(instance='')):
+            with self.subTest(plan=bad), self.assertRaises(CliError):
+                body = dict(action='rate', items=items, rating=4, instance=instance)
+                body.update(bad)
+                self.post('batch', **body)
+        with self.assertRaises(CliError) as error:
+            self._rate(items, 4, instance='another-instance')
+        self.assertEqual(error.exception.code, 'stale_root')
+
+        shelf = sys.modules[self.routes['GET', 'list'].__module__]
+        live = copy.deepcopy(config.load())
+        original = shelf._readable
+
+        def switch_after_check(path, version):
+            original(path, version)
+            live['active_instance'] = 'switched-mid-batch'
+
+        with patch.object(config, 'load', side_effect=lambda: copy.deepcopy(live)), \
+                patch.object(shelf, '_readable', switch_after_check):
+            with self.assertRaises(CliError) as error:
+                self._rate(items, 4)
+        self.assertEqual(error.exception.code, 'stale_root')
+        with shelf.database() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ratings').fetchone()[0], 0)
+
     def test_semantic_vectors_incremental_generation_and_prompt_filters(self):
         requests = []
 
@@ -1216,6 +1432,9 @@ class GalleryShelfTests(unittest.TestCase):
         self.assertEqual(len(invoke('search', query='海洋', filter='ORCHARD')['items']), 1)
         self.post('edit', **ref(found), positive='果园', negative='')
         self.post('batch', action='tags', items=[ref(found)], tags=['Blue'], mode='set')
+        self.assertEqual(self._rate([ref(found)], 4)['success'], 1)
+        ranked = invoke('search', query='海洋')['items'][0]
+        self.assertEqual((ranked['relative'], ranked['rating']), ('night/a.png', 4))
         for keyword in ('果园', 'blue'):
             self.assertEqual(len(invoke('search', query='海洋', filter=keyword)['items']), 1)
         self.assertFalse(invoke('search', query='海洋', filter='dust')['items'])
@@ -1228,6 +1447,8 @@ class GalleryShelfTests(unittest.TestCase):
         calls = len(requests)
         self.assertEqual(invoke('index')['ready'], 7)
         self.assertEqual(len(requests), calls + 1)
+        changed = invoke('search', query='海洋')['items'][0]
+        self.assertEqual((changed['relative'], changed['rating']), ('night/a.png', 0))
         with self.assertRaises(CliError):
             invoke('clear')
         self.assertTrue(invoke('clear', confirm=True)['cleared'])

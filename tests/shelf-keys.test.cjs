@@ -77,6 +77,7 @@ test('default bindings are numpad arrows and Delete, labels are readable, other 
   assert.deepEqual({...api.keys()}, {
     prev: 'Numpad4', next: 'Numpad6', zoomIn: 'Numpad8', zoomOut: 'Numpad2',
     favorite: '', delete: 'Delete', zoomReset: 'Digit0', fullscreen: 'KeyG', close: '',
+    rate1: 'Digit1', rate2: 'Digit2', rate3: 'Digit3', rate4: 'Digit4', rate5: 'Digit5',
   });
   assert.equal(api.label('Numpad4'), '小键盘 ←');
   assert.equal(api.label('Numpad6'), '小键盘 →');
@@ -133,7 +134,7 @@ test('settings card renders rows, records keys, cancels capture and clears or re
   const h = harness(), api = h.api;
   const host = h.ids.galleryShortcutList, status = h.ids.shortcutStatus, reset = h.ids.shortcutReset;
   const rows = () => host.children;
-  assert.equal(rows().length, 9);
+  assert.equal(rows().length, 14);
   const rowFor = label => rows().find(row => row.children[0].children[0].textContent === label);
   const keyButton = label => rowFor(label).children[1];
   assert.equal(keyButton('上一张').textContent, '小键盘 ←');
@@ -142,6 +143,10 @@ test('settings card renders rows, records keys, cancels capture and clears or re
   assert.equal(keyButton('缩小').textContent, '小键盘 ↓');
   assert.equal(keyButton('移入回收站').textContent, 'Delete');
   assert.equal(keyButton('收藏 / 取消收藏').textContent, '未设置');
+  for (let score = 1; score <= 5; score++) {
+    assert.equal(keyButton('评 ' + score + ' 分').textContent, String(score));
+    assert.equal(rowFor('评 ' + score + ' 分').children[2].disabled, false);
+  }
   assert.equal(rowFor('上一张').children[2].disabled, false);
   assert.equal(rowFor('收藏 / 取消收藏').children[2].disabled, true);
 
@@ -186,6 +191,94 @@ test('settings card renders rows, records keys, cancels capture and clears or re
   assert.equal(typeof reset.onclick, 'function');
 });
 
+test('rating defaults use Digit1 to Digit5 without taking Numpad or modifier shortcuts', () => {
+  const h = harness(), api = h.api;
+  const existingNumpad = {2: 'zoomOut', 4: 'prev'};
+  for (let score = 1; score <= 5; score++) {
+    assert.equal(api.keyFor('rate' + score), 'Digit' + score);
+    assert.equal(api.label('Digit' + score), String(score));
+    assert.equal(api.actionForEvent({code: 'Digit' + score, key: String(score)}), 'rate' + score);
+    assert.equal(api.actionForEvent({code: 'Numpad' + score, key: String(score)}), existingNumpad[score] || '');
+    assert.equal(api.actionForEvent({code: 'Digit' + score, ctrlKey: true}), '');
+    assert.equal(api.actionForEvent({code: 'Digit' + score, altKey: true}), '');
+  }
+  assert.equal(api.actionForEvent({code: 'Digit0', key: '0'}), 'zoomReset');
+  assert.equal(api.actionForEvent({code: 'KeyG', key: 'g'}), 'fullscreen');
+});
+
+test('rating bindings conflict with original actions and release their default digit when cleared', () => {
+  const h = harness(), api = h.api;
+  assert.equal(api.setKey('prev', 'Digit4').reason, 'conflict');
+  assert.equal(api.keyFor('prev'), 'Numpad4');
+  assert.equal(api.setKey('favorite', 'Digit3').reason, 'conflict');
+  assert.equal(api.keyFor('favorite'), '');
+  assert.equal(api.setKey('rate2', 'Numpad4').reason, 'conflict');
+  assert.equal(api.keyFor('rate2'), 'Digit2');
+  assert.equal(api.setKey('rate2', 'KeyF').ok, true);
+  assert.equal(api.actionForEvent({code: 'KeyF', key: 'f'}), 'rate2');
+  assert.equal(api.actionForEvent({code: 'Digit2'}), '');
+  assert.equal(api.setKey('favorite', 'Digit2').ok, true);
+  assert.equal(api.actionForEvent({code: 'Digit2'}), 'favorite');
+  api.resetDefaults();
+  assert.equal(api.actionForEvent({code: 'Digit2'}), 'rate2');
+  assert.equal(api.keyFor('favorite'), '');
+  assert.equal(api.setKey('rate1', 'Ctrl+Digit1').reason, 'reserved');
+  assert.equal(api.setKey('rate1', 'Escape').reason, 'reserved');
+});
+
+test('legacy saved shortcuts gain rating defaults and duplicate repair keeps one valid owner', () => {
+  const old = harness(JSON.stringify({version: 1, keys: {prev: 'KeyQ', favorite: 'KeyF'}}));
+  assert.equal(old.api.keyFor('prev'), 'KeyQ');
+  assert.equal(old.api.keyFor('favorite'), 'KeyF');
+  for (let score = 1; score <= 5; score++) assert.equal(old.api.keyFor('rate' + score), 'Digit' + score);
+
+  const duplicate = harness(JSON.stringify({version: 1, keys: {
+    prev: 'Digit1', rate1: 'Digit1', zoomIn: 'Digit1', rate2: 'KeyZ', delete: '',
+  }}));
+  assert.equal(duplicate.api.keyFor('prev'), 'Digit1');
+  assert.equal(duplicate.api.keyFor('rate1'), '');
+  assert.equal(duplicate.api.keyFor('zoomIn'), 'Numpad8');
+  assert.equal(duplicate.api.keyFor('rate2'), 'KeyZ');
+  assert.equal(duplicate.api.keyFor('delete'), '');
+});
+
+test('rating settings capture conflicts, cancel and reset independently', () => {
+  const h = harness(), api = h.api;
+  const rowFor = label => h.ids.galleryShortcutList.children.find(row =>
+    row.children[0].children[0].textContent === label);
+  const keyButton = label => rowFor(label).children[1];
+  keyButton('评 5 分').click();
+  assert.equal(keyButton('评 5 分').focused, true);
+  h.press({key: '1', code: 'Digit1'});
+  assert.match(h.ids.shortcutStatus.textContent, /已用于「评 1 分」/);
+  assert.equal(api.keyFor('rate5'), 'Digit5');
+  h.press({key: 'Escape', code: 'Escape'});
+  assert.match(h.ids.shortcutStatus.textContent, /已取消/);
+  keyButton('评 4 分').click();
+  h.press({key: 'r', code: 'KeyR'});
+  assert.equal(api.keyFor('rate4'), 'KeyR');
+  assert.equal(keyButton('评 4 分').textContent, 'R');
+  rowFor('评 4 分').children[2].click();
+  assert.equal(api.keyFor('rate4'), '');
+  assert.equal(keyButton('评 4 分').textContent, '未设置');
+  h.ids.shortcutReset.click();
+  assert.equal(api.keyFor('rate4'), 'Digit4');
+  assert.equal(api.keyFor('rate1'), 'Digit1');
+});
+
+test('rating digits and workbench shortcuts coexist without cross-group conflicts', () => {
+  const h = harness(), api = h.api;
+  if (typeof api.workbenchAction !== 'function') return;
+  assert.equal(api.workbenchAction({code: 'Digit1', key: '1'}), '');
+  assert.equal(api.actionForEvent({code: 'KeyK', ctrlKey: true}), '');
+  assert.equal(api.setKey('favorite', 'Ctrl+KeyK').reason, 'conflict');
+  assert.equal(api.setKey('gen', 'Digit2').reason, 'invalid');
+  assert.equal(api.setKey('gen', 'Alt+Digit2').ok, true);
+  assert.equal(api.keyFor('rate2'), 'Digit2');
+  assert.equal(api.actionForEvent({code: 'Digit2'}), 'rate2');
+  assert.equal(api.workbenchAction({code: 'Digit2', altKey: true}), 'gen');
+});
+
 test('reserved keys are rejected and blur/navigation cancels capture without hijacking input', () => {
   const h = harness(), api = h.api;
   for (const combo of ['Tab', 'Enter', 'Space', 'Ctrl+KeyW', 'Ctrl+KeyR', 'Alt+ArrowLeft', 'F5']) {
@@ -219,10 +312,83 @@ test('reserved keys are rejected and blur/navigation cancels capture without hij
   assert.equal(api.keyFor('favorite'), '');
 });
 
+test('workbench shortcuts require modifiers, persist, resolve aliases and reject cross-group conflicts', () => {
+  const h = harness(), api = h.api;
+  const press = (code, mods = {}) => ({code, key: code.startsWith('Key') ? code.slice(3).toLowerCase() : '',
+    ctrlKey:false, altKey:false, metaKey:false, shiftKey:false, ...mods});
+  assert.equal(api.workbenchAction(press('KeyK', {ctrlKey:true})), 'palette');
+  assert.equal(api.workbenchAction(press('KeyK', {metaKey:true})), 'palette');
+  assert.equal(api.workbenchAction(press('KeyK', {ctrlKey:true, altKey:true})), '');
+  assert.equal(api.keyFor('gen'), '');
+  assert.equal(api.setKey('gen', 'KeyG').reason, 'invalid');
+  assert.equal(api.setKey('gen', 'Ctrl+Digit1').reason, 'reserved');
+  assert.equal(api.setKey('gen', 'Ctrl+KeyU').ok, true);
+  assert.equal(api.workbenchAction(press('KeyU', {ctrlKey:true})), 'gen');
+  assert.equal(api.setKey('queue', 'Alt+KeyQ').ok, true);
+  assert.equal(api.setKey('gal', 'Ctrl+Alt+KeyG').ok, true);
+  assert.equal(api.workbenchAction(press('KeyQ', {altKey:true})), 'queue');
+  assert.equal(api.workbenchAction(press('KeyG', {ctrlKey:true, altKey:true})), 'gal');
+  const stored = JSON.parse(h.store.get(api.storageKey)).keys;
+  assert.equal(stored.gen, 'Ctrl+KeyU');
+  assert.equal(stored.queue, 'Alt+KeyQ');
+  assert.equal(stored.gal, 'Ctrl+Alt+KeyG');
+
+  assert.equal(api.setKey('queue', 'Ctrl+KeyU').reason, 'conflict');
+  assert.equal(api.keyFor('gen'), 'Ctrl+KeyU');
+  assert.equal(api.keyFor('queue'), 'Alt+KeyQ');
+  assert.equal(api.setKey('favorite', 'ArrowLeft').reason, 'conflict');
+  assert.equal(api.setKey('favorite', 'Meta+KeyK').reason, 'conflict');
+  assert.equal(api.setKey('palette', 'Meta+KeyK').ok, true);
+  assert.equal(api.workbenchAction(press('KeyK', {ctrlKey:true})), '');
+  assert.equal(api.workbenchAction(press('KeyK', {metaKey:true})), 'palette');
+  assert.equal(api.setKey('favorite', 'Meta+KeyK').reason, 'conflict');
+  api.resetDefaults();
+  assert.equal(h.store.has(api.storageKey), false);
+  assert.equal(api.keyFor('palette'), 'Ctrl+KeyK');
+  assert.equal(api.keyFor('gen'), '');
+  assert.equal(api.actionForEvent({...press('Numpad4'), target:{tagName:'INPUT'}}), '');
+  assert.equal(api.actionForEvent({...press('Numpad4'), isComposing:true}), '');
+});
+
+test('workbench settings render capture, reject conflicts and reset with the shared card', () => {
+  const h = harness(), api = h.api;
+  const host = h.ids.workbenchShortcutList;
+  const status = h.ids.shortcutStatus;
+  const rowFor = label => host.children.find(row => row.children[0].children[0].textContent === label);
+  const rows = () => host.children;
+  assert.equal(rows().length, 4);
+  assert.equal(rowFor('命令与索引搜索').children[1].textContent, 'Ctrl + K');
+  assert.match(rowFor('命令与索引搜索').children[0].children[1].textContent, /⌘ \+ K/);
+  assert.equal(rowFor('打开创作台').children[1].textContent, '未设置');
+  assert.equal(rowFor('打开创作台').children[2].disabled, true);
+
+  rowFor('打开创作台').children[1].click();
+  assert.match(status.textContent, /按下新的快捷键/);
+  assert.equal(rowFor('打开创作台').children[1].focused, true);
+  h.press({key:'G', code:'KeyG', altKey:true});
+  assert.equal(api.keyFor('gen'), 'Alt+KeyG');
+  assert.equal(rowFor('打开创作台').children[1].textContent, 'Alt + G');
+
+  rowFor('打开任务中心').children[1].click();
+  h.press({key:'G', code:'KeyG', altKey:true});
+  assert.match(status.textContent, /已用于/);
+  assert.equal(api.keyFor('queue'), '');
+  h.press({key:'Q', code:'KeyQ'});
+  assert.match(status.textContent, /需要搭配 Ctrl、Alt 或 ⌘/);
+  assert.equal(api.keyFor('queue'), '');
+
+  rowFor('打开创作台').children[2].click();
+  assert.equal(api.keyFor('gen'), '');
+  assert.equal(rowFor('打开创作台').children[1].textContent, '未设置');
+  h.ids.shortcutReset.click();
+  assert.equal(api.keyFor('palette'), 'Ctrl+KeyK');
+  assert.equal(rowFor('命令与索引搜索').children[1].textContent, 'Ctrl + K');
+});
+
 test('settings markup and header gear entry are wired in index.html', () => {
   assert.match(html, /id="headerSettings"[^>]*aria-label="打开设置"/);
   assert.match(html, /<symbol id="bi-gear"/);
-  assert.match(html, /id="shortcutCard"[\s\S]*?id="shortcutReset"[\s\S]*?id="galleryShortcutList"[\s\S]*?id="shortcutStatus"/);
+  assert.match(html, /id="shortcutCard"[\s\S]*?id="shortcutReset"[\s\S]*?id="workbenchShortcutList"[\s\S]*?id="galleryShortcutList"[\s\S]*?id="shortcutStatus"/);
   assert.doesNotMatch(html, /<button data-tab="set"/);
   assert.match(html, /<script src="\/static\/shelf-keys\.js" defer><\/script>/);
   assert.match(html, /id="shelfConfirm"[\s\S]*?id="shelfConfirmOk"[\s\S]*?回车确认/);

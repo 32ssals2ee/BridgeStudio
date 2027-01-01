@@ -7,14 +7,99 @@ const test = require('node:test');
 
 const root = join(__dirname, '..');
 
-function loadPalette(doc) {
-  const context = {console};
+function loadPalette(doc, extra = {}) {
+  const context = {console, URLSearchParams, AbortController, setTimeout, clearTimeout, ...extra};
   context.document = doc;
   context.window = context;
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(readFileSync(join(root, 'web/static/command-palette.js'), 'utf8'), context);
   return context;
+}
+
+function paletteElement(doc, tag = 'div', id = '') {
+  const listeners = {};
+  return {
+    tagName:String(tag).toUpperCase(), id, style:{}, children:[], value:'', hidden:false, disabled:false,
+    dataset:{}, attrs:{}, listeners, focused:false,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    focus() { this.focused = true; if (doc) doc.activeElement = this; },
+    scrollIntoView() { this.scrolls = (this.scrolls || 0) + 1; },
+    click() { return this.onclick?.({target:this, preventDefault(){}, stopPropagation(){}}); },
+    dispatch(type, event = {}) {
+      let prevented = false;
+      const item = {...event, target:event.target || this,
+        preventDefault() { prevented = true; event.preventDefault?.(); },
+        stopPropagation() {}};
+      for (const fn of listeners[type] || []) fn(item);
+      item.defaultPrevented = prevented;
+      return item;
+    },
+  };
+}
+
+function paletteHarness(options = {}) {
+  const doc = paletteElement(null, 'document');
+  doc.activeElement = paletteElement(doc, 'button');
+  doc.createElement = tag => paletteElement(doc, tag);
+  doc.body = paletteElement(doc, 'body');
+  const instance = paletteElement(doc, 'select', 'instanceSel');
+  instance.value = options.instance || 'local';
+  doc.getElementById = id => id === 'instanceSel' ? instance : null;
+  const tabs = {gen:[], queue:[], gal:[]};
+  doc.querySelectorAll = selector => selector === '#wfChips .chip' ? (options.chips || []) : [];
+  doc.querySelector = selector => {
+    const match = /^\[data-tab="([^"]+)"\]$/.exec(selector);
+    return match ? {click:() => tabs[match[1]]?.push(match[1])} : null;
+  };
+  const state = {
+    budget:options.budget ?? 200, background:options.background ?? 4, sending:options.sending ?? false,
+    localAdmin:options.localAdmin ?? true, hasIntake:options.hasIntake ?? true,
+    authLost:options.authLost ?? false,
+    opened:[], openTabs:[], requests:[],
+  };
+  const apiImpl = options.apiImpl || (() => Promise.resolve({
+    indexed_only:true, scope:'scope-1', items:[], scanned:0, next_cursor:null,
+  }));
+  const rootOptions = {
+    state,
+    BridgeSDK:{
+      isAuthLost:() => state.authLost,
+      api:async (path, opts) => {
+        const url = new URL(path, 'https://offline.invalid');
+        const call = {path, url, opts, params:Object.fromEntries(url.searchParams)};
+        state.requests.push(call);
+        return apiImpl(call);
+      },
+    },
+    MediaShelf:{indexLimit:() => state.budget},
+    MimiPerformance:{snapshot:() => ({backgroundConcurrency:state.background})},
+    agentBridgePanels:{
+      localAdmin:() => state.localAdmin,
+      list:() => state.hasIntake ? [{id:'intake'}] : [],
+      openTab:tab => state.openTabs.push(tab),
+    },
+    openIndexedImage:(options.openIndexedImage === false ? undefined :
+      ((row, scope) => state.opened.push({row, scope}))),
+  };
+  const ctx = loadPalette(doc, rootOptions);
+  const open = () => doc.dispatch('keydown', {
+    ctrlKey:true, metaKey:false, altKey:false, shiftKey:false, isComposing:false, repeat:false,
+    code:'KeyK', key:'k', target:doc.activeElement, defaultPrevented:false,
+  });
+  const overlay = () => doc.body.children[0];
+  const ui = () => {
+    const box = overlay().children[0];
+    return {input:box.children[0], list:box.children[1], status:box.children[2]};
+  };
+  const type = term => { const input = ui().input; input.value = term; input.dispatch('input'); };
+  const rows = () => ui().list.children;
+  const label = row => row.children[1]?.textContent || row.textContent || '';
+  return {doc, ctx, instance, state, tabs, open, overlay, ui, type, rows, label};
 }
 
 test('command palette filters commands by label, group and id', () => {
@@ -441,4 +526,176 @@ test('dependency form keeps comma constraints and extras intact', async () => {
   get('pkgInput').value = 'alpha>=2,<3\nbeta[x,y]==1.0,other';
   await get('pkgForm').handlers.submit({preventDefault() {}});
   assert.deepEqual(requests[0].packages, ['alpha>=2,<3', 'beta[x,y]==1.0', 'other']);
+});
+
+test('command palette lists live registered workflows and routes through the workflow chip', () => {
+  const clicks = [];
+  const chips = [
+    {dataset:{id:'moss'}, disabled:false, isConnected:true, firstChild:{textContent:'MOSS 图像'},
+      click() { clicks.push('moss'); }},
+    {dataset:{id:'off'}, disabled:true, isConnected:true, firstChild:{textContent:'停用流程'},
+      click() { clicks.push('off'); }},
+    {dataset:{id:'gone'}, disabled:false, isConnected:false, firstChild:{textContent:'旧流程'},
+      click() { clicks.push('gone'); }},
+  ];
+  const h = paletteHarness({chips});
+  const commands = h.ctx.BridgeCommandPalette.staticCommands().filter(c => c.group === '工作流');
+  assert.deepEqual([...commands.map(c => c.id)], ['workflow-moss', 'workflow-gone']);
+  assert.equal(commands[0].label, 'MOSS 图像');
+  commands[0].run();
+  assert.deepEqual(clicks, ['moss']);
+  assert.deepEqual(h.tabs.gen, ['gen']);
+  commands[1].run();
+  assert.deepEqual(clicks, ['moss']);
+  assert.deepEqual(h.tabs.gen, ['gen']);
+});
+
+test('command palette searches indexed images only on request, pages manually and opens only the selected original', async () => {
+  const resolvers = [];
+  const h = paletteHarness({apiImpl: () => new Promise(resolve => resolvers.push(resolve))});
+  h.open();
+  h.type('needle');
+  assert.equal(h.state.requests.length, 0, 'typing must not start an index request');
+  let searchRow = h.rows().find(row => h.label(row) === '搜索已索引图片中的“needle”');
+  assert.ok(searchRow);
+  searchRow.onclick();
+  await new Promise(setImmediate);
+  assert.equal(h.state.requests.length, 1);
+  const firstRequest = h.state.requests[0];
+  assert.equal(firstRequest.url.pathname, '/api/intake/assets');
+  assert.deepEqual(firstRequest.params, {
+    view:'image', indexed_only:'1', limit:'160', filters:JSON.stringify({q:'needle'}),
+  });
+  assert.equal(firstRequest.opts.cache, 'no-store');
+  assert.equal(firstRequest.opts.signal.aborted, false);
+  assert.equal(h.state.opened.length, 0);
+
+  resolvers[0]({indexed_only:true, scope:'scope-A', scanned:12, next_cursor:'cursor-A', items:[
+    {scope:'scope-A', resource_id:'r1', version:'v1', kind:'image', slug:'One', caption:'first', last_status:'available'},
+    {scope:'scope-A', resource_id:'r2', version:'v2', kind:'image', slug:'', caption:'Two', last_status:'available'},
+  ]});
+  await new Promise(setImmediate);
+  assert.equal(h.state.opened.length, 0, 'results must not open automatically');
+  assert.deepEqual(h.rows().map(h.label), ['One', 'Two', '继续查找更早的图片']);
+  assert.equal(h.ui().status.textContent, '从新到旧已检索 12 张 · 本页匹配 2 张');
+
+  h.rows()[2].onclick();
+  await new Promise(setImmediate);
+  assert.equal(h.state.requests.length, 2);
+  const secondRequest = h.state.requests[1];
+  assert.deepEqual(secondRequest.params, {
+    view:'image', indexed_only:'1', limit:'160', filters:JSON.stringify({q:'needle'}),
+    scope:'scope-A', cursor:'cursor-A',
+  });
+  resolvers[1]({indexed_only:true, scope:'scope-A', scanned:5, next_cursor:null, items:[
+    {scope:'scope-A', resource_id:'r3', version:'v3', kind:'image', slug:'Three', caption:'', last_status:'available'},
+  ]});
+  await new Promise(setImmediate);
+  assert.equal(h.state.opened.length, 0);
+  assert.deepEqual(h.rows().map(h.label), ['Three']);
+  assert.equal(h.ui().status.textContent, '从新到旧已检索 17 张 · 本页匹配 1 张');
+
+  h.rows()[0].onclick();
+  assert.equal(h.state.opened.length, 1);
+  assert.equal(h.state.opened[0].row.resource_id, 'r3');
+  assert.equal(h.state.opened[0].scope, 'scope-A');
+  assert.equal(h.overlay().style.display, 'none');
+});
+
+test('command palette chooses 160 or 24 image budget, cancels stale reads and validates index replies', async () => {
+  const cases = [
+    [{budget:200, background:4, sending:false}, '160'],
+    [{budget:4, background:4, sending:false}, '24'],
+    [{budget:200, background:1, sending:false}, '24'],
+    [{budget:200, background:4, sending:true}, '24'],
+  ];
+  for (const [options, limit] of cases) {
+    const h = paletteHarness({...options, apiImpl:async () => ({
+      indexed_only:true, scope:'scope', items:[], scanned:0, next_cursor:null,
+    })});
+    h.open();
+    h.type('needle');
+    h.rows().find(row => h.label(row).startsWith('搜索已索引图片'))?.onclick();
+    await new Promise(setImmediate);
+    assert.equal(h.state.requests[0]?.params.limit, limit);
+  }
+
+  for (const options of [{localAdmin:false}, {hasIntake:false}, {authLost:true}, {openIndexedImage:false}]) {
+    const h = paletteHarness(options);
+    h.open();
+    h.type('needle');
+    assert.equal(h.rows().some(row => h.label(row).startsWith('搜索已索引图片')), false);
+    assert.equal(h.state.requests.length, 0);
+  }
+  const hidden = paletteHarness();
+  hidden.doc.hidden = true;
+  hidden.open();
+  assert.equal(hidden.doc.body.children.length, 0);
+
+  for (const bad of [
+    {indexed_only:false, scope:'scope', items:[], scanned:0, next_cursor:null},
+    {indexed_only:true, scope:'scope', scanned:2, items:[{}, {}, {}], next_cursor:null},
+    {indexed_only:true, scope:'scope', scanned:161, items:[], next_cursor:null},
+  ]) {
+    const h = paletteHarness({apiImpl:async () => bad});
+    h.open();
+    h.type('needle');
+    h.rows()[0].onclick();
+    await new Promise(setImmediate);
+    assert.match(h.ui().status.textContent, /索引结果已变化/);
+    assert.equal(h.state.opened.length, 0);
+  }
+
+  let release;
+  const h = paletteHarness({apiImpl:() => new Promise(resolve => { release = resolve; })});
+  h.open();
+  h.type('needle');
+  h.rows()[0].onclick();
+  await new Promise(setImmediate);
+  const signal = h.state.requests[0].opts.signal;
+  h.ui().input.dispatch('keydown', {key:'Escape', isComposing:false});
+  assert.equal(signal.aborted, true);
+  assert.equal(h.overlay().style.display, 'none');
+  release({indexed_only:true, scope:'scope', items:[{
+    scope:'scope', resource_id:'late', version:'v', kind:'image', slug:'Late', caption:'', last_status:'available',
+  }], scanned:1, next_cursor:null});
+  await new Promise(setImmediate);
+  assert.equal(h.state.opened.length, 0);
+
+  let releaseInstance;
+  const changing = paletteHarness({apiImpl:() => new Promise(resolve => { releaseInstance = resolve; })});
+  changing.open();
+  changing.type('needle');
+  changing.rows()[0].onclick();
+  await new Promise(setImmediate);
+  changing.instance.value = 'another';
+  changing.instance.dispatch('change');
+  assert.equal(changing.state.requests[0].opts.signal.aborted, true);
+  releaseInstance({indexed_only:true, scope:'scope', items:[], scanned:0, next_cursor:null});
+  await new Promise(setImmediate);
+  assert.equal(changing.overlay().style.display, 'none');
+});
+
+test('command palette honors configured workbench shortcuts but never captures ordinary typing', () => {
+  const normal = paletteHarness();
+  const typing = paletteElement(normal.doc, 'input');
+  const captured = normal.doc.dispatch('keydown', {
+    ctrlKey:true, metaKey:false, altKey:false, shiftKey:false, isComposing:false, repeat:false,
+    code:'KeyK', key:'k', target:typing, defaultPrevented:false,
+  });
+  assert.equal(captured.defaultPrevented, false);
+  assert.equal(normal.doc.body.children.length, 0);
+
+  const h = paletteHarness();
+  const actions = {KeyG:'gen', KeyQ:'queue', KeyL:'gal'};
+  h.ctx.GalleryShortcuts = {workbenchAction:event => actions[event.code] || ''};
+  for (const [code, tab] of Object.entries(actions)) {
+    const result = h.doc.dispatch('keydown', {
+      ctrlKey:false, metaKey:false, altKey:true, shiftKey:false, isComposing:false, repeat:false,
+      code, key:code.slice(3).toLowerCase(), target:h.doc.activeElement, defaultPrevented:false,
+    });
+    assert.equal(result.defaultPrevented, true);
+    assert.deepEqual(h.tabs[tab], [tab]);
+  }
+  assert.equal(h.doc.body.children.length, 0);
 });

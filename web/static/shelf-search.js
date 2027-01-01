@@ -66,10 +66,10 @@ export async function sampleImage(page, snapshot, previous, sameVersion) {
 
 export function showSearch({instance, filter, apply, node, button}) {
   const dialog = node('dialog', 'ms-searches');
-  dialog.setAttribute('aria-label','搜索历史与筛选方案');
+  dialog.setAttribute('aria-label','智能收藏夹与搜索历史');
   const form = node('form');
   const name = node('input');
-  name.placeholder = '当前筛选方案名称';
+  name.placeholder = '智能收藏夹名称';
   name.setAttribute('aria-label', name.placeholder);
   name.maxLength = 60;
   name.required = true;
@@ -91,7 +91,7 @@ export function showSearch({instance, filter, apply, node, button}) {
     row.append(node('h2','',title), action);
     return row;
   };
-  dialog.append(header('筛选方案', button('关闭','关闭', () => dialog.close())), form, feedback, saved,
+  dialog.append(header('智能收藏夹', button('关闭','关闭', () => dialog.close())), form, feedback, saved,
     header('最近搜索', clear), history);
   function commit(data, message) {
     const persisted = write(instance, data);
@@ -111,10 +111,10 @@ export function showSearch({instance, filter, apply, node, button}) {
     history.replaceChildren();
     for (const plan of data.saved) {
       saved.append(entry(plan.name, {plan:plan.filter}, () => {
-        if (!window.confirm('删除筛选方案「' + plan.name + '」？')) return;
+        if (!window.confirm('删除智能收藏夹「' + plan.name + '」？')) return;
         const latest = read(instance);
         latest.saved = latest.saved.filter(item => item.name !== plan.name);
-        commit(latest, '方案已删除');
+        commit(latest, '智能收藏夹已删除');
       }));
     }
     for (const query of data.history) {
@@ -130,10 +130,10 @@ export function showSearch({instance, filter, apply, node, button}) {
   form.onsubmit = event => {
     event.preventDefault();
     const title = name.value.trim();
-    if (!title) { feedback.textContent = '请填写方案名称'; return; }
+    if (!title) { feedback.textContent = '请填写智能收藏夹名称'; return; }
     const data = read(instance);
     const rest = data.saved.filter(entry => entry.name !== title);
-    if (rest.length !== data.saved.length && !window.confirm('覆盖筛选方案「' + title + '」？')) return;
+    if (rest.length !== data.saved.length && !window.confirm('覆盖智能收藏夹「' + title + '」？')) return;
     data.saved = [{name:title, filter}, ...rest];
     name.value = '';
     commit(data, '已保存「' + title + '」');
