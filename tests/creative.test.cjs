@@ -163,7 +163,8 @@ async function studioHarness(state={},workflow,host={}){
     document:{body:node('body'),getElementById:get,createElement:node},
     window:{parent:{BridgeWorkshop:{workflow},...host},BridgeHelp:{button:()=>node('help')},addEventListener(){}},
     CreativeModel:m,StudioIcons:{},structuredClone,TextEncoder,
-    settingsView(){},library(){},assistant(){},setTimeout(){},clearTimeout(){},confirm:()=>true,
+    settingsView(){},library(){},assistant(){},syncCharacterView(){},drawCharacterBoard(){},
+    setTimeout(){},clearTimeout(){},confirm:()=>true,
     BridgeSDK:{
       BridgeChannel:class {
         on(){} post(name){h.calls.push(name);}

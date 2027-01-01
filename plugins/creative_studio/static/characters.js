@@ -2,9 +2,138 @@
 const variantLabels = {hair:'发型', age:'年龄状态', accessories:'装饰', other:'其他特征'};
 const undoByProject = new WeakMap();
 const tagsOf = value=>[...new Set(value.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean))];
+const searchable = actor=>[actor.title,actor.alias,actor.ip,actor.traits,actor.info,actor.category,...(actor.tags || [])];
 
-export function mountCharacters(root) {
+function portrait(actor,large=false) {
+  const frame=el('div',large?'actorPortrait enlarged':'actorPortrait');
+  const fallback=()=>{
+    const initial=[...(actor.title.trim() || '？')][0];
+    frame.replaceChildren(el('span','actorInitial',initial),el('small','','暂无预览'));
+  };
+  fallback();
+  if(/^data:image\/(png|jpeg|webp);base64,/.test(actor.image)) {
+    const image=el('img');
+    image.alt=actor.title;
+    image.loading=large?'eager':'lazy';
+    image.decoding='async';
+    image.onerror=fallback;
+    image.src=actor.image;
+    frame.replaceChildren(image);
+  } else if(actor.oc && actor.wardrobe?.preset) {
+    const preset=actor.wardrobe.preset;
+    import('./wardrobe.js').then(({resolveLook,previewNode})=>{
+      if(!frame.isConnected)return;
+      const {images}=resolveLook(actor,preset,S.doc.expressions);
+      const selected=images.find(item=>item.id===preset.previewId) || images[0];
+      if(!selected)return;
+      const image=previewNode(selected,actor.title);
+      image.onerror=fallback;
+      frame.replaceChildren(image);
+    }).catch(fallback);
+  }
+  return frame;
+}
+
+function cardActions(actor) {
+  const actions=row(btn('编辑',()=>editCharacter(actor),'','编辑 · '+actor.title),
+    actor.oc?btn('服装',()=>openCloset(actor),'','服装 · '+actor.title):null,
+    btn('用于创作',()=>useCharacter(actor),'primary','用于创作 · '+actor.title));
+  actions.classList.add('actorActions');
+  return actions;
+}
+
+function viewProfile(actor) {
+  const profile=el('div','actorProfile',portrait(actor,true));
+  const fields=[['角色类型',actor.oc?'原创角色（OC）':'普通角色'],['分类',actor.category],['标签',actor.tags?.join('、')],
+    ['别名',actor.alias],['所属作品',actor.ip],['简介',actor.info],['固定特征',actor.traits],['LoRA',actor.lora]];
+  for(const [label,value] of fields) {
+    if(value)profile.append(el('div','actorFact',hint(label),el('span','',value)));
+  }
+  dialog(actor.title,profile,cardActions(actor));
+}
+
+function mountBoard(root,doc,page) {
+  if(!document.getElementById('characterBoardStyle')) {
+    const sheet=el('link');
+    sheet.id='characterBoardStyle';
+    sheet.rel='stylesheet';
+    sheet.href='character-board.css';
+    document.head.append(sheet);
+  }
+  const actors=doc.characters;
+  const grid=el('div','actorGrid'),more=el('div','actorMore'),count=hint('');
+  count.setAttribute('aria-live','polite');
+  const undo=undoByProject.get(doc);
+  const create=btn('新建角色',()=>editCharacter(),'primary');
+  create.prepend(glyph('plus'));
+  const header=el('div','actorHeader',el('h1','','角色库'),count,
+    undo && (!undo.page || undo.page===page)?btn('撤销'+undo.label,()=>undoAction(doc,undo)):null,
+    btn('版本记录',revisions),create);
+  const query=field('','搜索角色名、别名、作品或标签',filter,'search');
+  const categories=[...new Set(actors.map(actor=>actor.category).filter(Boolean))];
+  const tags=[...new Set(actors.flatMap(actor=>actor.tags || []))];
+  const category=select([['','全部分类'],...categories],'',filter,'角色分类');
+  const tag=select([['','全部标签'],...tags],'',filter,'角色标签');
+  const types=el('div','subtabs');
+  let type='all',matches=[],offset=0;
+  for(const [key,title] of [['all','全部角色'],['oc','原创角色（OC）'],['other','普通角色']]) {
+    const tab=btn(title,()=>{type=key;filter();});
+    tab.dataset.type=key;
+    types.append(tab);
+  }
+  const tools=el('div','actorFilter',types,el('label','actorSearch',glyph('search'),query),category,tag);
+  root.replaceChildren(header,tools,grid,more);
+  function reset() {
+    type='all';
+    query.value=category.value=tag.value='';
+    filter();
+  }
+  function filter() {
+    for(const tab of types.children) {
+      const active=tab.dataset.type===type;
+      tab.classList.toggle('active',active);
+      tab.setAttribute('aria-pressed',String(active));
+    }
+    const term=query.value.trim().toLowerCase();
+    matches=actors.filter(actor=>{
+      if(type!=='all' && !!actor.oc!==(type==='oc'))return false;
+      if(category.value && actor.category!==category.value)return false;
+      if(tag.value && !actor.tags?.includes(tag.value))return false;
+      return !term || searchable(actor).join(' ').toLowerCase().includes(term);
+    });
+    count.textContent=matches.length===actors.length?'共 '+actors.length+' 位':matches.length+' / '+actors.length+' 位';
+    offset=0;
+    grid.replaceChildren();
+    appendCards();
+    if(!matches.length) {
+      const empty=el('div','actorEmpty',glyph(actors.length?'search':'image'),
+        el('h2','',actors.length?'没有匹配的角色':'还没有角色'),
+        actors.length?btn('清除筛选',reset):btn('新建第一个角色',()=>editCharacter(),'primary'));
+      grid.append(empty);
+    }
+  }
+  function appendCards() {
+    const batch=matches.slice(offset,offset+36);
+    for(const actor of batch) {
+      const open=btn('',()=>viewProfile(actor),'actorOpen','预览角色 · '+actor.title);
+      open.setAttribute('aria-label','预览角色 · '+actor.title);
+      const info=el('div','actorLabel',el('strong','',actor.title),actor.oc?el('span','actorOC','OC'):null);
+      const meta=el('div','actorMeta',actor.category || '未分类');
+      for(const name of (actor.tags || []).slice(0,3))meta.append(el('span','',name));
+      if(actor.tags?.length>3)meta.append(hint('+'+(actor.tags.length-3)));
+      open.append(portrait(actor),info,meta);
+      grid.append(el('article','actorCard',open,cardActions(actor)));
+    }
+    offset+=batch.length;
+    more.replaceChildren();
+    if(offset<matches.length)more.append(btn('加载更多角色',appendCards));
+  }
+  filter();
+}
+
+export function mountCharacters(root,fullPage=false) {
   const doc = S.doc, page = S.p;
+  if(fullPage)return mountBoard(root,doc,page);
   const actors = el('div','list'), faces = el('div','list');
   const query = field('','搜索角色或表情',draw,'search');
   const categories = [...new Set(doc.characters.map(actor=>actor.category).filter(Boolean))];
@@ -27,7 +156,7 @@ export function mountCharacters(root) {
     faces.replaceChildren();
     for(const actor of doc.characters) {
       if(category?.value && category.value!==actor.category)continue;
-      if(!matches([actor.title,actor.alias,actor.ip,actor.traits,actor.info,actor.category,...(actor.tags || [])]))continue;
+      if(!matches(searchable(actor)))continue;
       const entry = btn(actor.title,()=>{
         if(root.isConnected && page===S.p && doc===S.doc)useCharacter(actor);
       },'line grow');
@@ -172,12 +301,20 @@ function editCharacter(actor) {
   const outfits = area(draft.clothes.join('\n'),'服装，每行一套');
   const originalOutfits = outfits.value;
   let loading = false;
+  const thumbnail = el('img','actorThumb');
+  thumbnail.alt='角色参考图';
+  thumbnail.hidden=!draft.image;
+  if(draft.image)thumbnail.src=draft.image;
   const attach = btn('添加参考图',()=>pick('image/*',async file=>{
     if(loading)return;
     loading = true;
     try {
       draft.image = await previewImage(file,320);
-      if(attach.isConnected && modal.open)notify('已附图');
+      if(attach.isConnected && modal.open) {
+        thumbnail.src=draft.image;
+        thumbnail.hidden=false;
+        notify('已附图');
+      }
     } finally {
       loading = false;
     }
@@ -204,7 +341,7 @@ function editCharacter(actor) {
       next.wardrobe = {sets};
     }
     return next;
-  },[attach]);
+  },[thumbnail,attach]);
   dialog('角色资料',el('div','characterOptions',...inputs.slice(0,4),el('label','','角色分类',category),el('label','','标签',tags)),oc,forms,inputs[4],
     el('strong','','可变特征'),hint('每行一个选项，调用角色时按需选择。'),variants,
     el('label','characterField','文字服装',outfits),inputs[5],actions);
@@ -252,6 +389,10 @@ function insertSection(rowData,target,previousText,label) {
   }});
   if(modal.open)modal.close();
   S.mode = '写词';
+  if(S.characterView) {
+    S.tool='角色';
+    window.parent.agentBridgePanels.open('creative_studio');
+  }
   change(label,true);
 }
 
@@ -333,6 +474,7 @@ function useCharacter(actor,selected) {
     const text = checkChoice();
     if(update && target.text===text && JSON.stringify(previous)===JSON.stringify(choice)) {
       modal.close();
+      if(S.characterView)window.parent.agentBridgePanels.open('creative_studio');
       if(S.mode!=='写词')switchMode('写词');
       return;
     }
@@ -359,10 +501,19 @@ function useCharacter(actor,selected) {
     '第 '+(page.sections.indexOf(section)+1)+' 段 · '+section.title]),target?.id,
     id=>useCharacter(actor,targets.find(section=>section.id===id)),'本页角色段落') : null;
   const summary = [actor.ip,actor.info].filter(Boolean).join(' · ');
+  async function sendCharacter() {
+    const text=checkChoice();
+    await flush();
+    const info=await bridge.request('creative.inspect',{});
+    if(text!==checkChoice())throw Error('角色选择已变化，请重新确认');
+    if(!confirm('将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？'))return;
+    await bridge.request('creative.fill',{ticket:info.ticket,text,negative:''});
+    if(preview.isConnected)modal.close();
+  }
   const actions = row(actor.oc?btn('服装',()=>openCloset(actor,target)):null,
     target?btn('更新本页角色',()=>apply(true),'primary'):null,
     btn(target?'另插一段':'插入本页',()=>apply(false),target?'':'primary'),
-    btn('加入系列设定',addNotes),btn('编辑',()=>editCharacter(actor)));
+    btn('送创作台',sendCharacter),btn('加入系列设定',addNotes),btn('编辑',()=>editCharacter(actor)));
   const details = [picture.src && picture,summary && hint(summary),choose,
     previous.look && hint('此段已穿戴服装。点「服装」调整搭配，更新下方文字组合会卸下该套装。'),inputs,status,
     hint('本页提示词'),preview,actor.lora && hint(actor.lora),actions];
