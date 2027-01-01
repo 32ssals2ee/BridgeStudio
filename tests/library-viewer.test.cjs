@@ -1812,7 +1812,6 @@ test('[LV-20] every plugin page declares the shared viewer once and retired dial
     'plugins/previz/static/index.html',
     'plugins/tag_library/static/index.html',
     'plugins/toolflow/static/index.html',
-    'plugins/training/static/index.html',
   ];
   for (const page of pages) {
     const html = read(page);
@@ -1821,7 +1820,6 @@ test('[LV-20] every plugin page declares the shared viewer once and retired dial
     assert.match(tags[0], /\btype="module"/, page + ' must load library-viewer as a module');
   }
   assert.doesNotMatch(read('plugins/previz/static/index.html'), /pvRefLightbox/);
-  assert.doesNotMatch(read('plugins/training/static/index.html'), /\bid="viewer"/);
   const release = read('tools/source_release.py');
   for (const file of ['shelf-viewer.js', 'library-viewer.js', 'library-viewer.css', 'library-viewer.test.cjs']) {
     assert.ok(release.includes(file), file + ' must be registered in source_release.py');

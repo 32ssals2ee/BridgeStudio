@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(require.resolve('../plugins/training/static/index.html'), 'utf8');
 const script = fs.readFileSync(require.resolve('../plugins/training/static/app.js'), 'utf8');
-const sdk = fs.readFileSync(require.resolve('../web/static/bridge-sdk.js'), 'utf8');
-const bindings = fs.readFileSync(require.resolve('../web/static/agent-bindings.js'), 'utf8');
+const sdk = fs.readFileSync(require.resolve('../../web/static/bridge-sdk.js'), 'utf8');
+const bindings = fs.readFileSync(require.resolve('../../web/static/agent-bindings.js'), 'utf8');
 const ref = {scope:'lib', resource_id:'r1', version:'v1'};
 const config = {base:'base.safetensors', arch:'sd15', epochs:5, rank:16, learning_rate:0.0001, resolution:512};
 
@@ -63,7 +63,8 @@ async function panel(extra = {}) {
   };
   const host = {location:{origin:'http://localhost'}, CustomEvent:class {
     constructor(type, {detail}) { this.type = type; this.detail = detail; }
-  }, dispatchEvent:event => events.push(event)};
+  }, dispatchEvent:event => events.push(event),
+  postMessage:(message, targetOrigin) => events.push({...message, targetOrigin})};
   const context = {
     location:host.location, URL, URLSearchParams, AbortController, crypto:require('node:crypto').webcrypto,
     window:{parent:host, addEventListener:(type, fn) => { listeners[type] = fn; }},
@@ -102,7 +103,8 @@ async function panel(extra = {}) {
 
 test('authoritative state publishes to the same-origin host and stops on panel exit', async () => {
   const {events, context, listeners, calls} = await panel({active:true});
-  assert.equal(events[0].type, 'mimi:trainingstatus');
+  assert.equal(events[0].type, 'mimi:resourceload');
+  assert.equal(events[0].targetOrigin, 'http://localhost');
   assert.deepEqual({...events[0].detail}, {instance:'demo', active:true});
   listeners.pagehide();
   assert.equal(context.stopped, true);
@@ -301,7 +303,7 @@ test('resource collection and picture show frozen results without the training p
     Option:class extends Node { constructor(label, value) { super('option', label, value); } }});
   context.window = context.parent = context;
   for (const name of ['logic', 'app-core', 'app-styles', 'app-ingest', 'app-manage']) {
-    const file = require.resolve('../plugins/intake/static/' + name + '.js');
+    const file = require.resolve('../../plugins/intake/static/' + name + '.js');
     let source = fs.readFileSync(file, 'utf8');
     if (name === 'app-core') source = source.replace(
       "await import('/static/library-viewer.js')", 'await __loadViewer()');

@@ -83,14 +83,14 @@ class Space(unittest.TestCase):
         info = self.get(ROUTE)
         rows = {r['key']:r for r in info['categories']}
         self.assertTrue({'external','managed','examples','index','gallery','assets','ai','plugins',
-                         'training','trash'} <= rows.keys())
+                         'trash'} <= rows.keys())
+        self.assertNotIn('training', rows)
         self.assertEqual(rows['external']['bytes'], self.frame.stat().st_size)
         self.assertEqual(rows['media']['bytes'], 2 * self.frame.stat().st_size)
         self.assertEqual(rows['managed']['bytes'], 0)
         self.assertGreater(rows['examples']['bytes'], 0)
         self.assertGreater(rows['index']['bytes'], 0)
         self.assertGreaterEqual(rows['plugins']['bytes'], 4)
-        self.assertIsNone(rows['training']['bytes'])
         self.assertGreater(info['drives'][0]['total'], 0)
         result = self.manage('duplicates')
         self.assertEqual(result['scanned'], 2)  # one source is also linked by intake
@@ -109,7 +109,10 @@ class Space(unittest.TestCase):
         state = dict(instance=instance, active=False)
         usage = dict(bytes=80, entries=3, reclaimable=60, revision='training-version')
         calls = []
-        ctx = plugins.PluginContext('training', self.base, {}, permissions_decl={'fs': ['read', 'write']})
+        service = {'label': '训练临时文件', 'usage': 'training.usage', 'status': 'training.status', 'clear': 'clear'}
+        manifest = {'id': 'training', 'panel': {'storage': service}}
+        ctx = plugins.PluginContext('training', self.base, manifest, permissions_decl={'fs': ['read', 'write']})
+        ctx._worker = SimpleNamespace(panel=True, closed=False)
         ctx.register_capability('training.usage', lambda: usage, admin_only=True, scope='local')
         ctx.register_capability('training.status', lambda: state, admin_only=True, scope='local')
 
@@ -152,7 +155,7 @@ class Space(unittest.TestCase):
             self.reject('forbidden', 'clear', **fields)
         fields = preview()
         providers.remove(ctx)
-        self.reject('not_found', 'clear', **fields)
+        self.reject('bad_param', 'clear', **fields)
         providers.append(ctx)
         fields = preview()
         with patch.object(storage.time, 'monotonic', return_value=10**12):
