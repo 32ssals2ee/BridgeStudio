@@ -397,20 +397,26 @@ _SORTS = {
     'folder': ' ORDER BY i.scope, i.relative COLLATE NOCASE, i.relative',
 }
 _PAGE = ' LIMIT :limit OFFSET :offset'
-_CATALOG = 'FROM catalog.gallery_current i'
+_CATALOG = 'FROM catalog.media_index i'
 _MEDIA = _CATALOG + ' LEFT JOIN media m USING(scope,relative,version)'
-_PARSED = 'FROM media m CROSS JOIN catalog.gallery_current i USING(scope,relative,version)'
+_PARSED = 'FROM media m CROSS JOIN catalog.media_index i USING(scope,relative,version)'
 
 
 def _page_source(db, candidates, args):
     # Choose inside the same read transaction as the query. Current cursors
     # keep the ordered index and sparse lookup plans. Only pinned older pages
     # need the bounded before-images from the history view.
-    older = db.execute('''SELECT 1 FROM catalog.gallery_versions v JOIN catalog.gallery_history h
-        ON h.storage=v.storage AND h.generation>v.generation WHERE v.snapshot_id=:snapshot LIMIT 1''',
-        args).fetchone()
-    if older:
-        return candidates.replace('catalog.gallery_current', 'catalog.gallery_files')
+    version = db.execute('''SELECT v.storage, EXISTS(
+        SELECT 1 FROM catalog.gallery_history h WHERE h.storage=v.storage AND h.generation>v.generation)
+        FROM catalog.gallery_versions v WHERE v.snapshot_id=:snapshot''', args).fetchone()
+    if not version:
+        raise CliError('stale', '图库快照已过期，请刷新。')
+    if version[1]:
+        args['storage'] = args['snapshot']
+        return candidates.replace('catalog.media_index', 'catalog.gallery_files')
+    # Joining the version view inside CROSS JOIN makes SQLite scan all files
+    # before probing sparse metadata. Bind the physical key for this read only.
+    args['storage'] = version[0]
     return candidates
 
 
@@ -712,7 +718,7 @@ def _list_page(q, *, streaming, verify_hint):
         candidates = _MEDIA
         if tone:
             candidates += ' LEFT JOIN tones t USING(scope,relative,version)'
-        candidates += ' WHERE i.snapshot_id=:snapshot'
+        candidates += ' WHERE i.snapshot_id=:storage'
         if tone:
             candidates += " AND i.kind='image'"
         if dates:
