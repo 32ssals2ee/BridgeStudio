@@ -260,6 +260,7 @@ function render(){
   $('modes').replaceChildren(...['写词',...(S.pre?.available?['构图']:[]),'区域','分镜','反推'].map(t=>btn(t,()=>switchMode(t),S.mode===t?'active':'')));
   syncSceneDesk();
   drawPages();library();editor();assistant();preview();
+  if(S.characterView)drawCharacterBoard();
 }
 async function revisions(){
   await flush();const data=await api('history');
@@ -492,12 +493,14 @@ function install(r){
 async function boot(){
   const [config,data]=await Promise.all([api('settings'),api('state')]);
   S.config=config;await discoverCreativeTools(data);install(data);
+  bridge.on('bridge.library',()=>syncCharacterView());
+  syncCharacterView();
   window.resumeWorkflow=run(receiveWorkflow);
   bridge.post('creative.ready',{});
   $('commands').replaceChildren(btn('资料',()=>document.body.classList.toggle('toggleLeft')),
     btn('历史',revisions),btn('出图记录与续提',()=>jobsView()),btn('AI',()=>document.body.classList.toggle('toggleRight')),
     btn('设置',settingsView));
-  await window.resumeWorkflow();
+  if(!S.characterView)await window.resumeWorkflow();
 }
 window.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();run(flush)();}
