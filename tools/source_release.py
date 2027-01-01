@@ -15,7 +15,7 @@ PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello 
 GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
     'plugins/creative_studio/static': ('index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js characters.js '
-                                       'wardrobe.js wardrobe-editor.js wardrobe.css character-board.css'),
+                                       'wardrobe.js wardrobe-editor.js shared-wardrobe.js wardrobe.css character-board.css'),
     '.github/workflows': 'offline.yml',
     '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md AGENTS.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
     'bin': 'agent.cmd comfyctl.cmd comfyctl-web.cmd galleryctl.cmd promptctl.cmd upgrade.cmd 允许手机访问.cmd',
@@ -89,6 +89,7 @@ GROUPS['py/agentbridge/services'] += ' batch_worker.py'
 GROUPS['tests'] += ' test_batch_worker.py test_batch_http.py test_batch_prepared.py test_batch_gateway.py'
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
 GROUPS['tests'] += ' test_creative_wardrobe.py creative-wardrobe.test.cjs'
+GROUPS['tests'] += ' test_creative_shared_wardrobe.py creative-shared-wardrobe.test.cjs'
 GROUPS['tests'] += ' inspector-ui.test.cjs'
 GROUPS['web/static'] += ' creative-bridge.js workspaces.js workspaces.css'
 GROUPS['tests'] += ' workspaces.test.cjs workspace-startup.test.cjs'
