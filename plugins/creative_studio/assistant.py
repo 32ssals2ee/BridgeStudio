@@ -4,6 +4,7 @@ from contextlib import closing, nullcontext
 import ctypes
 import ipaddress
 import json
+import math
 import os
 import re
 import threading
@@ -74,7 +75,141 @@ def tokens(value):
     return len(value) - ascii_count + (ascii_count + 3) // 4
 
 
-def _events(response, cancel):
+def _finite_number(value, limit=10**12):
+    if type(value) is bool or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if not math.isfinite(value) or value < 0 or value > limit:
+        return None
+    return value
+
+
+def _rate(value, label):
+    if value is None or value == '':
+        return None
+    amount = _finite_number(value, 10**9)
+    require(amount is not None, f'{label}须为非负数字，单位为每百万 token')
+    return round(amount, 12)
+
+
+def _budget(value):
+    if value is None or value == '':
+        return None
+    amount = _finite_number(value)
+    require(amount is not None, '预算须为非负数字')
+    return round(amount, 12)
+
+
+def _currency(value):
+    require(isinstance(value, str), '币种须为三位字母代码')
+    value = value.strip().upper()
+    require(re.fullmatch(r'[A-Z]{3}', value), '币种须为三位字母代码，例如 USD 或 CNY')
+    return value
+
+
+def _money(value):
+    amount = _finite_number(value)
+    return None if amount is None else round(amount, 12)
+
+
+def _token_count(value):
+    if type(value) is bool or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0 or value > 10**12:
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    return int(value)
+
+
+def _message_tokens(messages):
+    total = 0
+    for message in messages:
+        content = message.get('content', '')
+        if isinstance(content, list):
+            content = ''.join(part.get('text', '') for part in content
+                              if isinstance(part, dict) and part.get('type') == 'text'
+                              and isinstance(part.get('text'), str))
+        total += tokens(content if isinstance(content, str) else '') + 4
+    return total
+
+
+def _usage_cost(input_tokens, output_tokens, total_tokens, input_rate, output_rate):
+    cost = 0.0
+    used = False
+    for count, rate in ((input_tokens, input_rate), (output_tokens, output_rate)):
+        if count is None:
+            continue
+        if count and rate is None:
+            return None
+        if rate is not None:
+            cost += count * rate / 1_000_000
+            used = True
+    if input_tokens is None and output_tokens is None and total_tokens is not None:
+        if input_rate is None or output_rate is None or input_rate != output_rate:
+            return None
+        cost += total_tokens * input_rate / 1_000_000
+        used = True
+    if not used:
+        if total_tokens == 0 and input_rate is not None and output_rate is not None:
+            return 0.0
+        return None
+    return round(cost, 12)
+
+
+def _budget_view(currency, budget, provider_cost, estimated_cost, unknown_calls, calls,
+                 provider_calls, estimated_calls, input_tokens, output_tokens):
+    provider_cost = round(provider_cost, 12)
+    estimated_cost = round(estimated_cost, 12)
+    known_cost = round(provider_cost + estimated_cost, 12)
+    remaining = over_budget = None
+    reached = False
+    warning = None
+    if budget is not None:
+        remaining = round(max(0.0, budget - known_cost), 12)
+        over_budget = round(max(0.0, known_cost - budget), 12)
+        reached = known_cost >= budget
+        if reached:
+            warning = f'已达或超过预算：已知累计 {currency} {known_cost:g}，预算 {currency} {budget:g}'
+            if unknown_calls:
+                warning += f'；另有 {unknown_calls} 次调用费用未知，未计入累计'
+    unknown_note = (f'{unknown_calls} 次调用费用未知，未计入累计。' if unknown_calls else None)
+    return dict(currency=currency, budget=budget, calls=calls, provider_calls=provider_calls,
+                estimated_calls=estimated_calls, unknown_calls=unknown_calls,
+                provider_cost=provider_cost, estimated_cost=estimated_cost, known_cost=known_cost,
+                remaining=remaining, over_budget=over_budget, reached=reached,
+                warning=warning, unknown_note=unknown_note, input_tokens=input_tokens,
+                output_tokens=output_tokens)
+
+
+def _capture_usage(value, receipt):
+    if not isinstance(value, dict):
+        return
+    usage = receipt.setdefault('usage', {})
+    for key, aliases in (('input', ('prompt_tokens', 'input_tokens')),
+                         ('output', ('completion_tokens', 'output_tokens'))):
+        for alias in aliases:
+            count = _token_count(value.get(alias))
+            if count is not None:
+                usage[key] = count
+                break
+    total = _token_count(value.get('total_tokens'))
+    if total is not None:
+        usage['total'] = total
+    cost = _money(value.get('cost'))
+    if cost is None:
+        cost = _money(value.get('total_cost'))
+    if cost is not None:
+        receipt['provider_amount'] = cost
+        currency = value.get('currency') or value.get('cost_currency')
+        if isinstance(currency, str) and currency.strip():
+            receipt['provider_currency'] = currency.strip().upper()[:16]
+
+
+_USAGE = threading.local()
+
+
+def _events(response, cancel, receipt=None):
     raw = bytearray()
     total = 0
     finished = False
@@ -96,6 +231,8 @@ def _events(response, cancel):
             js = json.loads(line)
             if js.get('error'):
                 raise ModelError('模型返回错误，回复未完成')
+            if receipt is not None:
+                _capture_usage(js.get('usage'), receipt)
             if js.get('choices'):
                 choice = js['choices'][0]
                 yield from _delta(choice)
@@ -104,9 +241,15 @@ def _events(response, cancel):
     if tail == b'[DONE]':
         return
     if tail:
-        choice = json.loads(tail)['choices'][0]
-        yield from _delta(choice)
-        finished |= bool(choice.get('finish_reason') or choice.get('message'))
+        js = json.loads(tail)
+        if js.get('error'):
+            raise ModelError('模型返回错误，回复未完成')
+        if receipt is not None:
+            _capture_usage(js.get('usage'), receipt)
+        if js.get('choices'):
+            choice = js['choices'][0]
+            yield from _delta(choice)
+            finished |= bool(choice.get('finish_reason') or choice.get('message'))
     require(finished)
 
 
@@ -119,28 +262,44 @@ def _delta(choice):
         yield text(delta['content'], 60000)
 
 
-def _rejects_option(response, options):
+def _rejected_options(response, options):
     if not options or response.status_code not in (400, 422):
-        return False
+        return set()
     sample = bytearray()
     for chunk in response.iter_content(chunk_size=512):
         sample.extend(chunk[:4096-len(sample)])
         if len(sample) >= 4096:
             break
     reason = sample.decode('utf-8', 'replace').lower()
-    return any(name in reason for name in options) and bool(re.search(
+    rejected = bool(re.search(
         r'unsupported|not supported|does not support|unknown|unrecognized|not allowed|not permitted|'
         r'extra_forbidden|unexpected|invalid|不支持|未知参数', reason))
+    if not rejected:
+        return set()
+    matched = set()
+    for key, value in options.items():
+        names = {key.lower()}
+        if isinstance(value, dict):
+            names.update(str(name).lower() for name in value)
+        if any(name in reason for name in names):
+            matched.add(key)
+    return matched
+
+
+def _rejects_option(response, options):
+    return bool(_rejected_options(response, options))
 
 
 def stream(model, messages, cancel):
     import requests
+    receipt = getattr(_USAGE, 'receipt', None)
     key = protect(model.get('sealed'), True)
     headers = {'Accept': 'text/event-stream'}
     if key:
         headers['Authorization'] = 'Bearer ' + key
     url = endpoint(model['url'])
     options = effort_fields(model, urlsplit(url).hostname)
+    options['stream_options'] = {'include_usage': True}
     body = dict(model=model['model'], messages=messages, stream=True)
     with requests.Session() as client:
         client.trust_env = False
@@ -148,11 +307,18 @@ def stream(model, messages, cancel):
             with client.post(url+'/chat/completions', json={**body, **options}, headers=headers,
                              timeout=(8, 45), stream=True, allow_redirects=False) as response:
                 if response.status_code == 200:
-                    yield from _events(response, cancel)
+                    if receipt is not None:
+                        receipt['accepted'] = True
+                    yield from _events(response, cancel, receipt)
+                    if receipt is not None:
+                        receipt['finished'] = True
                     return
-                if _rejects_option(response, options):
-                    options = {}
-                    model['_compat'] = True
+                rejected = _rejected_options(response, options)
+                if rejected:
+                    for name in rejected:
+                        options.pop(name, None)
+                    if rejected - {'stream_options'}:
+                        model['_compat'] = True
                     continue
                 raise ModelError(f'模型请求失败（HTTP {response.status_code}），请检查模型、权限和参数。')
 
@@ -190,6 +356,203 @@ class Assistant:
         self.tasks = {}
         self.lock = threading.Lock()
 
+    @staticmethod
+    def _billing_config(con):
+        value = Assistant._get_private(con, 'billing', {})
+        currency = value.get('currency', 'USD') if isinstance(value, dict) else 'USD'
+        if (not isinstance(currency, str) or not re.fullmatch(r'[A-Za-z]{3}', currency.strip())):
+            currency = 'USD'
+        else:
+            currency = currency.strip().upper()
+        budget = _finite_number(value.get('budget')) if isinstance(value, dict) else None
+        return dict(currency=currency, budget=None if budget is None else round(budget, 12))
+
+    @staticmethod
+    def _get_private(con, key, default=None):
+        row = con.execute('SELECT value FROM private WHERE k=?', (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    @staticmethod
+    def _usage_table(con):
+        con.execute("""CREATE TABLE IF NOT EXISTS ai_calls(
+          id TEXT PRIMARY KEY, task TEXT NOT NULL, stamp INTEGER NOT NULL,
+          model_id TEXT, model TEXT, agent INTEGER NOT NULL, turn INTEGER NOT NULL,
+          fallback INTEGER NOT NULL, status TEXT NOT NULL, currency TEXT NOT NULL,
+          provider_currency TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
+          total_tokens INTEGER, usage_source TEXT NOT NULL, cost_source TEXT NOT NULL,
+          input_rate REAL, output_rate REAL, provider_cost REAL, estimated_cost REAL, unknown_reason TEXT,
+          duration_ms INTEGER NOT NULL)""")
+        con.execute('CREATE INDEX IF NOT EXISTS ai_calls_currency ON ai_calls(currency, stamp)')
+        con.execute('CREATE INDEX IF NOT EXISTS ai_calls_provider ON ai_calls(provider_currency, stamp)')
+
+    def _billing_summary(self, con, include_recent=False):
+        self._usage_table(con)
+        config = self._billing_config(con)
+        currency = config['currency']
+        row = con.execute("""
+          SELECT COUNT(*),
+            COALESCE(SUM(CASE WHEN provider_cost IS NOT NULL AND provider_currency=:currency
+                              THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN provider_cost IS NOT NULL AND provider_currency=:currency
+                              THEN provider_cost ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN NOT (provider_cost IS NOT NULL AND provider_currency=:currency)
+                               AND currency=:currency AND estimated_cost IS NOT NULL
+                              THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN NOT (provider_cost IS NOT NULL AND provider_currency=:currency)
+                               AND currency=:currency AND estimated_cost IS NOT NULL
+                              THEN estimated_cost ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN NOT (provider_cost IS NOT NULL AND provider_currency=:currency)
+                               AND NOT (currency=:currency AND estimated_cost IS NOT NULL)
+                              THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN currency=:currency THEN COALESCE(input_tokens,0) ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN currency=:currency THEN COALESCE(output_tokens,0) ELSE 0 END),0)
+          FROM ai_calls WHERE currency=:currency OR provider_currency=:currency
+        """, {'currency': currency}).fetchone()
+        result = _budget_view(currency, config['budget'], row[2], row[4], row[5], row[0],
+                              row[1], row[3], row[6], row[7])
+        if include_recent:
+            fields = ('id', 'task', 'stamp', 'model_id', 'model', 'agent', 'turn', 'fallback',
+                      'status', 'currency', 'provider_currency', 'input_tokens', 'output_tokens',
+                      'total_tokens', 'usage_source', 'cost_source', 'input_rate', 'output_rate',
+                      'provider_cost', 'estimated_cost', 'unknown_reason', 'duration_ms')
+            recent = []
+            for values in con.execute("""
+                SELECT id, task, stamp, model_id, model, agent, turn, fallback, status, currency,
+                       provider_currency, input_tokens, output_tokens, total_tokens, usage_source,
+                       cost_source, input_rate, output_rate, provider_cost, estimated_cost,
+                       unknown_reason, duration_ms
+                FROM ai_calls WHERE currency=? OR provider_currency=?
+                ORDER BY stamp DESC, rowid DESC LIMIT 30
+            """, (currency, currency)):
+                item = dict(zip(fields, values))
+                item['agent'] = bool(item['agent'])
+                item['fallback'] = bool(item['fallback'])
+                recent.append(item)
+            result['recent'] = recent
+        return result
+
+    def _record_invocation(self, item, model, turn, fallback, input_estimate, receipt,
+                           output, duration_ms, status):
+        currency = item.get('billing_currency')
+        if not currency:
+            with self.store.db() as con:
+                currency = self._billing_config(con)['currency']
+        input_rate = _money(model.get('input_rate'))
+        output_rate = _money(model.get('output_rate'))
+        receipt = receipt or {}
+        usage = receipt.get('usage') if isinstance(receipt.get('usage'), dict) else {}
+        provider_input = _token_count(usage.get('input'))
+        provider_output = _token_count(usage.get('output'))
+        provider_total = _token_count(usage.get('total'))
+        provider_cost = _money(receipt.get('provider_amount'))
+        accepted = bool(receipt.get('accepted') or output or status == 'done')
+        if provider_input is not None or provider_output is not None or provider_total is not None:
+            accepted = True
+        output_estimate = tokens(output) if output else 0
+        if provider_input is not None or provider_output is not None:
+            input_tokens = provider_input if provider_input is not None else (
+                input_estimate if accepted else None)
+            output_tokens = provider_output if provider_output is not None else (
+                output_estimate if accepted else None)
+            total_tokens = provider_total
+            if total_tokens is None and input_tokens is not None and output_tokens is not None:
+                total_tokens = input_tokens + output_tokens
+            usage_source = ('provider' if provider_input is not None and provider_output is not None
+                            else 'mixed')
+        elif provider_total is not None:
+            input_tokens = output_tokens = None
+            total_tokens = provider_total
+            usage_source = 'provider'
+        elif accepted:
+            input_tokens = input_estimate
+            output_tokens = output_estimate
+            total_tokens = input_tokens + output_tokens
+            usage_source = 'estimated'
+        else:
+            input_tokens = output_tokens = total_tokens = None
+            usage_source = 'unknown'
+        estimated_cost = _usage_cost(input_tokens, output_tokens, total_tokens,
+                                     input_rate, output_rate)
+        provider_currency = receipt.get('provider_currency')
+        if not isinstance(provider_currency, str) or not provider_currency.strip():
+            provider_currency = currency or ''
+        provider_currency = provider_currency.strip().upper()[:16]
+        unknown_reason = None
+        if provider_cost is None and estimated_cost is None:
+            if input_tokens is not None and input_tokens and input_rate is None:
+                unknown_reason = '未配置输入费率'
+            elif output_tokens is not None and output_tokens and output_rate is None:
+                unknown_reason = '未配置输出费率'
+            elif total_tokens is not None and input_tokens is None and output_tokens is None:
+                unknown_reason = ('缺少输入与输出用量拆分'
+                                  if input_rate is not None and output_rate is not None
+                                  else '未配置输入或输出费率')
+            else:
+                unknown_reason = '没有可用用量'
+        elif provider_cost is not None and provider_currency != currency and estimated_cost is None:
+            unknown_reason = '供应商费用币种与预算币种不同'
+        cost_source = ('provider' if provider_cost is not None and provider_currency == currency
+                       else 'estimated' if estimated_cost is not None else 'unknown')
+        task_id = item.get('id') or item.setdefault('_ledger_id', uid())
+        call_id = f"{task_id}:{item.get('_call_seq', 0) + 1}"
+        record = dict(id=call_id, task=str(task_id), stamp=int(time.time()),
+                      model_id=str(model.get('id') or ''), model=str(model.get('model') or ''),
+                      agent=bool('agent' in model), turn=turn, fallback=bool(fallback),
+                      status=status, currency=currency, provider_currency=provider_currency,
+                      input_tokens=input_tokens, output_tokens=output_tokens,
+                      total_tokens=total_tokens, usage_source=usage_source, cost_source=cost_source,
+                      input_rate=input_rate, output_rate=output_rate,
+                      provider_cost=provider_cost, estimated_cost=estimated_cost,
+                      unknown_reason=unknown_reason, duration_ms=max(0, int(duration_ms)))
+        influenced = False
+        with self.store.db() as con:
+            record['currency'] = currency
+            if not record['provider_currency']:
+                record['provider_currency'] = currency
+            self._usage_table(con)
+            cursor = con.execute("""
+                INSERT OR IGNORE INTO ai_calls(
+                  id, task, stamp, model_id, model, agent, turn, fallback, status, currency,
+                  provider_currency, input_tokens, output_tokens, total_tokens, usage_source,
+                  cost_source, input_rate, output_rate, provider_cost, estimated_cost,
+                  unknown_reason, duration_ms
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (record['id'], record['task'], record['stamp'], record['model_id'], record['model'],
+                  int(record['agent']), record['turn'], int(record['fallback']), record['status'],
+                  record['currency'], record['provider_currency'], record['input_tokens'],
+                  record['output_tokens'], record['total_tokens'], record['usage_source'],
+                  record['cost_source'], record['input_rate'], record['output_rate'],
+                  record['provider_cost'], record['estimated_cost'], record['unknown_reason'],
+                  record['duration_ms']))
+            influenced = cursor.rowcount > 0
+        item['_call_seq'] = item.get('_call_seq', 0) + 1
+        calls = item.setdefault('calls', [])
+        if not any(call.get('id') == record['id'] for call in calls):
+            calls.append(record)
+        return record if influenced else None
+
+    def _task_cost(self, item, currency):
+        provider_cost = estimated_cost = 0.0
+        provider_calls = estimated_calls = unknown_calls = 0
+        input_tokens = output_tokens = 0
+        for call in item.get('calls', []):
+            if call.get('currency') == currency:
+                input_tokens += call.get('input_tokens') or 0
+                output_tokens += call.get('output_tokens') or 0
+            provider = (call.get('provider_cost') is not None
+                        and call.get('provider_currency') == currency)
+            if provider:
+                provider_calls += 1
+                provider_cost += call['provider_cost']
+            elif call.get('currency') == currency and call.get('estimated_cost') is not None:
+                estimated_calls += 1
+                estimated_cost += call['estimated_cost']
+            else:
+                unknown_calls += 1
+        return _budget_view(currency, None, provider_cost, estimated_cost, unknown_calls,
+                            len(item.get('calls', [])), provider_calls, estimated_calls,
+                            input_tokens, output_tokens)
+
     def settings(self, payload=None):
         with self.store.db() as con:
             models = []
@@ -199,12 +562,15 @@ class Assistant:
                 else:
                     models.append(dict(id=item['id'], model=item['model'], url=item['url'],
                                        effort=item.get('effort','default'), template=item.get('template',False),
-                                       context=item.get('context', 0), keyed=bool(item['sealed'])))
+                                       context=item.get('context', 0), keyed=bool(item.get('sealed')),
+                                       input_rate=_money(item.get('input_rate')),
+                                       output_rate=_money(item.get('output_rate'))))
             if payload and payload.get('models_only') is True:
                 return dict(models=models)
             return dict(models=models, memory=self.store.get(con, 'memory', ''),
                         enabled=self.store.get(con, 'enabled', False),
-                        memory_version=self.store.get(con,'memory_version',0))
+                        memory_version=self.store.get(con,'memory_version',0),
+                        billing=self._billing_summary(con, include_recent=True))
 
     def agents(self, _=None):
         agents = local_agents.discover()
@@ -231,6 +597,21 @@ class Assistant:
                 self.store.put(con, 'memory', text(payload['memory'], 8000))
                 self.store.put(con, 'enabled', payload.get('enabled') is True)
                 self.store.put(con, 'memory_version',self.store.get(con,'memory_version',0)+1)
+            elif any(key in payload for key in ('billing', 'currency', 'budget')):
+                changes = payload.get('billing', {})
+                require(isinstance(changes, dict) and set(changes) <= {'currency', 'budget'},
+                        '费用设置只接受币种和预算')
+                changes = dict(changes)
+                if 'currency' in payload:
+                    changes['currency'] = payload['currency']
+                if 'budget' in payload:
+                    changes['budget'] = payload['budget']
+                current = self._billing_config(con)
+                if 'currency' in changes:
+                    current['currency'] = _currency(changes['currency'])
+                if 'budget' in changes:
+                    current['budget'] = _budget(changes['budget'])
+                self.store.put(con, 'billing', current)
             else:
                 models = self.store.get(con, 'models', [])
                 if binding:
@@ -251,11 +632,24 @@ class Assistant:
                         current['effort'] = payload['effort']
                     if 'template' in payload:
                         current['template'] = payload['template'] is True
+                    for key, label in (('input_rate', '输入费率'), ('output_rate', '输出费率')):
+                        if key in payload:
+                            value = _rate(payload[key], label)
+                            if value is None:
+                                current.pop(key, None)
+                            else:
+                                current[key] = value
                 else:
                     model = text(payload.get('model'), 150).strip()
                     require(model and sum('agent' not in m for m in models) < 24)
-                    models.append(dict(id=uid(), model=model, url=endpoint(payload['url']),
-                                       sealed=protect(text(payload.get('key', ''), 2048).strip())))
+                    item = dict(id=uid(), model=model, url=endpoint(payload['url']),
+                                sealed=protect(text(payload.get('key', ''), 2048).strip()))
+                    for key, label in (('input_rate', '输入费率'), ('output_rate', '输出费率')):
+                        if key in payload:
+                            value = _rate(payload[key], label)
+                            if value is not None:
+                                item[key] = value
+                    models.append(item)
                 self.store.put(con, 'models', models)
         if 'remove' in payload:
             with self.lock:
@@ -341,12 +735,41 @@ class Assistant:
         return chain, messages, options, cards, materials
 
     def estimate(self, p):
-        _, messages, options, cards, materials = self._prepare(p)
-        parts = [m['content'] for m in messages]
-        if p.get('image'):
-            parts[-1] = parts[-1][0]['text']
-        return dict(tokens=sum(tokens(part) + 4 for part in parts), cards=len(cards),
-                    skills=tokens(materials) + (tokens(craft.block()) if options['craft'] else 0))
+        chain, messages, options, cards, materials = self._prepare(p)
+        input_tokens = _message_tokens(messages)
+        with self.store.db() as con:
+            budget = self._billing_summary(con)
+        primary = chain[0]
+        currency = budget['currency']
+        input_rate = _money(primary.get('input_rate'))
+        estimated = (round(input_tokens * input_rate / 1_000_000, 12)
+                     if input_rate is not None else None)
+        unknown = []
+        if 'agent' in primary:
+            unknown.append('本机 Agent 的用量为文本推算，客户端可能另行计费')
+        if input_rate is None:
+            unknown.append('未配置输入费率')
+        if _money(primary.get('output_rate')) is None:
+            unknown.append('未配置输出费率')
+        unknown.append('仅估算首轮输入，输出、图片和后续查询未计入')
+        projected = round(budget['known_cost'] + (estimated or 0), 12)
+        budget = dict(budget, projected_cost=projected,
+                      projected_reached=(budget['budget'] is not None
+                                         and projected >= budget['budget']))
+        if (budget['projected_reached'] and not budget['reached'] and estimated is not None
+                and budget['budget'] is not None):
+            budget['projected_warning'] = (
+                f"按首轮输入估算，发送后将达预算：已知累计 {currency} {budget['known_cost']:g}，"
+                f"再加上本次输入约 {currency} {estimated:g}，预算 {currency} {budget['budget']:g}")
+        else:
+            budget['projected_warning'] = None
+        return dict(tokens=input_tokens, cards=len(cards),
+                    skills=tokens(materials) + (tokens(craft.block()) if options['craft'] else 0),
+                    cost=dict(currency=currency, input_tokens=input_tokens, input_rate=input_rate,
+                              output_rate=_money(primary.get('output_rate')),
+                              estimated=estimated,
+                              status='partial' if estimated is not None else 'unknown',
+                              output_unknown=True, unknown=unknown, budget=budget))
 
     def start(self, p):
         require(p.get('confirm') is True, '请先核对模型和发送范围')
@@ -354,7 +777,10 @@ class Assistant:
         operation = _analysis(p, chain)
         key = uid()
         stop = threading.Event()
-        item = dict(id=key, status='running', text='', model='', error='', cancel=stop, time=time.monotonic())
+        with self.store.db() as con:
+            billing_currency = self._billing_config(con)['currency']
+        item = dict(id=key, status='running', text='', model='', error='', cancel=stop,
+                    time=time.monotonic(), billing_currency=billing_currency, calls=[], cost_error='')
         item.update(**options, thinking='', lookups=[], rounds=0, note='', refs=[])
         if operation:
             require(type(p.get('refresh', False)) is bool)
@@ -395,7 +821,9 @@ class Assistant:
 
         operation, refresh, versions = analysis
         stop = item['cancel']
-        result = analyze(self.store.base, operation, [versions, chain, messages], generate,
+        cache_chain = [{key: value for key, value in model.items()
+                        if key not in ('input_rate', 'output_rate')} for model in chain]
+        result = analyze(self.store.base, operation, [versions, cache_chain, messages], generate,
                          refresh=refresh, cancelled=stop.is_set)
         if stop.is_set():
             item.update(status='stopped', error='已停止')
@@ -414,7 +842,7 @@ class Assistant:
                 raise ModelError('请求超过 4 分钟，已停止继续查询')
             return not stop.is_set()
 
-        for model in chain:
+        for index, model in enumerate(chain):
             if stop.is_set():
                 break
             item['model'] = model['model']
@@ -424,20 +852,43 @@ class Assistant:
                         break
                     channels = Channels()
                     item.update(text='', rounds=turn+1)
-                    source = (closing(local_agents.stream(model, messages, stop, item['time'] + 240))
-                              if 'agent' in model else nullcontext(stream(model, messages, stop)))
-                    with source as chunks:
-                        for chunk in chunks:
-                            if not running():
-                                break
-                            if not chunk:
-                                continue
-                            emitted = True
-                            total += len(chunk[1] if isinstance(chunk, tuple) else chunk)
-                            if total > 60000:
-                                raise ModelError('累计回复过长，已停止')
-                            for channel, part in channels.feed(chunk):
-                                item[channel] += part
+                    started = time.monotonic()
+                    input_estimate = _message_tokens(messages)
+                    receipt = {}
+                    output_parts = []
+                    call_error = None
+                    _USAGE.receipt = receipt
+                    try:
+                        source = (closing(local_agents.stream(model, messages, stop, item['time'] + 240))
+                                  if 'agent' in model else nullcontext(stream(model, messages, stop)))
+                        with source as chunks:
+                            for chunk in chunks:
+                                if not running():
+                                    break
+                                if not chunk:
+                                    continue
+                                emitted = True
+                                value = chunk[1] if isinstance(chunk, tuple) else chunk
+                                output_parts.append(value if isinstance(value, str) else str(value))
+                                total += len(value)
+                                if total > 60000:
+                                    raise ModelError('累计回复过长，已停止')
+                                for channel, part in channels.feed(chunk):
+                                    item[channel] += part
+                    except BaseException as exc:
+                        call_error = exc
+                        raise
+                    finally:
+                        if getattr(_USAGE, 'receipt', None) is receipt:
+                            _USAGE.receipt = None
+                        call_status = ('stopped' if stop.is_set()
+                                       else 'error' if call_error is not None else 'done')
+                        try:
+                            self._record_invocation(
+                                item, model, turn + 1, index > 0, input_estimate, receipt,
+                                ''.join(output_parts), time.monotonic() - started, call_status)
+                        except Exception:
+                            item['cost_error'] = '费用记录未能保存，请检查本地数据库'
                     if not running():
                         break
                     if channels.stack:
@@ -498,8 +949,18 @@ class Assistant:
             require(item, '会话已过期', 'not_found')
             if p.get('stop'):
                 item['cancel'].set()
-            return dict(lookups=list(item['lookups']), refs=list(item.get('refs', [])), **{k:item[k] for k in
-                        ('id','text','thinking','rounds','model','status','error','note')})
+            result = dict(lookups=list(item['lookups']), refs=list(item.get('refs', [])),
+                          **{k:item[k] for k in
+                             ('id','text','thinking','rounds','model','status','error','note')})
+            calls = [dict(call) for call in item.get('calls', [])]
+            currency = item.get('billing_currency')
+            result.update(calls=calls, cost_error=item.get('cost_error', ''))
+        result['cost'] = self._task_cost(dict(calls=calls), currency or 'USD')
+        if result['status'] == 'running':
+            return result
+        with self.store.db() as con:
+            result['billing'] = self._billing_summary(con)
+        return result
 
     def retire(self, *args):
         with self.lock:

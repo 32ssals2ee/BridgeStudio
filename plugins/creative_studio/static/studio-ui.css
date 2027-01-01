@@ -177,6 +177,20 @@ footer{gap:12px;padding-inline:18px}
 .chatPopover input[type=checkbox]:checked:before{translate:13px}
 @container(max-width:260px){.chatOptions summary{font-size:0!important;gap:0}.chatActions button:not(.chatSend) .glyph:not(:only-child){display:none}}
 
+.budgetWarning{margin:0;color:var(--warn);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+#assistant>.budgetWarning{flex:none;padding:8px 10px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--line));
+  border-radius:10px;background:color-mix(in srgb,var(--warn) 9%,var(--paper))}
+.billingBox{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--wash)}
+.billingBox .row{padding:0}
+.billingBox .hint{display:block;line-height:1.6;overflow-wrap:anywhere}
+.billingSummary,.billingUnknown{margin:0;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.billingUnknown{color:var(--warn)}
+.billingBox .budgetWarning{margin:0}
+.billingRecent summary{cursor:pointer;font-size:12px;color:var(--muted)}
+.billingCall{display:grid;gap:2px;padding:7px 0;border-top:1px solid var(--line);font-size:12px;line-height:1.5}
+.billingCall strong{font-weight:600}
+.billingCall span{color:var(--muted);overflow-wrap:anywhere}
+
 /* Reasoning control. The native range handles focus, keys and touch. */
 .effortCard{
   position:relative;text-align:center;border:1px solid var(--line);border-radius:18px;padding:8px 11px 9px;
