@@ -276,6 +276,8 @@
     }
     document.getElementById('toolEdit').hidden=!local||!ids.has('toolflow');
     document.getElementById('feOpenToolflow').hidden=!ids.has('toolflow');
+    const fragments=document.getElementById('promptFragmentOpen');
+    if(fragments)fragments.hidden=!local||!ids.has('intake');
     for(const button of document.querySelectorAll('#loraCard [data-panel-open], #logQuestion [data-panel-open]')){
       const id=button.dataset.panelOpen;
       button.hidden=!ids.has(id)||(id==='creative_studio'&&!local);
