@@ -899,6 +899,25 @@ class GalleryRecentTests(unittest.TestCase):
         self.assertEqual(page['count'], 4)
         self.assertEqual(page['offset'], 0)
 
+    def test_stream_blocks_and_final_page_carry_exact_version_ratings(self):
+        self.make_images(3)
+        initial = self.get('list', kind='image', index_batch=0, limit=50)
+        target = initial['items'][0]
+        self.assertEqual(target['relative'], 'f002.png')
+        instance = config.load()['active_instance']
+        with patch.object(config, 'state_root', return_value=self.state):
+            rated = self.post('batch', action='rate', items=[reference(target)], rating=5, instance=instance)
+        self.assertEqual((rated['success'], rated['failed']), (1, 0))
+        events = self.stream_sync(limit='3', index_batch='0')
+        packets = [item for event in events for item in event.get('items', [])]
+        self.assertTrue(packets)
+        self.assertTrue(all('rating' in item for item in packets))
+        self.assertEqual({item['relative']: item['rating'] for item in packets},
+                         {'f000.png': 0, 'f001.png': 0, 'f002.png': 5})
+        page = events[-1]['page']
+        self.assertEqual({item['relative']: item['rating'] for item in page['items']},
+                         {'f000.png': 0, 'f001.png': 0, 'f002.png': 5})
+
 
 if __name__ == '__main__':
     unittest.main()
