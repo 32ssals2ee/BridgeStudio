@@ -389,6 +389,30 @@ test('named presets snapshot effective settings, apply by scope, persist and rem
   assert.deepEqual(Array.from(viewer.presetNames()), ['__proto__']);
   assert.deepEqual(Array.from(browser({backend}).api.viewer.presetNames()), ['__proto__']);
   assert.equal(Object.prototype.polluted, undefined);
+
+  const cross = browser();
+  let pluginLoads = 0;
+  const unregister = cross.api.viewer.register({
+    id: 'plugin.extra', title: '额外插件', scenes: ['gallery', 'style'],
+    load() { pluginLoads++; return {mount() { return () => {}; }}; }
+  });
+  const source = {scene: 'style', modules: MODULES};
+  const target = {
+    scene: 'gallery',
+    modules: [...MODULES, {id: 'plugin.extra', title: '额外插件', plugin: true}]
+  };
+  cross.api.viewer.update(source, {width: 524}, 'scene');
+  cross.api.viewer.savePreset(source, '跨场景', 'scene');
+  cross.api.viewer.update(target, {hidden: ['plugin.extra'], collapsed: ['plugin.extra']}, 'scene');
+  cross.api.viewer.applyPreset(target, '跨场景', 'scene');
+  const appliedToPluginScene = cross.api.viewer.resolve(target);
+  assert.equal(appliedToPluginScene.width, 524);
+  assert.ok(Array.from(appliedToPluginScene.hidden).includes('plugin.extra'),
+    'a preset from another scene must retain an unmentioned plugin hidden state');
+  assert.ok(Array.from(appliedToPluginScene.collapsed).includes('plugin.extra'),
+    'a preset from another scene must retain an unmentioned plugin collapsed state');
+  assert.equal(pluginLoads, 0, 'applying a preset must not load an unmentioned hidden plugin');
+  unregister();
 });
 
 test('storage denial, quota failure and missing storage stay usable, warn, recover and preserve presets', () => {
@@ -462,12 +486,30 @@ test('concurrent fields merge, late events do not roll back local state, and con
   assert.equal(protectedValue.scenes.gallery.sidebar, 'left');
   assert.match(notice(c), /其他窗口|冲突|覆盖|同步|刷新/);
 
+  const moduleBackend = createBackend();
+  const firstWindow = browser({backend: moduleBackend});
+  const secondWindow = browser({backend: moduleBackend});
+  const thirdWindow = browser({backend: moduleBackend});
+  firstWindow.api.viewer.update(opts, {hidden: ['style']});
+  secondWindow.api.viewer.update(opts, {collapsed: ['details']});
+  thirdWindow.api.viewer.update(opts, {hidden: ['metadata']});
+  const mergedModules = JSON.parse(moduleBackend.map.get(KEY)).scenes.gallery;
+  assert.equal(mergedModules.hidden.style, true);
+  assert.equal(mergedModules.hidden.metadata, true);
+  assert.equal(mergedModules.collapsed.details, true);
+
   const subscriber = browser();
   subscriber.api.viewer.subscribe(() => { throw new Error('subscriber'); });
   let healthy = 0;
   subscriber.api.viewer.subscribe(() => healthy++);
   assert.doesNotThrow(() => subscriber.api.viewer.update(opts, {width: 410}));
   assert.equal(healthy, 1);
+  subscriber.api.viewer.savePreset(opts, '不重载', 'scene');
+  assert.equal(healthy, 1, 'saving a preset must refresh the panel only');
+  subscriber.api.viewer.removePreset('不重载');
+  assert.equal(healthy, 1, 'removing a preset must refresh the panel only');
+  subscriber.api.viewer.update(opts, {width: 430}, 'global');
+  assert.equal(healthy, 1, 'a global edit masked by a scene override has no effective change');
 });
 
 test('plugins stay lazy, honor filters, clean up exactly once and cancel pending loads', async () => {

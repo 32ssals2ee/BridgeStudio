@@ -45,6 +45,7 @@ export function openSettings(viewer, options, onClose) {
   status.setAttribute('role', 'status');
   const done = button('完成', () => dialog.close());
   done.className = 'primary';
+  done.autofocus = true;
   header.append(node('h2', '', '自定义预览'));
   if (window.BridgeHelp) {
     header.append(window.BridgeHelp.button('全局默认用于所有预览。当前场景只保存改过的项目，其他项目跟随全局。' +
@@ -109,7 +110,9 @@ export function openSettings(viewer, options, onClose) {
   width.oninput = () => { pixels.textContent = width.value + ' px'; };
   width.onchange = () => edit('width', width.valueAsNumber);
   const slider = node('label', 'sui-field sui-slider');
-  slider.append(pixels, width);
+  const caption = node('span', '', '侧栏宽度 · ');
+  caption.append(pixels);
+  slider.append(caption, width);
   fields.append(slider);
   controls.set('width', width);
   field('openMode', '打开方式', {fit:'适应窗口',actual:'实际像素 1:1',fullscreen:'全屏'});
@@ -126,8 +129,15 @@ export function openSettings(viewer, options, onClose) {
   const moduleHeading = node('div', 'sui-module-title');
   moduleHeading.append(node('h3', '', '侧栏模块'), node('span', '', '拖动标题排序'));
   const rows = new Map();
+  const builtins = options.modules.filter(item => !item.plugin);
   const titles = new Map(options.modules.map(item => [item.id, item.title]));
   let scope = 'scene', layout, drag;
+
+  function syncModules() {
+    const plugins = viewer.modules({scene:options.scene, capabilities});
+    for (const item of plugins) titles.set(item.id, item.title);
+    options = {...options, modules:[...builtins, ...plugins]};
+  }
 
   function clearChoice() {
     picker.value = '';
@@ -219,6 +229,11 @@ export function openSettings(viewer, options, onClose) {
     return {row, handle, visible:visible.input, fold:fold.input};
   }
 
+  function showStatus() {
+    status.textContent = viewer.notice() || '更改自动保存到此浏览器';
+    status.classList.toggle('sui-warning', !!viewer.notice());
+  }
+
   function render() {
     drag?.end();
     layout = viewer.resolve(options, scope);
@@ -233,8 +248,7 @@ export function openSettings(viewer, options, onClose) {
     reset.disabled = !global && !local.length;
     scopeHint.textContent = global ? '各场景单独调整的项目优先。' :
       local.length ? '已单独调整的项目优先，其余跟随全局。' : '当前跟随全局，修改只应用到此场景。';
-    status.textContent = viewer.notice() || '更改自动保存到此浏览器';
-    status.classList.toggle('sui-warning', !!viewer.notice());
+    showStatus();
     const names = viewer.presetNames();
     const selected = picker.value;
     picker.replaceChildren(new Option('切换预设', ''), ...names.map(title => new Option(title, title)));
@@ -287,5 +301,5 @@ export function openSettings(viewer, options, onClose) {
   dialog.onclose = close;
   try { dialog.showModal(); }
   catch (error) { close(); throw error; }
-  return {close, render};
+  return {close, render, syncModules, showStatus};
 }

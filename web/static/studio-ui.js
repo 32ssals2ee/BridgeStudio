@@ -9,7 +9,8 @@
     openMode:['fit', 'actual', 'fullscreen'], wheel:['zoom', 'page', 'scroll']
   };
   const flags = ['hidden', 'collapsed'];
-  const validId = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$/.test(id);
+  const validId = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$/.test(id) &&
+    !Object.hasOwn(Object.prototype, id);
   const sceneOf = options => validId(options.scene) ? options.scene : 'preview';
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const unique = list => [...new Set(list.filter(validId))];
@@ -20,7 +21,8 @@
 
   function report(text) {
     message = text;
-    if (text && !panel) window.toast?.(text);
+    if (panel) panel.showStatus();
+    else if (text && typeof window.toast === 'function') window.toast(text);
   }
 
   function emit(refresh = true) {
@@ -30,8 +32,7 @@
       try {
         const pending = listener();
         if (pending?.then) Promise.resolve(pending).catch(() => report('界面设置更新失败，请重新打开预览'));
-      }
-      catch { report('界面设置更新失败，请重新打开预览'); }
+      } catch { report('界面设置更新失败，请重新打开预览'); }
     }
   }
 
@@ -240,9 +241,10 @@
       return false;
     }
     const preset = layout(resolve(options, scope));
-    for (const key of ['sidebar', 'toolbar', 'thumbnails']) {
+    for (const key of Object.keys(defaults)) {
       if (options.capabilities?.[key] === false) delete preset[key];
     }
+    if (options.capabilities?.sidebar === false) delete preset.width;
     return putPreset(state, {name, ...preset}) && persist();
   }
 
@@ -252,7 +254,20 @@
       report('该预设已不存在，请重新选择');
       return false;
     }
-    return update(options, entry, scope);
+    // A preset from a smaller scene has no opinion about extra modules in the
+    // destination. In particular, applying it must never reveal a hidden plugin.
+    if (!entry.order) return update(options, entry, scope);
+    const included = new Set(entry.order);
+    const current = resolve(options, scope);
+    const available = new Set(current.order);
+    const ordered = entry.order.filter(id => available.has(id));
+    let index = 0;
+    const patch = {...entry, order:current.order.map(id => included.has(id) ? ordered[index++] : id)};
+    for (const key of flags) {
+      if (!entry[key]) continue;
+      patch[key] = current.order.filter(id => included.has(id) ? entry[key][id] : current[key].includes(id));
+    }
+    return update(options, patch, scope);
   }
 
   function removePreset(name) {
@@ -344,20 +359,23 @@
     return items;
   }
 
-  function register(definition) {
-    const {id, scenes, title, load} = definition;
+  function register(definition = {}) {
+    const {id, scenes, title, load} = definition || {};
     if (!validId(id) || !Array.isArray(scenes) || !scenes.length || !scenes.every(validId) ||
-        !title || typeof load !== 'function' || plugins.has(id) || ['style','metadata','details','actions'].includes(id)) {
+        typeof title !== 'string' || !title.trim() || typeof load !== 'function' || plugins.has(id) ||
+        ['style','metadata','details','actions'].includes(id)) {
       report('插件模块登记失败，请检查名称、场景和重复标识');
       return () => {};
     }
     const entry = {...definition, active:new Set()};
     plugins.set(id, entry);
+    panel?.syncModules();
     emit();
     return () => {
       if (plugins.get(id) !== entry) return;
       plugins.delete(id);
       for (const dispose of entry.active) dispose();
+      panel?.syncModules();
       emit();
     };
   }

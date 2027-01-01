@@ -625,7 +625,7 @@ test('a keyboard-fixed height survives hiding and restoring a named preset at ea
 });
 
 test('a hidden fixed-height module keeps its explicit lane order and size through preset save, reset and reveal', () => {
-  const key = '{{SECRET_mq4f8s7a}}';
+  const key = 'params/fixed-height-order';
   const views = {
     1:[
       {id:'output', x:0, w:1, height:180},
