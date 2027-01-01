@@ -905,11 +905,11 @@ python -I -B -X utf8 tools/source_release.py --check</code></pre>
 <p>同进程合跑可发现模块之间的环境、导入缓存和临时目录相互干扰。<code>tests/run_release.py</code> 则为每个套件单独创建副本和进程。两种方式均应零跳过。新增测试文件需同时登记到 <code>tools/source_release.py</code> 的 <code>GROUPS</code> 白名单。<code>tests/test_plugin_management.py</code> 支持环境变量 <code>PM_TEST_SHUFFLE</code> 进行随机顺序验证，发布运行器会过滤 <code>PM_TEST_</code> 前缀环境变量。</p>
 <h3 id="plugin-manage-16">新插件扩展清单</h3>
 <ol>
-<li>在 <code>plugins/&lt;id&gt;/manifest.json</code> 中填写 <code>id</code>、<code>name</code>、<code>version</code>、<code>api</code>、<code>entry</code>、简短 <code>description</code>，可选 <code>homepage</code>、<code>group</code>、<code>author</code>。</li>
-<li>按<a href="#plugins">插件开发说明</a>实现 <code>plugin.py</code> 的 <code>setup(ctx)</code> 与注册项。</li>
-<li>把清单、源码与测试登记到 <code>tools/source_release.py</code> 的 <code>PLUGINS</code> 与 <code>GROUPS</code> 白名单。</li>
-<li>运行 <code>tests/run_release.py</code> 与 <code>tools/source_release.py --check</code>；在设置页确认能看到该插件、简介和分组。</li>
-<li>如需验证管理功能，在测试中覆盖关闭后能力移除、重新启用恢复以及服务端联动降级。</li>
+<li>在独立目录的 <code>manifest.json</code> 声明 ID、名称、描述、作者、版本、入口、API 兼容范围、加载阶段、权限、必需与可选服务。</li>
+<li>按<a href="#plugins">插件开发说明</a>使用版本化 SDK 注册所需能力，独立管理依赖、数据和更新。</li>
+<li>在插件自己的发布流程中验证包内容、兼容性、安装与升级。仅在仓库提供独立下载。核心发行白名单只登记内置内容与通用宿主测试。</li>
+<li>用隔离实例确认首次安装默认关闭，管理页可见名称、简介、版本、分组及状态。手动启用后核对业务入口与已授权的调用。</li>
+<li>测试关闭后能力撤销、缺少可选服务时降级、卸载后保留资料、故障隔离和手动恢复。另在纯核心副本按<a href="#build">发行指南</a>验收。</li>
 </ol></section><section id="security"><a class="back" href="#home">回到首页 ↑</a><h2>隐私与安全</h2><div class="toc"><a href="#security-1">反馈问题</a><a href="#security-2">本机管理员会话与显式认证</a><a href="#security-3">备份和排障中需要保护的数据</a><a href="#security-4">哪些内容会离开设备</a><a href="#security-5">可信代码和发行文件</a><a href="#security-6">保留数据卸载器</a></div><p>共享电脑或使用反向代理时，请在首次启动前关闭本机自动登录。需要协助时先准备合成样本和脱敏错误码。怀疑凭据泄露时，撤销相关密钥、轮换本地令牌并检查会话和备份。</p>
 <h3 id="security-1">反馈问题</h3>
 <p>普通问题按<a href="#fix">排障模板</a>附版本、包类型、最短复现步骤和必要的错误片段。敏感问题优先使用仓库私密漏洞报告功能（如已启用）或维护者公布的私密渠道。没有渠道时先请求联系方法。公开 Issue、附件和截图应排除配置、用户路径、原图、票据和可复用的访问材料。</p>
@@ -1861,7 +1861,7 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <p>要比较宿主开销，可在同一台机器的两个版本上使用同一份 <code>tests/bench_plugin_bus.py</code>，运行 <code>python -I -B -X utf8 tests/offline.py tests/bench_plugin_bus.py</code>。脚本在临时副本中注册探针，分别测量命中、未命中、指定提供方的简单调用和生成目录的耗时。每项报告七轮的中位数，单位为微秒。结果只反映本机宿主开销，不包含联网或模型推理时间，也不作为 CI 通过条件。</p>
 <p>做性能改动前用同样的流程测一次基线。记录解释器、相同输入规模、冷启动或热缓存、重复次数和计量单位。对比优化前后的实测耗时和内存，保留波动范围。图库应分别测首次载入、快照命中、目录变化和切图，节点应分开测拖图预览与工作流执行。若只模拟了服务，报告模拟场景和实际测量项。断言通过或代码行数变化都无法替代实测结果。</p>
 <h3 id="plugins-11">管理公开文件和数据</h3>
-<p>在 <code>tools/source_release.py</code> 的 <code>PLUGINS</code> 和 <code>GROUPS</code> 登记随包清单、源码、静态资源与测试，执行 <code>python -I -B -X utf8 tools/source_release.py --check</code>。测试用临时实例和合成素材。发布材料按允许清单逐项收集，截图先人工检查内容再登记摘要。配置、用户目录、原图、账号、真实日志、会话、队列和运行缓存都应排除。<a href="#build">发行检查</a></p>
+<p>可选插件在自己的仓库目录登记包内容及专属测试。仅内置模块和通用宿主测试在 <code>tools/source_release.py</code> 的 <code>PLUGINS</code> 和 <code>GROUPS</code> 登记随包文件，执行 <code>python -I -B -X utf8 tools/source_release.py --check</code>。测试用临时实例和合成素材。发布材料按允许清单逐项收集，截图先人工检查内容再登记摘要。配置、用户目录、原图、账号、真实日志、会话、队列和运行缓存都应排除。<a href="#build">发行检查</a></p>
 <p>输出给 API、网关、日志和报告的字段各自按用途列出，嵌套对象也要投影。若新增能力需要给本机助手使用，单独核对提供方、输入验证、输出投影、确认要求与权限拒绝测试。<a href="#protocol">Agent 协议</a></p>
 <h3 id="plugins-12">插件管理可选字段</h3>
 <p><code>manifest.json</code> 除最小清单外还支持以下可选字段（设置页「插件管理」使用，详见<a href="#plugin-manage">插件管理维护表</a>）：</p>
