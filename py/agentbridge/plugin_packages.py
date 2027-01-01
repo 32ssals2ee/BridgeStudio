@@ -441,6 +441,8 @@ def management_catalog(catalog):
                                  plugins._version_tuple(minimum) <= plugins._version_tuple(__version__))
         if record.get('reviewed_official') is True:
             item.update(official=True, optional=True)
+        elif item.get('official') is None and record.get('reviewed_official') is False and record.get('tree_sha256'):
+            item.update(official=False, optional=True)
         item.update(core=pid in permissions.CORE_PLUGINS, compatible=item.get('compatible', compatible), sha256=record.get('sha256'),
                     previous_version=previous[-1]['version'] if previous else '',
                     source=record.get('source', 'bundled' if item['official'] else 'local'))
