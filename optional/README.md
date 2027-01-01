@@ -1,13 +1,13 @@
 # 独立插件仓库
 
-按需下载与主程序版本配套的单个 ZIP。仓库的 `index.json` 列出插件 ID、版本、最低宿主版本、包名和 SHA-256。可从同一发布目录取回所选 ZIP，核对发布方、版本和摘要。
+按需下载与主程序版本配套的单个 ZIP。[仓库索引](downloads/index.json)列出插件 ID、版本、最低宿主版本、包名和 SHA-256。点击下表文件名，在仓库文件页选择「Download raw file」后核对发布方、版本和摘要。
 
 | 下载文件 | 来源 | 用途 |
 | --- | --- | --- |
-| `training.zip` | 第三方 | LoRA 炼制与打标，使用本实例已有的训练环境 |
-| `anima_tags.zip` | 官方可选 | 按需导入 Anima 标签快照 |
-| `qqcollect.zip` | 官方可选 | 独立群聊采集器 |
-| `qqinbox.zip` | 官方可选 | AstrBot 收件箱 |
+| [training.zip](downloads/training.zip) | 第三方 | LoRA 炼制与打标，使用本实例已有的训练环境 |
+| [anima_tags.zip](downloads/anima_tags.zip) | 官方可选 | 按需导入 Anima 标签快照 |
+| [qqcollect.zip](downloads/qqcollect.zip) | 官方可选 | 独立群聊采集器 |
+| [qqinbox.zip](downloads/qqinbox.zip) | 官方可选 | AstrBot 收件箱 |
 
 ## 手动安装和升级
 
