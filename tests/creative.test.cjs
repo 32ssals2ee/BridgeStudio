@@ -707,10 +707,181 @@ async function skillHarness(){
 }
 function loadStudioLibrary(ctx){
   const fs=require('node:fs'),vm=require('node:vm');
-  Object.assign(ctx,{URLSearchParams,AbortController});
+  Object.assign(ctx,{URLSearchParams,AbortController,AbortSignal});
   ctx.document.createElementNS=(_,tag)=>ctx.document.createElement(tag);
   vm.runInContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/library.js'),'utf8'),ctx);
 }
+
+async function assetPanel(){
+  const sent=[],requests=[];
+  const h=await studioHarness({}, {available:()=>true,cursor:()=>null,take:()=>null,
+    list:()=>({items:[{name:'Demo',id:'demo'}]}),send:(_,data)=>sent.push(data)});
+  const {ctx,S}=h;
+  loadStudioLibrary(ctx);
+  S.consoleTarget='demo';S.tool='素材';
+  const rows=Array.from({length:161},(_,i)=>({id:String(i%80+1),seq:i+1,
+    library_id:i<80?'a+b':i<160?'b':'c',library_name:i<80?'甲':i<160?'乙':'丙',
+    preview:'marker-'+String(i+1).padStart(3,'0'),text:'正文 '+(i+1)+' & 后半段'}));
+  const api=ctx.BridgeSDK.api;
+  ctx.BridgeSDK.api=async(path,options)=>{
+    const url=new URL(path,'http://localhost'),params=url.searchParams;
+    const name=url.pathname.split('/').at(-1);
+    if(!['libraries','entries','entry','styles','presets'].includes(name))return api(path,options);
+    const request={name,...Object.fromEntries(params),signal:options.signal};
+    requests.push(request);
+    const override=h.intercept?.(request);
+    if(override)return override;
+    if(name==='libraries')return {libraries:['a+b','b','c'].map(id=>({id}))};
+    if(name==='styles')return {items:[{title:'云',file:'cloud.md',positive:'mist'}]};
+    if(name==='presets')return {items:[{name:request.type+' 本地'}]};
+    if(name==='entry')return rows.find(r=>r.library_id===request.library&&r.id===request.id);
+    const matches=rows.filter(r=>[r.text,r.preview].join(' ').includes(request.q||''));
+    const start=Number(request.cursor||0),end=start+Number(request.limit);
+    return {items:matches.slice(start,end).map(({text,...rest})=>rest),total:matches.length,
+      next_cursor:end<matches.length?end:null};
+  };
+  const nodes=node=>[node,...(node.children||[]).flatMap(nodes)];
+  const panel=()=>h.get('library').children.find(n=>n.className==='unified');
+  const find=(label,root=panel())=>nodes(root).find(n=>n.tag==='button'&&n.title===label);
+  const entries=()=>nodes(panel()).filter(n=>n.className==='line assetLine');
+  const select=value=>{const type=nodes(panel()).find(n=>n.tag==='select');type.value=value;return type.onchange();};
+  let timer;
+  ctx.setTimeout=(fn,delay)=>{if(delay===250)timer=fn;return fn;};
+  ctx.clearTimeout=fn=>{if(timer===fn)timer=null;};
+  const search=value=>{
+    const input=nodes(panel()).find(n=>n.type==='search');
+    input.value=value;
+    const result=input.oninput();
+    return timer?timer():result;
+  };
+  ctx.library();await new Promise(setImmediate);
+  return Object.assign(h,{requests,sent,panel,find,entries,search,select,
+    action:label=>find(label,h.get('body')).onclick(),summary:()=>nodes(panel()).find(n=>n.className==='hint').textContent});
+}
+
+test('unified assets search the full extractor text, page by library and retain the chosen row',async()=>{
+  const h=await assetPanel();
+  const calls=()=>h.requests.filter(x=>x.name==='entries');
+  assert.equal(calls().length,1);
+  assert.equal(calls()[0].library,'a+b,b,c');
+  assert.equal(calls()[0].limit,'80');
+  assert.equal(h.entries().length,83);
+  for(const q of ['marker-081','marker-161','正文 161 & 后半段']){
+    await h.search(q);
+    assert.equal(calls().at(-1).q,q);
+    assert.deepEqual(h.entries().map(n=>n.title),[q==='marker-081'?q:'marker-161']);
+  }
+  await h.search('');
+  assert.equal(h.entries().length,83);
+  assert.equal(calls().at(-1).q,undefined);
+  await h.search('marker-');
+  const first=h.find('marker-001');
+  const active=new Set();
+  first.classList.toggle=(key,on)=>on?active.add(key):active.delete(key);
+  await first.onclick();h.get('modal').close();
+  const more='加载更多抽取器条目';
+  const button=h.find(more);
+  await Promise.all([button.onclick(),button.onclick()]);
+  assert.equal(h.entries().length,160);
+  assert.equal(h.find('marker-001'),first);
+  assert.ok(active.has('active'));
+  assert.match(h.text(h.find('marker-081')),/乙/);
+  await h.find(more).onclick();
+  assert.deepEqual(calls().slice(-2).map(x=>[x.q,x.cursor]),[['marker-','80'],['marker-','160']]);
+  assert.equal(new Set(h.entries().map(n=>n.title)).size,161);
+  assert.equal(h.find(more),undefined);
+  await h.find('marker-161').onclick();
+  assert.ok(!active.has('active'));
+  assert.deepEqual(h.requests.filter(r=>r.name==='entry').map(x=>[x.library,x.id]),[['a+b','1'],['c','1']]);
+  assert.match(h.text(h.get('body')),/正文 161/);
+  assert.equal(h.requests.filter(r=>r.name==='presets').length,2);
+  await h.select('提示词预设');await h.search('本地');
+  assert.deepEqual(h.entries().map(n=>n.title),['prompt 本地']);
+  await h.select('画风档案');await h.search('MIST');
+  assert.match(h.entries()[0].title,/cloud.md/);
+});
+
+test('unified assets cancel superseded requests and retain a failed page for retry',async()=>{
+  const h=await assetPanel();
+  let finish;
+  h.intercept=r=>r.q==='slow'?new Promise(resolve=>finish=resolve):null;
+  const old=h.search('slow'),pending=h.requests.at(-1);
+  await h.search('marker-081');
+  assert.ok(pending.signal.aborted);
+  finish({items:[{name:'stale'}]});await old;
+  assert.deepEqual(h.entries().map(n=>n.title),['marker-081']);
+  const cancelled=h.search('slow');
+  await h.find('取消搜索').onclick();
+  finish({items:[{name:'stale'}]});await cancelled;
+  assert.match(h.summary(),/已取消/);
+  await h.search('');
+  h.intercept=r=>r.cursor?Promise.reject(Error('offline')):null;
+  await h.find('加载更多抽取器条目').onclick();
+  assert.equal(h.entries().length,83);
+  assert.match(h.text(h.panel()),/offline/);
+  h.intercept=r=>r.cursor?new Promise(resolve=>finish=resolve):null;
+  const retry=h.find('重试').onclick(),page=h.requests.at(-1);
+  assert.equal(page.cursor,'80');
+  await h.find('取消加载').onclick();
+  assert.ok(page.signal.aborted);
+  finish({items:[{name:'stale'}]});await retry;
+  assert.equal(h.entries().length,83);
+  const late=h.find('加载更多抽取器条目').onclick();
+  assert.equal(h.requests.at(-1).cursor,'80');
+  await h.select('LoRA 预设');
+  finish({items:[{name:'stale'}]});await late;
+  assert.deepEqual(h.entries().map(n=>n.title),['lora 本地']);
+  h.intercept=r=>r.name==='entries'?Promise.reject(Error('offline')):null;
+  await h.select('');
+  assert.match(h.summary(),/1 个来源未加载.*抽取器/);
+  assert.equal(h.entries().length,3);
+  h.intercept=r=>r.name==='entry'?new Promise(resolve=>finish=resolve):null;
+  await h.find('刷新').onclick();
+  const detail=h.find('marker-001').onclick(),request=h.requests.at(-1);
+  h.S.tool='系列';h.ctx.library();
+  assert.ok(request.signal.aborted);
+  finish({id:'1',library_id:'a+b',text:'stale'});await detail;
+  assert.ok(!h.get('modal').open);
+});
+
+test('overlapping pages keep the first occurrence per library and reject misrouted details',async()=>{
+  const h=await assetPanel();
+  h.intercept=r=>{
+    if(r.cursor)return {items:[{id:'1',library_id:'a+b',preview:'again'},{id:'1',library_id:'b',preview:'same id'}]};
+    if(r.name==='entry')return {id:'1',library_id:'a+b',text:'wrong'};
+  };
+  await h.find('加载更多抽取器条目').onclick();
+  assert.equal(h.entries().length,84);
+  assert.equal(h.find('again'),undefined);
+  await h.find('same id').onclick();
+  assert.ok(!h.get('modal').open);
+  assert.match(h.get('toast').textContent,/条目已变化/);
+});
+
+test('unified assets narrow capped archives and send only the selected library entry to each destination',async()=>{
+  const h=await assetPanel();
+  h.intercept=r=>r.name==='styles'?{items:r.q?[{title:'later',file:'late.md'}]:
+    Array.from({length:500},(_,i)=>({title:'风格'+i,file:i+'.md'}))}:null;
+  await h.select('画风档案');await h.find('刷新').onclick();
+  assert.match(h.summary(),/500.*关键词/);
+  await h.search('later');
+  assert.equal(h.requests.at(-1).q,'later');
+  assert.equal(h.entries().length,1);
+  h.intercept=null;
+  await h.select('抽取器');
+  for(const action of ['追加到正文','设为系列画风','存入本系列笔记','发到工作流']){
+    await h.search('marker-081');
+    await h.find('marker-081').onclick();
+    await h.action(action);
+    await new Promise(setImmediate);
+  }
+  await h.action('预览回填');
+  const expected='正文 81 & 后半段';
+  assert.equal(h.S.p.sections.at(-1).text,expected);
+  assert.equal(h.S.s.style,expected);
+  assert.equal(JSON.parse(h.S.s.notes).library_id,'b');
+  assert.equal(h.sent[0].positive,expected);
+});
 
 test('material paging binds the search to its scope and rejects a different recipe revision or archive',async()=>{
   const {ctx}=await studioHarness();loadStudioLibrary(ctx);

@@ -125,32 +125,109 @@ window.addEventListener('message',e=>{
   }
 });
 function unifiedAssets(){
-  const root=el('div','unified'),items=div(),sources=['抽取器','画风档案','提示词预设','LoRA 预设'];
-  let all=[],current='',offline=[];
-  const filter=field('','检索名称、画风或关键词',renderList,'search');
-  const type=select([['','全部来源'],...sources],'',v=>{current=v;renderList();});
-  function renderList(){
-    const q=filter.value.trim().toLowerCase();
-    const shown=all.filter(x=>(!current||x.name===current)&&x.search.includes(q));
-    items.replaceChildren(hint(shown.length+' 项'+(offline.length?' · '+offline.length+' 个来源未加载':'')));
-    for(const x of shown){
-      const b=btn(x.title,()=>assets(x.name,x.data),'line assetLine');b.append(hint(x.name));items.append(b);
+  const sources=['抽取器','画风档案','提示词预设','LoRA 预设'];
+  const root=el('div','unified'),status=hint(''),items=div(),footer=div();
+  const cache=new Map();
+  const titleOf=data=>String(data.name||data.title||data.preview||data.id);
+  let library,request,timer;
+  const filter=field('','检索名称、画风或关键词',value=>search(value.trim()?250:0),'search');
+  filter.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)search();};
+  const type=select([['','全部来源'],...sources],'',()=>search(),'素材来源');
+  function cancel(){
+    clearTimeout(timer);
+    request?.abort();
+  }
+  S.cancelAssetSearch=cancel;
+  function search(delay=0){
+    cancel();
+    request=new AbortController();
+    const {signal}=request;
+    const q=filter.value.trim(),names=type.value?[type.value]:sources;
+    items.replaceChildren();
+    footer.replaceChildren(btn('取消搜索',()=>{
+      cancel();footer.replaceChildren();status.textContent='搜索已取消';
+    }));
+    status.textContent='正在读取…';
+    if(delay)timer=setTimeout(()=>load(names,q,signal),delay);
+    else return load(names,q,signal);
+  }
+  async function load(names,q,signal){
+    const offline=[],seen=new Set(),first=[],needle=q.toLowerCase();
+    let next,total,limited=false,selected;
+    function add(name,data,title=titleOf(data)){
+      let label=name;
+      if(name==='抽取器'){
+        const key=JSON.stringify([data.library_id,data.id]);
+        if(seen.has(key))return;
+        seen.add(key);
+        label=[name,data.library_name||data.library_id,data.seq].filter(Boolean).join(' · ');
+      }
+      const button=btn(title,()=>{
+        selected?.classList.toggle('active',false);
+        selected=button;button.classList.toggle('active',true);
+        return assets(name,data,signal);
+      },'line assetLine');
+      button.append(hint(label));items.append(button);
     }
-    if(!shown.length)items.append(hint('暂无匹配记录'));
-  }
-  function refresh(){
-    all=[];offline=[];items.replaceChildren(hint('正在读取…'));
-    Promise.all(sources.map(async name=>{
+    function summary(){
+      const notes=[items.children.length?items.children.length+' 项':'暂无匹配记录'];
+      if(total!=null)notes.push('抽取器 '+seen.size+' / '+total);
+      if(offline.length)notes.push(offline.length+' 个来源未加载：'+offline.join('、')+'，请检查连接后刷新');
+      if(limited)notes.push('画风档案仅显示前 500 项，请按文件名或关键词缩小范围');
+      status.textContent=notes.join(' · ');
+      footer.replaceChildren();
+      if(next!=null)footer.append(btn('加载更多抽取器条目',more,'line'));
+    }
+    async function more(){
+      const cursor=next;
+      if(cursor==null||signal.aborted)return;
+      const pageRequest=new AbortController();
+      const pageSignal=AbortSignal.any([signal,pageRequest.signal]);
+      next=null;
+      footer.replaceChildren(btn('取消加载',()=>{
+        pageRequest.abort();next=cursor;summary();
+      }));
       try{
-        const rows=await assetSource(name);
-        for(const data of rows){
-          const title=String(data.name||data.title||data.preview||data.id);
-          all.push({data,name,title,search:[title,data.positive,data.text,data.preview].join(' ').toLowerCase()});
+        const page=await assetSource('抽取器',{q,library,cursor,signal:pageSignal});
+        if(pageSignal.aborted)return;
+        for(const data of page.items)add('抽取器',data);
+        next=page.next_cursor;total=page.total;
+        summary();
+      }catch(error){
+        if(pageSignal.aborted)return;
+        next=cursor;
+        footer.replaceChildren(hint('抽取器加载失败：'+error.message),btn('重试',more));
+      }
+    }
+    // Only complete small sources can be filtered locally. A capped archive needs a new server query.
+    await Promise.all(names.map(async name=>{
+      try{
+        let page=cache.get(name);
+        const remote=name==='抽取器'||(name==='画风档案'&&q&&(!page||page.limited));
+        if(!page||remote){
+          page=await assetSource(name,{q:remote?q:'',library,signal});
+          if(signal.aborted)return;
+          if(name==='抽取器'){
+            library=page.library;next=page.next_cursor;total=page.total;
+          }else if(!remote)cache.set(name,page);
         }
-      }catch(_){offline.push(name);}
-    })).then(()=>{all.sort((a,b)=>a.title.localeCompare(b.title,'zh'));renderList();});
+        if(name==='画风档案')limited=page.limited;
+        for(const data of page.items){
+          const title=titleOf(data);
+          if(!remote&&needle&&![title,data.positive,data.text,data.preview].join(' ').toLowerCase().includes(needle))continue;
+          first.push({name,data,title});
+        }
+      }catch(error){if(!signal.aborted)offline.push(name);}
+    }));
+    if(signal.aborted)return;
+    first.sort((a,b)=>a.title.localeCompare(b.title,'zh'));
+    for(const {name,data,title} of first)add(name,data,title);
+    summary();
   }
-  root.append(filter,row(type,btn('刷新',refresh)),items);refresh();
+  function refresh(){cache.clear();library=undefined;return search();}
+  status.setAttribute('role','status');
+  root.append(filter,row(type,btn('刷新',refresh)),status,items,footer);
+  search();
   return root;
 }
 
