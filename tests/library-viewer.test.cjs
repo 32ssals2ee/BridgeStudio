@@ -1885,3 +1885,94 @@ test('[LV-16] zoom, pan, fullscreen and independent sidebar scroll stay inside t
   assert.equal(h.box.open, false);
   assert.equal(trigger.focusOptions?.preventScroll, true);
 });
+
+test('viewer filmstrip uses the ShelfGrid queue and aborts old thumbnails on switch and close', async () => {
+  async function until(predicate, message) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    assert.fail(message);
+  }
+  const h = await mediaHarness({uikit:true});
+  h.context.StudioUI.viewer.update(
+    {scene:'gallery', modules:[], capabilities:{}},
+    {thumbnails:true}, 'global',
+  );
+  const NativeURL = h.window.URL;
+  let created = 0, live = 0;
+  const revoked = [];
+  class BlobURL extends NativeURL {}
+  BlobURL.createObjectURL = () => { created++; live++; return `blob:viewer-${created}`; };
+  BlobURL.revokeObjectURL = url => { live--; revoked.push(url); };
+  h.window.URL = BlobURL;
+
+  const requests = [];
+  h.window.fetch = (url, {signal}) => new Promise((resolve, reject) => {
+    let settled = false;
+    const record = {url, signal, aborted:false};
+    record.settled = () => settled;
+    record.resolve = blob => {
+      if (settled) return;
+      settled = true;
+      resolve({ok:true, blob:async () => blob});
+    };
+    requests.push(record);
+    signal.addEventListener('abort', () => {
+      record.aborted = true;
+      if (!settled) {
+        settled = true;
+        reject(Object.assign(new Error('aborted'), {name:'AbortError'}));
+      }
+    }, {once:true});
+  });
+  const calls = [], originalImage = h.window.ShelfGrid.image;
+  h.window.ShelfGrid.image = function (img, url, immediate, queue) {
+    calls.push({img, url, immediate, queue});
+    return originalImage.call(this, img, url, immediate, queue);
+  };
+  const items = ['one.png', 'two.png'].map((relative, index) => ({
+    external:true, previewOnly:true, kind:'image', scope:'A', relative, version:'v1',
+    name:relative, title:relative, thumb:`/api/gallery/thumb?scope=A&relative=${relative}&version=v1`,
+    url:`/api/gallery/raw?scope=A&relative=${relative}&version=v1`, capabilities:{},
+  }));
+  const trigger = h.trigger();
+  assert.equal(await h.MediaShelf.open(items[0], items, trigger), true);
+  await until(() => requests.length === 2, 'main image and first filmstrip thumbnail did not start');
+
+  assert.equal(calls[0].immediate, true, 'main image starts before queued strip thumbnails');
+  assert.equal(calls[0].queue.position, undefined);
+  const stripCalls = calls.slice(1).filter(call => call.queue?.strip);
+  assert.equal(stripCalls.length, 2);
+  assert.ok(stripCalls.every(call => call.queue.strip === true && call.queue.slots === 2));
+  assert.equal(requests.length, 2, 'main image consumes one of the shared page slots');
+  assert.match(requests[0].url, /size=640/);
+  assert.ok(requests.slice(1).every(record => /size=320/.test(record.url)));
+  assert.equal(h.$('shelfFilmstrip').hidden, false);
+  requests[0].resolve({size:10});
+  await until(() => requests.length === 3, 'second filmstrip thumbnail did not start after main completed');
+  assert.ok(requests.slice(1).every(record => /size=320/.test(record.url)));
+
+  await h.$('shelfNext').click();
+  await until(() => requests.length === 5, 'next image and its first filmstrip thumbnail did not start');
+  assert.equal(requests[0].settled(), true);
+  assert.ok(requests.slice(1, 3).every(record => record.aborted),
+    'switching image aborts previous filmstrip requests');
+  assert.equal(live, 0, 'switching image releases the previous main-image object URL');
+  assert.equal(requests.length, 5, 'new viewer starts main image and one strip slot');
+  assert.match(requests[3].url, /size=640/);
+  assert.ok(requests.slice(4).every(record => /size=320/.test(record.url)));
+  assert.ok(requests.slice(3).every(record => !record.aborted && !record.settled()));
+  requests[3].resolve({size:10});
+  await until(() => requests.length === 6, 'second filmstrip thumbnail did not start for the next image');
+
+  h.$('shelfClose').click();
+  await until(() => requests.slice(4).every(record => record.aborted) && live === 0,
+    'closing the viewer did not release the remaining thumbnails');
+  assert.equal(requests[3].settled(), true);
+  assert.ok(requests.slice(4).every(record => record.aborted),
+    'closing viewer aborts final filmstrip requests');
+  assert.equal(h.window.ShelfGrid.reading(), false);
+  assert.equal(live, 0);
+  assert.equal(revoked.length, 2, 'switching and closing each revoke their main-image URL');
+});
