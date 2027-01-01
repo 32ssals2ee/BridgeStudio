@@ -31,8 +31,8 @@ PAGES = [
     ('扩展', 'tag-library', '素材中心', 'plugins/tag_library/README.md'),
     ('扩展', 'previz', '构图预演插件', 'plugins/previz/README.md'),
     ('扩展', 'civitai', 'Civitai 中心', 'plugins/civitai_hub/README.md'),
-    ('扩展', 'qqcollect', '群聊采集器（独立版，试验版）', 'plugins/qqcollect/README.md'),
-    ('扩展', 'inbox', '群聊采集箱（AstrBot 版）', 'plugins/qqinbox/README.md'),
+    ('扩展', 'qqcollect', '群聊采集器（独立版，试验版）', 'docs/qqcollect/README.md'),
+    ('扩展', 'inbox', '群聊采集箱（AstrBot 版）', 'docs/qqinbox/README.md'),
     ('扩展', 'inspector', 'ComfyUI 保存与读图', 'companions/ComfyUI-Image-Meta-Inspector/README.md'),
     ('扩展', 'style-recorder', 'MOSS / K2 画风记录', 'companions/ComfyUI-BridgeStudio-Style-Recorder/README.md'),
     ('扩展', 'bridge-share', 'BridgeShare 分享与接收', 'docs/bridge-share.md'),
@@ -46,9 +46,6 @@ PAGES = [
     ('开发', 'licenses', '许可与再分发', 'THIRD_PARTY.md'),
     ('开发', 'changes', '版本变更', 'CHANGELOG.md'),
 ]
-if (ROOT / 'tools/optional-plugins.json').is_file():
-    PAGES = [(group, key, label, path.replace('plugins/', 'docs/', 1) if key in ('qqcollect', 'inbox') else path)
-             for group, key, label, path in PAGES]
 ANCHORS = {name: '#' + key for _, key, _, name in PAGES}
 ANCHORS.update({'README.md': '#home', 'docs/README.md': '#contents', HUMAN: '#home'})
 ESC = html.escape
