@@ -413,7 +413,8 @@ class Worker:
                 shutil.copytree(root, snapshot)
                 if self.panel:
                     from . import plugin_packages
-                    plugin_packages.verify_panel(snapshot, ctx.manifest)
+                    receipt = plugin_packages.verify_panel(snapshot, ctx.manifest)
+                    self.reviewed_official = receipt['official']
                 entry = snapshot / entry.relative_to(ctx.root)
                 root = snapshot
             manifest = {k: v for k, v in ctx.manifest.items() if k != 'uses'}

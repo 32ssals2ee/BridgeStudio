@@ -315,6 +315,10 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
                     item["dependencies"].append(dict(ref, required=key == 'requires', operation=ref['capability'],
                                                      available=plugin_contract.available(ref, loaded)))
         _lifecycle(item, meta, kind, valid_contract)
+        if item['optional'] and permissions.is_process_panel(meta):
+            # Execution policy is independent of display provenance. Only the
+            # verified snapshot or management's installation receipt can attest it.
+            item['official'] = ctx._worker.reviewed_official if ctx is not None else None
         if ctx is not None:
             for dep in item["dependencies"]:
                 if dep["available"]:
