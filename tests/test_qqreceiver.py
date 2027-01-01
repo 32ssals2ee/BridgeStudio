@@ -454,6 +454,8 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(self.post(self.permit, PERMIT)[0], 503)
             two.sendall(packet)
             self.assertEqual(response(two)[0], 409)
+            self.assertTrue(old.slots.acquire(timeout=1), "slot was not released after 409")
+            old.slots.release()
         with self.connect() as third:
             third.sendall(self.wire(dict(self.event, id='42:1')))
             self.assertTrue(entered[1].wait(1))
