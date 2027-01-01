@@ -132,6 +132,8 @@ def _progress(db, operation_id):
 
 
 def _skip_reason(progress):
+    if progress['remaining']:
+        return None
     if progress['cancel_requested'] or progress['cancelled']:
         return 'cancelled'
     if progress['failed']:
@@ -210,7 +212,7 @@ def _attempt_release(db, operation_id, stopping, on_error):
         if row is None:
             return
         progress = _progress(db, operation_id)
-        if progress is None:
+        if progress is None or progress['remaining']:
             return
         skipped = _skip_reason(progress)
         if skipped:
@@ -255,7 +257,7 @@ def _attempt_release(db, operation_id, stopping, on_error):
             # 先写入至多一次的执行占位，再发网络请求。进程中断后保留“待核对”，不自动重发。
             with sqlite_util.immediate_tx(db):
                 current = _progress(db, operation_id)
-                if current is None:
+                if current is None or current['remaining']:
                     return
                 skipped = _skip_reason(current)
                 if skipped:
@@ -289,7 +291,10 @@ def collect(db, stopping=lambda: False, on_error=None):
         return
     pending = [row[0] for row in db.execute(
         '''SELECT c.operation_id FROM batch_completion c JOIN batches b USING(operation_id)
-           WHERE c.release_state='pending' ORDER BY b.created, b.rowid LIMIT 4''')]
+           WHERE c.release_state='pending' AND NOT EXISTS (
+               SELECT 1 FROM jobs j WHERE j.operation_id=c.operation_id
+               AND j.status NOT IN ('completed','cancelled','failed')
+           ) ORDER BY b.created, b.rowid LIMIT 4''')]
     for operation_id in pending:
         if stopping():
             break
