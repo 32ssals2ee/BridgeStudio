@@ -245,6 +245,7 @@ function compositionView() {
       style: {setProperty(name, value) { this[name] = value; }},
       dataset: {}, children: [], parentNode: null, isConnected: true, hidden: false,
       disabled: false, checked: false, value: '', valueAsNumber: 0, files: [],
+      focused: false, focusOptions: null,
       classList: {
         toggle(name, force) { if (force) classes.add(name); else classes.delete(name); },
         contains(name) { return classes.has(name); },
@@ -264,6 +265,7 @@ function compositionView() {
       addEventListener(name, listener) { (events[name] ??= []).push(listener); },
       fire(name, event) { for (const listener of events[name] || []) listener(event); },
       scrollIntoView() {},
+      focus(options) { this.focused = true; this.focusOptions = options; },
       click(event = {}) { return this.onclick?.(event); },
     };
   };
@@ -643,9 +645,17 @@ test('local proof import validates, disposes and never revives stale or cleared 
   const h = compositionView();
   const {ids} = h;
   h.show({image:{width:100, height:50}, layout:{width:100, height:50, items:[]}});
+  ids.get('pick').focused = false;
+  assert.equal(typeof ids.get('file').oncancel, 'function');
+  ids.get('file').oncancel();
+  assert.equal(ids.get('pick').focused, true, 'canceling the file picker restores focus to the pick button');
+  assert.equal(ids.get('pick').focusOptions.preventScroll, true);
+  ids.get('pick').focused = false;
   const file = {type:'image/png', size:4096};
   ids.get('file').files = [file];
   const first = ids.get('file').onchange();
+  assert.equal(ids.get('pick').focused, true, 'choosing a file restores focus to the pick button');
+  assert.equal(ids.get('pick').focusOptions.preventScroll, true);
   assert.equal(ids.get('file').value, '');
   assert.equal(h.objectUrls.length, 1);
   assert.equal(h.objectUrls[0].file, file);
