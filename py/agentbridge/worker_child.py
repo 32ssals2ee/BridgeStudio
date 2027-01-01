@@ -185,6 +185,7 @@ def main():
                     frame = encode(dict(v=request['v'], id=request['id'], failure='worker_failed'))
                 writer.write(frame)
                 writer.flush()
+                del request, line, frame
         finally:
             if ctx.plugin_id in permissions.OFFICIAL_PANELS:
                 plugins._retire(ctx)

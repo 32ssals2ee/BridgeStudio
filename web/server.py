@@ -2090,6 +2090,10 @@ class Handler(BaseHTTPRequestHandler):
                             return
                     # 插件路由沿用框架 token/admin 守卫；这里把本次角色传给插件
                     check = self._browser_check(parsed) if getattr(p_handler, 'browser_session_only', False) else None
+                    if getattr(p_handler, 'recheck_admin', False):
+                        # 排队和跨进程回调期间仍需原始管理员授权。令牌仅在宿主中复核。
+                        token = _req.token
+                        check = lambda: 'admin' if self._role_of(token) == 'admin' else None
                     with plugins.request_context(role, self.client_address[0], browser_check=check):
                         result = plugins.call_route(p_handler, qs, body)
                     # 插件可以直接返回 (status, headers, payload) 控制状态码/响应头

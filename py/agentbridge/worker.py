@@ -125,7 +125,9 @@ _read_slots = threading.BoundedSemaphore(16)
 
 
 def _host_call(callback, call, deadline):
-    """只读回调沿用来源会话。上游慢时限制等待及遗留读线程数。"""
+    """沿用来源会话，限制等待及慢回调占用的线程数。"""
+    if time.monotonic() >= deadline:
+        raise queue.Empty
     if not _read_slots.acquire(blocking=False):
         return {'error': 'worker_busy'}
     result = queue.SimpleQueue()
@@ -195,6 +197,7 @@ class _Child:
                     if not line:
                         break
                     self.replies.put(line)
+                    del frame, line  # 空闲时释放上一次图片及请求正文。
         except OSError:
             # EOF 和管道错误统一由等待方报告 worker_crashed。
             return
@@ -497,6 +500,8 @@ class Worker:
         deps = [*manifest.get('requires', ()), *manifest.get('optional', ())]
         loaded = plugins.discover()
         if self.on_demand and plugins.browser_session_revoked():
+            if self.panel:
+                return {'error': 'session_expired'}
             raise CliError('permission_denied', FAILURES['permission_denied'])
         if self.closed or self.ctx not in loaded or config.state_root() != self.instance:
             return {'error': 'instance_changed'}
@@ -544,7 +549,10 @@ class Worker:
         """只在发布新一代后恢复用户已开启的后台任务，发现线程不等待握手。"""
         from . import worker_panel
         if worker_panel.should_resume(Path(self.init['private']), self.ctx.manifest['panel']):
-            threading.Thread(target=self._resume, daemon=True).start()
+            try:
+                threading.Thread(target=self._resume, daemon=True).start()
+            except RuntimeError:
+                self._fault('worker_start', 'start')
 
     def _resume(self):
         with self.serial:
@@ -556,6 +564,9 @@ class Worker:
             except CliError as exc:
                 if exc.code in FAILURES:
                     self._fault(exc.code, 'start')
+                return
+            except Exception:
+                self._fault('worker_start', 'start')
                 return
             with self.lock:
                 if not self.closed:
@@ -585,8 +596,12 @@ class Worker:
                 if closed:
                     raise CliError('worker_disabled', '插件已卸载')
                 init = {**self.init, **self._state()}
-                if self.panel and probe:
-                    init['private'] = str(Path(child.temp.name) / 'probe')
+                if self.panel:
+                    private = self.instance / self.ctx.plugin_id
+                    if private.resolve() != self.instance.resolve() / self.ctx.plugin_id:
+                        raise CliError('permission_denied', FAILURES['permission_denied'])
+                    if probe:
+                        init['private'] = str(Path(child.temp.name) / 'probe')
                 reply = child.exchange(init, self.startup, starting=True)
                 schema = reply['result']
                 if self.schema is None:
@@ -739,7 +754,7 @@ class Worker:
                     reply['result'] = draw_contract.response(draw, payload, reply['result'])
                 except (TypeError, ValueError):
                     raise CliError('worker_protocol', FAILURES['worker_protocol']) from None
-            if (selection or draw or self.on_demand) and 'result' in reply:
+            if self.panel or ((selection or draw or self.on_demand) and 'result' in reply):
                 self._check_context(request_boundary=self.on_demand)
             with self.lock:
                 if self.closed:
@@ -785,6 +800,8 @@ class Worker:
         with self.lock:
             self.failures = 0
         self._maybe_unregister_atexit()
+        if self.panel:
+            self.resume()
 
     def close(self):
         with self.lock:
@@ -843,6 +860,7 @@ def attach(ctx, entry, loaded, *, probe=False):
             handler = partial(worker.call, [method, path])
             handler.local_browser_only = local
             handler.browser_session_only = browser
+            handler.recheck_admin = worker.panel
             if (worker.panel and method == 'POST'
                     and path == f"/api/{ctx.plugin_id}/" + ctx.manifest['panel'].get('large_post', '')):
                 handler.max_body = worker_panel.MAX_BODY

@@ -557,6 +557,8 @@ class CollectorService(FileJobsMixin):
 
     def _save_image(self, md5, record, meta, data, cancel) -> Path | None:
         folder = self.root / "images" / record["group_code"]
+        if not pathsafe.is_within(self.root, folder):
+            raise OSError("图片目录越界")
         folder.mkdir(parents=True, exist_ok=True)
         stream = tempfile.NamedTemporaryFile(dir=folder, suffix=".tmp", delete=False)
         tmp = Path(stream.name)
@@ -627,7 +629,8 @@ class CollectorService(FileJobsMixin):
         if target is None:
             self._bump(job, "duplicates")
             return
-        if not thumbs.make_thumb(target, self.root / "thumbs" / f"{md5}.jpg"):
+        thumb = self.root / "thumbs" / f"{md5}.jpg"
+        if not pathsafe.is_within(self.root, thumb) or not thumbs.make_thumb(target, thumb):
             self._log(f"缩略图生成失败：{md5[:8]}")
         if self.config.get("collect_workflows"):
             try:
@@ -731,7 +734,7 @@ class CollectorService(FileJobsMixin):
             raise CliError("bad_param", "图片路径无效。")
         base = self.root / ("trash" if trash else "images")
         path = base / group_code / filename
-        if not pathsafe.is_within(base, path):
+        if not pathsafe.is_within(self.root, base) or not pathsafe.is_within(base, path):
             raise CliError("bad_param", "图片路径越界。")
         return path
 
@@ -864,7 +867,8 @@ class CollectorService(FileJobsMixin):
         item = self._stored_image(md5)
         if kind == "thumb":
             path = self.root / "thumbs" / f"{md5}.jpg"
-            if not pathsafe.is_within(self.root / "thumbs", path) or not path.is_file():
+            if (not pathsafe.is_within(self.root, path) or not pathsafe.is_within(self.root / "thumbs", path)
+                    or not path.is_file()):
                 raise CliError("not_found", "缩略图尚未生成。")
             mime = "image/jpeg"
         else:

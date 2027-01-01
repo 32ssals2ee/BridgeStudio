@@ -354,7 +354,9 @@ class Inbox:
         return self.status()
 
     def approve(self, body):
-        if body.get('confirm') is not True or not isinstance(body.get('targets'), list) or not body['targets']:
+        targets = body.get('targets')
+        if (body.get('confirm') is not True or not isinstance(targets, list) or not targets
+                or any(not isinstance(t, str) or not t.strip() for t in targets)):
             raise CliError('bad_param', '请选择目标库并明确确认。')
         uid = body.get('id')
         with self.lock:
@@ -379,6 +381,7 @@ class Inbox:
             if choice == 'candidate' and row and row['raw']:
                 payload['image_b64'] = base64.b64encode(row['raw']).decode('ascii')
             elif choice == 'attachment' and body.get('image_b64'):
+                _decode(body['image_b64'])
                 payload['image_b64'] = body['image_b64']
             elif choice != 'none' or payload['keep_original']:
                 raise CliError('bad_param', '例图已失效，请重新选择。')
