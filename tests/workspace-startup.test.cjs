@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const read = name => readFileSync(join(__dirname, '..', 'web', 'static', name), 'utf8');
 const flush = () => new Promise(setImmediate);
 
-function host(loadWorkflows = async () => {}) {
+function host(loadWorkflows = async () => {}, importStats) {
   const nodes = new Map(), calls = [], watches = [], timers = new Set();
   const stub = () => {};
   function $(selector) {
@@ -46,7 +46,12 @@ function host(loadWorkflows = async () => {}) {
     watchQueue:on=>watches.push(on)
   });
   ctx.window = ctx;
-  vm.runInContext(read('app.js'), ctx);
+  let app = read('app.js');
+  if (importStats) {
+    ctx.importStats = importStats;
+    app = app.replace("import('/static/creation-stats.js' + suffix)", "importStats('/static/creation-stats.js' + suffix)");
+  }
+  vm.runInContext(app, ctx);
   vm.runInContext(read('shell.js'), ctx);
   const activate = vm.runInContext('workspaceShell.activate', ctx);
   const route = key => activate(key, key, ctx.agentBridgePanels.localAdmin());
@@ -62,6 +67,63 @@ test('host loads job and draft owners before startup and accepts twenty copies',
   assert.match(read('app.js'), /1 到 20 个独立任务/);
   for (const id of ['openQueue','tab-queue','queueNotice','panelHost','panelFrame','genbar']) {
     assert.equal(html.split('id="'+id+'"').length, 2, id);
+  }
+});
+
+test('statistics defer both assets, share one mount and retry only failed resources', async () => {
+  assert.doesNotMatch(read('index.html'), /creation-stats[.](js|css)/);
+  for (const failed of ['script', 'style']) {
+    const requests = [], links = [];
+    let mounts = 0, reads = 0, stops = 0;
+    const {ctx, $, route} = host(undefined, async url => {
+      requests.push(url);
+      if (failed === 'script' && requests.length === 1) throw Error('offline');
+      return {mountStats() {
+        mounts++;
+        return {load:()=>{reads++;}, stop:()=>{stops++;}};
+      }};
+    });
+    ctx.api = assert.fail;
+    ctx.document.head = {append:node=>links.push(node)};
+    ctx.document.createElement = tag => ({tag, remove(){this.removed = true;}});
+    const load = ctx.CreationStats.load;
+    ctx.agentBridgePanels.ready = () => false;
+    $('#tab-activity').classList.toggle('active', true);
+    ctx.activateStudioTab('activity');
+    assert.equal(requests.length + links.length, 0);
+    ctx.agentBridgePanels.ready = () => true;
+    ctx.agentBridgePanels.localAdmin = () => false;
+    route('activity');
+    await load();
+    assert.match($('#activityStatus').textContent, /管理员/);
+    assert.equal(requests.length + links.length, 0);
+    ctx.agentBridgePanels.localAdmin = () => true;
+    route('activity');
+    const repeated = load();
+    assert.equal(requests.length, 1);
+    assert.equal(links.length, 1);
+    assert.equal(links[0].href, '/static/creation-stats.css');
+    if (failed === 'style') links[0].onerror();
+    else links[0].onload();
+    await repeated;
+    assert.match($('#activityStatus').textContent, /重试/);
+    assert.equal(mounts, 0);
+    const retry = $('#activityRefresh').click();
+    if (failed === 'style') {
+      assert.equal(links[0].removed, true);
+      links[1].onload();
+    }
+    await retry;
+    assert.equal(reads, 1);
+    await load();
+    assert.equal(reads, 2);
+    assert.equal(mounts, 1);
+    assert.equal(links.length, failed === 'style' ? 2 : 1);
+    assert.equal(new Set(requests).size, failed === 'script' ? 2 : 1);
+    ctx.agentBridgePanels.localAdmin = () => false;
+    route('activity');
+    assert.equal(stops, 1);
+    assert.ok($('#activityData').hidden && $('#shelfCalendarYear').disabled);
   }
 });
 
