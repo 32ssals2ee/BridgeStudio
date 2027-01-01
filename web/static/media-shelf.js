@@ -1814,7 +1814,7 @@
   el('shelfSourceRemove').onclick = () => changeSource('remove');
   el('shelfTag').oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
   el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
-  el('shelfPendingBuild').onclick = () => refreshMetadata({build:true});
+  el('shelfPendingBuild').onclick = () => load(true, undefined, false, {build:true});
   let densityFrame;
   el('shelfDensity').oninput = e => {
     const width = e.target.value + 'px';

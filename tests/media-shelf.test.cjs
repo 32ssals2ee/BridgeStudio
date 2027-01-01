@@ -282,10 +282,12 @@ test('late responses cannot replace a new source, and retrieval failures hide ol
 
 test('missing metadata uses the current snapshot, explicit indexing and stable paging', async () => {
   const h = harness(), {$,log} = h;
+  let snapshot = 'current';
   h.get = (name,q) => {
     if (name !== 'list') return;
     const next = q.limit === '49';
-    return {items:next ? h.items : [h.items[0]], count:2, pending:2, snapshot:'current', more:!next};
+    const items = (next ? h.items : [h.items[0]]).map(item => ({...item, scope:q.scope}));
+    return {items, count:2, pending:2, snapshot, more:!next};
   };
   await h.load(true);
   await $('shelfMeta').click();
@@ -296,8 +298,18 @@ test('missing metadata uses the current snapshot, explicit indexing and stable p
   await h.load(false);
   assert.equal(log.reads.at(-1).q.index_batch,'0');
   assert.equal($('galMeta').textContent,'作品  2 / 2');
+  snapshot = 'rebuilt';
+  const beforeBuild = log.reads.length;
   await $('shelfPendingBuild').click();
-  assert.equal(log.reads.at(-1).q.index_batch,'64');
+  assert.deepEqual(log.reads.slice(beforeBuild).map(entry => entry.name),['sources','list']);
+  const build = log.reads.at(-1).q;
+  assert.deepEqual([build.snapshot,build.index_batch,build.missing],[undefined,'64','pending']);
+  await h.load(false);
+  assert.equal(log.reads.at(-1).q.snapshot,'rebuilt');
+  $('shelfSource').value = 'B';
+  await $('shelfSource').onchange();
+  const switched = log.reads.at(-1).q;
+  assert.deepEqual([switched.scope,switched.snapshot,switched.index_batch],['B',undefined,'0']);
   $('shelfMissing').value='unrecognized'; await $('shelfMissing').onchange();
   await $('shelfMeta').click();
   assert.equal(log.reads.at(-1).q.missing,undefined);
