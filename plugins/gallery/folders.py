@@ -234,6 +234,11 @@ def _row(scope, relative, version, size, mtime):
                 size=size, mtime=int(mtime))
 
 
+def _directory_digest(rows):
+    rows.sort()
+    return hashlib.sha256(repr(rows).encode('utf-8')).hexdigest()
+
+
 def _tree_entries(src, *, strict, fingerprints):
     """Use the same directory policy for snapshot creation and change detection."""
     stack = [src.root]
@@ -271,9 +276,7 @@ def _tree_entries(src, *, strict, fingerprints):
             if fingerprints is not None:
                 # Bound the sort to this directory. The file ID detects replacements
                 # preserving both size and timestamps when the view refreshes.
-                rows.sort()
-                digest = hashlib.sha256(repr(rows).encode('utf-8')).hexdigest()
-                fingerprints.append((src.scope, rel, version_for(dst), digest))
+                fingerprints.append((src.scope, rel, version_for(dst), _directory_digest(rows)))
         except (OSError, CliError):
             if strict:
                 raise
@@ -504,13 +507,13 @@ def _check_snapshot(db, home, snapshot_id, scope, sources=None):
 
 
 @contextmanager
-def shelf_index(snapshot_id, scope, *, min_ttl=0):
+def shelf_index(snapshot_id, scope, *, min_ttl=0, quick=False):
     # Shelf reads join the cache with this catalog. Check the same revision and
     # source identities on both sides of the read, including an empty result.
     with _store() as (db, home):
         sources = _snapshot_sources(db, home, scope)
         if not snapshot_id:
-            snapshot_id = _latest(db, home, scope, sources) or _build_snapshot(db, home, scope, sources)
+            snapshot_id = _latest(db, home, scope, sources, quick=quick) or _build_snapshot(db, home, scope, sources)
         _check_snapshot(db, home, snapshot_id, scope, sources)
         if min_ttl:
             expires, = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?',
@@ -554,7 +557,34 @@ def snapshot(scope: str = '') -> str:
         return _build_snapshot(db, home, scope)
 
 
-def _latest(db, home, scope, sources=None):
+def _windows_signature(selected):
+    # Directory records include generation IDs but not link counts. They may only
+    # confirm a previously validated tree, never publish new files or authorize IO.
+    from .win_directory import entries
+    fingerprints = []
+    for src in selected:
+        stack = [src.root]
+        while stack:
+            directory = stack.pop()
+            dst = _walk(directory, source=src)
+            _check(stat.S_ISDIR(dst.st_mode), 'source_stale', '来源目录已变化')
+            rows = []
+            for name, attrs, inode, size, modified in entries(directory):
+                if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT or _reserved(name) or not _component(name):
+                    continue
+                if attrs & stat.FILE_ATTRIBUTE_DIRECTORY:
+                    stack.append(directory / name)
+                    continue
+                stem, _, ext = name.rpartition('.')
+                suffix = '.' + ext.lower() if stem else ''
+                if suffix in MEDIA_EXT or (suffix == '.json' and size <= MAX_JSON_BYTES):
+                    rows.append((name, f'{dst.st_dev}:{inode}:{size}:{modified}'))
+            rel = directory.relative_to(src.root).as_posix() if directory != src.root else ''
+            fingerprints.append((src.scope, rel, version_for(dst), _directory_digest(rows)))
+    return _snapshot_tree_signature(fingerprints)
+
+
+def _latest(db, home, scope, sources=None, *, quick=False):
     now = time.time_ns()
     _drop_expired(db, now)
     row = db.execute('''SELECT snapshot_id,signature,tree_signature,revision
@@ -567,6 +597,17 @@ def _latest(db, home, scope, sources=None):
     if row['signature'] != _snapshot_signature(home, scope, sources):
         return None
     selected = [_lookup(sources.values(), scope)] if scope else sources.values()
+    if quick and os.name == 'nt':
+        try:
+            if row['tree_signature'] == _windows_signature(selected):
+                return row['snapshot_id']
+        except OSError as exc:
+            # A moved directory invalidates the candidate. Unsupported filesystems
+            # fall through to the exact per-file check.
+            if isinstance(exc, FileNotFoundError):
+                return None
+            if getattr(exc, 'winerror', None) not in (1, 50, 87):
+                raise
     fingerprints = []
     try:
         for src in selected:

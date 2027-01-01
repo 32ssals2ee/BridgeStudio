@@ -547,7 +547,8 @@ def listing(q):
             raise CliError('bad_param', '组合成员无效。') from None
         require(kind == 'image' and not q.get('lora') and isinstance(names, list) and 1 <= len(names) <= 32)
         members = sorted(text(name, 512, empty=False).casefold() for name in names)
-    with (folders.shelf_index(supplied_snapshot, scope) as (snapshot_id, index, sources),
+    quick = os.name == 'nt' and not supplied_snapshot and q.get('refresh') != '1'
+    with (folders.shelf_index(supplied_snapshot, scope, quick=quick) as (snapshot_id, index, sources),
           database(index.parent) as db):
         marks, enabled = annotations() if term or tag else ({}, False)
         default = next(src for src in sources.values() if src.default)
@@ -609,6 +610,14 @@ def listing(q):
             require(stamp, '图库快照已过期，请刷新。')
         if not (term or tag):
             marks, enabled = annotations([note_key(row['scope'], row['relative']) for row, *_ in page])
+    if quick:
+        # Windows directory records omit link counts. Validate the bounded page
+        # before exposing cached metadata, including hard links created elsewhere.
+        try:
+            for row, *_ in page:
+                folders._source_file(sources[row['scope']], row['relative'], row['version'], metadata=True)
+        except (CliError, OSError):
+            return listing(dict(q, refresh='1', index_batch='0'))
     _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']].default, fav, marks, auto, manual)
              for row, fav, auto, manual in page]

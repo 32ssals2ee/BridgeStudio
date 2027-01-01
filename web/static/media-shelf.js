@@ -880,6 +880,7 @@
         {...filter, offset:reset ? start : pageStart,
           limit:anchor?.index >= limit ? limit * 3 : pageSize, ...(!reset && snapshot ? {snapshot} : {})};
       const budget = indexLimit(true);
+      if (!trash && !target && (refresh.rescan || refresh.build)) args.refresh = '1';
       if (!trash && !target && refresh.snapshot && original === (filter.scope || '*')) args.snapshot = refresh.snapshot;
       if (!trash && budget < 64) args.index_batch = budget;
       // Keep membership stable between pages. Only a deliberate build drains the pending view.

@@ -619,6 +619,36 @@ class GalleryShelfTests(unittest.TestCase):
         with self.assertRaises(CliError):
             self.post('edit', **item, positive='x' * 1_000_001)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory records')
+    def test_reopen_checks_directory_records_and_refresh_checks_files(self):
+        folders = sys.modules[self.routes['GET', 'list'].__module__].folders
+        picture(self.output / 'nested' / '雨🌙.png', 'moon')
+        first = self.get('list')
+        with patch.object(folders, '_tree_entries', wraps=folders._tree_entries) as walk:
+            self.assertEqual(self.get('list', kind='image')['snapshot'], first['snapshot'])
+            walk.assert_not_called()
+            self.assertEqual(self.get('list', refresh=1)['snapshot'], first['snapshot'])
+            walk.assert_called_once()
+        with patch.object(folders, '_windows_signature', side_effect=PermissionError('offline')):
+            with self.assertRaises(CliError):
+                self.get('list')
+        os.link(self.src, self.other / 'external.png')
+        self.assertNotIn('a.png', [r['name'] for r in self.get('list')['items']])
+
+    def test_reopen_rejects_expired_snapshot_and_revoked_access(self):
+        folders = sys.modules[self.routes['GET', 'list'].__module__].folders
+        first = self.get('list')
+        with plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError) as denied:
+            self.get('list', snapshot=first['snapshot'])
+        self.assertEqual(denied.exception.code, 'forbidden')
+        with folders._store() as (db, _):
+            db.execute('UPDATE gallery_snapshots SET expires_ns=0')
+            db.commit()
+        with self.assertRaises(CliError) as expired:
+            self.get('list', snapshot=first['snapshot'])
+        self.assertEqual(expired.exception.code, 'stale')
+        self.assertNotEqual(self.get('list')['snapshot'], first['snapshot'])
+
     def test_only_explicit_snapshot_pins_paging_and_revision_invalidates_it(self):
         folders = sys.modules[self.routes['GET', 'list'].__module__].folders
         first = self.get('list', limit=1)

@@ -303,6 +303,7 @@ test('missing metadata uses the current snapshot, explicit indexing and stable p
   await $('shelfPendingBuild').click();
   assert.deepEqual(log.reads.slice(beforeBuild).map(entry => entry.name),['sources','list']);
   const build = log.reads.at(-1).q;
+  assert.equal(build.refresh,'1');
   assert.deepEqual([build.snapshot,build.index_batch,build.missing],[undefined,'64','pending']);
   await h.load(false);
   assert.equal(log.reads.at(-1).q.snapshot,'rebuilt');
@@ -310,6 +311,9 @@ test('missing metadata uses the current snapshot, explicit indexing and stable p
   await $('shelfSource').onchange();
   const switched = log.reads.at(-1).q;
   assert.deepEqual([switched.scope,switched.snapshot,switched.index_batch],['B',undefined,'0']);
+  await h.load(true, {rescan:true});
+  assert.equal(log.reads.at(-1).q.refresh,'1');
+  assert.equal(log.reads.at(-1).q.snapshot,undefined);
   $('shelfMissing').value='unrecognized'; await $('shelfMissing').onchange();
   await $('shelfMeta').click();
   assert.equal(log.reads.at(-1).q.missing,undefined);

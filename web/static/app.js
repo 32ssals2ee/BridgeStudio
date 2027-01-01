@@ -34,7 +34,7 @@ $('#loraSearch').addEventListener('keydown',e=>{ if(e.key==='Enter') searchLora(
 
 
 $('#chooseSetup').onclick = openSetup;
-$('#galRefresh').onclick = ()=>loadGallery(true);
+$('#galRefresh').onclick = ()=>loadGallery(true, {rescan:true});
 document.addEventListener('keydown',e=>{
   if(e.key==='Enter' && (e.ctrlKey||e.metaKey) && !e.isComposing && !e.repeat &&
      $('#tab-gen').classList.contains('active') && !e.defaultPrevented && !e.target.closest('nav,#taskDrawer') &&
