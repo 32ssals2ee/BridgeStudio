@@ -891,19 +891,23 @@
       var rows = L.similarItems(item, pool, 8);
       if (!rows.length) return;
       rows.forEach(function (candidate) {
-        var label = (candidate.preview || candidate.md5 || '').slice(0, 70);
+        var masked = needsMask(candidate) && !context.revealed[candidate.md5];
+        var label = masked ? '敏感群图片 · 点击确认查看' : (candidate.preview || candidate.md5 || '').slice(0, 70);
         var row = button('', label, function () {
           var album = [candidate].concat(context.album.filter(function (entry) { return entry.md5 !== candidate.md5; }));
           var restore = context.trigger && context.trigger.isConnected !== false ? context.trigger : null;
           openQQMedia(album, 0, restore, context);
         });
         row.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;justify-content:flex-start;text-align:start;margin-top:6px';
-        var image = node('img');
-        image.loading = 'lazy';
-        image.alt = '';
-        image.src = thumbUrl(candidate.md5, 'thumb');
-        image.style.cssText = 'width:48px;height:48px;flex:none;object-fit:cover;border-radius:6px;background:var(--field)';
-        row.replaceChildren(image, node('span', '', label));
+        if (!masked) {
+          var image = node('img');
+          image.loading = 'lazy';
+          image.alt = '';
+          image.src = thumbUrl(candidate.md5, 'thumb');
+          image.style.cssText = 'width:48px;height:48px;flex:none;object-fit:cover;border-radius:6px;background:var(--field)';
+          row.append(image);
+        }
+        row.append(node('span', '', label));
         similarList.append(row);
       });
       similarTitle.textContent = '相似配方 · ' + rows.length;
