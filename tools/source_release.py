@@ -91,6 +91,7 @@ GROUPS['tests'] += ' test_batch_worker.py test_batch_http.py test_batch_prepared
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
 GROUPS['tests'] += ' test_creative_wardrobe.py creative-wardrobe.test.cjs'
 GROUPS['tests'] += ' test_creative_shared_wardrobe.py creative-shared-wardrobe.test.cjs'
+GROUPS['tests'] += ' test_character_history_package.py'
 GROUPS['tests'] += ' inspector-ui.test.cjs'
 GROUPS['web/static'] += ' creative-bridge.js workspaces.js workspaces.css'
 GROUPS['tests'] += ' workspaces.test.cjs workspace-startup.test.cjs'

@@ -2037,3 +2037,293 @@ test('remote character LoRA review skips local compatibility evidence and asks f
   assert.equal(local.compatibility,1);
   await assert.rejects(review({remote:true,state:'missing'}),/缺失/);
 });
+
+test('character version UI preserves drafts, shows differences, guards restore and supports undo',async()=>{
+  const actor={id:'hero',title:'当前标题',oc:true,category:'',tags:[],formIds:[],traits:'固定特征',clothes:[],wardrobe:{sets:[]}};
+  const other={id:'other',title:'另一位',oc:true,category:'',tags:[],formIds:[],traits:'',clothes:[],wardrobe:{sets:[]}};
+  const h=await characterHarness({characters:[actor,other]});
+  const baseApi=h.ctx.BridgeSDK.api,requests=[],confirms=[];
+  let serverRev=1,restoreCalls=0,finishRestore;
+  h.ctx.BridgeSDK.api=async(path,options)=>{
+    const body=JSON.parse(options.body),op=path.split('/').at(-1);
+    if(op==='character-history'){
+      requests.push([op,body]);
+      if(body.rev!==serverRev){const error=Error('工程已由其他窗口更新，请重新打开角色版本');error.code='conflict';throw error;}
+      return {rev:serverRev,id:actor.id,items:[
+        {rev:6,parent:5,stamp:1700000000,title:'当前角色阶段',name:'当前标题',current:true,summary:'0 套专属服装 · 0 张例图 · 0 条关联 LoRA'},
+        {rev:4,parent:3,stamp:1699999000,title:'角色改名',name:'旧标题',current:false,summary:'0 套专属服装 · 0 张例图 · 0 条关联 LoRA'},
+      ]};
+    }
+    if(op==='character-version'){
+      requests.push([op,body]);
+      return {rev:serverRev,version:body.version,actor:{...structuredClone(actor),title:'旧标题'},
+        changes:[{field:'title',label:'名称',before:'旧标题',after:'当前标题'}],same:false};
+    }
+    if(op==='character-restore'){
+      restoreCalls++;requests.push([op,body]);
+      return new Promise(resolve=>{
+        finishRestore=()=>{
+          serverRev=body.rev+1;
+          resolve({rev:serverRev,actor:{...structuredClone(actor),title:'旧标题'},unchanged:false});
+        };
+      });
+    }
+    if(op==='save'){
+      const result=await baseApi(path,options);
+      serverRev=Math.max(serverRev,result.rev);
+      return result;
+    }
+    return baseApi(path,options);
+  };
+  h.titled('编辑当前标题').onclick();
+  assert.ok(h.inModal('版本记录'));
+  assert.ok(h.inModal('导出角色包'));
+  assert.ok(h.inModal('导入角色包'));
+  const name=h.field('名称');
+  name.value='未保存草稿';name.oninput();
+  await h.inModal('版本记录').onclick();
+  assert.deepEqual(requests.at(-1),['character-history',{id:'hero',rev:1}]);
+  assert.equal(h.get('caption').textContent,'角色版本 · 当前标题');
+  assert.match(characterText(h.body()),/当前表单有未保存修改/);
+  await characterTitled(h.body(),'查看版本 #4').onclick();
+  assert.deepEqual(requests.at(-1),['character-version',{id:'hero',version:4,rev:1}]);
+  assert.equal(h.get('caption').textContent,'版本差异 · #4');
+  assert.match(characterText(h.body()),/该版本/);
+  assert.match(characterText(h.body()),/旧标题/);
+  assert.match(characterText(h.body()),/当前标题/);
+  h.ctx.confirm=message=>{confirms.push(message);return false;};
+  await h.inModal('恢复此版本').onclick();
+  assert.equal(restoreCalls,0);
+  assert.match(confirms.at(-1),/未保存的修改/);
+  assert.equal(h.get('caption').textContent,'版本差异 · #4');
+  await h.inModal('返回版本列表').onclick();
+  await h.inModal('返回编辑').onclick();
+  assert.equal(h.field('名称').value,'未保存草稿');
+
+  h.ctx.confirm=message=>{confirms.push(message);return true;};
+  await h.inModal('版本记录').onclick();
+  await characterTitled(h.body(),'查看版本 #4').onclick();
+  const restore=h.inModal('恢复此版本');
+  const first=restore.onclick(),second=restore.onclick();
+  await h.tick();
+  assert.equal(restoreCalls,1);
+  assert.equal(typeof finishRestore,'function');
+  finishRestore();
+  await Promise.all([first,second]);
+  await h.tick();
+  assert.equal(h.S.rev,2);
+  assert.equal(h.S.doc.characters[0].title,'旧标题');
+  assert.deepEqual(characterPlain(h.S.doc.characters[1]),other);
+  assert.equal(h.modal().open,false);
+  assert.equal(h.saves.length,0);
+  assert.ok(confirms.some(message=>/恢复角色/.test(message)));
+  await h.ctx.library();
+  await h.tick();
+  await h.visible('撤销恢复角色版本').onclick();
+  await h.tick();
+  assert.equal(h.saves.at(-1).label,'撤销恢复角色版本');
+  assert.equal(h.saves.at(-1).doc.characters[0].title,'当前标题');
+
+  h.ctx.confirm=()=>true;
+  h.S.rev=serverRev+1;
+  h.titled('编辑当前标题').onclick();
+  await h.inModal('版本记录').onclick();
+  assert.match(h.alert(),/工程已由其他窗口更新/);
+});
+
+test('character package import reviews missing resources, preserves drafts and accepts once',async()=>{
+  const actor={id:'hero',title:'已有角色',oc:true,category:'',tags:[],formIds:[],traits:'',clothes:[],wardrobe:{sets:[]}};
+  const h=await characterHarness({characters:[actor]});
+  const baseApi=h.ctx.BridgeSDK.api,imports=[],confirms=[],pickers=[];
+  let finishImport,confirmCalls=0;
+  h.ctx.BridgeSDK.api=async(path,options)=>{
+    const body=JSON.parse(options.body);
+    if(!path.endsWith('/character-import'))return baseApi(path,options);
+    imports.push(body);
+    if(!body.confirm)return {rev:1,report:{
+      format:'mimi-character-pack',version:1,
+      source:{id:'old-source',title:'旧角色'},character:{title:'导入角色'},
+      additions:{characters:1,privateSets:1,sharedCopies:0,publicSets:1,expressions:1,previews:2,loraLinks:1},
+      missing:[{kind:'preview',label:'缺失例图',reason:'例图来源不可读'}],
+      warnings:[{kind:'lora',label:'1 条关联 LoRA',reason:'请核对模型文件'}],
+    }};
+    confirmCalls++;
+    return new Promise(resolve=>{finishImport=()=>resolve({
+      rev:2,
+      character:{id:'imported-new',title:'导入角色',oc:true,category:'',tags:[],formIds:[],traits:'',clothes:[],wardrobe:{sets:[]}},
+      sharedWardrobe:[{id:'shared-new',title:'公共服装',category:'',tags:[],mode:'append',positive:'',negative:'',previews:[],views:[],styles:[]}],
+      expressions:[{id:'expr-new',title:'微笑',text:'smile'}],
+      report:{missing:[{kind:'preview',label:'缺失例图',reason:'例图来源不可读'}],warnings:[]},
+    });});
+  };
+  h.ctx.pick=(accept,fn)=>pickers.push({accept,fn});
+  h.titled('编辑已有角色').onclick();
+  const name=h.field('名称');
+  name.value='未保存草稿';name.oninput();
+  h.ctx.confirm=message=>{confirms.push(message);return false;};
+  await h.inModal('导入角色包').onclick();
+  assert.equal(pickers.length,0);
+  assert.match(confirms.at(-1),/离开当前表单/);
+  h.ctx.confirm=message=>{confirms.push(message);return true;};
+  await h.inModal('导入角色包').onclick();
+  assert.equal(pickers.length,1);
+  assert.match(pickers[0].accept,/\.character\.json/);
+  const pack={format:'mimi-character-pack',version:1,character:{id:'old-source',title:'旧角色'}};
+  const file=text=>({size:new TextEncoder().encode(text).byteLength,text:async()=>text});
+  await pickers[0].fn(file(JSON.stringify(pack)));
+  assert.equal(imports.length,1);
+  assert.equal(imports[0].confirm,false);
+  assert.equal(h.get('caption').textContent,'导入角色包预检');
+  assert.match(characterText(h.body()),/缺失例图/);
+  assert.match(characterText(h.body()),/1 条关联 LoRA/);
+  await h.inModal('返回编辑').onclick();
+  assert.equal(h.field('名称').value,'未保存草稿');
+
+  await h.inModal('导入角色包').onclick();
+  await pickers.at(-1).fn(file(JSON.stringify(pack)));
+  assert.equal(imports.length,2);
+  const accept=h.inModal('确认导入');
+  const first=accept.onclick(),second=accept.onclick();
+  assert.equal(accept.disabled,true);
+  await h.tick();
+  assert.equal(confirmCalls,1);
+  assert.equal(imports.at(-1).confirm,true);
+  finishImport();
+  await Promise.all([first,second]);
+  await h.tick();
+  assert.equal(confirmCalls,1);
+  assert.equal(h.S.rev,2);
+  assert.equal(h.S.doc.characters.length,2);
+  assert.equal(h.S.doc.characters[1].id,'imported-new');
+  assert.equal(h.S.doc.sharedWardrobe.sets[0].id,'shared-new');
+  assert.equal(h.S.doc.expressions[0].id,'expr-new');
+  assert.equal(h.get('caption').textContent,'角色资料');
+  assert.equal(h.field('名称').value,'导入角色');
+  assert.equal(h.alert(),'');
+
+  h.ctx.pick=(accept,fn)=>{pickers.push({accept,fn});};
+  h.modal().close();
+  h.titled('新建角色').onclick();
+  await h.inModal('导入角色包').onclick();
+  const before=imports.length;
+  await assert.rejects(pickers.at(-1).fn(file('{bad json')),/不是有效的 JSON/);
+  assert.equal(imports.length,before);
+});
+
+test('character package export hydrates external previews, reports missing media and enforces size',async()=>{
+  const actor={id:'hero',title:'角色/甲',oc:true,category:'',tags:[],formIds:[],traits:'',clothes:[],wardrobe:{sets:[]}};
+  const h=await characterHarness({characters:[actor]});
+  const baseApi=h.ctx.BridgeSDK.api,exports=[],fetches=[],confirms=[],downloads=[];
+  const refBytes=new Uint8Array([0x89,0x50,0x4e,0x47,1,2,3,4,5]);
+  h.ctx.crypto=globalThis.crypto;h.ctx.btoa=globalThis.btoa;
+  h.ctx.download=(name,text)=>downloads.push({name,text});
+  h.ctx.fetch=async url=>{
+    fetches.push(url);
+    if(url.startsWith('/api/creative_studio/preview-file?'))
+      return {ok:false,headers:{get:()=>''},arrayBuffer:async()=>new ArrayBuffer(0)};
+    return {ok:true,headers:{get:()=> 'image/png'},arrayBuffer:async()=>refBytes.buffer.slice(0)};
+  };
+  const existingAsset={path:'previews/'+'1'.repeat(64)+'.png',type:'image/png',size:1,
+    sha256:'1'.repeat(64),data:'AQ=='};
+  const pack={
+    format:'mimi-character-pack',version:1,
+    character:{id:'hero',title:'角色/甲',wardrobe:{
+      sets:[{id:'set-copy',title:'合成套装',previews:[
+        {id:'asset-preview',asset:existingAsset.path},
+        {id:'ref-preview',ref:{scope:'gallery',resource_id:'asset-one',version:'v1'}},
+        {id:'work-preview',workRef:{work_id:'work-one',role:'preview',sha256:'a'.repeat(64)}},
+      ]}],
+      preset:{setId:'set-copy',previewId:'work-preview'},
+    }},
+    sharedWardrobe:[{id:'public-copy',title:'公共',previews:[
+      {id:'shared-work',workRef:{work_id:'work-two',role:'preview',sha256:'b'.repeat(64)}},
+    ]}],
+    expressions:[],assets:[existingAsset],missing:[],dependencies:{},
+  };
+  h.ctx.BridgeSDK.api=async(path,options)=>{
+    if(!path.endsWith('/character-export'))return baseApi(path,options);
+    exports.push(JSON.parse(options.body));
+    return structuredClone(pack);
+  };
+  h.titled('编辑角色/甲').onclick();
+  const name=h.field('名称');
+  name.value='未保存草稿';name.oninput();
+  h.ctx.confirm=message=>{confirms.push(message);return false;};
+  await h.inModal('导出角色包').onclick();
+  assert.equal(exports.length,0);
+  assert.equal(downloads.length,0);
+  assert.match(confirms.at(-1),/未保存修改/);
+
+  h.ctx.confirm=message=>{confirms.push(message);return true;};
+  await h.inModal('导出角色包').onclick();
+  assert.deepEqual(exports, [{id:'hero',rev:1}]);
+  assert.equal(downloads.length,1);
+  assert.equal(downloads[0].name,'角色_甲.character.json');
+  assert.ok(fetches.includes('/api/intake/assets/preview?scope=gallery&resource_id=asset-one&version=v1&size=640'));
+  assert.ok(fetches.some(url=>url.includes('/api/creative_studio/preview-file?')));
+  assert.ok(confirms.some(message=>/2 项资源无法打包/.test(message)));
+  const output=JSON.parse(downloads[0].text);
+  assert.equal(output.assets.length,2);
+  assert.ok(output.assets.some(item=>item.path!==existingAsset.path&&item.size===refBytes.length));
+  assert.equal(output.character.wardrobe.sets[0].previews.length,2);
+  assert.equal(Object.hasOwn(output.character.wardrobe.sets[0].previews[1],'ref'),false);
+  assert.equal(Object.hasOwn(output.character.wardrobe.preset,'previewId'),false);
+  assert.equal(output.sharedWardrobe[0].previews.length,0);
+  assert.equal(output.missing.length,2);
+  assert.equal(h.get('caption').textContent,'角色资料');
+  assert.equal(h.field('名称').value,'未保存草稿');
+
+  const huge=structuredClone(pack);
+  huge.character.wardrobe.sets[0].previews=[];
+  huge.sharedWardrobe=[];
+  huge.assets=[{...existingAsset,data:'A'.repeat(12*1024*1024)}];
+  h.ctx.BridgeSDK.api=async path=>{
+    if(path.endsWith('/character-export'))return structuredClone(huge);
+    throw Error('unexpected '+path);
+  };
+  downloads.length=0;confirms.length=0;
+  await h.inModal('导出角色包').onclick();
+  assert.equal(downloads.length,0);
+  assert.match(h.alert(),/超过 12 MiB/);
+
+  const tooManyMissing={
+    ...structuredClone(pack),
+    character:{id:'hero',title:'角色/甲',wardrobe:{sets:[{
+      id:'missing-set',title:'合成套装',
+      previews:[{id:'missing-preview',workRef:{work_id:'missing-one',role:'preview',sha256:'c'.repeat(64)}}],
+    }],preset:{setId:'missing-set',previewId:'missing-preview'}}},
+    sharedWardrobe:[],assets:[],missing:Array.from({length:1000},(_,index)=>({
+      kind:'form',label:'missing-'+index,reason:'缺失',
+    })),
+  };
+  h.ctx.BridgeSDK.api=async path=>{
+    if(path.endsWith('/character-export'))return structuredClone(tooManyMissing);
+    throw Error('unexpected '+path);
+  };
+  downloads.length=0;h.get('dialogAlert').textContent='';
+  await h.inModal('导出角色包').onclick();
+  assert.equal(downloads.length,0);
+  assert.ok(h.alert());
+
+  const crypto=require('node:crypto');
+  const assets=Array.from({length:1024},(_,index)=>{
+    const sha256=crypto.createHash('sha256').update('existing-asset-'+index).digest('hex');
+    return {path:'previews/'+sha256+'.png',type:'image/png',size:1,sha256,data:'AQ=='};
+  });
+  const tooManyAssets={
+    format:'mimi-character-pack',version:1,
+    character:{id:'hero',title:'角色/甲',wardrobe:{sets:[{
+      id:'asset-set',title:'合成套装',
+      previews:[{id:'extra-ref-preview',ref:{scope:'gallery',resource_id:'asset-one',version:'v1'}}],
+    }]}},
+    sharedWardrobe:[],expressions:[],assets,missing:[],dependencies:{},
+  };
+  h.ctx.BridgeSDK.api=async path=>{
+    if(path.endsWith('/character-export'))return structuredClone(tooManyAssets);
+    throw Error('unexpected '+path);
+  };
+  downloads.length=0;h.get('dialogAlert').textContent='';
+  await h.inModal('导出角色包').onclick();
+  assert.equal(downloads.length,0);
+  assert.match(h.alert(),/1024|上限/);
+});
