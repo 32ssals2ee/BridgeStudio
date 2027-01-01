@@ -306,6 +306,69 @@ class Creative(unittest.TestCase):
         a.configure({'memory':'','enabled':False})
         self.assertEqual(a.settings()['memory'],'')
 
+    def test_negative_target_rejected_before_claim_and_retry_uses_saved_mapping(self):
+        spec = jobs.registry.get.return_value
+        spec.update(negative_slot='avoid', variant_field='mode', api_variants={'a':'a.json', 'b':'b.json'})
+        field = dict(key='avoid', node='1', input='exclude', type='text', variants=['a'],
+                     targets={'a':dict(node='2')})
+        spec['fields'].append(field)
+        self.pg['negative'] = 'new'
+        self.plan.update(rev=self.store.save(self.state)['rev'], params={'mode':'a', 'avoid':'old'},
+                         negative_target=['avoid','2','exclude'])
+        graph = {'2': {'inputs': {'exclude': 'initial'}}}
+        with patch.object(jobs.registry, 'load_graph', return_value=graph), \
+                patch.object(jobs.plugins, 'call_capability') as run:
+            for changes in ({'hidden':True}, {'virtual':True}, {'type':'seed'}, {'variants':['b']},
+                            {'key':'other'}, {'input':'other'}, {'targets':{}}):
+                with self.subTest(changes=changes), patch.dict(field, changes), self.assertRaisesRegex(CliError, '反向'):
+                    self.service.submit(self.plan)
+            for key in ('other', 'avoid'):
+                spec['fields'].append(dict(field, key=key))
+                with self.assertRaisesRegex(CliError, '反向'):
+                    self.service.submit(self.plan)
+                spec['fields'].pop()
+            with patch.dict(graph['2']['inputs'], exclude=['9',0]), self.assertRaisesRegex(CliError, '反向'):
+                self.service.submit(self.plan)
+            self.assertEqual(self.service.list({})['items'], [])
+            run.assert_not_called()
+            run.side_effect = CliError('bad_param','rejected')
+            self.assertEqual(self.service.submit(self.plan)['status'], 'failed')
+            retry = dict(id='next',retry='once',confirm=True)
+            with patch.dict(spec, negative_slot='other'), self.assertRaisesRegex(CliError, '反向'):
+                self.service.submit(retry)
+            run.side_effect = None
+            run.return_value = dict(result=dict(prompt_id='ok'))
+            self.assertEqual(self.service.submit(retry)['params']['avoid'], 'new')
+            self.assertEqual(run.call_count, 2)
+
+    def test_resumed_plan_rechecks_the_negative_target_even_when_the_key_is_unchanged(self):
+        spec = jobs.registry.get.return_value
+        spec['negative_slot'] = 'avoid'
+        field = dict(key='avoid', node='2', input='exclude', type='text')
+        spec['fields'].append(field)
+        self.pg['negative'] = 'first'
+        plan = dict(self.page_plan(), negative_target=['avoid','2','exclude'])
+        with self.assertRaisesRegex(CliError, '反向'):
+            self.service.prepare(dict(plan, negative_target=['avoid','3','exclude']))
+        prepared = self.service.prepare(plan)
+        reopened = jobs.Jobs(ws.Store(self.store.base))
+        first = dict(plan['items'][0], plan='group', workflow='moss', rev=plan['rev'], confirm=True)
+        with patch.dict(field, node='3'), patch.object(jobs.plugins, 'call_capability') as run:
+            self.assertEqual(reopened.prepare(plan), prepared)
+            with self.assertRaisesRegex(CliError, '反向'):
+                reopened.submit(dict(first, negative_target=['avoid','3','exclude']))
+            run.assert_not_called()
+        self.assertEqual(reopened.plan({})['plan']['items'][0]['status'], 'unsent')
+
+    def test_legacy_receipt_reads_custom_negative_without_rewriting_it(self):
+        jobs.registry.get.return_value['negative_slot'] = 'avoid'
+        old = dict(self.plan, params={'avoid':'recorded'})
+        with self.store.db() as con:
+            con.execute('INSERT INTO jobs VALUES(?,?,?,?)', ('once',self.pg['id'],1,ws.encode(old)))
+        self.assertEqual(self.service.list({})['items'][0], dict(old, negative_slot='avoid'))
+        with patch.object(jobs.registry, 'get', side_effect=CliError('workflow_not_found','gone')):
+            self.assertEqual(self.service.list({})['items'][0], old)
+
     def test_endpoint(self):
         for url in ('http://example.com','https://@host/v1','http://169.254.169.254/','https://test.invalid/?key=1'):
             with self.assertRaises(CliError):

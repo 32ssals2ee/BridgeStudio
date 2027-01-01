@@ -306,6 +306,57 @@ function workshopBridge(h){
   return {inspect,message,revoke:()=>{admin=false;}};
 }
 
+test('workshop fill writes the visible negative field or inherits it, with one undo and no partial edits',async()=>{
+  const h=await open(service(),'dual');await h.draft.ready();
+  const {context:ctx,state,fields}=h;
+  const {inspect,message}=workshopBridge(h);
+  ctx.agentBridgePanels.openTab=tab=>assert.equal(tab,'gen');
+  const standard=state.detail.fields.find(f=>f.key==='negative');
+  Object.assign(standard,{node:'1',input:'negative'});
+  const neg=h.el('#negative');neg.value='standard';
+  const fill=(ticket,negative)=>message('creative.fill',{ticket,text:'scene',negative});
+  const info=await inspect();
+  assert.deepEqual([...info.negativeTarget],['negative','1','negative']);
+  assert.equal((await fill(info.ticket,'new')).ok,true);
+  assert.equal(ctx.collectParams().negative,'new');
+  h.el('#undoDraft').onclick();
+  assert.equal(neg.value,'standard');
+
+  state.detail.negative_slot='avoid';
+  const field={key:'avoid',type:'text',node:'1',input:'exclude',variants:['dual','moss'],targets:{dual:{node:'2'}}};
+  state.detail.fields.push(field);
+  const custom=h.el('avoid');custom.dataset.k='avoid';custom.value='old';fields.set('avoid',custom);
+  const current=await inspect();
+  assert.deepEqual([...current.negativeTarget],['avoid','2','exclude']);
+  assert.equal((await fill(current.ticket,'  ')).ok,true);
+  assert.equal(custom.value,'old');
+  h.el('#undoDraft').onclick();
+  const {ticket}=await inspect();
+  assert.equal((await fill(ticket,'updated')).ok,true);
+  assert.equal(ctx.collectParams().avoid,'updated');
+  assert.equal(ctx.collectParams().negative,'standard');
+  assert.equal((await fill(ticket,'again')).ok,false);
+  h.el('#undoDraft').onclick();
+  assert.equal(custom.value,'old');
+  const original=h.el('#positive').value;
+  const stale=await inspect();
+  fields.get('run_mode').value='k2';
+  assert.equal((await fill(stale.ticket,'changed')).ok,false);
+  assert.equal((await inspect()).negativeTarget,null);
+  fields.get('run_mode').value='moss';
+  assert.deepEqual([...(await inspect()).negativeTarget],['avoid','1','exclude']);
+  for(const change of [{hidden:true},{virtual:true},{input:'negative'},{type:'seed'}]){
+    const saved={...field};
+    Object.assign(field,change);
+    const inactive=await inspect();
+    assert.equal(inactive.negativeTarget,null);
+    assert.match((await fill(inactive.ticket,'rejected')).error,/反向/);
+    for(const key of Object.keys(change))field[key]=saved[key];
+  }
+  assert.equal(h.el('#positive').value,original);
+  assert.equal(custom.value,'old');
+});
+
 test('a reversed workshop group replaces only its target and remains bypassed after reopen',async()=>{
   const store=service(),h=await open(store,'dual');await h.draft.ready();
   const {context:ctx,state}=h;

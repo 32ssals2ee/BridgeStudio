@@ -9,6 +9,26 @@ from agentbridge.output import CliError
 from .workspace import encode, ident, require, text, find_page, positive
 
 
+def negative_target(spec, variant):
+    key = spec.get('negative_slot') or 'negative'
+    if not isinstance(key, str) or not key.strip() or key == spec.get('prompt_slot'):
+        return None
+    fields = [f for f in spec['fields'] if f['key'] == key]
+    if len(fields) != 1:
+        return None
+    field = fields[0]
+    if (field.get('hidden') or field.get('virtual') or not registry.field_active(field, variant)
+            or field.get('type', 'text') not in ('text', 'textarea', 'string')):
+        return None
+    node, port = registry.field_target(field, variant)
+    if not node or not port or any(
+        other is not field and not other.get('virtual') and registry.field_active(other, variant)
+        and registry.field_target(other, variant) == (node, port) for other in spec['fields']
+    ):
+        return None
+    return [key, node, port]
+
+
 class Jobs:
     def __init__(self, store):
         self.store = store
@@ -61,6 +81,9 @@ class Jobs:
         require(mode in ('写词', '区域', '分镜', '构图', '反推'))
         params = p.get('params')
         require(isinstance(params, dict) and len(encode(params).encode()) <= 8 * 1024 * 1024)
+        # 旧计划直接存参数字典。新计划把预览落点一同冻结，避免混入工作流参数。
+        target = p.get('negative_target')
+        snapshot = [params, target] if target is not None else params
         items = p.get('items')
         require(isinstance(items, list) and 2 <= len(items) <= 500)
         require(all(isinstance(item, dict) for item in items))
@@ -70,7 +93,7 @@ class Jobs:
             existing = con.execute('SELECT rev,workflow,mode,params FROM plans WHERE id=?', (key,)).fetchone()
             if existing:
                 summary = self._summary(con, key)
-                require(existing[:3] == (p.get('rev'), workflow, mode) and json.loads(existing[3]) == params
+                require(existing[:3] == (p.get('rev'), workflow, mode) and json.loads(existing[3]) == snapshot
                         and pairs == [(item['id'], item['page']) for item in summary['items']],
                         '计划编号已被使用，请核对出图记录', 'conflict')
                 return summary
@@ -81,8 +104,12 @@ class Jobs:
             selected = {page for _, page in pairs}
             pages = [page for page in series['pages'] if page['id'] in selected]
             require([page['id'] for page in pages] == [page for _, page in pairs], '请按同一系列的页序提交')
+            if target is not None:
+                spec = registry.get(workflow)
+                require(target == negative_target(spec, registry.variant_id(spec, params)),
+                        '反向提示词映射已变化，请重新预览')
             con.execute('INSERT INTO plans VALUES(?,?,?,?,?,?)',
-                        (key, rev, workflow, mode, encode(params), encode(sorted(selected))))
+                        (key, rev, workflow, mode, encode(snapshot), encode(sorted(selected))))
             for position, ((token, page), entry) in enumerate(zip(pairs, pages)):
                 used = con.execute('SELECT id FROM jobs WHERE id=? UNION ALL SELECT id FROM plan_pages WHERE id=?',
                                    (token, token)).fetchone()
@@ -108,7 +135,10 @@ class Jobs:
         require(p.get('rev') == rev and p.get('workflow') == workflow, '出图计划已变化，请核对', 'conflict')
         require(bool(p.get('layout')) == (mode == '区域') and bool(p.get('prompt')) == (mode == '分镜'),
                 '出图模式与计划不匹配')
-        return dict(p, params=json.loads(params))
+        snapshot = json.loads(params)
+        if isinstance(snapshot, list):
+            return dict(p, params=snapshot[0], negative_target=snapshot[1])
+        return dict(p, params=snapshot)
 
     def submit(self, p):
         token = ident(p.get('id'))
@@ -135,8 +165,9 @@ class Jobs:
             spec = registry.get(wf)
             params = p.get('params')
             require(isinstance(params, dict) and len(encode(params).encode()) <= 8 * 1024 * 1024)
-            active = {f['key'] for f in spec['fields'] if not f.get('hidden') and
-                      registry.field_active(f, registry.variant_id(spec, params))}
+            params = params.copy()
+            variant = registry.variant_id(spec, params)
+            active = {f['key'] for f in spec['fields'] if not f.get('hidden') and registry.field_active(f, variant)}
             slot = spec.get('prompt_slot')
             require(slot in active, "当前工作流没有可写的正向提示词")
             value = text(p.get('layout') or p.get('prompt') or positive(s, page), MAX_PROMPT_CHARS)
@@ -146,12 +177,24 @@ class Jobs:
                 require(isinstance(json.loads(value), dict) and not params.get('quality_prefix'),
                         '请先清空外部质量前缀，避免破坏布局 JSON')
             params[slot] = value
-            if 'negative' in active and page.get('negative'):
-                params['negative'] = page['negative']
-            if 'negative' not in active:
-                params.pop('negative', None)
+            target = negative_target(spec, variant)
+            if p.get('negative_target') is not None:
+                require(p['negative_target'] == target, '反向提示词映射已变化，请重新预览')
+            negative = page.get('negative', '')
+            if negative.strip():
+                require(target, '当前模式没有唯一可写的反向提示词字段，请核对工作流')
+                key, node, port = target
+                graph = registry.load_graph(spec, params)
+                require(isinstance(graph.get(node, {}).get('inputs', {}).get(port), str),
+                        '反向提示词输入已变化或已连线，请核对工作流')
+                params[key] = negative
+            # 不向当前模式传递隐藏的旧值，也不覆盖同名的正向字段。
+            for key in ('negative', spec.get('negative_slot')):
+                if key and key != slot and key not in active:
+                    params.pop(key, None)
             job = dict(id=token, page=page['id'], title=page['title'], series=s['title'], rev=rev,
-                       workflow=wf, params=params, text=value, prompt=p.get('prompt'), layout=p.get('layout'),
+                       workflow=wf, params=params, negative_target=target,
+                       text=value, prompt=p.get('prompt'), layout=p.get('layout'),
                        stamp=int(time.time()), status="uncertain", stage="submit", outputs=[])
             con.execute("INSERT INTO jobs VALUES(?,?,?,?)", (token,page['id'],job['stamp'],encode(job)))
         try:
@@ -191,7 +234,17 @@ class Jobs:
                 remaining -= len(data.encode())
                 if items and (remaining < 0 or len(items) == 100):
                     return dict(items=items, next=offset + len(items), plan=plan)
-                items.append(json.loads(data))
+                job = json.loads(data)
+                # 早期回执只有实际提交参数。工作流已移除时仍能查看标准键的记录。
+                if 'negative_target' not in job:
+                    try:
+                        spec = registry.get(job['workflow'])
+                    except CliError as exc:
+                        if exc.code != 'workflow_not_found':
+                            raise
+                    else:
+                        job['negative_slot'] = spec.get('negative_slot') or 'negative'
+                items.append(job)
         return dict(items=items, next=None, plan=plan)
 
     def refresh(self, p):

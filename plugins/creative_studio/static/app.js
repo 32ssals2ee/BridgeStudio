@@ -273,6 +273,12 @@ async function confirmedSubmission(button,submit){
     await submit();
   }finally{submissions--;}
 }
+function pageNegative(page,info){
+  const value=page.negative||'';
+  if(!value.trim())return '';
+  if(!info.negativeTarget)throw Error(page.title+' · 当前模式没有唯一可写的反向提示词字段，请核对工作流');
+  return value;
+}
 function planPanel(plan){
   const count=status=>plan.items.filter(item=>item.status===status).length;
   const unsent=count('unsent'),unknown=count('uncertain'),failed=count('failed');
@@ -337,19 +343,26 @@ async function send(generating){
   const params=structuredClone(info.params),wf=info.workflow;
   if(mode==='区域'&&params.quality_prefix)throw Error('发送布局前请在创作台清空外部质量前缀');
   if(!generating){
-    if(confirm('将当前内容写入 '+wf+' 的本次草稿？'))await bridge.request('creative.fill',{ticket:info.ticket,text:output(),negative:pg.negative});
+    const negative=pageNegative(pg,info);
+    const note=negative?'反向提示词 → '+info.negativeTarget[0]:'反向提示词沿用创作台设置';
+    if(confirm('将当前内容写入 '+wf+' 的本次草稿？\n'+note)){
+      await bridge.request('creative.fill',{ticket:info.ticket,text:output(),negative});
+    }
     return;
   }
   const chosen=s.pages.filter(p=>S.selection.has(p.id));
   if(!info.online)throw Error('ComfyUI 离线，当前可以保存、回填或导出文稿');
-  const plan=(chosen.length?chosen:[pg]).map(p=>{
+  const pages=chosen.length?chosen:[pg];
+  const plan=pages.map(p=>{
     const {layout,prompt}=pageContent(s,p,mode);
     const value=layout||prompt||M.positive(s,p);
     if(!value.trim())throw Error(p.title+' 没有可用的提示词');
     const args={...params,[info.slot]:value};
     if(layout)delete args.__studio_words;
-    if(p.negative&&info.negative)args.negative=p.negative;
-    return {page:p.id,rev,workflow:wf,params:args,layout,prompt,title:p.title,confirm:true};
+    const negative=pageNegative(p,info);
+    if(negative)args[info.negativeTarget[0]]=negative;
+    return {page:p.id,rev,workflow:wf,params:args,negative_target:info.negativeTarget,
+      layout,prompt,title:p.title,confirm:true};
   });
   const history=plan.length>1?await api('plan',{pages:plan.map(item=>item.page)}):{};
   const repeat=history.plan;
@@ -357,10 +370,11 @@ async function send(generating){
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
       const now=await bridge.request('creative.inspect',{});
-      if(now.workflow!==wf||JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
+      if(now.workflow!==wf||now.slot!==info.slot||JSON.stringify(now.negativeTarget)!==JSON.stringify(info.negativeTarget)||
+         JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
       if(plan.length>1){
         const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,
-          items:plan.map(({page})=>({id:M.id(),page})),confirm:true});
+          negative_target:info.negativeTarget,items:plan.map(({page})=>({id:M.id(),page})),confirm:true});
         return await submitPlan(group);
       }
       const result=await submitPage({...plan[0],id:M.id()});
@@ -373,7 +387,12 @@ async function send(generating){
   }),repeat?'':'primary');
   dialog('出图确认 · '+wf,...(repeat?[planPanel(repeat)]:[]),
     hint(repeat?'另画一组会重新提交以下全部页面。':'按页序提交，使用下列参数。真实节点和模型尚未验证。'),
-    ...plan.map(x=>el('pre','',x.title+'\n'+JSON.stringify(x.params,null,2))),commit);
+    ...plan.map((x,i)=>{
+      const field=x.negative_target?.[0];
+      const source=pages[i].negative?.trim()?'本页':'沿用创作台设置';
+      const note=field?' · 反向提示词 → '+field+'（'+source+'）':'';
+      return el('pre','',x.title+note+'\n'+JSON.stringify(x.params,null,2));
+    }),commit);
 }
 const jobReasons=new Map([
   ['comfy_timeout','提交超时'],['comfy_down','与 ComfyUI 的连接异常'],
@@ -418,9 +437,18 @@ async function jobsView(offset=0,previous=[]){
       line.append(a);
       if(workflowEnabled()&&/\.(png|jpe?g|webp)$/i.test(path))line.append(btn('工作流反查',()=>workflowResult(path,j.workflow)));
     }
+    const positive=j.text||j.params.positive||'';
+    const key=j.negative_target?.[0]||j.negative_slot||'negative';
+    const negative=j.negative_target===null?'':j.params[key]||'';
     if(workflowEnabled())line.append(btn('复用到工作流',()=>workflowDestination({workflow:j.workflow,title:j.title,
-      positive:j.text||j.params.positive||'',negative:j.params.negative,params:j.params})));
-    line.append(btn('恢复为新页',()=>{modal.close();const p=M.page(j.title+' · 记录');p.sections=[M.section('当时的提示词',j.text||j.params.positive||'')];p.negative=j.params.negative||'';S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');}));
+      positive,negative,params:j.params})));
+    line.append(btn('恢复为新页',()=>{
+      modal.close();
+      const p=M.page(j.title+' · 记录');
+      p.sections=[M.section('当时的提示词',positive)];
+      p.negative=negative;
+      S.s.pages.push(p);S.mode='写词';go(S.s,p);change('恢复出图稿');
+    }));
     return line;
   }),!items.length?hint('暂无记录'):div(),row(
     previous.length?btn('上一页',()=>jobsView(previous.at(-1),previous.slice(0,-1))):null,
