@@ -382,6 +382,7 @@ window.MimiDraft=(()=>{
     selection++;
     current=data;
     blocked=null;
+    renderTabs();
     show(data.revision?'已恢复创作草稿':'创作草稿将自动保存');
   }
   async function load(id,mode){
@@ -432,6 +433,82 @@ window.MimiDraft=(()=>{
   async function recover(local){
     if(!confirm(local?'读取最新修订并用本页内容覆盖已保存的创作草稿？':'放弃本页修改并载入最新创作草稿？')) return;
     return load(requested,local?'local':'remote');
+  }
+  // Hidden tabs have no editor or timers. Only their labels and open state live in the browser.
+  const tabKey='mimi.creation.tabs.v1';
+  let tabs, switchingTab=false;
+  function readTabs(){
+    const items=new Map([['main',{name:'主草稿',open:true}]]);
+    const rows=JSON.parse(localStorage.getItem(tabKey) || '[]');
+    if(!Array.isArray(rows)) throw Error('标签页记录格式无效');
+    for(const row of rows){
+      if(/^tab-[a-f0-9-]{36}$/.test(row?.id) && typeof row.name==='string'){
+        items.set(row.id,{name:row.name.slice(0,40),open:row.open===true});
+      }
+    }
+    return items;
+  }
+  function rememberTab(id,entry){
+    const updated=readTabs();
+    updated.set(id,entry);
+    const rows=Array.from(updated,([id,value])=>({id,...value}));
+    localStorage.setItem(tabKey,JSON.stringify(rows));
+    tabs=updated;
+  }
+  async function switchTab(id,closeId){
+    if(switchingTab) return;
+    try{
+      checkActive();
+      switchingTab=true;
+      renderTabs();
+      if(!id){
+        const name=prompt('新标签页名称','创作 '+tabs.size)?.trim();
+        if(!name) return;
+        id='tab-'+crypto.randomUUID();
+        rememberTab(id,{name:name.slice(0,40),open:true});
+      }else if(!tabs.get(id).open){
+        rememberTab(id,{...tabs.get(id),open:true});
+      }
+      await ready(id);
+      if(closeId) rememberTab(closeId,{...tabs.get(closeId),open:false});
+    }catch(error){
+      toast('标签页操作未完成 · '+error.message);
+    }finally{
+      switchingTab=false;
+      renderTabs();
+    }
+  }
+  function renderTabs(){
+    const bar=$('#draftTabs');
+    if(!bar || !current || bar.id!=='draftTabs') return;
+    try{tabs ??= readTabs();}
+    catch(error){bar.hidden=false;bar.textContent='标签页记录不可用 · '+error.message;return;}
+    const active=current.draft_id;
+    bar.replaceChildren();
+    bar.hidden=false;
+    function button(label,action){
+      const node=document.createElement('button');
+      node.type='button';node.textContent=label;node.title=label;
+      node.disabled=switchingTab;node.onclick=action;
+      bar.append(node);
+      return node;
+    }
+    const closed=document.createElement('select');
+    closed.setAttribute('aria-label','重开草稿');
+    closed.add(new Option('重开草稿',''));
+    for(const [id,entry] of tabs){
+      if(!entry.open && id!==active){closed.add(new Option(entry.name,id));continue;}
+      const tab=button(entry.name,()=>switchTab(id));
+      tab.setAttribute('aria-pressed',String(active===id));
+      if(active===id && id!=='main') button('关闭当前页',()=>switchTab('main',id));
+    }
+    button('＋ 新建',()=>switchTab());
+    if(closed.options.length>1){
+      closed.disabled=switchingTab;
+      closed.onchange=()=>{if(closed.value) switchTab(closed.value);};
+      bar.append(closed);
+    }
+    bar.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   async function ready(id='main'){
     requireAdmin();
