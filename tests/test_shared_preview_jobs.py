@@ -5,6 +5,7 @@ No real data, running services, desktop or external network.
 """
 from __future__ import annotations
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
@@ -1491,8 +1492,19 @@ class PreviewCase(unittest.TestCase):
     # ------------------------------------------------------------ HTTP entry
 
     def test_creative_studio_plugin_registers_guarded_preview_routes(self):
+        original_export = character_packages.export_package
+
+        def trace_export(store, payload):
+            try:
+                return original_export(store, payload)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                raise
+
         ctx, entry = plugins._prepare(ROOT / 'plugins' / 'creative_studio')
-        plugins._setup_local(ctx, entry)
+        with patch.object(character_packages, 'export_package', trace_export):
+            plugins._setup_local(ctx, entry)
         self.addCleanup(plugins._drop_package, ctx._package)
         with patch.object(plugins, 'discover', return_value=[ctx]):
             routes = {(method, path): handler for method, path, handler in plugins.all_routes()}
@@ -1778,6 +1790,70 @@ class PreviewCase(unittest.TestCase):
                 self.store.save({'rev': before['rev'], 'doc': variant, 'label': '坏引用'})
             self.assertEqual(self.store.state()['rev'], before['rev'])
             self.assertEqual(self.store.state()['doc'], before['doc'])
+
+    def test_character_package_round_trips_a_real_shared_preview_through_routes(self):
+        self.run_preview([LOOK_B], 'pv-role-package')
+        work = self.listed([LOOK_B])['albums'][0]['images'][0]['workRef']
+        state = self.store.state()
+        doc = deepcopy(state['doc'])
+        actor = next(row for row in doc['characters'] if row['id'] == 'oc-b')
+        actor['wardrobe']['sets'][0]['views'][0]['previews'] = [
+            {'id': 'pv-role-package', 'workRef': work},
+        ]
+        saved = self.store.save({
+            'rev': state['rev'], 'doc': doc, 'label': '保存角色包共享预览',
+        })
+        self.rev = saved['rev']
+
+        ctx, entry = plugins._prepare(ROOT / 'plugins' / 'creative_studio')
+        plugins._setup_local(ctx, entry)
+        self.addCleanup(plugins._drop_package, ctx._package)
+        with patch.object(plugins, 'discover', return_value=[ctx]):
+            routes = {(method, path): handler for method, path, handler in plugins.all_routes()}
+            export_route = routes[('POST', '/api/creative_studio/character-export')]
+            import_route = routes[('POST', '/api/creative_studio/character-import')]
+            file_route = routes[('GET', '/api/creative_studio/preview-file')]
+            package = plugins.call_route(
+                export_route, {}, {'id': 'oc-b', 'rev': self.rev})
+            photo = (package['character']['wardrobe']['sets'][0]['views'][0]
+                     ['previews'][0])
+            self.assertEqual(photo['workRef'], work)
+            self.assertEqual(package['assets'], [])
+
+            query = {'work_id': [work['work_id']],
+                     'role': ['formal_preview'], 'sha256': [work['sha256']]}
+            status, headers, raw = plugins.call_route(file_route, query)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['Content-Type'], 'image/webp')
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), work['sha256'])
+
+            digest = hashlib.sha256(raw).hexdigest()
+            asset_path = 'previews/' + digest + '.webp'
+            photo.pop('workRef')
+            photo['asset'] = asset_path
+            package['assets'] = [{
+                'path': asset_path, 'type': 'image/webp', 'size': len(raw),
+                'sha256': digest,
+                'data': base64.b64encode(raw).decode('ascii'),
+            }]
+            preflight = plugins.call_route(
+                import_route, {}, {'package': package, 'rev': self.rev, 'confirm': False})
+            self.assertEqual(preflight['rev'], self.rev)
+            self.assertEqual(preflight['report']['missing'], [])
+            imported = plugins.call_route(
+                import_route, {}, {'package': package, 'rev': self.rev, 'confirm': True})
+
+        self.assertEqual(imported['rev'], self.rev + 1)
+        self.assertNotEqual(imported['character']['id'], 'oc-b')
+        copied = (imported['character']['wardrobe']['sets'][0]['views'][0]
+                  ['previews'][0])
+        self.assertNotIn('workRef', copied)
+        self.assertEqual(copied['image'],
+                         'data:image/webp;base64,' + base64.b64encode(raw).decode('ascii'))
+        original = next(row for row in self.store.state()['doc']['characters']
+                        if row['id'] == 'oc-b')
+        self.assertEqual(original['wardrobe']['sets'][0]['views'][0]['previews'][0]['workRef'],
+                         work)
 
     # ---------------------------------------------------------- permissions
 
