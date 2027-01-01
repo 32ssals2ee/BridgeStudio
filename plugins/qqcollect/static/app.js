@@ -693,21 +693,6 @@
     };
   }
 
-  function openOriginalFallback(item, error, context) {
-    if (!item || !viewerAuthorized() ||
-        (needsMask(item) && !(context && context.revealed[item.md5]))) return false;
-    var reason = error && error.message ? '：' + error.message : '';
-    var opened = null;
-    try {
-      opened = window.open(thumbUrl(item.md5, 'original'), '_blank', 'noopener');
-    } catch (ignored) {
-      opened = null;
-    }
-    notify(opened ? ('统一查看器暂不可用，已在新窗口打开原图' + reason)
-      : ('统一查看器暂不可用' + reason + '，请稍后重试'), true);
-    return !!opened;
-  }
-
   async function openQQMedia(list, index, trigger, context) {
     if (!viewerAuthorized()) {
       notify('当前会话无权使用群聊采集器，请刷新或重新登录。', true);
@@ -737,13 +722,14 @@
     var entries = items.map(function (item) { return viewerEntry(item, view); });
     try {
       var viewer = await import('/static/library-viewer.js');
-      if (restore && restore.isConnected === false) return false;
+      if (!viewerAuthorized() || (restore && restore.isConnected === false)) return false;
       var shown = await viewer.openViewer(entries, targetIndex, restore || undefined);
       if (shown === false) throw new Error('图片不可用或当前会话无权查看');
       return true;
     } catch (error) {
       if (restore && restore.isConnected === false) return false;
-      return openOriginalFallback(selected, error, view);
+      fail(error);
+      return false;
     }
   }
 
