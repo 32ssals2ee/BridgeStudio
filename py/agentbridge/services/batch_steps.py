@@ -41,7 +41,7 @@ def normalize(steps):
             generated = True
         elif kind == 'idle':
             step = dict(kind=kind)
-        elif kind == 'favorite':
+        elif kind in ('favorite', 'upscale', 'organize'):
             require(generated, '请先加入生成步骤')
             step = dict(kind=kind)
         else:
@@ -120,13 +120,9 @@ def perform(db, run, step, data, stopping):
         return f'{count} 个不同词条'
     if kind == 'generate':
         return _generate(db, run, step, data, token, stopping)
-    if kind == 'favorite':
-        if not data.get('images'):
-            raise CliError('image_missing', '上一步没有正式图片')
-        for image in data['images']:
-            _current(db, run, stopping)
-            result = plugins.call_capability('gallery.favorite', dict(file=image['file'], enabled=True),
-                                             plugin='gallery')['result']
-            require(result.get('favorite') is True, '图库未确认收藏')
-        return f"已收藏 {len(data['images'])} 张"
+    if kind in ('favorite', 'upscale', 'organize'):
+        from . import batch_post
+        # The same filenames survive partial publication, even on an explicit step retry.
+        step_id = hashlib.sha256(batch_snapshot.encode([run['run_id'], run['position']])).hexdigest()
+        return batch_post.process(db, run, kind, data, step_id, lambda: _current(db, run, stopping))
     raise CliError('bad_param', '未知步骤')

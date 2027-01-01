@@ -2,13 +2,14 @@
 window.MimiAutomation = (() => {
   'use strict';
   const labels = {generate:'生成 · 当前工作流', idle:'等待队列空闲', prompt:'提示词池 · 随机抽词',
-    tags:'词频插件 · 检查词数', favorite:'图库 · 收藏上一步图片'};
+    tags:'词频插件 · 检查词数', upscale:'放大 2 倍 · PNG', organize:'按流程整理副本', favorite:'图库 · 收藏上一步图片'};
   const states = {ready:'待执行', waiting:'等待批次', failed:'失败', skipped:'已跳过',
     completed:'已完成', cancelled:'已停止'};
   const reasons = {target_changed:'请切回原实例并核对地址', queue_busy:'等待队列空闲',
     capability_not_found:'请启用对应插件', capability_failed:'插件调用失败',
     image_missing:'没有正式图片', stale_preview:'工作流已变化，请重新加入生成步骤',
     receipt_unknown:'回执待核对', submitted:'已投递', running:'运行中', accepted:'待派发',
+    not_local:'需要本机实例', too_large:'请检查图片大小和像素上限', version_conflict:'原文件或目录已变化',
     paused:'已暂停', workflow_validation_failed:'工作流预检未通过'};
   const panel = $('#automation'), saved = $('#savedFlows'), kind = $('#flowKind');
   const target = () => $('#instanceSel')?.value;
