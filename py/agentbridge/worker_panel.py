@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
+import errno
 import json
+import os
 import re
+import stat
+import sys
 import threading
+from pathlib import Path
 
-from . import config, media_meta, plugin_contract, plugins, sdk
+from . import config, media_meta, pathsafe, plugin_contract, plugins, sdk
+from .filelock import FileLock
 from .output import CliError
 
 # 24 MiB HTTP 请求加协议元数据。普通进程仍使用 SDK 的 1 MiB / 8 次回调。
@@ -15,13 +22,87 @@ MAX_FRAME = MAX_BODY + 1024 * 1024
 MAX_CALLS = 96
 MAX_IMAGE = 8 * 1024 * 1024
 _MIME = {'png': 'image/png', 'jpg': 'image/jpeg', 'webp': 'image/webp'}
+_CALLER = ContextVar('panel_caller', default=None)
+_LOAD_LOCK = 'resource-load.lock'
+
+
+def init_dependencies(ctx, host_root):
+    if 'intake:asset.inspect' in ctx.facade.declared().get('capabilities', ()):
+        intake = host_root / 'plugins' / 'intake'
+        if intake.is_dir() and intake.resolve() == intake:
+            sys.path.append(str(intake))
+
+
+def supports_resource_load(manifest):
+    return manifest['panel'].get('resource_load') is True
+
+
+def resource_load(manifest, private):
+    """An OS lease vanishes with its process. Never create files or start a worker here."""
+    if not supports_resource_load(manifest):
+        return False
+    path = private / _LOAD_LOCK
+    try:
+        info = path.lstat()
+        if path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        with path.open('rb') as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                return False
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBRLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError as exc:
+                return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
+    except OSError:
+        return False
+    return False
+
+
+def call_provider(ctx, call):
+    token = _CALLER.set((ctx, call['plugin'], call['name']))
+    try:
+        return plugins.call_capability(call['name'], call['payload'], plugin=call['plugin'])
+    finally:
+        _CALLER.reset(token)
+
+
+def operation_dir(provider, capability, instance, operation_id):
+    """Bind a transfer to the active, reviewed caller and its existing private job."""
+    caller = _CALLER.get()
+    if (not caller or caller[1:] != (provider, capability) or not plugins.is_local_admin_context()
+            or plugins.browser_session_revoked() or not isinstance(operation_id, str)
+            or not re.fullmatch('[0-9a-f]{32}', operation_id)):
+        raise CliError('permission_denied', '需要已授权的本机面板任务')
+    ctx = caller[0]
+    cfg = config.load()
+    root = config.state_root(cfg=cfg)
+    path = root / ctx.plugin_id / 'jobs' / operation_id
+    if (ctx not in plugins.discover() or not ctx._worker or ctx._worker.closed
+            or ctx._worker.instance != root or cfg['active_instance'] != instance
+            or not ctx.facade.has('fs', 'read') or not ctx.facade.has('fs', 'write')
+            or not path.is_dir() or path.resolve() != path):
+        raise CliError('target_changed', '插件、任务或实例已变化')
+    return path
 
 
 def routes(manifest):
     panel = manifest['panel']
     if (not manifest['worker'].get('on_demand') or manifest['worker'].get('max_concurrency', 1) != 1
-            or set(panel) - {'title', 'icon', 'order', 'GET', 'POST', 'media', 'large_post', 'resume', 'calls', 'workflows'}):
+            or set(panel) - {'title', 'icon', 'order', 'GET', 'POST', 'media', 'large_post', 'resume', 'calls',
+                             'workflows', 'resource_load', 'agent', 'storage', 'models'}):
         raise ValueError('面板需要单进程按需加载和固定路由')
+    for key in ('resource_load', 'models'):
+        if key in panel and type(panel[key]) is not bool:
+            raise ValueError('面板选项需要布尔值')
+    agent = panel.get('agent', {})
+    if (not isinstance(agent, dict) or not agent.keys() <= manifest['provides'].keys()
+            or not set(agent.values()) <= {'catalog', 'suggest'}):
+        raise ValueError('面板 Agent 能力未登记')
     prefix = '/api/' + manifest['id'] + '/'
     rows = []
     for method in ('GET', 'POST'):
@@ -40,6 +121,13 @@ def routes(manifest):
         raise ValueError('媒体接口需要登记固定路由')
     if 'resume' in panel and not re.fullmatch('[a-z_]{1,64}', panel['resume']):
         raise ValueError('自动启动配置键无效')
+    if 'storage' in panel:
+        service = panel['storage']
+        if (not isinstance(service, dict) or set(service) != {'label', 'usage', 'status', 'clear'}
+                or not isinstance(service['label'], str) or not 1 <= len(service['label']) <= 64
+                or service['usage'] not in manifest['provides'] or service['status'] not in manifest['provides']
+                or service['clear'] not in panel['POST']):
+            raise ValueError('面板清理服务未登记')
     allowed = set(manifest['permissions']['capabilities'])
     if not set(panel.get('workflows', ())) <= keys or ('workflows' in panel and 'run:run.submit' not in allowed):
         raise ValueError('工作流字段需要声明出图能力和对应路由')
@@ -72,6 +160,8 @@ def should_resume(private, panel):
 
 
 def route_key(pid, target):
+    if isinstance(target, str):
+        return target
     method, path = target
     return method + ' ' + path.removeprefix('/api/' + pid + '/')
 
@@ -93,7 +183,10 @@ def _workflow_fields():
 def snapshot(ctx, target=None):
     loaded = plugins.discover()
     providers = [r for r in ctx.manifest['optional'] if plugin_contract.available(r, loaded)]
-    state = dict(providers=providers, web_port=config.get('web_port', 8196))
+    cfg = config.load()
+    state = dict(providers=providers, web_port=cfg.get('web_port', 8196), instance=cfg['active_instance'])
+    if ctx.manifest['panel'].get('models'):
+        state['models'] = {key: str(config.path(key, cfg=cfg) or '') for key in ('comfy_dir', 'comfy_lora_dir')}
     if target and route_key(ctx.plugin_id, target) in ctx.manifest['panel'].get('workflows', ()):
         state.update(workflows=_workflow_fields(), default_workflow=config.get('default_workflow', ''))
     return state
@@ -113,12 +206,27 @@ def check_call(ctx, target, body, call):
         if (not isinstance(targets, list) or not targets or not all(isinstance(t, str) for t in targets)
                 or payload.get('targets') not in (targets, list(dict.fromkeys(t.strip() for t in targets)))
                 or payload.get('keep_original') != (body.get('keep_original') is True)
-                or ctx.plugin_id == 'qqinbox' and body.get('confirm') is not True):
+                or key == 'POST approve' and body.get('confirm') is not True):
             raise CliError('permission_denied', '入库操作与当前选择不一致')
     if name == 'asset.source' and (set(payload) != {'scope', 'id'} or type(payload['id']) is not int):
         raise CliError('permission_denied', '需要候选资源编号')
     if name == 'annotations.update' and (payload.get('type') != ctx.plugin_id or set(payload) != {'type', 'id', 'favorite'}):
         raise CliError('permission_denied', '只能更新本插件的收藏')
+    if name in ('asset.export', 'asset.collection', 'lorahub.import'):
+        if (body.get('confirm') is not True or payload.get('operation_id') != body.get('operation_id')
+                or payload.get('instance') != body.get('instance') or payload.get('instance') != config.get('active_instance')):
+            raise CliError('permission_denied', '任务与确认范围不一致')
+    if name == 'asset.references':
+        fields = ('scope', 'resource_id', 'version')
+        selected = body.get('items')
+        refs = payload.get('items')
+        if (not isinstance(selected, list) or not isinstance(refs, list) or len(selected) > 2000
+                or not all(isinstance(row, dict) and all(isinstance(row.get(k), str) for k in fields)
+                           for row in selected + refs)):
+            raise CliError('bad_param', '请提供完整的版本引用')
+        allowed_refs = {tuple(row[k] for k in fields) for row in selected}
+        if any(tuple(row[k] for k in fields) not in allowed_refs for row in refs):
+            raise CliError('permission_denied', '引用超出当前选择')
 
 
 def media_route(manifest, target):
@@ -152,17 +260,30 @@ class PanelContext(sdk.Context):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.state_dir = ctx.state_dir
+        self.run_task = ctx.run_task
         self.register_retire = ctx._retire_callbacks.append
         self._owner = threading.get_ident()
 
     def update(self, state):
         self._providers = state['providers']
+        self.instance = state['instance']
+        self.models = {k: Path(v) if v else None for k, v in state.get('models', {}).items()}
         self.web_port = state['web_port']
         self.workflows = state.get('workflows', {})
         self.default_workflow = state.get('default_workflow', '')
 
     def capability_providers(self, name):
         return [{'plugin': r['provider']} for r in self._providers if r['capability'] == name]
+
+    def resource_lease(self):
+        path = self.state_dir() / _LOAD_LOCK
+        if not supports_resource_load(self.manifest) or path.resolve() != path:
+            raise CliError('permission_denied', '插件未获准发布负载')
+        if os.path.lexists(path):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or pathsafe.is_reparse_info(info) or info.st_nlink != 1:
+                raise CliError('permission_denied', '负载标记无效')
+        return FileLock(path, timeout=0, required=True)
 
     def call_capability(self, name, payload=None, *, plugin):
         if plugin == 'intake' and name == 'asset.inspect':

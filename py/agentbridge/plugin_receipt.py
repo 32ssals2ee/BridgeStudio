@@ -131,31 +131,44 @@ def _tree(root):
     return files
 
 
-def _release_files(release_root: Path, pid: str) -> dict:
+INVENTORY = 'tools/optional-plugins.json'
+
+
+def _release_files(release_root: Path, pid: str) -> tuple[dict, bool]:
     try:
-        path = release_root / 'MANIFEST.json'
+        anchor = release_root / 'MANIFEST.json'
+        if _plain(anchor, directory=False, optional=True):
+            files = _json(anchor.read_bytes()).get('files')
+            _require(isinstance(files, dict), 'missing release inventory')
+            prefix = f'plugins/{pid}/'
+            bundled = {name[len(prefix):]: digest for name, digest in files.items() if name.startswith(prefix)}
+            if bundled:
+                return bundled, True
+            _require(INVENTORY in files, 'missing plugin inventory')
+            expected = files[INVENTORY]
+            _require(isinstance(expected, str), 'invalid inventory digest')
+        else:
+            # A checkout can use its own reviewed inventory, never one supplied by a package or another root.
+            _require(release_root == Path(__file__).resolve().parents[2], 'missing release manifest')
+            expected = None
+        path = release_root / INVENTORY
+        _plain(path.parent)
         _plain(path, directory=False)
-        files = _json(path.read_bytes()).get('files')
-        _require(isinstance(files, dict), 'missing release inventory')
-        from .permissions import OFFICIAL_PANELS
-        inventory = 'tools/optional-plugins.json'
-        if pid in OFFICIAL_PANELS and inventory in files:
-            path = release_root / inventory
-            _plain(path.parent)
-            _plain(path, directory=False)
-            _require(path.stat().st_size <= 1024 * 1024, 'oversized inventory')
-            data = path.read_bytes()
-            _require(hashlib.sha256(data).hexdigest() == files[inventory], 'inventory hash mismatch')
-            hashes = _json(data).get(pid)
-            _require(isinstance(hashes, dict) and hashes, 'missing optional plugin')
-            return hashes
+        _require(path.stat().st_size <= 1024 * 1024, 'oversized inventory')
+        data = path.read_bytes()
+        if expected is not None:
+            _require(hashlib.sha256(data).hexdigest() == expected, 'inventory hash mismatch')
+        entry = _json(data).get(pid)
+        _require(isinstance(entry, dict) and entry, 'missing optional plugin')
+        if 'files' not in entry:  # Previous release inventories contained only first-party hashes.
+            return entry, True
+        _require(isinstance(entry['files'], dict) and type(entry.get('official')) is bool, 'invalid inventory')
+        return entry['files'], entry['official']
     except (OSError, ValueError, RecursionError) as exc:
         raise CliError('forbidden', '无法读取受信发行清单，请核对安装包') from exc
-    prefix = f'plugins/{pid}/'
-    return {name[len(prefix):]: digest for name, digest in files.items() if name.startswith(prefix)}
 
 
-def _verify(root: Path, release_root: Path, pid: str | None) -> dict:
+def _verify(root: Path, release_root: Path, pid: str | None, *, manifest=None) -> dict:
     try:
         files = _tree(root)
         raw = files.pop(RECEIPT, None)
@@ -167,21 +180,29 @@ def _verify(root: Path, release_root: Path, pid: str | None) -> dict:
             _require(all(name.startswith('files/') for name in files), 'unexpected package entry')
             files = {name[len('files/'):]: data for name, data in files.items()}
         meta = describe(pid, files)
+        if manifest is not None:
+            actual = _json(files['manifest.json'])
+            _require(_encode(dict(actual, group='extension')) == _encode(dict(manifest, group='extension')),
+                     'manifest changed during loading')
         if receipt is not None:
             check_receipt(meta, receipt)
         _compatible(meta, (__version__, API_VERSION))
     except (OSError, ValueError, RecursionError) as exc:
         raise CliError('bad_param', '官方插件文件、收据或兼容性校验失败') from exc
-    if meta['files'] != _release_files(release_root, pid):
+    hashes, official = _release_files(release_root, pid)
+    if meta['files'] != hashes:
         raise CliError('forbidden', '官方插件文件列表或 SHA-256 与受信发行清单不符')
-    return meta
+    return dict(meta, official=official)
 
 
-def verify(staging: Path, release_root: Path) -> dict:
+def verify(staging: Path, release_root: Path, *, with_origin=False) -> dict:
     """Verify an extracted tool archive without changing its layout or loading code."""
-    return _verify(staging, release_root, None)
+    receipt = _verify(staging, release_root, None)
+    if not with_origin:
+        receipt.pop('official')
+    return receipt
 
 
-def verify_tree(directory: Path, pid: str, release_root: Path) -> None:
+def verify_tree(directory: Path, pid: str, release_root: Path, *, manifest=None) -> dict:
     """Verify bundled files and any optional receipt left by the offline installer."""
-    _verify(directory, release_root, pid)
+    return _verify(directory, release_root, pid, manifest=manifest)
