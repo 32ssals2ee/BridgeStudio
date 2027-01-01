@@ -218,9 +218,14 @@ class PluginPackageTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 'bad_param')
 
     def test_all_project_plugins_and_nested_files(self):
+        optional = set(json.loads(self.source.get('tools/optional-plugins.json', b'{}')))
+        absent = set()
         with patch.object(release, 'checked_source', return_value=(self.version, self.source)):
             for pid in release.PLUGINS:
                 with self.subTest(plugin=pid):
+                    if f'plugins/{pid}/manifest.json' not in self.source:
+                        absent.add(pid)
+                        continue
                     expected = payload(self.source, pid)
                     self.assertEqual(set(expected), pkg._bundled_files(pid))
                     package = self.work / f'project-{pid}.zip'
@@ -234,6 +239,7 @@ class PluginPackageTests(unittest.TestCase):
                         self.assertEqual((self.host / 'plugins' / pid / name).read_bytes(), original)
             with self.assertRaises(ValueError):
                 pkg.build_plugin('not_a_release_plugin', self.work / 'bad.zip')
+        self.assertLessEqual(absent, optional)
 
     def test_upgrade_dry_run_and_rollback(self):
         self.assertIn('web_api.py', self.current)
