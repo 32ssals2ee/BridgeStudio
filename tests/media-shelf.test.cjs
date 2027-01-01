@@ -2694,3 +2694,40 @@ test('recent watcher detects output changes once, refreshes in place and release
   assert.deepEqual(cardTitles(h), ['needle.png']);
   assert.equal(requests.length, 2, 'a filtered view uses the normal list route');
 });
+
+test('unavailable fixed-snapshot placeholders are not rendered and the server cursor continues', async () => {
+  const first = row('first.png'), last = row('last.png');
+  const h = harness({items:[first, last]}), {$,log} = h;
+  $('galKind').value = 'image';
+  const placeholder = {scope:'A', relative:'replaced.png', version:'v-old', unavailable:true};
+  const pages = new Map([
+    ['0', {items:[first], count:5, offset:0, next_offset:2, unavailable:1, more:true,
+      pending:0, annotations:true, snapshot:'hole-snapshot', folders:[], folder_media_count:0}],
+    ['2', {items:[placeholder], count:5, offset:2, next_offset:4, unavailable:2, more:true,
+      pending:0, annotations:true, snapshot:'hole-snapshot', folders:[], folder_media_count:0}],
+    ['4', {items:[last], count:5, offset:4, next_offset:5, unavailable:0, more:false,
+      pending:0, annotations:true, snapshot:'hole-snapshot', folders:[], folder_media_count:0}],
+  ]);
+  h.get = (name, q) => {
+    if (name === 'sources') return {items:h.sources};
+    if (name === 'list') return pages.get(q.offset);
+  };
+  await h.load(true);
+  assert.deepEqual(cardTitles(h), ['first.png']);
+  assert.equal($('galMeta').textContent, '作品  1 / 5');
+  assert.match($('shelfNotice').textContent, /1 项已变化或不可读/);
+  assert.equal($('more').hidden, false);
+
+  await h.load(false);
+  assert.equal(log.reads.filter(read => read.name === 'list').at(-1).q.offset, '2');
+  assert.deepEqual(cardTitles(h), ['first.png'], 'identity-only placeholder is removed before rendering');
+  assert.equal($('galMeta').textContent, '作品  1 / 5');
+  assert.match($('shelfNotice').textContent, /2 项已变化或不可读/);
+  assert.equal($('more').hidden, false, 'an all-placeholder page still advances to the next cursor');
+
+  await h.load(false);
+  assert.equal(log.reads.filter(read => read.name === 'list').at(-1).q.offset, '4');
+  assert.deepEqual(cardTitles(h), ['first.png', 'last.png']);
+  assert.equal($('galMeta').textContent, '作品  2 / 5');
+  assert.equal($('more').hidden, true);
+});

@@ -629,7 +629,10 @@ class GalleryRecentTests(unittest.TestCase):
             picture(path, ('teal', 'orange', 'navy')[index % 3])
             os.utime(path, (1_700_020_000 + index, 1_700_020_000 + index))
             paths.append(path)
-        snapshot = self.get('list', kind='image', snapshot='', index_batch=0, limit=50)['snapshot']
+        initial = self.get('list', kind='image', snapshot='', index_batch=0, limit=50)
+        snapshot = initial['snapshot']
+        old = {item['relative']: item for item in initial['items']}
+        scope = initial['items'][0]['scope']
         paths[3].unlink()
         outside = self.base / 'outside-link.png'
         os.link(paths[2], outside)
@@ -641,11 +644,41 @@ class GalleryRecentTests(unittest.TestCase):
             self.assertEqual([item['relative'] for item in first['items']], ['f04.png'])
             self.assertEqual((first['count'], first['more'], first['next_offset'], first['unavailable']),
                              (5, True, 2, 1))
+            target = os.path.normcase(str(paths[1].resolve()))
+            original_open = Path.open
+
+            def restricted(path, *args, **kwargs):
+                if os.path.normcase(str(path.resolve())) == target:
+                    raise PermissionError('synthetic replacement read denial')
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, 'open', restricted):
+                denied = self.get('list', kind='image', snapshot=snapshot, index_batch=0,
+                                  offset=first['next_offset'], limit=2)
+            self.assertEqual(denied['items'], [])
+            self.assertEqual((denied['count'], denied['more'], denied['next_offset'], denied['unavailable']),
+                             (5, True, 4, 2))
+
             second = self.get('list', kind='image', snapshot=snapshot, index_batch=0,
                               offset=first['next_offset'], limit=2)
-            self.assertEqual(second['items'], [])
+            self.assertEqual(second['items'], [{
+                'scope': scope, 'relative': 'f01.png', 'version': old['f01.png']['version'],
+                'unavailable': True,
+            }])
             self.assertEqual((second['count'], second['more'], second['next_offset'], second['unavailable']),
                              (5, True, 4, 2))
+
+            pool = self.get('list', kind='image', snapshot=snapshot, index_batch=0,
+                            offset=first['next_offset'], limit=2, image_pool='1')
+            self.assertEqual(pool['items'], [])
+            self.assertEqual((pool['more'], pool['next_offset'], pool['unavailable']), (True, 4, 2))
+            streamed = self.shelf.listing(dict(
+                scope='', kind='image', snapshot=snapshot, index_batch='0',
+                offset=str(first['next_offset']), limit='2'), streaming=True)
+            self.assertEqual(streamed['items'], [])
+            self.assertEqual((streamed['more'], streamed['next_offset'], streamed['unavailable']),
+                             (True, 4, 2))
+
             third = self.get('list', kind='image', snapshot=snapshot, index_batch=0,
                              offset=second['next_offset'], limit=2)
             self.assertEqual([item['relative'] for item in third['items']], ['f00.png'])
