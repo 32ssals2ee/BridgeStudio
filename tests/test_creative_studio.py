@@ -43,6 +43,14 @@ class Creative(unittest.TestCase):
         mock = patch.object(jobs.registry, 'get', return_value={'fields':[{'key':'positive'}],'prompt_slot':'positive'})
         mock.start()
         self.addCleanup(mock.stop)
+        for name, value in [('load_all', {}), ('load_graph', {'1': {'class_type':'Draw', 'inputs':{}}})]:
+            mock = patch.object(jobs.registry, name, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        mock = patch.object(jobs.run_api, 'submission_target',
+                            return_value=('local', 'http://127.0.0.1:9'))
+        mock.start()
+        self.addCleanup(mock.stop)
 
     def test_persist_conflict(self):
         self.sec['text'] = '雨'
@@ -209,6 +217,36 @@ class Creative(unittest.TestCase):
             self.store.save(dict(rev=changed['rev'], restore=plan['rev']))
             self.assertEqual(self.service.submit(second)['status'], 'queued')
             self.assertEqual(run.call_count, 1)
+
+    def test_unbound_legacy_plan_is_read_only_but_plain_single_page_still_works(self):
+        plan = self.page_plan()
+        self.service.prepare(plan)
+        first, second, _ = [dict(item, plan='group', workflow='moss', rev=plan['rev'], confirm=True)
+                            for item in plan['items']]
+        with patch.object(jobs.plugins, 'call_capability',
+                          return_value={'result': {'prompt_id': 'pid'}}):
+            self.assertEqual(self.service.submit(first)['status'], 'queued')
+        with self.store.db() as con:
+            con.execute("DELETE FROM plan_bindings WHERE plan='group'")
+            con.execute("UPDATE jobs SET data=json_remove(data,'$.plan') WHERE id=?", (first['id'],))
+        snapshot = self.service.plan({'id': 'group'})['plan']
+        self.assertIsNone(snapshot['instance'])
+        with patch.object(jobs.ComfyClient, 'history') as history:
+            with self.assertRaisesRegex(CliError, '旧计划缺少原实例'):
+                self.service.refresh(first)
+            history.assert_not_called()
+        with patch.object(jobs.plugins, 'call_capability') as run:
+            with self.assertRaisesRegex(CliError, '旧计划缺少原实例'):
+                self.service.submit(second)
+            run.assert_not_called()
+        plain = dict(id='plain', workflow='moss', rev=plan['rev'], page=self.pg['id'],
+                     params={'seed': 9}, confirm=True)
+        with patch.object(jobs.plugins, 'call_capability',
+                          return_value={'result': {'prompt_id': 'plain-pid'}}):
+            self.assertEqual(self.service.submit(plain)['status'], 'queued')
+        with patch.object(jobs.ComfyClient, 'history', return_value={}) as history:
+            self.assertEqual(self.service.refresh(plain)['status'], 'queued')
+            history.assert_called_once_with('plain-pid')
 
     def test_unknown(self):
         with patch.object(jobs.plugins,'call_capability',side_effect=TimeoutError):

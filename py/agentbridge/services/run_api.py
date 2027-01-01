@@ -16,6 +16,7 @@ import http.client
 import ipaddress
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable
 
@@ -208,7 +209,8 @@ def _apply_hook_result(
 
 def prepare_submission(workflow: str, params: dict, *, dry_run: bool = False,
                        remote: str | None = None, client: ComfyClient | None = None,
-                       extra_fields: tuple[dict, ...] = (), include_defaults: bool = False) -> dict:
+                       extra_fields: tuple[dict, ...] = (), include_defaults: bool = False,
+                       expected_template: str | None = None) -> dict:
     """构建 graph 并跑 before_run；不提交。"""
     spec = registry.get(workflow)
     if extra_fields:
@@ -220,19 +222,25 @@ def prepare_submission(workflow: str, params: dict, *, dry_run: bool = False,
         params = studio_edits.merge_words(spec, params)
     components = {k for k in params if str(k).startswith(studio_edits.COMPONENT)} - set(registry.field_map(spec))
     dynamic = any(str(key).startswith(lora.STUDIO_PREFIX) for key in params)
+    validate_first = not dynamic and not components and expected_template is None
+    if validate_first:
+        registry.validate_param_shape(spec, params)
+    graph = registry.load_graph(spec, params)
+    if expected_template is not None:
+        from .batch_snapshot import template_digest
+        if template_digest(spec, params, graph) != expected_template:
+            raise CliError('stale_preview', '工作流模板或参数映射已变化，请恢复原工作流或重新预览。')
     if dynamic or components:
-        graph = registry.load_graph(spec, params)
         variant = registry.variant_id(spec, params)
         if components:
             if _remote_restricted(remote):
                 raise CliError(E_BAD_PARAM, '临时模型组件仅适用于本机创作台')
             spec = studio_edits.extend_components(spec, graph, variant, components)
-    if dynamic:
-        extras = lora.studio_fields(graph, variant)
-        spec = dict(spec, fields=[*spec['fields'], *extras])
-    registry.validate_param_shape(spec, params)
-    if not dynamic and not components:
-        graph = registry.load_graph(spec, params)
+        if dynamic:
+            extras = lora.studio_fields(graph, variant)
+            spec = dict(spec, fields=[*spec['fields'], *extras])
+    if not validate_first:
+        registry.validate_param_shape(spec, params)
     # defaults 里也可能写了 image 路径：一起过一遍落图，否则它会被原样写进节点
     merged = {**(spec.get("defaults") or {}), **params}
     effective_remote = _effective_remote(remote)
@@ -303,7 +311,8 @@ def _checked_graph_snapshot(graph: dict, expected: str) -> dict:
 
 def submit(workflow: str, params: dict, *, dry_run: bool = False, validate: bool = False,
            remote: str | None = None, expected_graph_hash: str | None = None,
-           expected_target: tuple[str, str] | None = None, require_receipt: bool = False) -> dict:
+           expected_target: tuple[str, str] | None = None, require_receipt: bool = False,
+           expected_template: str | None = None) -> dict:
     """dry_run 只构建。提供预览摘要时，在钩子和可选预检后校验实际待发图。"""
     bound = None
     if expected_target is not None and not dry_run:
@@ -311,22 +320,21 @@ def submit(workflow: str, params: dict, *, dry_run: bool = False, validate: bool
             raise CliError("stale_preview", "当前实例已切换，请重新预览。")
         # 暂存、预检和发送固定同一地址，即使配置在最后一次检查后变化也不会改投。
         bound = ComfyClient(base_url=expected_target[1])
-    client_args = {'client': bound} if bound is not None else {}
-    prepared = prepare_submission(workflow, params, dry_run=dry_run, remote=remote, **client_args)
-    spec = prepared["spec"]
-    graph = prepared["graph"]
-    user_params = prepared["params"]
-
-    if dry_run:
-        return {
-            "workflow": spec["id"],
-            "params": user_params,
-            "nodes": len(graph),
-            "submitted": False,
-            "status": "dry_run",
-        }
-    return submit_prepared(prepared, validate=validate, expected_graph_hash=expected_graph_hash,
-                           expected_target=expected_target, client=bound, require_receipt=require_receipt)
+    with bound if bound is not None else nullcontext():
+        options = {'client': bound} if bound is not None else {}
+        if expected_template is not None:
+            options['expected_template'] = expected_template
+        prepared = prepare_submission(workflow, params, dry_run=dry_run, remote=remote, **options)
+        if dry_run:
+            return {
+                "workflow": prepared['spec']["id"],
+                "params": prepared['params'],
+                "nodes": len(prepared['graph']),
+                "submitted": False,
+                "status": "dry_run",
+            }
+        return submit_prepared(prepared, validate=validate, expected_graph_hash=expected_graph_hash,
+                               expected_target=expected_target, client=bound, require_receipt=require_receipt)
 
 
 def submit_prepared(prepared: dict, *, validate: bool, expected_target: tuple[str, str] | None,

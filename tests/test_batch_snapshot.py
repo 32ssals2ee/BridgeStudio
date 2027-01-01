@@ -57,6 +57,26 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(batch.dispatch('op0')['counts'], {'submitted': 1, 'failed': 1})
         self.assertEqual(self.api.posts[0][2], first['graph'])
 
+    def test_plan_template_digest_pins_variant_mapping_defaults_and_base_graph(self):
+        spec = deepcopy(registry.get('moss'))
+        graph = registry.load_graph(spec, {})
+        digest = batch_snapshot.template_digest(spec, {}, graph)
+        self.assertEqual(digest, batch_snapshot.template_digest(
+            spec, {'seed': 999, 'caption': 'per-page'}, graph))
+        self.assertNotEqual(digest, batch_snapshot.template_digest(
+            dict(spec, defaults={**(spec.get('defaults') or {}), 'seed': 2}), {}, graph))
+        mapped = deepcopy(spec)
+        mapped['fields'][0]['node'] = '9'
+        self.assertNotEqual(digest, batch_snapshot.template_digest(mapped, {}, graph))
+        changed = deepcopy(graph)
+        changed['1']['inputs']['text'] = 'after'
+        self.assertNotEqual(digest, batch_snapshot.template_digest(spec, {}, changed))
+        variant = dict(deepcopy(spec), api_variants={'main': 'moss.api.json', 'side': 'moss.api.json'},
+                       variant_field='angle',
+                       fields=[dict(key='angle', type='select', virtual=True)])
+        self.assertNotEqual(batch_snapshot.template_digest(variant, {}, graph),
+                            batch_snapshot.template_digest(variant, {'angle': 'side'}, graph))
+
     def test_dynamic_graph_deduplicates_without_rerunning_hooks(self):
         graph = {'7': {'class_type': 'Draw', 'inputs': {'seed': 42, 'text': 'side'}}}
         with patch.object(plugins, 'run_hooks', return_value={'graph': graph}) as hooks:

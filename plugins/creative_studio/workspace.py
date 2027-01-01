@@ -336,6 +336,8 @@ class Store:
                   id TEXT PRIMARY KEY, page TEXT, stamp INTEGER, data TEXT);
                 CREATE TABLE IF NOT EXISTS plans(
                   id TEXT PRIMARY KEY, rev INTEGER, workflow TEXT, mode TEXT, params TEXT, selection TEXT);
+                CREATE TABLE IF NOT EXISTS plan_bindings(
+                  plan TEXT PRIMARY KEY, instance TEXT NOT NULL, target_hash TEXT NOT NULL, template_hash TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS plan_pages(
                   id TEXT PRIMARY KEY, plan TEXT, position INTEGER, page TEXT, title TEXT,
                   UNIQUE(plan,position), UNIQUE(plan,page));
