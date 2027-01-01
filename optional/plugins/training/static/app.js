@@ -55,13 +55,7 @@
 
   function publish({instance, active}) {
     if (!instance || typeof active !== 'boolean') return;
-    let host = window;
-    try {
-      if (window.parent.location.origin === location.origin) host = window.parent;
-    } catch (error) {
-      if (error.name !== 'SecurityError') throw error;
-    }
-    host.dispatchEvent(new host.CustomEvent('mimi:trainingstatus', {detail:{instance, active}}));
+    window.parent.postMessage({type:'mimi:resourceload', detail:{instance, active}}, location.origin);
   }
   function updateChoices() {
     const selected = $('sets').value || dataset?.id;

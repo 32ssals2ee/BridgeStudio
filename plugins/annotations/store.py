@@ -1,5 +1,6 @@
 """An independent, sparse annotation index. Never open a source library."""
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -8,7 +9,7 @@ from pathlib import Path
 from agentbridge import sqlite_util
 from agentbridge.output import CliError
 
-TYPES = {'gallery', 'vault', 'upload', 'asset', 'intake-style', 'prompt', 'style', 'extractor', 'preset', 'qqcollect'}
+TYPES = {'gallery', 'vault', 'upload', 'asset', 'intake-style', 'prompt', 'style', 'extractor', 'preset'}
 NATIVE = {'gallery', 'extractor'}
 COLORS = {'', 'red', 'orange', 'green', 'blue', 'purple'}
 
@@ -25,8 +26,12 @@ def string(value, limit):
     return value
 
 
+def _source(value):
+    return isinstance(value, str) and re.fullmatch('[a-z0-9][a-z0-9_-]{0,40}', value)
+
+
 def identity(data):
-    require(isinstance(data, dict) and data.get('type') in TYPES, '不支持此来源。')
+    require(isinstance(data, dict) and _source(data.get('type')), '不支持此来源。')
     key = string(data.get('id'), 2048)
     try:
         parts = json.loads(key)
@@ -109,9 +114,9 @@ class Store:
         limit = number(data.get('limit', 24), 1, 100)
         offset = number(data.get('offset', 0), 0, 10**8)
         clauses, args = ['1'], []
-        for field, choices in [('type', TYPES), ('color', COLORS)]:
+        for field in ('type', 'color'):
             if data.get(field):
-                require(data[field] in choices)
+                require(_source(data[field]) if field == 'type' else data[field] in COLORS)
                 clauses.append(field + '=?')
                 args.append(data[field])
         if data.get('favorite'):
@@ -137,6 +142,15 @@ class Store:
         kind, key = identity(data)
         require(set(data) <= {'type', 'id', 'favorite', 'color', 'tags', 'note', 'clear_translation'})
         require('favorite' not in data or kind not in NATIVE, '请通过原收藏入口操作。')
+        if kind not in TYPES:
+            from agentbridge import plugins
+            active = any(ctx.plugin_id == kind and getattr(ctx._worker, 'panel', False)
+                         and 'annotations:annotations.update' in ctx.facade.declared().get('capabilities', ())
+                         for ctx in plugins.discover())
+            if not active:
+                with self.connection() as db:
+                    require(db.execute('SELECT 1 FROM notes WHERE type=? AND id=?', (kind, key)).fetchone(),
+                            '请启用对应的来源插件。')
         with self.connection(True) as db:
             if revision is not None:
                 current = db.execute('SELECT revision FROM credential').fetchone()

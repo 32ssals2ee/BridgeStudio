@@ -111,17 +111,17 @@
     return card;
   }
 
-  function trainingCard(item) {
+  function providerCard(item) {
     const card = el('article');
     const button = el('button', item.can_clean ? '预览清理' : '暂不可清理');
     button.disabled = !item.can_clean;
     button.setAttribute('aria-label', item.label + ' · ' + button.textContent);
-    button.onclick = () => run('正在核对训练临时文件…', async () => {
+    button.onclick = () => run('正在核对插件临时文件…', async () => {
       const category = item.key;
       const plan = await post('plan', {category});
       const lines = [
         el('p', '仅清理已结束任务的输入副本和运行缓存，预计释放 ' + size(plan.bytes) + '。'),
-        el('p', '保留原图、数据集、标注、配置、快照、训练环境和结果。')
+        el('p', '保留原图、数据集、标注、配置、快照、运行环境和结果。')
       ];
       if (plan.plan) lines.push(el('p', '计划有效期 ' + plan.expires_in + ' 秒。'));
       review(item.label + ' · 清理预览', lines, '确认清理', plan.bytes > 0 && plan.plan &&
@@ -139,8 +139,9 @@
     byId('drives').replaceChildren(...data.drives.map(driveCard));
     byId('categories').replaceChildren(...data.categories.map(categoryRow));
     const cards = data.caches.map(cacheCard);
-    const training = data.categories.find(item => item.key === 'training');
-    if (Number.isFinite(training?.bytes)) cards.push(trainingCard(training));
+    for (const item of data.categories) {
+      if (item.provider && Number.isFinite(item.bytes)) cards.push(providerCard(item));
+    }
     byId('caches').replaceChildren(...cards);
     byId('duplicates').replaceChildren();
     byId('trash').textContent = '到期仅提醒复核，保留原件。待复核 ' + count(data.trash_due);
