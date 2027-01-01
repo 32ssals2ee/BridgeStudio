@@ -1,4 +1,5 @@
 """Per-page run receipts. A durable claim always precedes the host submission."""
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 from agentbridge import MAX_PROMPT_CHARS, config, plugins, registry
 from agentbridge.comfy import ComfyClient
 from agentbridge.output import CliError
+from agentbridge.services import batch_snapshot, run_api
 from .workspace import encode, ident, require, text, find_page, positive
 
 
@@ -29,6 +31,27 @@ def negative_target(spec, variant):
     return [key, node, port]
 
 
+def target_digest(target):
+    return hashlib.sha256(batch_snapshot.encode(target)).hexdigest()
+
+
+def plan_target(con, plan):
+    row = con.execute('SELECT instance,target_hash,template_hash FROM plan_bindings WHERE plan=?',
+                      (plan,)).fetchone()
+    require(row, '旧计划缺少原实例和工作流版本，请核对已发页，重新选择未发页预览', 'conflict')
+    target = run_api.submission_target()
+    require(target_digest(target) == row[1], f'请切回原计算实例 {row[0]} 并核对地址', 'conflict')
+    return target, row[2]
+
+
+def job_plan(con, job):
+    # Original page receipts predate the plan field. Retries have their own token.
+    if 'plan' in job:
+        return job['plan']
+    row = con.execute('SELECT plan FROM plan_pages WHERE id=?', (job['id'],)).fetchone()
+    return row[0] if row else None
+
+
 class Jobs:
     def __init__(self, store):
         self.store = store
@@ -46,7 +69,8 @@ class Jobs:
     def _summary(con, key):
         if key is None:
             return None
-        row = con.execute('SELECT rev,workflow,mode,rowid FROM plans WHERE id=?', (key,)).fetchone()
+        row = con.execute('''SELECT p.rev,p.workflow,p.mode,p.rowid,b.instance FROM plans p
+                             LEFT JOIN plan_bindings b ON b.plan=p.id WHERE p.id=?''', (key,)).fetchone()
         require(row, '出图计划不存在', 'not_found')
         rows = con.execute('''SELECT p.id,p.page,p.title,
                                      CASE WHEN j.id IS NULL THEN 'unsent' ELSE json_extract(j.data,'$.status') END,
@@ -56,7 +80,7 @@ class Jobs:
         items = [dict(id=token, page=page, title=title, status=status or 'uncertain', prompt_id=pid)
                  for token, page, title, status, pid in rows]
         older = con.execute('SELECT id FROM plans WHERE rowid<? ORDER BY rowid DESC LIMIT 1', (row[3],)).fetchone()
-        return dict(id=key, rev=row[0], workflow=row[1], mode=row[2], items=items,
+        return dict(id=key, rev=row[0], workflow=row[1], mode=row[2], instance=row[4], items=items,
                     older=older[0] if older else None)
 
     def plan(self, p):
@@ -104,12 +128,17 @@ class Jobs:
             selected = {page for _, page in pairs}
             pages = [page for page in series['pages'] if page['id'] in selected]
             require([page['id'] for page in pages] == [page for _, page in pairs], '请按同一系列的页序提交')
+            destination = run_api.submission_target()
+            registry.load_all(refresh=True)
+            spec = registry.get(workflow)
             if target is not None:
-                spec = registry.get(workflow)
                 require(target == negative_target(spec, registry.variant_id(spec, params)),
                         '反向提示词映射已变化，请重新预览')
+            template = batch_snapshot.template_digest(spec, params, registry.load_graph(spec, params))
             con.execute('INSERT INTO plans VALUES(?,?,?,?,?,?)',
                         (key, rev, workflow, mode, encode(snapshot), encode(sorted(selected))))
+            con.execute('INSERT INTO plan_bindings VALUES(?,?,?,?)',
+                        (key, destination[0], target_digest(destination), template))
             for position, ((token, page), entry) in enumerate(zip(pairs, pages)):
                 used = con.execute('SELECT id FROM jobs WHERE id=? UNION ALL SELECT id FROM plan_pages WHERE id=?',
                                    (token, token)).fetchone()
@@ -148,10 +177,13 @@ class Jobs:
             if old:
                 return json.loads(old[0])
             p = self._planned_page(con, token, p)
-            if p.get('retry'):
-                row = con.execute('SELECT data FROM jobs WHERE id=?', (ident(p['retry']),)).fetchone()
+            plan = p.get('plan')
+            retry = p.get('retry')
+            if retry:
+                row = con.execute('SELECT data FROM jobs WHERE id=?', (ident(retry),)).fetchone()
                 require(row, '未找到原任务')
                 parent = json.loads(row[0])
+                plan = job_plan(con, parent)
                 require(parent['status'] in ('error','failed') and not parent.get('retry_id'), '该任务不能重复提交')
                 parent['retry_id'] = token
                 self.put(con, parent)
@@ -160,8 +192,11 @@ class Jobs:
             else:
                 rev, doc = self.store.read(con)
             require(rev == p.get('rev'), '工程已变化，重新确认后再提交', 'conflict')
+            binding = plan_target(con, plan) if plan else None
             s, page = find_page(doc, ident(p.get('page')))
             wf = text(p.get('workflow'), 256)
+            if binding:
+                registry.load_all(refresh=True)
             spec = registry.get(wf)
             params = p.get('params')
             require(isinstance(params, dict) and len(encode(params).encode()) <= 8 * 1024 * 1024)
@@ -181,10 +216,14 @@ class Jobs:
             if p.get('negative_target') is not None:
                 require(p['negative_target'] == target, '反向提示词映射已变化，请重新预览')
             negative = page.get('negative', '')
+            if binding or negative.strip():
+                graph = registry.load_graph(spec, params)
+            if binding:
+                require(batch_snapshot.template_digest(spec, params, graph) == binding[1],
+                        '工作流模板或参数映射已变化，请恢复原工作流或重新预览', 'conflict')
             if negative.strip():
                 require(target, '当前模式没有唯一可写的反向提示词字段，请核对工作流')
                 key, node, port = target
-                graph = registry.load_graph(spec, params)
                 require(isinstance(graph.get(node, {}).get('inputs', {}).get(port), str),
                         '反向提示词输入已变化或已连线，请核对工作流')
                 params[key] = negative
@@ -196,10 +235,27 @@ class Jobs:
                        workflow=wf, params=params, negative_target=target,
                        text=value, prompt=p.get('prompt'), layout=p.get('layout'),
                        stamp=int(time.time()), status="uncertain", stage="submit", outputs=[])
+            if plan:
+                job['plan'] = plan
             con.execute("INSERT INTO jobs VALUES(?,?,?,?)", (token,page['id'],job['stamp'],encode(job)))
+        return self._send(job, binding, retry)
+
+    def _send(self, job, binding, retry):
+        payload = dict(workflow=job['workflow'], params=job['params'])
+        if binding:
+            payload.update(expected_target=binding[0], expected_template=binding[1])
         try:
-            reply = plugins.call_capability('run.submit', dict(workflow=wf, params=params), plugin='run')
+            reply = plugins.call_capability('run.submit', payload, plugin='run')
         except CliError as exc:
+            if binding and exc.code == 'stale_preview':
+                # The host refused before /prompt. Restore the unsent page or the parent's retry right.
+                token = job['id']
+                with self.store.db() as con:
+                    con.execute('DELETE FROM jobs WHERE id=?', (token,))
+                    if retry:
+                        con.execute("""UPDATE jobs SET data=json_remove(data,'$.retry_id')
+                                       WHERE id=? AND json_extract(data,'$.retry_id')=?""", (retry, token))
+                raise CliError('conflict', exc.message) from exc
             if exc.code in ('bad_param','workflow_invalid','workflow_not_found','capability_not_found',
                             'forbidden','workflow_validation_failed','validation_failed'):
                 job.update(status='failed', code=exc.code)
@@ -252,9 +308,12 @@ class Jobs:
             row = con.execute("SELECT data FROM jobs WHERE id=?", (ident(p.get('id')),)).fetchone()
             require(row, '任务不存在')
             job = json.loads(row[0])
+            plan = job_plan(con, job)
+            destination = plan_target(con, plan)[0] if plan else None
         pid = job.get('prompt_id')
         require(pid, '回执未知，请在任务中心核对')
-        with ComfyClient(timeout=6) as client:
+        options = {'base_url': destination[1]} if destination else {}
+        with ComfyClient(timeout=6, **options) as client:
             record = client.history(pid)
             checked = int(time.time())
             raw = (record.get('status') or {}).get('status_str')
@@ -274,6 +333,8 @@ class Jobs:
                 updates['status'] = 'cancelled' if raw == 'cancelled' else client.history_status(record)[0]
         # A different refresh or manual retry may have committed while history was in flight.
         with self.store.db() as con:
+            if plan:
+                plan_target(con, plan)
             latest = json.loads(con.execute("SELECT data FROM jobs WHERE id=?", (job['id'],)).fetchone()[0])
             latest['last_checked_at'] = max(checked, latest.get('last_checked_at', 0))
             if latest['status'] == 'queued':
