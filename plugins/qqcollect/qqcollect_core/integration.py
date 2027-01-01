@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import json
 
-from agentbridge import plugins, registry
+from agentbridge import registry
 from agentbridge.output import CliError
 
 INTAKE = "intake"
@@ -13,9 +13,15 @@ ANNOTATIONS = "annotations"
 EXTRACTOR = "extractor"
 
 
+def bind(ctx):
+    # 每个进程只持有一代采集器，调度和下载线程共用同一份能力快照。
+    global _host
+    _host = ctx
+
+
 def _has(name: str, plugin: str | None = None) -> bool:
     try:
-        rows = plugins.capability_providers(name)
+        rows = _host.capability_providers(name)
     except Exception:
         return False
     return any(plugin is None or str(p.get("plugin")) == plugin for p in rows if isinstance(p, dict))
@@ -36,7 +42,7 @@ def _missing(plugin: str, label: str) -> CliError:
 
 def _call(name: str, payload: dict, plugin: str, label: str) -> dict:
     try:
-        result = plugins.call_capability(name, payload, plugin=plugin)["result"]
+        result = _host.call_capability(name, payload, plugin=plugin)["result"]
     except CliError as exc:
         if exc.code == "capability_not_found":
             raise _missing(plugin, label) from None
@@ -134,10 +140,7 @@ def mirror_favorite(group_code: str, md5: str, enabled: bool) -> dict:
 
 def run_targets() -> list[dict]:
     out = []
-    try:
-        specs = registry.load_all()
-    except Exception:
-        return []
+    specs = _host.workflows
     for wf_id, spec in sorted(specs.items()):
         try:
             variant = registry.variant_id(spec, None) if registry.variants(spec) else None

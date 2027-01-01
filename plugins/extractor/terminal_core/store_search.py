@@ -10,14 +10,22 @@ from .render import render_entry
 from .store_core import DEFAULT_PAGE, _page_limit
 
 
+def _lower_search_text(value: str) -> str:
+    # 创作中心的本地筛选用 toLowerCase()，只在检索时转换大小写。
+    return normalize_text(value).lower()
+
+
 class StoreSearchMixin:
-    def _filtered_entries(self, item: dict, favs: set[str], favorite=None, query=None) -> list[dict]:
+    def _filtered_entries(
+        self, item: dict, favs: set[str], favorite=None, query=None, *, ignore_case: bool = False,
+    ) -> list[dict]:
         rows = item["entries"]
         if favorite is not None:
             rows = [r for r in rows if (r["id"] in favs) == bool(favorite)]
         if not query:
             return rows
-        needle = normalize_text(str(query))
+        search_text = _lower_search_text if ignore_case else normalize_text
+        needle = search_text(str(query))
         if not needle:
             return rows
         lib = item["meta"]
@@ -55,7 +63,7 @@ class StoreSearchMixin:
                         obj = json.loads(line)
                         body = obj if isinstance(obj, str) else obj.get("text")
                         found[lineno] = (isinstance(body, str) and
-                                         needle in normalize_text(prepare_body(body)))
+                                         needle in search_text(prepare_body(body)))
                 for index, group in needed.items():
                     hit = found.get(index)
                     if hit:
@@ -72,7 +80,7 @@ class StoreSearchMixin:
                 for index, group in needed.items():
                     if 0 <= index < len(blocks):
                         body = prepare_body(blocks[index])
-                        if needle in normalize_text(body):
+                        if needle in search_text(body):
                             matched_ids.update(row["id"] for row in group)
                     # 越界块与旧实现一样跳过
             except (OSError, UnicodeDecodeError):
@@ -82,7 +90,7 @@ class StoreSearchMixin:
                 body = self._read_body(item, row)
             except TerminalCoreError:
                 continue
-            if needle in normalize_text(body):
+            if needle in search_text(body):
                 matched_ids.add(row["id"])
         return [row for row in rows if row["id"] in matched_ids]
 
@@ -95,8 +103,9 @@ class StoreSearchMixin:
         favorite: bool | None = None,
         previews: bool = False,
         query: str | None = None,
+        ignore_case: bool = False,
     ) -> dict:
-        return self._entries_page([library_id], cursor, limit, favorite, query, previews)
+        return self._entries_page([library_id], cursor, limit, favorite, query, previews, ignore_case=ignore_case)
 
     def list_entries_multi(
         self,
@@ -107,15 +116,18 @@ class StoreSearchMixin:
         favorite: bool | None = None,
         previews: bool = False,
         query: str | None = None,
+        ignore_case: bool = False,
     ) -> dict:
         """多个库按请求顺序合并分页；条目保留自己的 library_id/library_name。"""
         names = (str(raw or "").strip() for raw in library_ids or [])
         ids = list(dict.fromkeys(name for name in names if name))
         if not ids:
             raise TerminalCoreError(E_BAD_PARAM, "至少选一个库")
-        return self._entries_page(ids, cursor, limit, favorite, query, previews)
+        return self._entries_page(ids, cursor, limit, favorite, query, previews, ignore_case=ignore_case)
 
-    def _entries_page(self, library_ids, cursor, limit, favorite, query, previews=False) -> dict:
+    def _entries_page(
+        self, library_ids, cursor, limit, favorite, query, previews=False, *, ignore_case: bool = False,
+    ) -> dict:
         cache = self._ensure_index()
         favs = self._favorites_set()
         try:
@@ -131,7 +143,9 @@ class StoreSearchMixin:
         for library_id in library_ids:
             lib = self._resolve_library(cache, library_id)
             name = str(lib.get("name") or lib["id"])
-            rows = self._filtered_entries(cache["libraries"][lib["id"]], favs, favorite, query)
+            rows = self._filtered_entries(
+                cache["libraries"][lib["id"]], favs, favorite, query, ignore_case=ignore_case,
+            )
             libraries.append({"id": lib["id"], "name": name, "total": len(rows)})
             # 各库只取当前页覆盖的区间，满页后继续计数。
             start = max(0, offset - total)

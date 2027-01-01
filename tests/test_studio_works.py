@@ -93,6 +93,109 @@ class WorkTests(unittest.TestCase):
         self.assertEqual([j['params']['avoid'] for j in jobs], ['inherited', 'second', 'first'])
         self.assertTrue(all(j['negative_target'] == target and 'negative' not in j['params'] for j in jobs))
 
+    def test_plan_binding_blocks_wrong_instance_for_resume_refresh_and_retry(self):
+        second = self.upstream()
+        self.configure(active='local', other=second)
+        self.install('run')
+        self.install('creative_studio')
+        route = '/api/creative_studio/'
+        state = self.http(route + 'state', {})
+        pages = state['doc']['series'][0]['pages']
+        template = pages.pop()
+        for index in range(3):
+            page = deepcopy(template)
+            page.update(id=f'page{index}', title=f'Page {index}', sections=[
+                dict(section, id=f'section{index}_{position}', text=f'scene{index}')
+                for position, section in enumerate(page['sections'])])
+            pages.append(page)
+        saved = self.http(route + 'save', dict(doc=state['doc'], rev=state['rev']))
+        items = [dict(id=f'token{index}', page=page['id']) for index, page in enumerate(pages)]
+        plan = dict(id='group', workflow='moss', mode='写词', rev=saved['rev'], confirm=True,
+                    items=items, params={'seed': 37})
+        self.http(route + 'prepare', plan)
+        self.assertEqual(self.http(route + 'plan', {})['plan']['instance'], 'local')
+        requests = [
+            dict(item, plan='group', workflow='moss', rev=saved['rev'], confirm=True)
+            for item in items
+        ]
+        first = self.http(route + 'submit', requests[0])
+        self.assertEqual((first['status'], first.get('code')), ('queued', None))
+        self.assertEqual(len(self.api.posts), 1)
+        self.assertEqual(self.http('/api/instances', dict(action='switch', id='other'))['active'], 'other')
+        local_calls, other_calls = len(self.api.calls), len(second.calls)
+
+        self.http(route + 'submit', requests[1], status=400, error='conflict')
+        self.http(route + 'refresh', dict(id=items[0]['id']), status=400, error='conflict')
+        self.assertEqual((len(self.api.calls), len(second.calls)), (local_calls, other_calls))
+        self.assertEqual([item['status'] for item in self.http(route + 'plan', {})['plan']['items']],
+                         ['queued', 'unsent', 'unsent'])
+
+        self.http('/api/instances', dict(action='switch', id='local'))
+        failed = dict(id='bad', workflow='moss', mode='写词', rev=saved['rev'], confirm=True,
+                      items=[dict(id=f'bad{index}', page=page['id']) for index, page in enumerate(pages[:2])],
+                      params={'seed': 'not-an-int'}, previous='group')
+        self.http(route + 'prepare', failed)
+        first = self.http(route + 'submit', dict(failed['items'][0], plan='bad', workflow='moss',
+                                                rev=saved['rev'], confirm=True))
+        self.assertEqual((first['status'], first['code']), ('failed', 'bad_param'))
+        self.http('/api/instances', dict(action='switch', id='other'))
+        self.http(route + 'submit', dict(id='retry', retry=first['id'], confirm=True),
+                  status=400, error='conflict')
+        self.assertEqual((len(self.api.calls), len(second.calls)), (local_calls, other_calls))
+        jobs = self.http(route + 'jobs', {})['items']
+        self.assertFalse(any(job.get('retry_id') for job in jobs))
+
+        self.http('/api/instances', dict(action='switch', id='local'))
+        self.api.history['p1'] = ledger.history(self.api.posts[0])
+        self.assertEqual(self.http(route + 'refresh', dict(id=items[0]['id']))['status'], 'done')
+        self.assertEqual(self.http(route + 'submit', requests[1])['status'], 'queued')
+        self.assertEqual(len(second.posts), 0)
+        self.assertEqual(len(self.api.posts), 2)
+
+    def test_plan_template_binding_blocks_same_name_workflow_model_change(self):
+        self.install('run')
+        self.install('creative_studio')
+        graph = json.loads(self.graph.read_text())
+        graph['2'] = dict(class_type='CheckpointLoaderSimple',
+                          inputs={'ckpt_name': 'before.safetensors'})
+        graph['1']['inputs']['model'] = ['2', 0]
+        self.graph.write_text(json.dumps(graph))
+        route = '/api/creative_studio/'
+        state = self.http(route + 'state', {})
+        pages = state['doc']['series'][0]['pages']
+        template = pages.pop()
+        for index in range(3):
+            page = deepcopy(template)
+            page.update(id=f'page{index}', title=f'Page {index}', sections=[
+                dict(section, id=f'section{index}_{position}', text=f'scene{index}')
+                for position, section in enumerate(page['sections'])])
+            pages.append(page)
+        saved = self.http(route + 'save', dict(doc=state['doc'], rev=state['rev']))
+        items = [dict(id=f'token{index}', page=page['id']) for index, page in enumerate(pages)]
+        plan = dict(id='group', workflow='moss', mode='写词', rev=saved['rev'], confirm=True,
+                    items=items, params={'seed': 37})
+        self.http(route + 'prepare', plan)
+        requests = [
+            dict(item, plan='group', workflow='moss', rev=saved['rev'], confirm=True)
+            for item in items
+        ]
+        first = self.http(route + 'submit', requests[0])
+        self.assertEqual((first['status'], first.get('code')), ('queued', None))
+        graph['2']['inputs']['ckpt_name'] = 'after.safetensors'
+        self.graph.write_text(json.dumps(graph))
+
+        self.http(route + 'submit', requests[1], status=400, error='conflict')
+        self.assertEqual(len(self.api.posts), 1)
+        self.assertEqual([item['status'] for item in self.http(route + 'plan', {})['plan']['items']],
+                         ['queued', 'unsent', 'unsent'])
+        self.assertEqual([job['id'] for job in self.http(route + 'jobs', {})['items']], [items[0]['id']])
+
+        graph['2']['inputs']['ckpt_name'] = 'before.safetensors'
+        self.graph.write_text(json.dumps(graph))
+        self.assertEqual(self.http(route + 'submit', requests[1])['status'], 'queued')
+        self.assertEqual([post[2]['2']['inputs']['ckpt_name'] for post in self.api.posts],
+                         ['before.safetensors', 'before.safetensors'])
+
     def test_local_routes_filter_before_paging_and_do_not_read_graphs(self):
         for endpoint in (WORKS, RELAY):
             for options in (dict(role='viewer'), dict(origin=False)):

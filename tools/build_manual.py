@@ -46,6 +46,9 @@ PAGES = [
     ('开发', 'licenses', '许可与再分发', 'THIRD_PARTY.md'),
     ('开发', 'changes', '版本变更', 'CHANGELOG.md'),
 ]
+if (ROOT / 'tools/optional-plugins.json').is_file():
+    PAGES = [(group, key, label, path.replace('plugins/', 'docs/', 1) if key in ('qqcollect', 'inbox') else path)
+             for group, key, label, path in PAGES]
 ANCHORS = {name: '#' + key for _, key, _, name in PAGES}
 ANCHORS.update({'README.md': '#home', 'docs/README.md': '#contents', HUMAN: '#home'})
 ESC = html.escape

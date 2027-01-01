@@ -158,6 +158,42 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([row['id'] for row in store.list_entries_multi(ids, favorite=True)['items']], [chosen])
         self.assertEqual(store.list_entries_multi(ids, cursor=5)['items'], [])
 
+    def test_extractor_case_insensitive_query_is_optional_and_page_stable(self):
+        from agentbridge_plugin_extractor.terminal_core import TerminalStore
+
+        store = TerminalStore(self.home / 'case-search')
+        first = store.import_entries([
+            'MiXeD nEeDlE first',
+            'NEEDLE second',
+            'unmatched row',
+        ])['library_id']
+        second = store.import_entries(['nEeDlE third'])['library_id']
+        libraries = [first, second]
+        exact = store.list_entries_multi(libraries, query='needle', limit=2)
+        explicit_exact = store.list_entries_multi(
+            libraries, query='needle', limit=2, ignore_case=False
+        )
+        self.assertEqual((exact['total'], exact['items']), (0, []))
+        self.assertEqual((explicit_exact['total'], explicit_exact['items']), (0, []))
+        page_one = store.list_entries_multi(
+            libraries, query='needle', cursor=None, limit=2, ignore_case=True
+        )
+        page_two = store.list_entries_multi(
+            libraries, query='needle', cursor='2', limit=2, ignore_case=True
+        )
+        self.assertEqual((page_one['total'], page_one['next_cursor']), (3, 2))
+        self.assertEqual((page_two['total'], page_two['next_cursor']), (3, None))
+        self.assertEqual([lib['total'] for lib in page_one['libraries']], [2, 1])
+        keys = [row['id'] for page in (page_one, page_two) for row in page['items']]
+        self.assertEqual((len(keys), len(set(keys))), (3, 3))
+        manual = store.save('Manual MiXeD nEeDlE')['library_id']
+        self.assertEqual(
+            store.list_entries(manual, query='needle', ignore_case=False)['total'], 0
+        )
+        self.assertEqual(
+            store.list_entries(manual, query='needle', ignore_case=True)['total'], 1
+        )
+
     def test_extractor_rejects_corrupt_slots_before_appending(self):
         from agentbridge_plugin_extractor.terminal_core import TerminalCoreError, TerminalStore
 

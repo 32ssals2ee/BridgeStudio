@@ -13,6 +13,10 @@ const CreativeModel=(()=>{
     return rows;
   }
   const positive=(s,p)=>[s.style,...paragraphs(p.sections)].map(x=>x?.trim()).filter(Boolean).join('\n');
+  function negative(page){
+    const outfits=(page.sections || []).map(s=>s.characterUse?.look && s.characterUse.negative);
+    return [page.negative,...outfits].filter(Boolean).join('\n');
+  }
   function validPrompt(text){
     if(typeof text!=='string'||text.includes('\0'))return false;
     if(text.length<=1000000)return true;
@@ -20,18 +24,25 @@ const CreativeModel=(()=>{
     for(const point of text)if(++count>1000000)return false;
     return true;
   }
+  function checkProjectSize(doc,after,before){
+    const bytes=x=>new TextEncoder().encode(JSON.stringify(x)).length;
+    // Appending a group to a non-empty array replaces its two brackets with a comma.
+    const removed=before===undefined?1:bytes(before);
+    if(bytes(doc)+bytes(after)-removed>8*1024*1024)throw Error('导入后工程超过 8 MiB，请先清理内容');
+  }
   function importPrompts(doc,s,pg,rows,asPages){
     if(!doc.series.includes(s)||!s.pages.includes(pg))throw Error('页面已变化，请重新打开草稿');
     if(!rows.length||rows.length>50||rows.some(x=>!validPrompt(x.text)||!x.text.trim()))
       throw Error('请选择有效正文，每条最多 100 万字');
     const target=asPages?s.pages:pg.sections;
     if(target.length+rows.length>(asPages?500:250))throw Error('剩余页面或段落数不足，本次未导入');
-    const added=rows.map(({position,text,title='搭配 · '+position})=>{
+    const added=rows.map(({position,text,title='搭配 · '+position,characterUse,expressionId})=>{
       const item=section(title,text);
+      if(characterUse)item.characterUse=characterUse;
+      if(expressionId)item.expressionId=expressionId;
       return asPages?{...page(title),sections:[item]}:item;
     });
-    const bytes=x=>new TextEncoder().encode(JSON.stringify(x)).length;
-    if(bytes(doc)+bytes(added)-1>8*1024*1024)throw Error('导入后工程超过 8 MiB，请先清理内容');
+    checkProjectSize(doc,added);
     target.push(...added);
     return asPages?added[0]:pg;
   }
@@ -185,6 +196,6 @@ const CreativeModel=(()=>{
     }
     return out;
   }
-  return {id,section,page,series,paragraphs,positive,validPrompt,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
+  return {id,section,page,series,paragraphs,positive,negative,validPrompt,checkProjectSize,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
 })();
 if(typeof module!=='undefined') module.exports=CreativeModel;

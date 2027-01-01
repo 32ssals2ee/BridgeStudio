@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 import urllib.parse
 import urllib.request
@@ -42,13 +43,15 @@ NO_META = {"has_metadata": False, "matched": False, "positive": "", "negative": 
 
 
 def setUpModule():
-    global app, home, plugins, CliError, _scope
+    global app, home, plugins, permissions, registry, config, worker_panel, CliError, _scope
     scope = ExitStack()
     unittest.addModuleCleanup(scope.close)
+    unittest.addModuleCleanup(_wait_qqcollect_threads, 35.0)
     _scope = scope
     app = Path(scope.enter_context(tempfile.TemporaryDirectory(dir=ROOT / "tests", prefix="qa-qqcollect-")))
     (app / "py/agentbridge").mkdir(parents=True)
-    for name in ("__init__.py", "config.py", "plugins.py", "output.py", "pathsafe.py", "filelock.py",
+    for name in ("__init__.py", "config.py", "plugins.py", "sdk.py", "worker_panel.py",
+                 "output.py", "pathsafe.py", "filelock.py",
                  "plugin_catalog.py", "sqlite_util.py", "media_meta.py", "registry.py", "workflow_store.py",
                  "plugin_contract.py", "permissions.py", "plugin_logs.py", "plugin_settings.py"):
         src = ROOT / "py" / "agentbridge" / name
@@ -102,7 +105,7 @@ def setUpModule():
     for name in list(sys.modules):
         if name == "agentbridge" or name.startswith(("agentbridge.", "agentbridge_plugin_")):
             del sys.modules[name]
-    from agentbridge import plugins
+    from agentbridge import config, permissions, plugins, registry, worker_panel
     from agentbridge.output import CliError
     if str(plugins.config.ROOT) != str(app):
         raise AssertionError("host root not isolated")
@@ -135,6 +138,30 @@ def ui_workflow():
     return json.dumps({"nodes": [{"id": 1, "type": "KSampler", "mode": 0, "inputs": []}],
                        "links": [[1, 2, 0, 3, 0, "MODEL"]], "last_node_id": 3, "last_link_id": 1,
                        "version": 0.4})
+
+
+def _qqcollect_thread_stacks():
+    frames = sys._current_frames()
+    sections = []
+    for thread in sorted(threading.enumerate(), key=lambda item: item.name):
+        if thread is threading.current_thread() or not thread.name.startswith("qqcollect-"):
+            continue
+        frame = frames.get(thread.ident)
+        if frame is None:
+            continue
+        sections.append(f"--- {thread.name} ({thread.ident}) ---")
+        sections.extend(line.rstrip("\n") for line in traceback.format_stack(frame))
+    return "\n".join(sections) if sections else "(no active qqcollect-* threads)"
+
+
+def _wait_qqcollect_threads(timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not any(t.name.startswith("qqcollect-") and t.is_alive()
+                   for t in threading.enumerate()):
+            return True
+        time.sleep(0.02)
+    return False
 
 
 def pic_element(md5, size=len(b""), w=1024, h=1024, origin="/img/cat.png", subtype=0, source_path="",
@@ -381,24 +408,45 @@ class Isolated(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        state_dir = home / ".state"
-        if state_dir.exists():
-            shutil.rmtree(state_dir)
+        self.root = Path(tempfile.mkdtemp(prefix="case-", dir=home)) / "qqcollect"
+        self.root.mkdir(parents=True)
+        for key in list(sys.modules):
+            if key == "agentbridge_plugin_qqcollect" or key.startswith("agentbridge_plugin_qqcollect."):
+                del sys.modules[key]
         self.caps = MockCaps()
         self.http = MockHttp(self.caps).start()
         self.addCleanup(self.http.stop)
         self.stack.enter_context(patch.object(plugins, "capability_providers", side_effect=self.caps.providers))
         self.stack.enter_context(patch.object(plugins, "call_capability", side_effect=self.caps.call))
-        qce_mod = None
+        source = app / "plugins/qqcollect"
+        manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+        declared = permissions.validate_permissions(manifest.get("permissions"), manifest["id"])
+        retire = []
+
+        class _PanelContext(plugins.PluginContext):
+            @property
+            def web_port(self):
+                return int(config.load().get("web_port") or 8196)
+
+            @property
+            def default_workflow(self):
+                return str(config.load().get("default_workflow") or "")
+
+        self.ctx = _PanelContext(manifest["id"], source, manifest, permissions_decl=declared)
+        self.ctx._private_root = self.root
+        self.ctx.register_retire = retire.append
+        self.ctx.capability_providers = lambda name: plugins.capability_providers(name)
+        self.ctx.call_capability = lambda name, payload=None, *, plugin: plugins.call_capability(
+            name, payload, plugin=plugin)
+        self.ctx.workflows = registry.load_all(refresh=True)
+        worker_panel.register(self.ctx)
         with patch.object(__import__("socket"), "create_server", side_effect=AssertionError("listened on discovery")):
-            loaded = plugins.discover(refresh=True)
-        self.assertEqual(plugins.errors(), [])
-        self.assertEqual({c.plugin_id for c in loaded}, {"qqcollect"})
-        self.ctx = next(c for c in loaded if c.plugin_id == "qqcollect")
+            plugins._setup_local(self.ctx, source / manifest.get("entry", "plugin.py"))
+        self.stack.enter_context(patch.object(plugins, "discover", return_value=[self.ctx]))
+        self.retire = retire
         self.qq = sys.modules["agentbridge_plugin_qqcollect"]
         self.qce = sys.modules["agentbridge_plugin_qqcollect.qqcollect_core.qce"]
         self.gf = sys.modules["agentbridge_plugin_qqcollect.qqcollect_core.groupfiles"]
-        _ = qce_mod
 
         @contextmanager
         def _open_group(req, timeout):
@@ -411,17 +459,22 @@ class Isolated(unittest.TestCase):
         self.stack.enter_context(patch.object(self.gf, "_open_download", side_effect=_open_group))
         self.stack.enter_context(patch.object(self.qce, "QQ_BASE", self.http.base))
         self.api = {}
+        self.route_methods = {}
         for method, path, fn in plugins.all_routes():
             if path.startswith("/api/qqcollect/"):
                 self.api[path[len("/api/qqcollect/"):]] = fn
-                fn_map = getattr(self, "route_methods", None)
-                if fn_map is None:
-                    self.route_methods = {}
                 self.route_methods[path[len("/api/qqcollect/"):]] = method
-        self.root = home / ".state" / "qqcollect"
         self.token_file = home / "qq-token.json"
         self.token_file.write_text(json.dumps({"accessToken": TOKEN}), encoding="utf-8")
         self.no_threads = [t.name for t in threading.enumerate() if t.name.startswith("qqcollect-")]
+
+    def tearDown(self):
+        for callback in reversed(self.retire):
+            callback()
+        _wait_qqcollect_threads()
+        for key in list(sys.modules):
+            if key == "agentbridge_plugin_qqcollect" or key.startswith("agentbridge_plugin_qqcollect."):
+                del sys.modules[key]
 
     def invoke(self, name, body=None, query=None, *, role="admin", addr="127.0.0.1"):
         fn = self.api[name]
@@ -448,7 +501,7 @@ class Isolated(unittest.TestCase):
             if last.get("state") in ("done", "error", "cancelled"):
                 return last
             time.sleep(0.02)
-        self.fail("job did not finish: " + repr(last))
+        self.fail("job did not finish: " + repr(last) + "\n" + _qqcollect_thread_stacks())
 
     def wait_status_job(self, key, timeout=8.0):
         deadline = time.monotonic() + timeout
@@ -458,7 +511,7 @@ class Isolated(unittest.TestCase):
             if last.get("state") in ("done", "error", "cancelled"):
                 return last
             time.sleep(0.02)
-        self.fail(f"{key} did not finish: " + repr(last))
+        self.fail(f"{key} did not finish: " + repr(last) + "\n" + _qqcollect_thread_stacks())
 
     def seed_image(self, png, md5=None, origin="/img/cat.png", **kw):
         md5 = md5 or hashlib.md5(png).hexdigest()

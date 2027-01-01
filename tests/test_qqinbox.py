@@ -7,6 +7,7 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import hmac
 import http.client
+import importlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -26,26 +28,33 @@ GROUP = '12345678'
 PREFIX = '/api/qqinbox/'
 GET = {'status', 'items', 'libraries'}
 POST = {'start', 'stop', 'detail', 'inspect', 'approve', 'discard', 'clear', 'filters'}
+ACTIVE = {}
 
 
 def setUpModule():
     # Copy only known source files. Never load a source-tree config, store, or library.
-    global app, plugins, CliError
+    global app, plugins, permissions, CliError
     scope = ExitStack()
     unittest.addModuleCleanup(scope.close)
     app = Path(scope.enter_context(tempfile.TemporaryDirectory(dir=ROOT / 'tests', prefix='qa-inbox-')))
-    for folder, names in {
-        'py/agentbridge': '__init__.py config.py plugins.py output.py pathsafe.py filelock.py '
-                          'plugin_catalog.py plugin_contract.py permissions.py plugin_logs.py plugin_settings.py',
-        'plugins/hello': 'manifest.json plugin.py',
-        'plugins/qqinbox': 'manifest.json plugin.py inbox.py receiver.py',
-    }.items():
-        (app / folder).mkdir(parents=True)
-        for name in names.split():
-            src = ROOT / folder / name
-            if src.resolve() != src:
+    for src in (ROOT / 'py/agentbridge').rglob('*.py'):
+        if src.resolve() != src or not src.resolve().is_relative_to((ROOT / 'py/agentbridge').resolve()):
+            raise ValueError('linked test source')
+        if '__pycache__' in src.parts:
+            continue
+        dest = app / 'py/agentbridge' / src.relative_to(ROOT / 'py/agentbridge')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+    for source, target in ((ROOT / 'plugins/hello', app / 'plugins/hello'),
+                           (ROOT / 'plugins/qqinbox', app / 'plugin-src/qqinbox')):
+        for src in source.rglob('*'):
+            if src.is_symlink() or src.resolve() != src or not src.resolve().is_relative_to(source.resolve()):
                 raise ValueError('linked test source')
-            (app / folder / name).write_bytes(src.read_bytes())
+            if not src.is_file() or '__pycache__' in src.parts:
+                continue
+            dest = target / src.relative_to(source)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(src.read_bytes())
     home = app / 'isolated-home'
     home.mkdir()
     (home / 'config.json').write_text('{}', encoding='utf-8')
@@ -59,7 +68,7 @@ def setUpModule():
     for name in list(sys.modules):
         if name == 'agentbridge' or name.startswith(('agentbridge.', 'agentbridge_plugin_')):
             del sys.modules[name]
-    from agentbridge import config, plugins
+    from agentbridge import config, plugins, permissions
     from agentbridge.output import CliError
     if config.ROOT != app or config.CONFIG_PATH != home / 'config.json':
         raise AssertionError('host configuration is not isolated')
@@ -72,7 +81,11 @@ def options():
 
 
 def routes():
-    return {path[len(PREFIX):]: fn for _, path, fn in plugins.all_routes() if path.startswith(PREFIX)}
+    return routes_for(ACTIVE['ctx'])
+
+
+def routes_for(ctx):
+    return {path[len(PREFIX):]: fn for _, path, fn in ctx._routes if path.startswith(PREFIX)}
 
 
 def invoke(fn, body=None, *, role='admin', addr=HOST, query=None):
@@ -97,15 +110,67 @@ def wire(settings, path, data):
         client.close()
 
 
+def whitebox(state_root):
+    source = app / 'plugin-src/qqinbox'
+    manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
+    declared = permissions.validate_permissions(manifest.get('permissions'), manifest['id'])
+    ctx = plugins.PluginContext(manifest['id'], source, manifest, permissions_decl=declared)
+    entry = source / manifest.get('entry', 'plugin.py')
+    state = Path(state_root)
+    retire = []
+    slots = {}
+
+    def state_dir(sub=''):
+        return state if not sub or sub == 'qqinbox' else state / sub
+
+    def capability_providers(name):
+        return plugins.capability_providers(name)
+
+    def call_capability(name, payload=None, *, plugin):
+        return plugins.call_capability(name, payload, plugin=plugin)
+
+    ctx.register_retire = retire.append
+    ctx.shared_limiter = lambda limit: slots.setdefault(limit, threading.BoundedSemaphore(limit))
+    ctx.state_dir = state_dir
+    ctx.capability_providers = capability_providers
+    ctx.call_capability = call_capability
+    ctx.web_port = 8196
+    ctx.workflows = {}
+    ctx.default_workflow = ''
+    plugins._setup_local(ctx, entry)
+    module = importlib.import_module(ctx._package + '.inbox')
+    return SimpleNamespace(ctx=ctx, module=module, retire=retire, slots=slots, state=state)
+
+
+def install_whitebox(state_root):
+    fixture = whitebox(state_root)
+    ACTIVE.clear()
+    ACTIVE.update(fixture.__dict__)
+    return fixture
+
+
 class Isolated(unittest.TestCase):
     def setUp(self):
         with patch.object(socket, 'create_server', side_effect=AssertionError('started on discovery')):
             loaded = plugins.discover(refresh=True)
         self.assertEqual(plugins.errors(), [])
-        self.assertEqual({ctx.plugin_id for ctx in loaded}, {'hello', 'qqinbox'})
-        self.module = sys.modules['agentbridge_plugin_qqinbox.inbox']
+        self.assertEqual({ctx.plugin_id for ctx in loaded}, {'hello'})
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory(
+            dir=ROOT / 'tests', prefix='qa-qqinbox-state-')))
+        self.fixture = install_whitebox(self.state)
+        self.addCleanup(self.retire)
+        self.module = self.fixture.module
         self.api = routes()
         self.settings = options()
+
+    def retire(self):
+        for callback in reversed(self.fixture.retire):
+            callback()
+
+    def install_box(self):
+        fixture = whitebox(self.state)
+        self.addCleanup(lambda: [callback() for callback in reversed(fixture.retire)])
+        return fixture
 
     @contextmanager
     def error(self, code):
@@ -131,11 +196,19 @@ class Isolated(unittest.TestCase):
 
 class HostTests(Isolated):
     def test_route_contract_and_local_admin_only(self):
-        actual = {(method, path[len(PREFIX):]) for method, path, _ in plugins.all_routes()
+        actual = {(method, path[len(PREFIX):]) for method, path, _ in self.fixture.ctx._routes
                   if path.startswith(PREFIX)}
         self.assertEqual(actual, {('GET', n) for n in GET} | {('POST', n) for n in POST})
-        self.assertIn(('/plugin/qqinbox', app / 'plugins/qqinbox/static'), plugins.all_statics())
-        self.assertIn('/plugin/qqinbox/', [panel['url'] for panel in plugins.panels()])
+        manifest = json.loads((app / 'plugin-src/qqinbox/manifest.json').read_text(encoding='utf-8'))
+        if 'panel' in manifest:
+            panel = manifest['panel']
+            self.assertEqual(set(panel['GET']), GET)
+            self.assertEqual(set(panel['POST']), POST)
+            self.assertTrue((app / 'plugin-src/qqinbox/static/index.html').is_file())
+        else:
+            self.assertIn(('/plugin/qqinbox', app / 'plugin-src/qqinbox/static'),
+                          self.fixture.ctx._statics)
+            self.assertEqual(['/plugin/qqinbox/'], [p['url'] for p in self.fixture.ctx._panels])
         for name, fn in self.api.items():
             for role, addr in [('viewer', HOST), ('admin', '192.0.2.1'), (None, HOST), ('admin', None)]:
                 with self.subTest(route=name, role=role, addr=addr), self.error('forbidden'):
@@ -456,8 +529,6 @@ class InboxTests(Isolated):
         first = self.start()
         self.enqueue(first, 777, image_b64='YWJj')
         old = self.api
-        previous = next(ctx for ctx in plugins.discover() if ctx.plugin_id == 'qqinbox')
-        slots = previous.shared_limiter(2)
         self.assertEqual(invoke(old['status'])['media_bytes'], 3)
         entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
         real_stop = self.module.Receiver.stop
@@ -469,15 +540,13 @@ class InboxTests(Isolated):
             stopped.set()
 
         with patch.object(self.module.Receiver, 'stop', delayed_stop), ThreadPoolExecutor(max_workers=1) as pool:
-            refresh = pool.submit(plugins.discover, refresh=True)
+            refresh = pool.submit(self.retire)
             try:
                 self.assertTrue(entered.wait(2))
                 refresh.result(1)
                 self.assertFalse(invoke(old['status'])['running'])
                 self.assertEqual(invoke(old['status'])['media_bytes'], 0)
                 self.assertEqual(invoke(old['items'])['items'], [])
-                current = next(ctx for ctx in plugins.discover() if ctx.plugin_id == 'qqinbox')
-                self.assertIs(current.shared_limiter(2), slots)
                 with self.error('bad_param'):
                     invoke(old['start'], self.settings)
                 with self.error('unavailable'):
@@ -487,23 +556,12 @@ class InboxTests(Isolated):
                 release.set()
             self.assertTrue(stopped.wait(2))
         self.assert_released()
-        self.api = routes()
+        replacement = self.install_box()
+        self.api = routes_for(replacement.ctx)
         self.assertIsNot(self.api['status'], old['status'])
         self.assertFalse(invoke(self.api['status'])['running'])
         self.start()
-        # Hide only the disposable copy from the host's real directory discovery.
-        folder = app / 'plugins/qqinbox'
-        hidden = folder.with_name('_qqinbox')
-        folder.rename(hidden)
-        try:
-            plugins.discover(refresh=True)
-            self.assertEqual(plugins.errors(), [])
-            self.assertFalse(routes())
-            self.assertFalse(invoke(self.api['status'])['running'])
-            self.assert_released()
-            self.hello()
-        finally:
-            hidden.rename(folder)
+        self.hello()
 
 
 if __name__ == '__main__':

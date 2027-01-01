@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,7 +15,8 @@ PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello 
            'console webui node_manager model_hub env_manager training anima_tags').split()
 GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
-    'plugins/creative_studio/static': 'index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js',
+    'plugins/creative_studio/static': ('index.html studio.css model.js canvas.js app.js assistant.js replies.js library.js skills.js characters.js '
+                                       'wardrobe.js wardrobe-editor.js shared-wardrobe.js wardrobe.css character-board.css'),
     '.github/workflows': 'offline.yml',
     '': '.gitignore .gitattributes LICENSE 00-使用与维护手册.html 01-给AI的操作与维护指南.txt README.md CHANGELOG.md AGENTS.md FOR_AI.md SECURITY.md THIRD_PARTY.md requirements.txt pyproject.toml 启动面板.cmd',
     'bin': 'agent.cmd comfyctl.cmd comfyctl-web.cmd galleryctl.cmd promptctl.cmd upgrade.cmd 允许手机访问.cmd',
@@ -87,6 +89,8 @@ GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'
 GROUPS['py/agentbridge/services'] += ' batch_worker.py'
 GROUPS['tests'] += ' test_batch_worker.py test_batch_http.py test_batch_prepared.py test_batch_gateway.py'
 GROUPS['tests'] += ' test_creative_studio.py creative.test.cjs'
+GROUPS['tests'] += ' test_creative_wardrobe.py creative-wardrobe.test.cjs'
+GROUPS['tests'] += ' test_creative_shared_wardrobe.py creative-shared-wardrobe.test.cjs'
 GROUPS['tests'] += ' inspector-ui.test.cjs'
 GROUPS['web/static'] += ' creative-bridge.js workspaces.js workspaces.css'
 GROUPS['tests'] += ' workspaces.test.cjs workspace-startup.test.cjs'
@@ -145,11 +149,18 @@ GROUPS['plugins/extractor/static'] += ' app-draw.js draw-controls.js'
 GROUPS['tests'] += ' draw-ui.test.cjs'
 GROUPS['plugins/intake/static'] += ' recipe-browser.js recipe-browser.css recipe-filters.js recipe-variants.js recipe-draft.js'
 GROUPS['tests'] += ' recipe-browser.test.cjs recipe-filters.test.cjs recipe-variants.test.cjs recipe-draft.test.cjs'
+GROUPS['plugins/intake/static'] += ' style-advice.js'
+GROUPS['plugins/intake/intake_core'] += ' style_advice.py'
+GROUPS['tests'] += ' test_style_advice.py'
 GROUPS['web/static'] += ' help.js help.css workbench-grid.js workbench-grid.css'
+GROUPS['web/static'] += ' studio-ui.js studio-ui-panel.js studio-ui.css'
+GROUPS['tests'] += ' studio-ui.test.cjs'
 GROUPS['plugins/toolflow/static'] += ' creative.js layout.js references.js'
 GROUPS['plugins/toolflow/static'] += ' previz-mapping.js previz.js scene-draft.js'
 GROUPS['plugins/intake/intake_core'] += ' register_png.py'
 GROUPS['plugins/creative_studio/static'] += ' workflow.js'
+GROUPS['plugins/creative_studio'] += ' character_loras.py'
+GROUPS['plugins/creative_studio/static'] += ' character-loras.js'
 GROUPS['tests'] += ' help.test.cjs workbench-grid.test.cjs workflow-inputs.test.cjs'
 GROUPS['py/agentbridge'] += ' bridge_share.py'
 GROUPS['companions/ComfyUI-Image-Meta-Inspector'] += ' bridge_share.py'
@@ -186,6 +197,9 @@ GROUPS['tests'] += ' test_gallery_recent.py test_gallery_recent_http.py'
 GROUPS['tests'] += ' test_catalog_scheduling.py shelf-scans.test.cjs'
 GROUPS['tests'] += ' test_catalog.py test_catalog_query.py test_catalog_scan.py'
 GROUPS['py/agentbridge/services'] += ' storage.py'
+GROUPS['py/agentbridge/services'] += ' original_storage.py original_files.py'
+GROUPS['tests'] += ' test_original_storage.py original-storage-ui.test.cjs'
+GROUPS['web/static'] += ' original-storage.js'
 GROUPS['plugins/gallery'] += ' storage.py'
 GROUPS['plugins/gallery/static'] = 'index.html storage.js storage.css'
 GROUPS['tests'] += ' test_storage.py test_storage_assets.py storage.test.cjs'
@@ -206,23 +220,89 @@ GROUPS['docs'] += ' contracts-v1.md contracts-v1.json'
 GROUPS['plugins/training'] = 'store.py backend.py runner.py README.md'
 GROUPS['plugins/training/static'] = 'index.html app.css app.js'
 GROUPS['tests'] += ' test_training.py training.test.cjs'
+GROUPS['py/agentbridge'] += ' worker_panel.py'
+GROUPS['tests'] += ' test_qq_process.py'
+
+# 开发树和独立打包工具共用完整白名单。正式发行仅带可选包摘要和离线使用说明。
+OPTIONAL = ('qqcollect', 'qqinbox')
+INVENTORY = 'tools/optional-plugins.json'
+
+
+def source_names(*, release=False):
+    groups = {**GROUPS, **{f'plugins/{p}': 'manifest.json plugin.py ' + GROUPS.get(f'plugins/{p}', '') for p in PLUGINS}}
+    names = {(Path(folder) / name).as_posix() for folder, group in groups.items() for name in group.split()}
+    if release:
+        names = {name for name in names if not name.startswith(tuple(f'plugins/{p}/' for p in OPTIONAL))}
+        names.update(f'docs/{p}/README.md' for p in OPTIONAL)
+        names.add(INVENTORY)
+    return names
 
 
 def collect() -> dict[str, bytes]:
-    groups = {**GROUPS, **{f'plugins/{p}': 'manifest.json plugin.py ' + GROUPS.get(f'plugins/{p}', '') for p in PLUGINS}}
+    # 从已解压的源码包重建时，忽略后来装入的扩展，保留本版收据。
     files = {}
-    for folder, names in groups.items():
-        for name in names.split():
-            path = ROOT / folder / name
-            rel = path.relative_to(ROOT).as_posix()
-            if (path.resolve() != path or not path.is_file() or not path.is_relative_to(ROOT)
-                    or '..' in path.parts or path.is_symlink()):
-                raise ValueError(f'linked source: {rel}')
-            data = path.read_bytes()
-            if name.endswith('.cmd'):
-                data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
-            files[rel] = data
+    for rel in sorted(source_names(release=(ROOT / INVENTORY).is_file())):
+        path = ROOT / rel
+        if (path.resolve() != path or not path.is_file() or not path.is_relative_to(ROOT)
+                or '..' in path.parts or path.is_symlink()):
+            raise ValueError(f'linked source: {rel}')
+        data = path.read_bytes()
+        if rel.endswith('.cmd'):
+            data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        files[rel] = data
     return files
+
+
+def release_source():
+    version, files = checked_source()
+    if INVENTORY in files:
+        return version, files
+    inventory = {}
+    for pid in OPTIONAL:
+        prefix = f'plugins/{pid}/'
+        package = {k[len(prefix):]: files.pop(k) for k in list(files) if k.startswith(prefix)}
+        inventory[pid] = {k: hashlib.sha256(v).hexdigest() for k, v in package.items()}
+        files[f'docs/{pid}/README.md'] = package['README.md'].replace(
+            b'(../toolflow/', b'(../../plugins/toolflow/')
+    for name, data in files.items():
+        if name.endswith('.md'):
+            for pid in OPTIONAL:
+                data = data.replace(f'plugins/{pid}/README.md'.encode(), f'docs/{pid}/README.md'.encode())
+            files[name] = data
+    files[INVENTORY] = json.dumps(inventory, sort_keys=True, indent=2).encode()
+    public_contract(files, version)
+    return version, files
+
+
+def restore_test_sources(files, optional_dir):
+    """Reassemble the development test inputs in memory, never in the installed tree."""
+    if INVENTORY not in files:
+        raise ValueError('--optional-dir is only for an extracted source or Windows release')
+    import plugin_package
+    from agentbridge import __version__, plugin_receipt
+    from agentbridge.output import CliError
+
+    restored = files.copy()
+    del restored[INVENTORY]
+    for pid in OPTIONAL:
+        package = Path(optional_dir) / f'BridgeStudio-v{__version__}-{pid}.zip'
+        try:
+            meta, tree = plugin_package._archive(package)
+            expected = plugin_receipt._release_files(ROOT, pid)
+        except (CliError, SyntaxError, zipfile.BadZipFile, EOFError, zlib.error, RecursionError) as exc:
+            raise ValueError(f'Cannot verify release package: {package.name}') from exc
+        if meta['id'] != pid or meta['files'] != expected:
+            raise ValueError(f'Plugin does not match this release: {package.name}')
+        del restored[f'docs/{pid}/README.md']
+        for name in expected:
+            restored[f'plugins/{pid}/{name}'] = tree[name]
+    for name, data in restored.items():
+        if name.endswith('.md'):
+            for pid in OPTIONAL:
+                data = data.replace(f'docs/{pid}/README.md'.encode(), f'plugins/{pid}/README.md'.encode())
+            restored[name] = data
+    public_contract(restored, __version__)
+    return restored
 
 
 PRIVATE = {
@@ -269,7 +349,18 @@ def public_contract(files, version):
     for key in ('README.md', 'CHANGELOG.md', 'docs/README.md'):
         if version not in files[key].decode('utf8'):
             raise ValueError('Document version mismatch: ' + key)
+    if INVENTORY in files:
+        inventory = json.loads(files[INVENTORY])
+        if set(inventory) != set(OPTIONAL) or set(files) != source_names(release=True):
+            raise ValueError('Invalid optional plugin inventory')
+        for pid, hashes in inventory.items():
+            prefix = f'plugins/{pid}/'
+            expected = {name[len(prefix):] for name in source_names() if name.startswith(prefix)}
+            if set(hashes) != expected or not all(re.fullmatch('[0-9a-f]{64}', h) for h in hashes.values()):
+                raise ValueError('Invalid file inventory: ' + pid)
     for plugin in PLUGINS:
+        if INVENTORY in files and plugin in OPTIONAL:
+            continue
         meta = json.loads(files[f'plugins/{plugin}/manifest.json'])
         if meta['id'] != plugin or not meta['version']:
             raise ValueError('Invalid plugin: ' + plugin)
@@ -299,9 +390,9 @@ def checked_source():
 
 
 def build(out=None):
-    version, files = checked_source()
+    version, files = release_source()
     manifest = dict(version=version, profile='source', files={k: hashlib.sha256(v).hexdigest() for k, v in files.items()})
-    print(f'v{version}: {len(files)} files, {len(PLUGINS)} plugins, audit OK')
+    print(f'v{version}: {len(files)} files, {len(PLUGINS) - len(OPTIONAL)} bundled plugins, {len(OPTIONAL)} optional, audit OK')
     if out:
         files['MANIFEST.json'] = json.dumps(manifest, sort_keys=True, indent=2).encode()
         with zipfile.ZipFile(out, 'x') as z:

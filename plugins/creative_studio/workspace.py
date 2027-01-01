@@ -1,5 +1,6 @@
 """Local, versioned projects. Private preferences are never part of project history."""
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -76,28 +77,233 @@ def validate_skill(item):
     require(total <= 1024 * 1024, '技能及参考文件合计超过 1 MiB')
 
 
+VARIANT_KEYS = ('hair', 'age', 'accessories', 'other')
+
+
+def validate_variants(variants):
+    require(isinstance(variants, dict), '请检查角色可变特征')
+    for key, options in variants.items():
+        require(key in VARIANT_KEYS and isinstance(options, list) and len(options) <= 200,
+                '每类可变特征最多 200 项')
+        for option in options:
+            value = text(option, message='单项特征最多 32000 字')
+            require(value.strip() and '\n' not in value and '\r' not in value, '每行填写一项特征')
+        require(len(set(options)) == len(options), '同类特征有重复项')
+
+
+def validate_tags(item):
+    text(item.get('category', ''), 256)
+    tags = item.get('tags', [])
+    require(isinstance(tags, list) and len(tags) <= 100, '每条记录最多 100 个标签')
+    for tag in tags:
+        require(text(tag, 256).strip(), '标签不能为空')
+    require(len(set(tags)) == len(tags), '标签重复')
+
+
+def validate_look(look):
+    require(isinstance(look, dict), '请检查服装选择')
+    ident(look.get('setId'))
+    require('scope' not in look or look['scope'] == 'shared', '请检查服装来源')
+    for key in ('styleId', 'viewId', 'previewId'):
+        if key in look:
+            ident(look[key])
+    for key in VARIANT_KEYS:
+        if key in look:
+            text(look[key])
+    if 'expressionId' in look and look['expressionId'] != '':
+        ident(look['expressionId'])
+
+
+def validate_layer(layer, group):
+    require(layer.get('mode', 'append') in ('inherit', 'append', 'replace'), '请选择提示词合并方式')
+    for key in ('positive', 'negative', *VARIANT_KEYS):
+        text(layer.get(key, ''))
+    if 'expressionId' in layer and layer['expressionId'] != '':
+        ident(layer['expressionId'])
+    previews = set()
+    for image in group(layer, 'previews', 200, named=False, optional=True):
+        previews.add(image['id'])
+        require(('ref' in image) != ('image' in image), '每张预览需要唯一来源')
+        if 'ref' in image:
+            ref = image['ref']
+            require(isinstance(ref, dict) and set(ref) == {'scope', 'resource_id', 'version'}, '请重新选择索引图片')
+            for value in ref.values():
+                require(text(value, 256).strip(), '预览引用不完整')
+        else:
+            validate_image(image['image'])
+    return previews
+
+
+def validate_wardrobe(actor, group, public_ids):
+    require(type(actor.get('oc', False)) is bool, '请选择角色类型')
+    validate_tags(actor)
+    forms = actor.get('formIds', [])
+    require(isinstance(forms, list) and len(forms) < 3000, '请检查关联形态')
+    for ref in forms:
+        require(ident(ref) != actor['id'], '不能关联角色自身')
+    require(len(forms) == len(set(forms)), '关联形态重复')
+    closet = actor.get('wardrobe', {})
+    require(isinstance(closet, dict), '请检查角色衣柜')
+    preset = closet.get('preset')
+    if preset is not None:
+        validate_look(preset)
+        require('scope' not in preset, '默认展示需要本角色的专属套装')
+    validate_sets(closet, group, preset)
+    if 'sharedWardrobe' in actor:
+        validate_shared_wardrobe(actor['sharedWardrobe'], group, public_ids)
+
+
+def validate_shared_wardrobe(closet, group, public_ids):
+    require(isinstance(closet, dict), '请检查角色的公共搭配')
+    validate_sets(closet, group)
+    links = closet.get('links', [])
+    require(isinstance(links, list) and len(links) <= 3000, '请检查公共款关联')
+    linked = set()
+    for link in links:
+        require(isinstance(link, dict) and set(link) <= {'setId', 'override'}, '请检查公共款关联')
+        key = ident(link.get('setId'))
+        require(key in public_ids, '公共款不存在，请先解除关联再删除')
+        require(key not in linked, '此角色已关联该公共款')
+        linked.add(key)
+        if 'override' in link:
+            override = link['override']
+            allowed = {'mode', 'positive', 'negative', 'expressionId', *VARIANT_KEYS}
+            require(isinstance(override, dict) and set(override) <= allowed and set(override) - {'mode'},
+                    '请选择要覆盖的服装词或外观')
+            require(override.get('mode', 'append') in ('append', 'replace'), '请选择局部提示词合并方式')
+            validate_layer(override, group)
+
+
+def validate_sets(closet, group, preset=None):
+    found = False
+    for outfit in group(closet, 'sets', 3000, optional=True):
+        require(outfit['title'].strip(), '请填写套装名称')
+        validate_tags(outfit)
+        text(outfit.get('legacy', ''), 256)
+        images = validate_layer(outfit, group)
+        views = {}
+        for view in group(outfit, 'views', 200, optional=True):
+            require(view['title'].strip(), '请填写视角名称')
+            views[view['id']] = validate_layer(view, group)
+        styles = {}
+        for style in group(outfit, 'styles', 500, optional=True):
+            require(style['title'].strip(), '请填写变种名称')
+            text(style.get('legacy', ''), 256)
+            validate_tags(style)
+            cover = validate_layer(style, group)
+            overrides = {}
+            rows = style.get('views', [])
+            require(isinstance(rows, list) and len(rows) <= len(views), '请检查变种视角')
+            for row in rows:
+                require(isinstance(row, dict))
+                key = ident(row.get('viewId'))
+                require(key in views and key not in overrides, '变种引用了无效或重复的视角')
+                overrides[key] = validate_layer(row, group)
+            styles[style['id']] = (cover, overrides)
+        if preset and outfit['id'] == preset['setId']:
+            found = True
+            if 'styleId' in preset:
+                require(preset['styleId'] in styles, '默认款式已移除')
+                cover, overrides = styles[preset['styleId']]
+                images.update(cover)
+                images.update(overrides.get(preset.get('viewId'), ()))
+            if 'viewId' in preset:
+                require(preset['viewId'] in views, '默认视角已移除')
+                images.update(views[preset['viewId']])
+            require('previewId' not in preset or preset['previewId'] in images, '默认预览已移除')
+    require(preset is None or found, '默认套装已移除')
+
+
+def validate_image(image):
+    require(isinstance(image, str) and len(image) < 1000000
+            and re.fullmatch(r'data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+', image),
+            '请使用小于 100 万字符的 PNG、JPEG 或 WebP 预览')
+
+
+def validate_character_loras(item):
+    if 'loraLinks' not in item:
+        return
+    from agentbridge import models_ops
+    from agentbridge.services.lora import LORA_EXTS, relative_lora
+
+    links = item['loraLinks']
+    require(isinstance(links, list) and len(links) <= 128, '每个角色最多关联 128 条 LoRA')
+    seen = set()
+    for link in links:
+        require(isinstance(link, dict) and set(link) == {'name', 'strength', 'clipStrength'}, '请检查角色 LoRA')
+        name = text(link['name'], 512)
+        require(relative_lora(name) and name == name.strip() and name.lower().endswith(LORA_EXTS),
+                '请从 LoRA 清单选择完整相对文件名')
+        parts = models_ops._normalize_rel(name)
+        require(all(not re.match(r'^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:[.]|$)', part, re.I)
+                    for part in parts), 'LoRA 文件名无效')
+        key = '/'.join(parts).lower()
+        require(key not in seen, '请移除重复关联的 LoRA')
+        seen.add(key)
+        for field in ('strength', 'clipStrength'):
+            value = link[field]
+            require(type(value) in (int, float) and abs(value) < 2**53 and math.isfinite(value),
+                    '请填写有效的模型和 CLIP 权重')
+
+
+def validate_character_use(section):
+    # 已插入的是正文快照。删除档案或表情后仍可读取、编辑和保存原稿。
+    if 'expressionId' in section:
+        ident(section['expressionId'])
+        require('characterUse' not in section, '请检查段落的表情来源')
+    if 'characterUse' in section:
+        choice = section['characterUse']
+        require(isinstance(choice, dict), '请检查段落的角色来源')
+        ident(choice.get('id'))
+        validate_character_loras(choice)
+        if 'look' in choice:
+            validate_look(choice['look'])
+            text(choice.get('negative', ''), MAX_PROMPT_CHARS)
+        if 'expressionId' in choice:
+            ident(choice['expressionId'])
+        for key in (*VARIANT_KEYS, 'clothes'):
+            text(choice.get(key, ''))
+
+
 def validate(doc, old=None):
     require(isinstance(doc, dict) and doc.get('version') == 1)
     seen = set()
 
-    def group(obj, name, maximum, minimum=0):
-        rows = obj.get(name)
+    def group(obj, name, maximum, minimum=0, *, named=True, optional=False):
+        rows = obj.get(name, [] if optional else None)
         require(isinstance(rows, list) and minimum <= len(rows) <= maximum)
         for row in rows:
             require(isinstance(row, dict))
             key = ident(row.get("id"))
             require(key not in seen, "重复的项目编号")
             seen.add(key)
-            text(row.get("title"), 256)
+            if named:
+                text(row.get("title"), 256)
         return rows
 
+    if 'expressions' in doc:
+        names = set()
+        for item in group(doc, 'expressions', 500):
+            name = item['title'].strip().lower()
+            require(name and name not in names, '表情名称为空或重复')
+            names.add(name)
+            require(text(item.get('text'), message='表情提示词最多 32000 字').strip(), '请填写表情提示词')
+    public_ids = set()
+    if 'sharedWardrobe' in doc:
+        shared = doc['sharedWardrobe']
+        require(isinstance(shared, dict), '请检查公共服装库')
+        validate_sets(shared, group)
+        public_ids = {item['id'] for item in shared.get('sets', [])}
     for c in group(doc, "characters", 3000):
         for key in ('traits', 'alias', 'ip', 'info', 'lora'):
             text(c.get(key, ''))
         require(isinstance(c.get("clothes"), list))
+        if 'variants' in c:
+            validate_variants(c['variants'])
+        validate_wardrobe(c, group, public_ids)
+        validate_character_loras(c)
         if 'image' in c:
-            require(isinstance(c['image'],str) and len(c['image']) < 1000000
-                    and re.fullmatch(r'data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+',c['image']))
+            validate_image(c['image'])
         for line in c.get("clothes", []):
             text(line)
     for item in group(doc, "skills", 200):
@@ -127,10 +333,12 @@ def validate(doc, old=None):
                 require(type(value) is int and 64 <= value <= 8192)
             for section in group(page, 'sections', 250, 1):
                 text(section.get('text'), MAX_PROMPT_CHARS)
+                validate_character_use(section)
                 if 'fragment' in section:
                     ident(section['fragment'])
                 require(type(section.get('locked')) is bool)
                 text(section.get('translation', ''), MAX_PROMPT_CHARS)
+            text(page_negative(page), MAX_PROMPT_CHARS, '本页反向提示词总长度超限')
             for name in ('boxes', 'panels'):
                 for b in group(page, name, 250):
                     for dim in ('x', 'y', 'w', 'h'):
@@ -159,6 +367,13 @@ def validate(doc, old=None):
                                 "有锁定的段落或图层，请先单独解锁并保存", "conflict")
 
 
+def page_negative(page):
+    # Each worn section owns its contribution. Moving or removing it never edits the user's negative.
+    value = page.get('negative', '')
+    parts = [s['characterUse'].get('negative', '') for s in page.get('sections', []) if s.get('characterUse', {}).get('look')]
+    return '\n'.join(filter(None, [value, *parts]))
+
+
 def positive(series, page):
     parts = [series.get('style', '').strip()]
     for _, sections in groupby(page['sections'], lambda s: s.get('fragment') or s['id']):
@@ -185,6 +400,8 @@ class Store:
                   id TEXT PRIMARY KEY, page TEXT, stamp INTEGER, data TEXT);
                 CREATE TABLE IF NOT EXISTS plans(
                   id TEXT PRIMARY KEY, rev INTEGER, workflow TEXT, mode TEXT, params TEXT, selection TEXT);
+                CREATE TABLE IF NOT EXISTS plan_bindings(
+                  plan TEXT PRIMARY KEY, instance TEXT NOT NULL, target_hash TEXT NOT NULL, template_hash TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS plan_pages(
                   id TEXT PRIMARY KEY, plan TEXT, position INTEGER, page TEXT, title TEXT,
                   UNIQUE(plan,position), UNIQUE(plan,page));
@@ -228,6 +445,29 @@ class Store:
             rev, doc = self.read(con)
             return dict(rev=rev, doc=doc, suggestions=self.get(con, 'inbox', []),
                         global_skills=self.get(con, 'skills', []), skill_version=self.get(con, 'skill_version', 0))
+
+    def wardrobe(self, p):
+        with self.db() as con:
+            if 'rev' in p:
+                require(type(p['rev']) is int and self.get(con, 'head') == p['rev'], '角色库已更新，请重新选衣', 'conflict')
+                return dict(rev=p['rev'])
+            rev, doc = self.read(con)
+        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants',
+                  'sharedWardrobe', 'wardrobe', 'clothes', 'lora', 'loraLinks')
+        shared = doc.get('sharedWardrobe', {})
+        characters = []
+        for actor in doc['characters']:
+            if not (actor.get('oc') or shared.get('sets') or actor.get('sharedWardrobe', {}).get('sets')):
+                continue
+            projection = {key: actor[key] for key in fields if key in actor}
+            if not actor.get('oc'):
+                projection.pop('wardrobe', None)
+                projection.pop('formIds', None)
+            characters.append(projection)
+        result = dict(rev=rev, characters=characters, expressions=doc.get('expressions', []))
+        if shared.get('sets') or any(actor.get('sharedWardrobe', {}).get('sets') for actor in characters):
+            result['sharedWardrobe'] = shared
+        return result
 
     def save_skills(self, p):
         items = p.get('global_skills')
@@ -277,7 +517,7 @@ class Store:
             rev, doc = self.read(con)
             s, pg = find_page(doc, ident(p['id']))
             return dict(version=rev, id=pg['id'], title=pg['title'], positive=positive(s, pg),
-                        negative=pg.get('negative', ''), items=[dict(id=x['id'], title=x['title'],
+                        negative=page_negative(pg), items=[dict(id=x['id'], title=x['title'],
                         text=x['text'], enabled=not x['locked']) for x in pg['sections']])
 
     def suggest(self, p):

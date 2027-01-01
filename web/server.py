@@ -126,7 +126,6 @@ SMALL_BODY_POST = {"/api/setup/import": MAX_SETUP_IMPORT_BODY, "/api/setup/save"
                    "/api/toolflow/v1/analyze": MAX_WORKFLOW_TEXT_BODY,
                    PAIR_EXCHANGE_PATH: MAX_LOGIN_BODY,
                    GALLERY_TICKET: 256 * 1024,
-                   "/api/qqinbox/approve": 24 * 1024 * 1024,  # 8 MiB 原图的 Base64 和正负向正文
                    "/api/plugins/disable": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/enable": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/uninstall": MAX_PLUGIN_MANAGE_BODY,
@@ -2091,6 +2090,10 @@ class Handler(BaseHTTPRequestHandler):
                             return
                     # 插件路由沿用框架 token/admin 守卫；这里把本次角色传给插件
                     check = self._browser_check(parsed) if getattr(p_handler, 'browser_session_only', False) else None
+                    if getattr(p_handler, 'recheck_admin', False):
+                        # 排队和跨进程回调期间仍需原始管理员授权。令牌仅在宿主中复核。
+                        token = _req.token
+                        check = lambda: 'admin' if self._role_of(token) == 'admin' else None
                     with plugins.request_context(role, self.client_address[0], browser_check=check):
                         result = plugins.call_route(p_handler, qs, body)
                         if check and getattr(p_handler, 'stream_json', False):
@@ -2503,6 +2506,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._finish_rejected_post()
                 return
         limit = SMALL_BODY_POST.get(parsed.path, MAX_BODY)
+        if length > MAX_BODY and parsed.path not in SMALL_BODY_POST:
+            for method, path, handler in plugins.all_routes():
+                if method == 'POST' and path == parsed.path:
+                    limit = min(getattr(handler, 'max_body', MAX_BODY), 24 * 1024 * 1024)
+                    break
         if length > limit:
             self.close_connection = True
             if limit >= 1024 * 1024:

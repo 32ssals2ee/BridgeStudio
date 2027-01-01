@@ -481,7 +481,7 @@
     if (retry) retry.onclick = function () {
       if (!state.id || !opening) return;
       state.frame.dataset.panelUrl = '';
-      openPanel(state.id, {history:'none'});
+      openPanel(state.frame.dataset.libraryView || state.id, {history:'none'});
     };
     state.nav = document.querySelector('nav');
     state.main = document.querySelector('main');
@@ -493,6 +493,10 @@
     opts = opts || {};
     var view = id;
     if (view === 'prompts') id = 'intake';
+    if (view === 'characters') {
+      if (!state.localAdmin) return false;
+      id = 'creative_studio';
+    }
     var panel = null;
     for (var i = 0; i < state.panels.length; i++) {
       if (state.panels[i].id === id) { panel = state.panels[i]; break; }
@@ -523,7 +527,7 @@
       transfer = payload && {id, src, payload};
     }
     state.frame.dataset.libraryView = view;
-    if (id === 'intake' && state.frame.dataset.panelUrl === src) {
+    if ((id === 'intake' || id === 'creative_studio') && !replace) {
       state.frame.contentWindow.postMessage({type:'bridge.library',view:view}, location.origin);
     }
     // 仅外层路由写历史，否则后退时 iframe 已切换但地址仍是旧面板。
@@ -532,18 +536,18 @@
       state.frame.dataset.panelUrl = src;
       state.frame.contentWindow.location.replace(src);
     }
-    state.frame.setAttribute('title', view === 'prompts' ? '提示词库' : panel.title);
+    state.frame.setAttribute('title', view === 'characters' ? '角色库' : view === 'prompts' ? '提示词库' : panel.title);
     // Reopening a cached panel causes no load event.
     window.BridgeTheme?.applyFrame(state.frame);
     host.hidden = false;
     if (state.main) state.main.hidden = true;
     if (state.genbar) state.genbar.style.display = 'none';
     document.body.classList.add('panel-open');
-    markPanelButton(panel.id);
+    markPanelButton(view);
     syncScenes();
     window.BridgeDirectory?.(state.panels, view, state.localAdmin);
     if (!replace) deliver();
-    if (!replace && switching) {
+    if (!replace && switching && view !== 'characters') {
       const frame = state.frame;
       // A workflow transfer is queued by the caller immediately after open() returns.
       queueMicrotask(() => {
@@ -637,6 +641,7 @@
     var listed = state.panels.filter(p => p.id !== 'annotations' &&
       (p.id !== 'style' || !state.panels.some(item => item.id === 'intake')));
     if (listed.some(p => p.id === 'intake')) listed.push({id:'prompts', title:'提示词库'});
+    if (state.localAdmin && listed.some(p => p.id === 'creative_studio')) listed.push({id:'characters', title:'角色库'});
     listed.forEach(function (p) { nav.appendChild(makeNavButton(p)); });
     var mobile = byId('mobilePanels');
     mobile.replaceChildren();
@@ -647,7 +652,7 @@
       mobile.appendChild(btn);
     });
     byId('panelGroup').hidden = !listed.length;
-    const selected = state.id === 'intake' ? state.frame.dataset.libraryView : state.id;
+    const selected = state.id && state.frame.dataset.libraryView || state.id;
     window.BridgeDirectory?.(state.panels, selected || currentTab(), state.localAdmin);
   }
 
@@ -740,7 +745,7 @@
         }
       }
     } else if (prevId) {
-      markPanelButton(prevId);
+      markPanelButton(state.frame.dataset.libraryView || prevId);
     }
     if (!wasReady) syncFromHash();
     return true;

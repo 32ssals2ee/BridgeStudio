@@ -51,6 +51,8 @@ def _begin(ctx, request):
     ctx.store.values = request['store']
     ctx.store.changes = {}
     ctx.settings.values = request['settings']
+    if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+        ctx._sdk.update(request['panel'])
 
 
 def load(init):
@@ -65,12 +67,21 @@ def load(init):
         if not private.resolve().is_relative_to(root):
             raise ValueError('deps 不能指向插件目录外')
         sys.path.insert(0, str(private))
-    perms = permissions.validate_permissions(init['manifest'].get('permissions'))
+    perms = permissions.validate_permissions(init['manifest'].get('permissions'), root.name)
     ctx = plugins.PluginContext(root.name, root, init['manifest'], permissions_decl=perms)
     ctx._private_root = Path(init['private'])
     ctx.store = PendingStore(ctx)
     ctx.settings = Settings()
-    ctx._sdk = sdk.Context(ctx)
+    if root.name in permissions.OFFICIAL_PANELS:
+        from agentbridge.worker_panel import PanelContext
+        ctx._sdk = PanelContext(ctx)
+        os.environ['USERPROFILE' if os.name == 'nt' else 'HOME'] = init['home']
+        # 只复用内置的无状态解析器，私有数据、接收器与第三方依赖留在面板进程。
+        intake = Path(init['host_root']) / 'plugins' / 'intake'
+        if intake.is_dir() and intake.resolve() == intake:
+            sys.path.append(str(intake))
+    else:
+        ctx._sdk = sdk.Context(ctx)
     _begin(ctx, init)
     if mapped:
         # 数据清单只加载随宿主发行的读取器，包内入口和依赖不进入解释器。
@@ -100,11 +111,12 @@ def dispatch(ctx, routes, request):
 
 def handle(ctx, routes, request, reader, writer):
     tag = {'v': request['v'], 'id': request['id']}
+    limit = ctx._frame_limit
 
     def call_host(plugin, name, payload):
-        writer.write(encode(dict(tag, call=dict(plugin=plugin, name=name, payload=payload))))
+        writer.write(encode(dict(tag, call=dict(plugin=plugin, name=name, payload=payload)), limit))
         writer.flush()
-        reply = decode(reader.readline(MAX_FRAME + 1))
+        reply = decode(reader.readline(limit + 1))
         if 'error' in reply:
             raise CliError(reply['error'], '宿主能力暂不可用')
         return reply['result']
@@ -115,10 +127,14 @@ def handle(ctx, routes, request, reader, writer):
             ctx._sdk._temp = Path(scratch)
             ctx._sdk._request = call_host
             result = dispatch(ctx, routes, request)
+            if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+                from agentbridge import worker_panel
+                if worker_panel.media_route(ctx.manifest, request['target']):
+                    result = worker_panel.pack_image(result)
         if ctx._permission_denied:
             return encode(dict(tag, failure='permission_denied'))
         try:
-            return encode(dict(tag, result=result, changes=ctx.store.changes))
+            return encode(dict(tag, result=result, changes=ctx.store.changes), limit)
         except FrameLimit:
             raise
         except (TypeError, ValueError, OverflowError, RecursionError):
@@ -154,16 +170,25 @@ def main():
             return
         writer.write(ready)
         writer.flush()
-        for line in iter(lambda: reader.readline(MAX_FRAME + 1), b''):
-            request = decode(line)
-            try:
-                frame = handle(ctx, routes, request, reader, writer)
-            except FrameLimit:
-                frame = encode(dict(v=request['v'], id=request['id'], failure='worker_limit'))
-            except Exception:
-                frame = encode(dict(v=request['v'], id=request['id'], failure='worker_failed'))
-            writer.write(frame)
-            writer.flush()
+        ctx._frame_limit = MAX_FRAME
+        if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+            from agentbridge import worker_panel
+            ctx._frame_limit = worker_panel.MAX_FRAME
+        try:
+            for line in iter(lambda: reader.readline(ctx._frame_limit + 1), b''):
+                request = decode(line)
+                try:
+                    frame = handle(ctx, routes, request, reader, writer)
+                except FrameLimit:
+                    frame = encode(dict(v=request['v'], id=request['id'], failure='worker_limit'))
+                except Exception:
+                    frame = encode(dict(v=request['v'], id=request['id'], failure='worker_failed'))
+                writer.write(frame)
+                writer.flush()
+                del request, line, frame
+        finally:
+            if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+                plugins._retire(ctx)
 
 
 if __name__ == '__main__':

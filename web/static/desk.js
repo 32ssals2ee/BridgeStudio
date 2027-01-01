@@ -96,6 +96,7 @@ function saveUndo(data=draft()){
 }
 function resetDesk(){
   delete draftLinks.draw;
+  delete draftLinks.wardrobe;
   state.autoTriggers=false;state.componentChanges={};
   renderParams(state.detail);renderLoraMini(state.detail);
 }
@@ -108,6 +109,7 @@ $('#clearDraft').onclick=()=>{
   if(!state.detail)return;
   saveUndo();$('#positive').value='';$('#negative').value='';setEmptyNegative();
   delete draftLinks.draw;
+  delete draftLinks.wardrobe;
   document.querySelectorAll('#promptParts textarea').forEach(el=>{ if(!el.closest('[hidden]'))el.value=''; });
 };
 $('#resetFields').onclick=()=>{
@@ -160,7 +162,7 @@ async function studio(op,data){
 window.MimiDraft=(()=>{
   'use strict';
   const isMap=value=>value!==null && typeof value==='object' && !Array.isArray(value);
-  const links=['materials','references','selected','draw'];
+  const links=['materials','references','selected','draw','wardrobe'];
   let previews=new WeakMap();
   let current, loading, writing, timer, status, initialized=false;
   let requested='main', generation=0, blocked, failedInput;
@@ -548,6 +550,22 @@ window.MimiDraft=(()=>{
     const updates={};
     for(const [key,group] of entries){
       if(!editable.has(key)) throw Error('当前 LoRA 组不可用或映射已变化，请重新预览');
+      if(isMap(group) && Object.hasOwn(group,'append')){
+        const current=state.loraDrafts[key];
+        if(Object.keys(group).length!==1 || !Array.isArray(group.append) || !group.append.length)
+          throw Error('请单独提供要追加的 LoRA');
+        if(current.active===false || editable.get(key).lora_model_only)
+          throw Error('请选择已启用且支持双权重的 LoRA 组');
+        const additions=checkedLoraStack(group.append);
+        if(current.stack.length+additions.length>128)throw Error('每组最多 128 条 LoRA');
+        // 只继承编辑器内的版本、来源与触发词，外部追加不能构造这些元数据。
+        for(const item of group.append){
+          if(Object.hasOwn(item,'trigger') || Object.hasOwn(item,'version') ||
+             unsafeNumber(item.strength) || unsafeNumber(item.clipStrength))throw Error('请核对追加的 LoRA 行');
+        }
+        updates[key]={...loraGroupMetadata(current),stack:[...current.stack,...additions],dirty:true};
+        continue;
+      }
       if(!isMap(group) || !Object.hasOwn(group,'stack') ||
          Object.keys(group).some(name=>name!=='stack' && !loraMetadataKeys.includes(name))) throw Error('LoRA 组格式无效');
       const stack=checkedLoraStack(group.stack);
@@ -617,11 +635,18 @@ window.MimiDraft=(()=>{
     if(Object.hasOwn(patch,'params')){
       if(!state.detail) throw Error('请先选择工作流');
       restoreParams(local,patch.params,true);
+      if(Object.hasOwn(patch.params,state.detail.prompt_slot))delete local.links.wardrobe;
     }
     if(Object.hasOwn(patch,'loraDrafts')) local.loraDrafts=recallLoras(patch.loraDrafts,patch.params??{});
     for(const key of links){
       if(!Object.hasOwn(patch,key)) continue;
       const value=patch[key];
+      if(key==='wardrobe'){
+        if(!isMap(value)||!isMap(value.look)||!value.actorId||!value.look.setId||!Number.isSafeInteger(value.rev))
+          throw Error('角色服装来源无效，请重新选衣');
+        local.links.wardrobe=structuredClone(value);
+        continue;
+      }
       if(key==='draw'){
         if(value===null) delete local.links.draw;
         else local.links.draw=singleDraw(value);
