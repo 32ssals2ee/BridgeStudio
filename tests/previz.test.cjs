@@ -116,7 +116,7 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
       removeAttribute(name) { delete this.attributes[name]; },
       querySelectorAll: () => [],
       scrollIntoView() {},
-      focus() {},
+      focus(options) { this.focused = true; this.focusOptions = options; },
       getBoundingClientRect: () => size,
       addEventListener(name, listener) { (events[name] ??= []).push(listener); },
       fire(name, event = {}) {
@@ -477,6 +477,15 @@ test('built-in composition opens on demand, renders one frozen MOSS snapshot and
   assert.ok(snapshot.layout.items.some(item => item.type === 'character'), '3D editing survives in the compiled snapshot');
   assert.ok(snapshot.layout.items.every(item => item.bbox[0] < item.bbox[2] && item.bbox[1] < item.bbox[3]));
   assert.equal(snapshot.layout.items.some(item => item.sourceId === 'layout_collapsed'), false);
+  const back = panel.children[0].children[0];
+  const pendingFrames = p.frames.size;
+  assert.equal(typeof snapshot.returnedFromPicker, 'function');
+  snapshot.returnedFromPicker();
+  assert.equal(p.frames.size, pendingFrames + 1, 'picker completion schedules host focus for the next animation frame');
+  assert.notEqual(back.focused, true, 'host focus waits until after the picker event returns');
+  p.tick();
+  assert.equal(back.focused, true, 'the host focuses its real return control after the picker closes');
+  assert.equal(back.focusOptions.preventScroll, true);
   const info = panel.children[0].children[1].textContent;
   assert.match(info, /构成观察 · 1024 × 1536 · MOSS 画幅快照/);
   assert.match(info, /已跳过 1 个无面积编译框/);
@@ -721,6 +730,76 @@ test('local proof import validates, disposes and never revives stale or cleared 
   assert.equal(ids.get('split').value, '50');
   assert.equal(ids.get('compare').hidden, true);
   assert.equal(modesPressed(h), 'original', 'a layout with no compiled boxes falls back to the original image');
+});
+
+test('composition view delegates picker completion to its host and clears the callback on the next show', async () => {
+  const h = compositionView();
+  const {ids} = h;
+  let returned = 0;
+  h.show({
+    image:{width:100, height:50},
+    layout:{width:100, height:50, items:[]},
+    returnedFromPicker() { returned += 1; },
+  });
+  ids.get('file').oncancel();
+  assert.equal(returned, 1, 'cancel delegates focus restoration to the host');
+  assert.notEqual(ids.get('pick').focused, true, 'the host callback replaces the inner iframe focus attempt');
+
+  ids.get('file').files = [];
+  await ids.get('file').onchange();
+  assert.equal(returned, 2, 'change delegates even when the user selected no file');
+  assert.notEqual(ids.get('pick').focused, true);
+
+  h.show({image:{width:100, height:50}, layout:{width:100, height:50, items:[]}});
+  ids.get('file').oncancel();
+  assert.equal(returned, 2, 'a new snapshot without a host callback does not reuse the previous callback');
+  assert.equal(ids.get('pick').focused, true, 'standalone observation keeps the picker-button fallback');
+  assert.equal(ids.get('pick').focusOptions.preventScroll, true);
+});
+
+test('picker return focuses the host control only while the composition stays open and visible', async () => {
+  const p = await previzPage();
+  const {nodes, created} = p;
+  nodes.compositionBtn.click();
+  const panel = p.document.getElementById('compositionPanel');
+  const frame = created.filter(node => node.tag === 'iframe').at(-1);
+  let snapshot;
+  frame.contentWindow = {show(data) { snapshot = data; }};
+  frame.contentDocument = {addEventListener() {}};
+  frame.fire('load');
+  const back = panel.children[0].children[0];
+  assert.equal(typeof snapshot.returnedFromPicker, 'function');
+
+  p.document.hidden = true;
+  await p.dispatch('visibilitychange');
+  snapshot.returnedFromPicker();
+  p.tick();
+  assert.notEqual(back.focused, true, 'hidden composition does not steal focus back');
+
+  p.document.hidden = false;
+  await p.dispatch('visibilitychange');
+  snapshot.returnedFromPicker();
+  p.tick();
+  assert.equal(back.focused, true, 'visible composition resumes host focus');
+
+  back.focused = false;
+  snapshot.returnedFromPicker();
+  p.document.hidden = true;
+  p.tick();
+  assert.notEqual(back.focused, true, 'visibility is checked again when the delayed frame runs');
+
+  p.document.hidden = false;
+  back.focused = false;
+  snapshot.returnedFromPicker();
+  panel.open = false;
+  p.tick();
+  assert.notEqual(back.focused, true, 'a closed dialog ignores a stale picker return');
+
+  panel.open = true;
+  frame.remove();
+  snapshot.returnedFromPicker();
+  p.tick();
+  assert.notEqual(back.focused, true, 'a detached composition frame ignores a stale picker return');
 });
 
 function modesPressed(h) {
