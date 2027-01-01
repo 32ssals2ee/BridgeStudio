@@ -93,23 +93,6 @@ dialog::backdrop {background:#06101a80}
 .form-grid .wide {grid-column:1/-1}
 .groups {display:grid; gap:8px; margin:8px 0}
 .group-row {display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1.6fr) auto auto; gap:8px; align-items:center}
-.lb {width:min(1240px,96vw); overflow:hidden}
-.lb[open] {display:grid; grid-template-rows:auto minmax(0,1fr); height:min(860px,94dvh)}
-.lb-head {display:flex; gap:8px; align-items:center; padding:9px 12px; border-bottom:1px solid var(--line)}
-.lb-head strong {flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px}
-.lb-body {display:grid; grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr); min-height:0}
-.lb-image {background:#090b11; display:flex; align-items:center; justify-content:center; overflow:auto; position:relative}
-.lb-image img {max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; touch-action:none; user-select:none}
-.lb-image img.zoomed {cursor:grab}
-#lbMask {position:absolute; inset:0; background:#0a0c14e6; color:white; border:0; border-radius:0}
-.lb-side {overflow:auto; padding:14px; border-left:1px solid var(--line); display:flex; flex-direction:column; gap:12px}
-.meta-group {border-top:1px solid var(--line); padding:10px 0}
-.meta-group h4 {margin:0 0 5px; font-size:13px; color:var(--accent)}
-.meta-line {display:flex; gap:8px; font-size:13px; line-height:1.6}
-.meta-line .k {color:var(--dim); flex:0 0 62px}
-.meta-line .v {white-space:pre-wrap}
-.similar-item {display:flex; gap:8px; align-items:center; width:100%; text-align:start; margin-top:6px}
-.similar-item img {width:48px; height:48px; flex:none; object-fit:cover; border-radius:6px; background:var(--field)}
 .textpre {background:var(--field); border:1px solid var(--line); border-radius:9px; padding:10px; max-height:58vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.55 Consolas,monospace}
 #notices {position:fixed; right:16px; bottom:16px; z-index:50; display:flex; flex-direction:column; gap:6px; max-width:min(460px,80vw); pointer-events:none}
 #notices .notice {font-size:13px; white-space:pre-wrap; background:var(--card); color:var(--fg)}
@@ -125,9 +108,6 @@ dialog::backdrop {background:#06101a80}
   .top .actions {width:100%; gap:6px}
   #startMode {margin-left:auto; flex:1; max-width:155px}
   .form-grid {grid-template-columns:minmax(0,1fr)}
-  .lb-body {grid-template-columns:100%; grid-template-rows:minmax(0,52%) minmax(0,1fr)}
-  .lb-side {border-left:0; border-top:1px solid var(--line); padding:10px}
-  .lb-head {padding:6px; gap:4px}
   .gallery-options {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
   .gallery-options input {flex:1}
   #clearFilters {margin:0}
@@ -141,9 +121,6 @@ dialog::backdrop {background:#06101a80}
   .card-body {padding:8px}
   .group-row {grid-template-columns:repeat(2,minmax(0,1fr)); padding-block:8px; border-bottom:1px solid var(--line)}
   .group-row button {justify-self:end}
-}
-@media(max-height:420px) {
-  .lb-body {grid-template-columns:42% 58%; grid-template-rows:minmax(0,1fr)}
 }
 .view:not([hidden]), .batchbar:not([hidden]), .group-row:last-child {animation:studio-enter .22s var(--ease)}
 .tabs button[aria-selected=true]::after {animation:tab-mark .25s var(--ease)}

@@ -50,12 +50,19 @@ export function resolveLook(actor,look,expressions=[],sharedWardrobe) {
   return {outfit,style,view,appearance,images,missing,positive,negative:prompts.negative,prompts,link};
 }
 
-export function previewNode(item,label) {
+export function previewNode(item,label,album=[item]) {
   const image = document.createElement('img');
+  image.studioAlbum={items:album,index:album.indexOf(item)};
+  image.title='查看图片 · '+label;
   image.loading = 'lazy';
   image.alt = label;
   image.onerror = ()=>image.replaceWith(node('span','hint','预览缺失 · '+label));
-  if(item.ref) {
+  if(item.workRef) {
+    const {work_id,role,sha256}=item.workRef;
+    image.dataset.workRef=JSON.stringify({work_id,role,sha256});
+    const path='/api/creative_studio/preview-file?'+new URLSearchParams({work_id,role,sha256});
+    image.src=globalThis.withToken ? globalThis.withToken(path) : path;
+  } else if(item.ref) {
     const {scope,resource_id,version} = item.ref;
     const preview = '/api/intake/assets/preview?'+new URLSearchParams({scope,resource_id,version});
     // These are the index service's two existing read variants. The project only stores the source reference.
@@ -219,6 +226,12 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
   function drawCatalog() {
     const choices = candidates();
     catalog.replaceChildren();
+    const covers=[];
+    const shared=look.scope==='shared';
+    const owned=shared && actor.oc ? new Set([
+      ...(actor.sharedWardrobe?.sets || []).map(set=>set.id),
+      ...(actor.sharedWardrobe?.links || []).map(link=>link.setId)
+    ]) : null;
     for(const set of choices.slice(0,limit)) {
       const preset=active==='oc' && actor.wardrobe?.preset;
       const cover=preset?.setId===set.id && resolve(preset).images;
@@ -231,7 +244,14 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
       const metadata=[set.category,...(set.tags||[]),set.styles?.length && set.styles.length+' 个变种'].filter(Boolean);
       if(metadata.length)card.append(node('small','hint',metadata.join(' · ')));
       catalog.append(card);
+      if(actor.oc && (!shared || owned.has(set.id))) {
+        const selection=shared ? {setId:set.id,scope:'shared'} : {setId:set.id};
+        covers.push({root:card,insert:true,title:set.title,manual:!!image,
+          target:{kind:'wardrobe',actorId:actor.id,look:selection}});
+      }
     }
+    if(covers.length && globalThis.BridgeSDK?.api)import('./preview-jobs.js')
+      .then(jobs=>jobs.fillCovers(covers)).catch(error=>{if(catalog.isConnected)note.textContent=error.message;});
     more.replaceChildren();
     if(choices.length>limit)more.append(button('加载更多',()=>{limit+=24;drawCatalog();}));
     const empty = {oc:'这张角色卡还没有套装。',public:'公共服装库还没有套装。',saved:'在公共服装库选择「独立复制」，即可单独编辑副本。'};
@@ -270,8 +290,10 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
           drawDetail();
         }));
       }
+      const caption=[outfit.title,style?.title,view?.title].filter(Boolean).join(' · ');
+      const stage=node('div','lookStage');
       if(chosen) {
-        const stage=node('div','lookStage',previewNode(chosen,[outfit.title,style?.title,view?.title].filter(Boolean).join(' · ')));
+        stage.append(previewNode(chosen,caption,images));
         if(images.length>1) {
           const strip=node('div','lookStrip');
           images.forEach((image,index)=>strip.append(tile('预览 '+(index+1),image,image===chosen,()=>{
@@ -280,7 +302,16 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
           })));
           stage.append(strip);
         }
-        detail.append(stage);
+      }
+      const automatic=actor.oc && (look.scope!=='shared' || result.link || byId(actor.sharedWardrobe?.sets,look.setId));
+      if(chosen || automatic)detail.append(stage);
+      if(automatic && globalThis.BridgeSDK?.api) {
+        const currentActor=actor, selected={...look};
+        import('./preview-jobs.js').then(jobs=>{
+          if(!stage.isConnected)return;
+          return jobs.fillCovers([{root:stage,title:caption,insert:true,large:true,manual:!!chosen,
+            target:jobs.wardrobeTarget(currentActor,selected)}]);
+        }).catch(error=>{if(stage.isConnected)note.textContent=error.message;});
       }
       const choices=node('div','lookOptions');
       function option(key,label,items,base) {
@@ -334,6 +365,10 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
         detail.append(node('details','lookManage',node('summary','',group),items));
       }
       (groups.get(group) || toolbar).append(action);
+    }
+    if(actor?.id && outfit && globalThis.window?.parent?.MimiWorks?.related) {
+      const ids = Object.fromEntries(['scope','setId','styleId','viewId'].filter(k=>look[k]).map(k=>[k,look[k]]));
+      toolbar.append(button('查看关联原图',()=>window.parent.MimiWorks.related({wardrobe:{actorId:actor.id,look:ids}})));
     }
     detail.append(error,toolbar);
   }

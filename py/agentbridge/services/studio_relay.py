@@ -130,12 +130,14 @@ def execute(body):
     origin = dict(job_id=work['job_id'], action=action)
     request = dict(operation_id=body.get('operation_id'), target=work['target'])
     if action == 'branch':
-        require(_COMMON | _BRANCH <= body.keys() <= _COMMON | _BRANCH | _SOURCES
+        require(_COMMON | _BRANCH <= body.keys() <= _COMMON | _BRANCH | _SOURCES | {'bind_sources'}
                 and isinstance(body['slot'], str) and body['slot'], '请核对后续工作流、草稿和图片槽')
         origin.update(output_index=body['output_index'], slot=body['slot'])
         item = {k: body[k] for k in _SOURCES if k in body}
         item.update(workflow=body['workflow'], params=body['params'], origin=origin)
         request.update(draft_id=body['draft_id'], revision=body['revision'])
+        if body.get('bind_sources') is True:
+            request['bind_sources'] = True
     else:
         if action == 'retry':
             require(body.keys() == _COMMON)

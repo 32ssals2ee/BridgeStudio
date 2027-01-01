@@ -142,11 +142,35 @@ class IntakePaths(unittest.TestCase):
                 conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
                 try:
                     conn.request('GET', '/plugin/intake/?t=' + token)
-                    page = conn.getresponse(); page.read()
+                    page = conn.getresponse(); page_body = page.read()
                     cookie = page.getheader('Set-Cookie', '')
                     self.assertIn('intake_token=', cookie)
                     self.assertIn('HttpOnly', cookie)
                     self.assertIn("script-src 'self'", page.getheader('Content-Security-Policy', ''))
+                    self.assertIn(b'<meta name="intake-standalone" content="true">', page_body)
+                    self.assertNotIn(b'window.INTAKE_STANDALONE', page_body)
+                finally:
+                    conn.close()
+                for path in ('/static/index.html', '/static/library-viewer.js', '/static/library-viewer.css',
+                             '/static/gallery.js', '/static/media-shelf.js', '/static/shelf-viewer.js'):
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
+                    try:
+                        conn.request('GET', path)
+                        response = conn.getresponse()
+                        body = response.read()
+                        self.assertEqual(response.status, 200, path)
+                        if path.endswith('index.html'):
+                            self.assertIn(b'id="shelfLightbox"', body)
+                            self.assertIn(b'/static/shelf-viewer.js', body)
+                        elif path.endswith('library-viewer.js'):
+                            self.assertIn(b'export function loadShelf', body)
+                    finally:
+                        conn.close()
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
+                try:
+                    conn.request('GET', '/static/../standalone.py')
+                    response = conn.getresponse(); response.read()
+                    self.assertNotEqual(response.status, 200)
                 finally:
                     conn.close()
                 saved = request('import', payload(3))

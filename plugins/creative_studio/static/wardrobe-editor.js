@@ -29,6 +29,14 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
       if(loraLinks)characterUse.loraLinks=structuredClone(loraLinks);
       insertSection({title,text:positive,characterUse},section,text,'穿戴服装');
     }
+    if(item.oc && outfit && (choice.tab!=='public' || choice.link))add('补图与预览管理',async()=>{
+      const jobs=await import('./preview-jobs.js');
+      current();
+      return jobs.openActors([item],{target:jobs.wardrobeTarget(item,look),
+        title:[item.title,outfit.title,style?.title,view?.title].filter(Boolean).join(' · ')},()=>{
+          if(root.isConnected)browse(item,look,choice.tab);
+        });
+    });
     if(available.length>1) {
       const picker = select(available.map(s=>[s.id,'第 '+(page.sections.indexOf(s)+1)+' 段 · '+s.title]),last.id,id=>{
         target=available.find(s=>s.id===id);

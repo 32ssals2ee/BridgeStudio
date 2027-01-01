@@ -1,0 +1,50 @@
+dialog.previewJobs {
+  width:min(820px,95vw);
+  max-height:91dvh;
+  padding:0;
+  color:var(--ink,var(--text,inherit));
+  background:var(--paper,var(--bg));
+  border:1px solid var(--line);
+  border-radius:12px;
+  overflow:auto;
+  overscroll-behavior:contain;
+  font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+}
+.previewJobs::backdrop {background:#080d1870}
+.previewJobs * {box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+.previewJobs :is(button,select,input) {
+  font:inherit;
+  color:inherit;
+  background:var(--soft,var(--panel2));
+  border:1px solid var(--line);
+  border-radius:6px;
+  padding:6px 10px;
+  max-width:100%;
+}
+.previewJobs button,.previewJobs summary,.pvChoice {cursor:pointer}
+.previewJobs button:hover,.previewJobs button:focus-visible {border-color:var(--accent,#65c6c1)}
+.previewJobs button:disabled {cursor:default;opacity:.45}
+.previewJobs .pvPrimary {background:var(--accent,#65c6c1);color:var(--paper,var(--bg));font-weight:600}
+.pvContent,.pvConfigure,.pvReview,.pvAlbum,.pvHistory,.pvTile {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.pvContent,.pvHeading {padding:14px 18px}
+.pvLine,.pvChoice,.pvStrip {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pvChoice {gap:5px}
+.pvChoice input {accent-color:var(--accent,#65c6c1);margin:0;width:16px;height:16px}
+.pvLine>.pvNote:first-child,.pvHeading strong,.pvAlbum .pvChoice {flex:1}
+.pvHeading {position:sticky;top:0;background:var(--paper,var(--bg));border-bottom:1px solid var(--line);z-index:1}
+.pvHeading strong {font-size:17px}
+.pvNote {color:var(--muted,var(--dim));font-size:13px}
+.pvReview {padding:12px;border-radius:8px;background:var(--wash,var(--panel));max-height:45dvh;overflow:auto}
+.pvReview pre {margin:6px 0;white-space:pre-wrap;font:inherit;user-select:text}
+.pvError {color:var(--warn,#fa908d)}
+.pvError:empty,.pvReview:empty,.pvHistory:empty,.pvLine:empty {display:none}
+.pvAlbum,.pvHistory details {border-top:1px solid var(--line);padding-block:10px}
+.pvHistory .pvLine {margin-top:8px}
+.pvStrip {align-items:start;flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px;gap:12px}
+.pvTile {flex:0 0 186px;gap:6px}
+.pvTile .pvLine {gap:4px}
+.pvTile .pvLine button {flex:1;padding-inline:4px;font-size:13px}
+.previewJobs .pvImage {padding:0;overflow:hidden;cursor:zoom-in}
+.pvImage img {display:block;width:100%;height:172px;object-fit:contain}
+.lookStage:empty {display:none}
+@media(max-width:480px){.pvContent,.pvHeading{padding:10px}.pvLine{gap:6px}.pvTile{flex-basis:168px}}

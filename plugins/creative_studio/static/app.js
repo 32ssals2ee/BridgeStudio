@@ -418,7 +418,9 @@ async function send(generating){
   if(!generating){
     const negative=pageNegative(pg,info);
     const note=negative?'反向提示词 → '+info.negativeTarget[0]:'反向提示词沿用创作台设置';
-    return fillCharacter(info,{text:output(),negative},groups[0],current,
+    const linked=s.styleRecipe || pg.sections.some(part=>part.characterUse || part.recipe);
+    const source=linked?{creativePage:{page:pg.id,rev}}:{};
+    return fillCharacter(info,{text:output(),negative,...source},groups[0],current,
       '将当前内容写入 '+wf+' 的本次草稿？\n'+note);
   }
   if(!info.online)throw Error('ComfyUI 离线，当前可以保存、回填或导出文稿');
@@ -452,13 +454,15 @@ async function send(generating){
       const now=await bridge.request('creative.inspect',characterLoras?{characterLoras}:{});
       if(review && JSON.stringify(now.characterLoras)!==JSON.stringify(info.characterLoras))throw Error('角色 LoRA 组或实例已切换，请重新预览');
       if(now.workflow!==wf||now.slot!==info.slot||JSON.stringify(now.negativeTarget)!==JSON.stringify(info.negativeTarget)||
+         JSON.stringify(now.applied)!==JSON.stringify(info.applied) ||
          JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
+      const sources=info.applied?.length?{applied:info.applied}:{};
       if(plan.length>1){
-        const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,
+        const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,...sources,
           negative_target:info.negativeTarget,items:plan.map(({page})=>({id:M.id(),page})),models,confirm:true});
         return await submitPlan(group);
       }
-      const result=await submitPage({...plan[0],id:M.id(),models});
+      const result=await submitPage({...plan[0],id:M.id(),models,...sources});
       await jobsView();
       if(result.code==='capability_not_found')notify('出图插件 run 不可用，已停止提交。');
     }catch(e){
@@ -502,7 +506,7 @@ async function jobsView(offset=0,previous=[]){
       Number.isFinite(j.last_checked_at)?hint('最近核对 '+new Date(j.last_checked_at*1000).toLocaleString()):null,
       el('pre','',JSON.stringify(j.params,null,2)));
     if(j.status==='uncertain')line.append(btn('打开任务中心',()=>bridge.request('creative.jobs',{})));
-    if(j.prompt_id)line.append(hint(j.prompt_id),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset,previous);}));
+    if(j.prompt_id||j.ledger_operation)line.append(hint(j.prompt_id||j.ledger_operation),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset,previous);}));
     if(!j.retry_id&&['failed','error'].includes(j.status)){
       const retry=btn('重试本页',async()=>{
         if(!confirm('确认使用原参数再次提交？'))return;

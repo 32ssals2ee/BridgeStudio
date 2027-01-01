@@ -1173,7 +1173,7 @@
     $('pvRefsModal').addEventListener('click', (e) => { if (e.target === $('pvRefsModal')) closeModal('pvRefsModal'); });
     $('pvRefsRegister').addEventListener('click', registerRefs);
     $('pvRefsRemove').addEventListener('click', removeRefs);
-    $('pvRefsGallery').addEventListener('change', (e) => { refs.current = e.target.value; refs.lightbox = null; loadRefsFilters(); loadRefsGroups(true); });
+    $('pvRefsGallery').addEventListener('change', (e) => { refs.current = e.target.value; loadRefsFilters(); loadRefsGroups(true); });
     ['pvRefsQuery', 'pvRefsSystem', 'pvRefsCategory', 'pvRefsAngle'].forEach((id, i) => {
       const hnd = () => {
         clearTimeout(refs.filterTimer);
@@ -1183,22 +1183,16 @@
     });
     $('pvRefsReset').addEventListener('click', () => { $('pvRefsQuery').value = ''; for (const id of ['pvRefsSystem', 'pvRefsCategory', 'pvRefsAngle']) $(id).value = ''; loadRefsGroups(true); });
     $('pvRefsMore').addEventListener('click', () => loadRefsGroups(false));
-    $('pvRefLightClose').addEventListener('click', () => closeModal('pvRefLightbox'));
-    $('pvRefLightbox').addEventListener('click', (e) => { if (e.target === $('pvRefLightbox')) closeModal('pvRefLightbox'); });
-    $('pvRefSetBg').addEventListener('click', setRefAsBg);
-    $('pvRefCopy').addEventListener('click', copyRefInfo);
-    $('pvRefPrev').addEventListener('click', () => moveRefGroup(-1));
-    $('pvRefNext').addEventListener('click', () => moveRefGroup(1));
     // keyboard
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spacePressed = false; updateCursor(); } });
   }
 
   function onKeyDown(e) {
+    if (e.defaultPrevented || e.target?.closest?.('#shelfLightbox')) return;
     const s = engine.state;
     if (e.key === 'Escape') {
       if (activeGizmoAxis && draggingObj && dragStartObjPos) { Object.assign(draggingObj, dragStartObjPos); activeGizmoAxis = null; engine.ui.activeGizmoAxis = null; draggingObj = null; pointerDown = false; syncSceneObjectUI(); render(); }
-      else if (!$('pvRefLightbox').hidden) closeModal('pvRefLightbox');
       else if (!$('pvRefsModal').hidden) closeModal('pvRefsModal');
       else if (!$('pvLibraryModal').hidden) closeModal('pvLibraryModal');
       else if (!$('pvProjectModal').hidden) closeModal('pvProjectModal');
@@ -1492,7 +1486,7 @@
   }
 
   // ======================= external reference pose gallery =======================
-  const refs = { galleries: [], current: '', total: 0, offset: 0, groups: [], cardImage: new Map(), lightbox: null, seq: 0 };
+  const refs = { galleries: [], current: '', total: 0, offset: 0, groups: [], seq: 0 };
   async function openRefs() {
     $('pvRefsModal').hidden = false;
     $('pvRefsStatus').textContent = '读取中…';
@@ -1560,7 +1554,7 @@
     }
     refs.pendingFilter = false;
     const seq = ++refs.seq;
-    if (reset) { refs.offset = 0; refs.groups = []; refs.cardImage.clear(); clear($('pvRefsGrid')); }
+    if (reset) { refs.offset = 0; refs.groups = []; clear($('pvRefsGrid')); }
     const p = refsQuery(); p.set('offset', String(refs.offset));
     try {
       const data = await api('/api/previz/v1/refs/groups?' + p.toString());
@@ -1579,7 +1573,9 @@
     img.loading = 'lazy'; img.alt = `${group.name} ${group.angles[0] ? group.angles[0].angle : ''}`;
     img.onerror = () => { img.onerror = null; img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="#131d31"/><text x="150" y="200" fill="#93a6c4" font-size="16" text-anchor="middle">无缩略图</text></svg>'); };
     img.src = group.angles[0] ? group.angles[0].thumb_url : '';
-    refs.cardImage.set(group.group_id, img);
+    card.dataset.noPreview = '';
+    card.tabIndex = 0;
+    let selectedAngle = 0;
     card.appendChild(img);
     const head = h('div', 'pose-head'); head.appendChild(h('strong', '', group.name)); head.appendChild(h('span', 'pill', group.number)); card.appendChild(head);
     card.appendChild(h('div', 'muted small', `${group.system} · ${group.category}`));
@@ -1589,59 +1585,62 @@
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         img.src = a.thumb_url;
-        refs.lightbox = { groupIndex: refs.groups.findIndex((x) => x.group_id === group.group_id), angleIndex: idx };
-        openLightbox();
+        selectedAngle = idx;
+        inspectPose(group,idx,b);
       });
       angles.appendChild(b);
     });
     card.appendChild(angles);
-    card.addEventListener('click', () => { refs.lightbox = { groupIndex: refs.groups.findIndex((x) => x.group_id === group.group_id), angleIndex: 0 }; openLightbox(); });
+    card.addEventListener('click', () => inspectPose(group,selectedAngle,card));
+    card.addEventListener('keydown', e => {
+      if (e.target === card && e.key === 'Enter') inspectPose(group,selectedAngle,card);
+    });
     $('pvRefsGrid').appendChild(card);
   }
-  function openLightbox() {
-    const lb = refs.lightbox; if (!lb) return;
-    const group = refs.groups[lb.groupIndex]; if (!group) return;
-    const angle = group.angles[lb.angleIndex] || group.angles[0];
-    if (!angle) { toast('该参考姿势没有可用角度'); return; }
-    $('pvRefImage').src = angle.image_url;
-    $('pvRefMeta').textContent = '';
-    [['姿势编号', group.number], ['姿势名称', group.name], ['角度', angle.angle], ['体系', group.system], ['分类', group.category], ['检索', angle['检索']]].forEach(([k, v]) => {
-      const row = h('div', 'meta-row'); row.appendChild(h('span', 'muted', k)); row.appendChild(h('span', '', v)); $('pvRefMeta').appendChild(row);
-    });
-    const wrap = $('pvRefAngles'); clear(wrap);
-    group.angles.forEach((a, idx) => {
-      const b = h('button', 'btn tiny' + (idx === lb.angleIndex ? ' active' : ''), a.angle); b.type = 'button';
-      b.addEventListener('click', () => { refs.lightbox.angleIndex = idx; openLightbox(); });
-      wrap.appendChild(b);
-    });
-    $('pvRefPrev').disabled = lb.groupIndex <= 0; $('pvRefNext').disabled = lb.groupIndex >= refs.groups.length - 1;
-    $('pvRefLightbox').hidden = false;
+  async function inspectPose(selected, angleIndex, trigger) {
+    const revision = refs.seq;
+    try {
+      const {openViewer} = await import('/static/library-viewer.js');
+      if (revision !== refs.seq || !trigger.isConnected) return;
+      const groups = refs.groups.filter(group=>group.angles.length);
+      const items = [], starts = [];
+      for (const [i,group] of groups.entries()) {
+        const start = items.length;
+        starts.push(start);
+        for (const angle of group.angles) {
+          const info = [group.number, group.name, angle.angle, group.system, group.category];
+          items.push({title:group.name+' · '+angle.angle, scene:'plugin', src:angle.image_url, thumb:angle.thumb_url,
+            actions(host,{show,close,button,node,copy,signal}) {
+              const angles = node('div','ms-line');
+              for (const [j,option] of group.angles.entries()) {
+                const pick = button(option.angle,option.angle,()=>show(start+j));
+                pick.setAttribute('aria-pressed',String(option===angle));
+                angles.append(pick);
+              }
+              const prev = button('上一组','上一组姿势',()=>show(starts[i-1]));
+              const next = button('下一组','下一组姿势',()=>show(starts[i+1]));
+              prev.disabled = i===0;
+              next.disabled = i===groups.length-1;
+              const use = button('设为 3D 参考底图','设为当前会话的参考底图',()=>loadReference(angle.image_url,signal,close));
+              host.append(node('strong','',info.join(' · ')),node('span','hint',angle['检索']),angles,prev,next,use,
+                button('复制参考信息','复制参考信息',()=>copy(info.join('｜'))));
+            }});
+        }
+      }
+      const start = starts[groups.indexOf(selected)];
+      if (start == null) return toast('该参考姿势没有可用角度');
+      await openViewer(items,start+angleIndex,trigger);
+    } catch (error) { toast('参考图打开失败：'+error.message); }
   }
-  function moveRefGroup(delta) {
-    if (!refs.lightbox) return;
-    const idx = refs.lightbox.groupIndex + delta;
-    if (idx < 0 || idx >= refs.groups.length) return;
-    refs.lightbox.groupIndex = idx; refs.lightbox.angleIndex = 0; openLightbox();
-  }
-  function setRefAsBg() {
-    if (!refs.lightbox) return;
-    const group = refs.groups[refs.lightbox.groupIndex]; const a = group && group.angles[refs.lightbox.angleIndex];
-    if (!a) return;
-    loadReference(a.image_url);
-  }
-  function loadReference(url) {
+  function loadReference(url,signal,close) {
     const img = new Image();
     img.onload = () => {
+      if (signal?.aborted) return;
       engine.state.refImg = img; engine.state.refOpacity = parseFloat($('refOpacitySlider').value) || 0.4;
-      render(); closeModal('pvRefLightbox'); closeModal('pvRefsModal'); toast('已设为 3D 参考底图（仅当前会话）');
+      render(); close?.(); closeModal('pvRefsModal'); toast('已设为 3D 参考底图（仅当前会话）');
     };
-    img.onerror = () => toast('参考图加载失败');
+    img.onerror = () => { if (!signal?.aborted) toast('参考图加载失败'); };
     img.src = url;
-  }
-  function copyRefInfo() {
-    if (!refs.lightbox) return;
-    const group = refs.groups[refs.lightbox.groupIndex]; const a = group && group.angles[refs.lightbox.angleIndex]; if (!a) return;
-    copyText(`${group.number}｜${group.name}｜${a.angle}｜${group.system}｜${group.category}`, '已复制参考信息');
   }
   async function registerRefs() {
     if (!role.localAdmin) { toast('仅本机管理员可登记参考库'); return; }

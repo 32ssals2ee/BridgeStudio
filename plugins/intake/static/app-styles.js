@@ -178,9 +178,13 @@ function styleCard(item) {
   });
 
   var actions = el('div', 'style-actions');
+  const archive = window.RecipeDraft?.archiveRef?.(item);
+  if (archive && !IS_STANDALONE && window.parent?.MimiWorks?.related) {
+    actions.appendChild(promptAction('查看关联原图',()=>window.parent.MimiWorks.related({recipe:archive})));
+  }
   if (!tagsOnly) {
     if (item.positive || item.negative) appendTestButton(actions, {positive:item.positive, negative:item.negative});
-    actions.appendChild(studioButton(item && item.positive, item && item.negative));
+    actions.appendChild(studioButton(item && item.positive, item && item.negative,window.RecipeDraft?.archiveRecipe?.(item)));
     actions.appendChild(copyButton('复制提示词', item && item.positive, '提示词', 'btn'));
     actions.appendChild(pushNodeButton({
       title: item && (item.title || item.file),

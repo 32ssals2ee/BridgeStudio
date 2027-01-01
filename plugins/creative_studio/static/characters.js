@@ -6,7 +6,14 @@ const searchable = actor=>[actor.title,actor.alias,actor.ip,actor.traits,actor.i
 const linkedModels = actor=>actor.loraLinks?.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n');
 
 function portrait(actor,large=false) {
-  const frame=el('div',large?'actorPortrait enlarged':'actorPortrait');
+  const frame=btn('',async()=>{
+    const image=frame.querySelector('img');
+    if(!image)return viewProfile(actor);
+    const {openImage}=await import('/static/library-viewer.js');
+    if(frame.isConnected && frame.contains(image))return openImage(image,frame);
+  },large?'actorPortrait enlarged':'actorPortrait','查看图片 · '+actor.title);
+  frame.dataset.viewerScene='character';
+  frame.setAttribute('aria-label',frame.title);
   const fallback=()=>{
     const initial=[...(actor.title.trim() || '？')][0];
     frame.replaceChildren(el('span','actorInitial',initial),el('small','','暂无预览'));
@@ -23,11 +30,11 @@ function portrait(actor,large=false) {
   } else if(actor.oc && actor.wardrobe?.preset) {
     const preset=actor.wardrobe.preset;
     import('./wardrobe.js').then(({resolveLook,previewNode})=>{
-      if(!frame.isConnected)return;
+      if(!frame.isConnected || frame.querySelector('img[data-work-ref]'))return;
       const {images}=resolveLook(actor,preset,S.doc.expressions);
       const selected=images.find(item=>item.id===preset.previewId) || images[0];
       if(!selected)return;
-      const image=previewNode(selected,actor.title);
+      const image=previewNode(selected,actor.title,images);
       image.onerror=fallback;
       frame.replaceChildren(image);
     }).catch(fallback);
@@ -46,13 +53,35 @@ function cardActions(actor) {
 
 function viewProfile(actor) {
   const profile=el('div','actorProfile',portrait(actor,true));
+  if(actor.oc)profile.append(btn('补图与预览管理',async()=>{
+    const jobs=await import('./preview-jobs.js');
+    return jobs.openActors([actor],null,()=>{
+      if(profile.isConnected)viewProfile(actor);
+      if(S.characterView)drawCharacterBoard();
+    });
+  }));
   const fields=[['角色类型',actor.oc?'原创角色（OC）':'普通角色'],['分类',actor.category],['标签',actor.tags?.join('、')],
     ['别名',actor.alias],['所属作品',actor.ip],['简介',actor.info],['固定特征',actor.traits],
     ['关联 LoRA',linkedModels(actor)],['LoRA 备注',actor.lora]];
   for(const [label,value] of fields) {
     if(value)profile.append(el('div','actorFact',hint(label),el('span','',value)));
   }
+  if(window.parent?.MimiWorks?.related)profile.append(btn('查看关联原图',()=>
+    window.parent.MimiWorks.related({character:{actorId:actor.id}})));
   dialog(actor.title,profile,cardActions(actor));
+  loadPortraits(profile,[actor]);
+}
+
+function loadPortraits(root,actors) {
+  if(!window.BridgeSDK?.api || !actors.some(item=>item.oc))return;
+  const entries=[...root.querySelectorAll('.actorPortrait')].slice(-actors.length).flatMap((frame,i)=>{
+    const actor=actors[i];
+    return actor?.oc ? [{target:{kind:'character',actorId:actor.id},root:frame,title:actor.title,
+      manual:!!actor.image || !!actor.wardrobe?.preset?.previewId}] : [];
+  });
+  import('./preview-jobs.js').then(jobs=>jobs.fillCovers(entries)).catch(error=>{
+    if(root.isConnected)root.title='自动预览读取失败 · '+error.message;
+  });
 }
 
 function mountBoard(root,doc,page) {
@@ -69,7 +98,15 @@ function mountBoard(root,doc,page) {
   const undo=undoByProject.get(doc);
   const create=btn('新建角色',()=>editCharacter(),'primary');
   create.prepend(glyph('plus'));
-  const header=el('div','actorHeader',el('h1','','角色库'),count,
+  const previews=btn('批量补图',async()=>{
+    const jobs=await import('./preview-jobs.js');
+    return jobs.openActors(matches,null,()=>{
+      const visible=matches.slice(0,offset);
+      [...grid.querySelectorAll('.actorPortrait')].forEach((frame,i)=>frame.replaceWith(portrait(visible[i])));
+      if(visible.length)loadPortraits(grid,visible);
+    });
+  });
+  const header=el('div','actorHeader',el('h1','','角色库'),count,previews,
     undo && (!undo.page || undo.page===page)?btn('撤销'+undo.label,()=>undoAction(doc,undo)):null,
     btn('公共服装库',()=>openCloset(actors[0],null,null,'public')),btn('版本记录',revisions),create);
   const query=field('','搜索角色名、别名、作品或标签',filter,'search');
@@ -105,6 +142,7 @@ function mountBoard(root,doc,page) {
       return !term || searchable(actor).join(' ').toLowerCase().includes(term);
     });
     count.textContent=matches.length===actors.length?'共 '+actors.length+' 位':matches.length+' / '+actors.length+' 位';
+    previews.disabled=!matches.some(actor=>actor.oc);
     offset=0;
     grid.replaceChildren();
     appendCards();
@@ -118,15 +156,21 @@ function mountBoard(root,doc,page) {
   function appendCards() {
     const batch=matches.slice(offset,offset+36);
     for(const actor of batch) {
-      const open=btn('',()=>viewProfile(actor),'actorOpen','预览角色 · '+actor.title);
-      open.setAttribute('aria-label','预览角色 · '+actor.title);
+      const open=btn('',()=>viewProfile(actor),'actorOpen','查看资料 · '+actor.title);
+      open.setAttribute('aria-label',open.title);
       const info=el('div','actorLabel',el('strong','',actor.title),actor.oc?el('span','actorOC','OC'):null);
       const meta=el('div','actorMeta',actor.category || '未分类');
       for(const name of (actor.tags || []).slice(0,3))meta.append(el('span','',name));
       if(actor.tags?.length>3)meta.append(hint('+'+(actor.tags.length-3)));
-      open.append(portrait(actor),info,meta);
-      grid.append(el('article','actorCard',open,cardActions(actor)));
+      info.append(el('span','actorInfoLink','资料'));
+      open.append(info,meta);
+      const card=el('article','actorCard',portrait(actor),open,cardActions(actor));
+      card.oncontextmenu=event=>window.StudioActions?.show(event,card,[
+        ['查看资料',open], ...Array.from(card.querySelectorAll('.actorActions button'),button=>[button.textContent,button])
+      ]);
+      grid.append(card);
     }
+    if(batch.length)loadPortraits(grid,batch);
     offset+=batch.length;
     more.replaceChildren();
     if(offset<matches.length)more.append(btn('加载更多角色',appendCards));
@@ -534,9 +578,10 @@ function useCharacter(actor,selected) {
     const text=checkChoice();
     await flush();
     const selected=choice.loraLinks;
+    const character={actorId:actor.id,rev:S.rev,choice:{...choice}};
     const info=await bridge.request('creative.inspect',{characterLoras:!!selected});
-    const sent=await fillCharacter(info,{text,negative:''},selected,()=>{
-      if(text!==checkChoice() || selected!==choice.loraLinks)throw Error('角色选择已变化，请重新确认');
+    const sent=await fillCharacter(info,{text,negative:'',character},selected,()=>{
+      if(character.rev!==S.rev || text!==checkChoice() || selected!==choice.loraLinks)throw Error('角色选择已变化，请重新确认');
     },'将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？');
     if(sent && preview.isConnected)modal.close();
   }

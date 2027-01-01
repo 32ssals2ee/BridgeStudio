@@ -626,6 +626,10 @@
     const ref=await post('/api/upload',{filename:item.name,data});
     if (!current()) return toast('输入或详情已变化，未填入参考图。');
     fillImageSlot(slot.input,ref.ref,preview);
+    if (item.source === 'asset' && window.WorkReferences) {
+      window.WorkReferences.input(draftLinks,item,ref.ref);
+      scheduleDraft();
+    }
     element.closest('dialog')?.close();switchPage('gen');toast('已填入 '+(slot.f.label||slot.f.key)+' · 可撤回');
   }
   window.addEventListener('shelf:detail',({detail:item})=>{
@@ -634,6 +638,9 @@
     const {signal} = detailRequest;
     const el=$('#shelfExtraActions'); if(!el || !item) return;
     el.replaceChildren();
+    if (item.source === 'asset' && window.MimiWorks?.related) {
+      el.append(action('查看关联原图',()=>window.MimiWorks.related({resource:window.WorkReferences.resource(item)})));
+    }
     if (item.external && !local(item) && notes) {
       const slot=document.createElement('div'); el.append(slot);
       const key = item.source === 'asset' ? item.id : item.relative;
