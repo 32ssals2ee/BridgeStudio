@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
 
@@ -26,6 +27,10 @@ from .web_api import _root_scope
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
 _LOCK = threading.RLock()
+# One scanner also bounds competing reads across drive letters on one HDD.
+_SCAN_LOCK = threading.Lock()
+_LEASE_MIN_FILES = 512
+_MAX_DELTA = 2048
 # Prevent another operation on the same generation from keeping the file
 # open during a Windows rename. Unrelated files can still hash concurrently.
 _MOVE_LOCKS = tuple(threading.Lock() for _ in range(64))
@@ -64,6 +69,30 @@ CREATE INDEX IF NOT EXISTS media_index_order
 CREATE INDEX IF NOT EXISTS gallery_snapshots_expiry ON gallery_snapshots(expires_ns);
 CREATE TABLE IF NOT EXISTS gallery_totals(
   snapshot_id TEXT PRIMARY KEY, images INTEGER NOT NULL, videos INTEGER NOT NULL, sidecars INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gallery_versions(
+  snapshot_id TEXT PRIMARY KEY, storage TEXT NOT NULL, generation INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS gallery_generations ON gallery_versions(storage,generation);
+CREATE TABLE IF NOT EXISTS gallery_directories(
+  storage TEXT NOT NULL, scope TEXT NOT NULL, relative TEXT NOT NULL, stamp TEXT NOT NULL, digest TEXT NOT NULL,
+  PRIMARY KEY(storage,scope,relative)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS gallery_history(
+  storage TEXT NOT NULL, scope TEXT NOT NULL, relative TEXT NOT NULL, generation INTEGER NOT NULL,
+  version TEXT, size INTEGER, mtime INTEGER, kind TEXT,
+  PRIMARY KEY(storage,scope,relative,generation)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS gallery_history_generation ON gallery_history(storage,generation);
+CREATE VIEW IF NOT EXISTS gallery_current AS
+  SELECT v.snapshot_id,m.scope,m.relative,m.version,m.size,m.mtime,m.kind
+    FROM gallery_versions v JOIN media_index m ON m.snapshot_id=v.storage;
+CREATE VIEW IF NOT EXISTS gallery_files AS
+  SELECT v.snapshot_id,m.scope,m.relative,m.version,m.size,m.mtime,m.kind
+    FROM gallery_versions v JOIN media_index m ON m.snapshot_id=v.storage
+   WHERE NOT EXISTS (SELECT 1 FROM gallery_history h WHERE h.storage=v.storage AND h.scope=m.scope
+                     AND h.relative=m.relative AND h.generation>v.generation)
+  UNION ALL
+  SELECT v.snapshot_id,h.scope,h.relative,h.version,h.size,h.mtime,h.kind
+    FROM gallery_versions v JOIN gallery_history h ON h.storage=v.storage AND h.generation>v.generation
+   WHERE h.version IS NOT NULL AND h.generation=(SELECT MIN(p.generation) FROM gallery_history p
+     WHERE p.storage=h.storage AND p.scope=h.scope AND p.relative=h.relative AND p.generation>v.generation);
 '''
 
 
@@ -315,6 +344,8 @@ def _home():
 
 def _schema(db):
     db.executescript(_SCHEMA)
+    db.execute('''INSERT OR IGNORE INTO gallery_versions SELECT snapshot_id,snapshot_id,0
+                  FROM gallery_snapshots''')
     # An older host can expire a shared snapshot without knowing about its totals.
     db.execute('DELETE FROM gallery_totals WHERE snapshot_id NOT IN (SELECT snapshot_id FROM gallery_snapshots)')
     # 原版均在 state 下。原位补列，不扫描、移动或重写历史实体。
@@ -361,7 +392,7 @@ def _store():
         index = _database_path(home, 'folders.sqlite3')
         with closing(sqlite_util.connect(index, timeout=15.0, create_parent=False)) as db:
             db.row_factory = sqlite3.Row
-            sqlite_util.ensure_schema(db, index, 'gallery.folders.v2', _schema)
+            sqlite_util.ensure_schema(db, index, 'gallery.folders.v3', _schema)
             if db.execute("SELECT 1 FROM trash WHERE phase!='active' LIMIT 1").fetchone():
                 with _LOCK, sqlite_util.immediate_tx(db):
                     _reconcile(db, home)
@@ -463,26 +494,64 @@ def _snapshot_row(row):
 
 
 def _drop_expired(db, now):
-    expired = 'SELECT snapshot_id FROM gallery_snapshots WHERE expires_ns<=?'
-    if db.execute(expired + ' LIMIT 1', (now,)).fetchone():
-        with sqlite_util.immediate_tx(db):
-            db.execute('DELETE FROM media_index WHERE snapshot_id IN (' + expired + ')', (now,))
-            db.execute('DELETE FROM gallery_totals WHERE snapshot_id IN (' + expired + ')', (now,))
-            db.execute('DELETE FROM gallery_snapshots WHERE expires_ns<=?', (now,))
+    # Keep the latest ordering for each registered scope as a discovery hint.
+    # Expiry invalidates a cursor, not the underlying index or an offline drive.
+    expired = '''SELECT s.snapshot_id,v.storage FROM gallery_snapshots s
+        JOIN gallery_versions v USING(snapshot_id) WHERE s.expires_ns<=? AND (
+          EXISTS (SELECT 1 FROM gallery_snapshots n WHERE n.scope=s.scope AND n.rowid>s.rowid)
+          OR (s.scope!='' AND s.scope NOT IN (SELECT scope FROM sources) AND s.scope!=?))'''
+    args = (now, _default().scope)
+    if not db.execute(expired + ' LIMIT 1', args).fetchone():
+        return
+    with sqlite_util.immediate_tx(db):
+        removed = db.execute(expired, args).fetchall()
+        for table in ('gallery_totals', 'gallery_versions', 'gallery_snapshots'):
+            db.executemany(f'DELETE FROM {table} WHERE snapshot_id=?', ((item[0],) for item in removed))
+        for storage in {item[1] for item in removed}:
+            oldest = db.execute('SELECT MIN(generation) FROM gallery_versions WHERE storage=?', (storage,)).fetchone()[0]
+            if oldest is None:
+                db.execute('DELETE FROM media_index WHERE snapshot_id=?', (storage,))
+                db.execute('DELETE FROM gallery_directories WHERE storage=?', (storage,))
+                db.execute('DELETE FROM gallery_history WHERE storage=?', (storage,))
+            else:
+                db.execute('DELETE FROM gallery_history WHERE storage=? AND generation<=?', (storage, oldest))
 
 
+def _save_directories(db, storage, fingerprints):
+    db.executemany('INSERT OR REPLACE INTO gallery_directories VALUES(?,?,?,?,?)',
+                   ((storage, *item) for item in fingerprints))
+
+
+def _release_unpublished(scan):
+    @wraps(scan)
+    def guarded(*args, **kwargs):
+        try:
+            return scan(*args, **kwargs)
+        finally:
+            if os.name == 'nt':
+                from .watch import index_watches
+                index_watches.release_unpublished()
+    return guarded
+
+
+@_release_unpublished
 def _build_snapshot(db, home, scope, sources=None, *, progress=None):
     _check(isinstance(scope, str), 'bad_param', '无效来源')
-    _drop_expired(db, time.time_ns())
     revision = _revision(db)
     sources = sources or _snapshot_sources(db, home)
     selected = [_lookup(sources.values(), scope)] if scope else sources.values()
     # Validate the registration set and status directory before scanning. A failure
     # aborts the whole build; no source subset is ever published.
     signature = _snapshot_signature(home, scope, sources)
+    owner = None
+    if os.name == 'nt':
+        from .watch import index_watches
+        roots = {src.scope: src.root for src in selected}
+        owner, _ = index_watches.begin(signature, roots)
     fingerprints = []
     # Stream into a connection-private SQLite table. Scanning does not hold the
     # catalog write lock; a failed scan cannot publish a partial snapshot.
+    db.execute('DROP TABLE IF EXISTS temp.snapshot_stage')
     db.execute('''CREATE TEMP TABLE snapshot_stage AS
                   SELECT scope,relative,version,size,mtime,kind FROM media_index WHERE 0''')
     with db:
@@ -511,11 +580,17 @@ def _build_snapshot(db, home, scope, sources=None, *, progress=None):
         db.execute('''INSERT INTO media_index(snapshot_id,scope,relative,version,size,mtime,kind)
                       SELECT ?,scope,relative,version,size,mtime,kind FROM snapshot_stage''', (snapshot_id,))
         db.execute('INSERT INTO gallery_totals VALUES(?,?,?,?)', (snapshot_id, *totals))
+        db.execute('INSERT INTO gallery_versions VALUES(?,?,0)', (snapshot_id, snapshot_id))
+        _save_directories(db, snapshot_id, fingerprints)
         now = time.time_ns()
         db.execute('''INSERT INTO gallery_snapshots
                       (snapshot_id, scope, signature, tree_signature, output_signature, revision, created_ns, expires_ns)
                       VALUES(?,?,?,?,?,?,?,?)''',
                    (snapshot_id, scope, signature, tree_signature, output_signature, revision, now, now + _SNAPSHOT_TTL_NS))
+    _drop_expired(db, now)
+    if owner:
+        paths = {(s, rel): roots[s] / rel for s, rel, _, _ in fingerprints} if sum(totals) >= _LEASE_MIN_FILES else {}
+        index_watches.finish(owner, snapshot_id, paths, install=True)
     return snapshot_id
 
 
@@ -537,6 +612,21 @@ class SnapshotExpired(CliError):
     """An automatically chosen cursor expired while a page was being read."""
 
 
+def _open_snapshot(db, home, scope, sources, *, quick, progress=None):
+    # The same scope is resolved again only after the preceding writer publishes.
+    # Reuse its leased generation and keep the stream cancellable while queued.
+    while not _SCAN_LOCK.acquire(timeout=0.4):
+        if progress:
+            progress.waiting()
+    try:
+        snapshot = _latest(db, home, scope, sources, quick=quick, progress=progress)
+        if snapshot:
+            return snapshot, quick and os.name == 'nt'
+        return _build_snapshot(db, home, scope, sources, progress=progress), False
+    finally:
+        _SCAN_LOCK.release()
+
+
 @contextmanager
 def shelf_index(snapshot_id, scope, *, min_ttl=0, quick=False):
     # Shelf reads join the cache with this catalog. Check the same revision and
@@ -546,11 +636,12 @@ def shelf_index(snapshot_id, scope, *, min_ttl=0, quick=False):
         automatic = not snapshot_id
         if automatic:
             revision = _revision(db)
-            snapshot_id = _latest(db, home, scope, sources, quick=quick) or _build_snapshot(db, home, scope, sources)
+            snapshot_id, _ = _open_snapshot(db, home, scope, sources, quick=quick)
         try:
             _check_snapshot(db, home, snapshot_id, scope, sources)
             if min_ttl and not _live_snapshot(db, snapshot_id, min_ttl):
-                snapshot_id = _build_snapshot(db, home, scope, sources)
+                with _SCAN_LOCK:
+                    snapshot_id = _build_snapshot(db, home, scope, sources)
             yield snapshot_id, home / 'folders.sqlite3', sources
             _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
             _check_snapshot(db, home, snapshot_id, scope)
@@ -584,24 +675,30 @@ def _snapshot_page(db, home, snapshot_id, offset, limit, scope, kind='', relativ
         clauses.append('relative=?')
         args.append(relative)
     where = ' AND '.join(clauses)
-    query = ('SELECT * FROM media_index WHERE ' + where +
+    query = ('SELECT * FROM gallery_files WHERE ' + where +
              ' ORDER BY mtime DESC,scope,relative LIMIT ? OFFSET ?')
     rows = [_snapshot_row(r) for r in db.execute(query, (*args, limit, offset))]
-    count = db.execute('SELECT COUNT(*) FROM media_index WHERE ' + where, args).fetchone()[0]
+    count = db.execute('SELECT COUNT(*) FROM gallery_files WHERE ' + where, args).fetchone()[0]
     return rows, count, revision
 
 
 def snapshot(scope: str = '') -> str:
     """Build and publish one complete, bounded-lifetime disk snapshot."""
-    with _store() as (db, home):
+    with _store() as (db, home), _SCAN_LOCK:
         return _build_snapshot(db, home, scope)
 
 
-def _windows_signature(selected, progress=None):
+def _windows_signature(selected, progress=None, *, fingerprints=None, previous=None, dirty=None, delta=None):
     # Directory records include generation IDs but not link counts. They may only
     # confirm a previously validated tree, never publish new files or authorize IO.
     from .win_directory import entries
-    fingerprints = []
+    if fingerprints is None:
+        fingerprints = []
+    children = {}
+    if dirty is not None:
+        for scope, rel in previous:
+            if rel:
+                children.setdefault((scope, rel.rpartition('/')[0]), []).append(rel)
     for src in selected:
         stack = [src.root]
         while stack:
@@ -610,6 +707,13 @@ def _windows_signature(selected, progress=None):
             _check(stat.S_ISDIR(dst.st_mode), 'source_stale', '来源目录已变化')
             rows = []
             rel = directory.relative_to(src.root).as_posix() if directory != src.root else ''
+            key = src.scope, rel
+            old = previous.get(key) if previous else None
+            stamp = version_for(dst)
+            if dirty is not None and key not in dirty and old and old[0] == stamp:
+                fingerprints.append((*key, *old))
+                stack.extend(src.root / child for child in children.get(key, ()))
+                continue
             for name, attrs, inode, size, modified in entries(directory):
                 if progress:
                     progress.tick()
@@ -626,8 +730,80 @@ def _windows_signature(selected, progress=None):
                     if progress and suffix in MEDIA_EXT:
                         relative = rel + '/' + name if rel else name
                         progress.hint(src.scope, relative, version, size, modified)
-            fingerprints.append((src.scope, rel, version_for(dst), _directory_digest(rows)))
+            digest = _directory_digest(rows)
+            if delta and previous and (not old or old[1] != digest):
+                digest = delta.compare(src, rel, rows)
+            fingerprints.append((*key, stamp, digest))
     return _snapshot_tree_signature(fingerprints)
+
+
+class _DirectoryDelta:
+    """Compare changed directories only. Keep at most one batch of exact differences."""
+    def __init__(self, db, storage):
+        self.db = db
+        self.storage = storage
+        self.changes = {}
+        self.full = False
+
+    def compare(self, src, rel, rows):
+        if self.full:
+            return ''
+        prefix = rel + '/' if rel else ''
+        # Binary path range first, then exclude nested children from this directory.
+        current = dict(rows)
+        before = self.db.execute('''SELECT relative,version FROM media_index WHERE snapshot_id=? AND scope=?
+            AND relative>=? AND relative<? AND instr(substr(relative,?),'/')=0''',
+            (self.storage, src.scope, prefix, rel + '0' if rel else chr(0x10ffff), len(prefix) + 1))
+        for relative, version in before:
+            name = relative[len(prefix):]
+            if name not in current:
+                self.changes[src.scope, relative] = None
+            elif current[name] == version:
+                del current[name]
+            if len(self.changes) > _MAX_DELTA:
+                self.full = True
+                return ''
+        if len(self.changes) + len(current) > _MAX_DELTA:
+            self.full = True
+            return ''
+        # Windows records lack link counts. Verify every changed file before
+        # indexing and derive the digest from the verified generation only.
+        if not current:
+            return _directory_digest(rows)
+        verified = dict(rows)
+        for name in current:
+            relative = prefix + name
+            st = _walk(src.root / relative, source=src, missing=True)
+            row = None
+            if st and _regular(st) and (not name.lower().endswith('.json') or st.st_size <= MAX_JSON_BYTES):
+                verified[name] = version_for(st)
+                row = _row(src.scope, relative, verified[name], st.st_size, st.st_mtime)
+            else:
+                del verified[name]
+            self.changes[src.scope, relative] = row
+        return _directory_digest(list(verified.items()))
+
+
+def _apply_delta(db, row, changes, generation):
+    # Save the before-image once per change. NULL marks a newly inserted path.
+    # A pinned page reads the first before-image after its own generation.
+    storage = row['storage']
+    counts = dict(image=row['images'], video=row['videos'], json=row['sidecars'])
+    for (scope, relative), new in changes.items():
+        key = storage, scope, relative
+        old = db.execute('''SELECT version,size,mtime,kind FROM media_index
+                            WHERE snapshot_id=? AND scope=? AND relative=?''', key).fetchone()
+        db.execute('INSERT INTO gallery_history VALUES(?,?,?,?,?,?,?,?)',
+                   (*key, generation, *(old or (None,) * 4)))
+        if old:
+            counts[old['kind']] -= 1
+        if new:
+            counts[new['kind']] += 1
+            db.execute('INSERT OR REPLACE INTO media_index VALUES(?,?,?,?,?,?,?)',
+                       (*key, new['version'], new['size'], new['mtime'], new['kind']))
+        else:
+            db.execute('DELETE FROM media_index WHERE snapshot_id=? AND scope=? AND relative=?', key)
+    return tuple(counts.values())
 
 
 def _live_snapshot(db, snapshot_id, min_ttl=0):
@@ -635,17 +811,94 @@ def _live_snapshot(db, snapshot_id, min_ttl=0):
     return snapshot_id if row and row[0] > time.time_ns() + min_ttl * 1_000_000_000 else None
 
 
+def _renew(db, home, scope, sources, row, fingerprints, changes, tree):
+    storage = row['storage']
+    generation = row['generation'] + 1
+    snapshot = uuid.uuid4().hex
+    output = _snapshot_tree_signature(item for item in fingerprints if sources[item[0]].default) if (
+        not scope or sources[scope].default) else ''
+    with _LOCK, sqlite_util.immediate_tx(db):
+        _check(_revision(db) == row['revision'] and _home() == home and
+               _snapshot_signature(home, scope, _snapshot_sources(db, home)) == row['signature'],
+               'stale', '图库来源或状态目录已变化，请重新加载')
+        latest = db.execute('SELECT snapshot_id FROM gallery_snapshots WHERE scope=? ORDER BY rowid DESC LIMIT 1',
+                            (scope,)).fetchone()
+        _check(latest and latest[0] == row['snapshot_id'], 'stale', '图库已变化，请重新加载')
+        # Only a large import needs a separate physical index. Bound the amount
+        # of history retained for active cursors during a sustained write burst.
+        history = db.execute('SELECT count(*) FROM gallery_history WHERE storage=?', (storage,)).fetchone()[0]
+        if history + len(changes) > 4 * _MAX_DELTA:
+            return None
+        totals = _apply_delta(db, row, changes, generation)
+        db.execute('INSERT INTO gallery_versions VALUES(?,?,?)', (snapshot, storage, generation))
+        db.execute('INSERT INTO gallery_totals VALUES(?,?,?,?)', (snapshot, *totals))
+        db.execute('DELETE FROM gallery_directories WHERE storage=?', (storage,))
+        _save_directories(db, storage, fingerprints)
+        now = time.time_ns()
+        db.execute('''INSERT INTO gallery_snapshots
+            (snapshot_id,scope,signature,tree_signature,output_signature,revision,created_ns,expires_ns)
+            VALUES(?,?,?,?,?,?,?,?)''',
+            (snapshot, scope, row['signature'], tree, output, row['revision'], now, now + _SNAPSHOT_TTL_NS))
+    _drop_expired(db, now)
+    return snapshot
+
+
+@_release_unpublished
+def _quick_index(db, home, scope, sources, selected, row, progress):
+    from .watch import index_watches
+    storage = row['storage']
+    previous = {(s, rel): (stamp, digest) for s, rel, stamp, digest in db.execute(
+        'SELECT scope,relative,stamp,digest FROM gallery_directories WHERE storage=?', (storage,))}
+    roots = {src.scope: src.root for src in selected}
+    owner, dirty = index_watches.begin(row['snapshot_id'], roots)
+    if dirty is not None and progress:
+        # A completed job is a second invalidation source, even if the OS missed
+        # its event. Reuse the already validated, bounded work-index seed.
+        for (source, relative), version in progress.receipts.items():
+            if not db.execute('''SELECT 1 FROM media_index WHERE snapshot_id=? AND scope=?
+                                 AND relative=? AND version=?''', (storage, source, relative, version)).fetchone():
+                directory = relative.rpartition('/')[0]
+                while (source, directory) not in previous and directory:
+                    directory = directory.rpartition('/')[0]
+                dirty.add((source, directory))
+    fingerprints = []
+    delta = _DirectoryDelta(db, storage)
+    tree = _windows_signature(selected, progress=progress, previous=previous, dirty=dirty,
+                              fingerprints=fingerprints, delta=delta)
+    paths = {(s, rel): roots[s] / rel for s, rel, _, _ in fingerprints}
+    removed = previous.keys() - paths.keys()
+    for s, rel in removed:
+        delta.compare(sources[s], rel, [])
+    if delta.full or (not previous and tree != row['tree_signature']):
+        return None
+    _check(_revision(db) == row['revision'], 'stale', '图库已变化，请重新加载')
+    snapshot = _live_snapshot(db, row['snapshot_id'])
+    if not snapshot or tree != row['tree_signature']:
+        snapshot = _renew(db, home, scope, sources, row, fingerprints, delta.changes, tree)
+    elif not previous:
+        # Adopt a pre-upgrade index after one successful metadata traversal.
+        with sqlite_util.immediate_tx(db):
+            _save_directories(db, storage, fingerprints)
+    if dirty is not None and paths.keys() != previous.keys():
+        paths = {}
+    index_watches.finish(owner, snapshot, paths if snapshot else {}, install=dirty is None)
+    return snapshot
+
+
 def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
     now = time.time_ns()
-    _drop_expired(db, now)
-    row = db.execute('''SELECT snapshot_id,signature,tree_signature,revision
-                        FROM gallery_snapshots
-                        WHERE scope=? AND expires_ns>? ORDER BY created_ns DESC LIMIT 1''',
-                     (scope, now)).fetchone()
+    row = db.execute('''SELECT s.*,v.storage,v.generation,t.images,t.videos,t.sidecars
+                        FROM gallery_snapshots s LEFT JOIN gallery_versions v USING(snapshot_id)
+                        LEFT JOIN gallery_totals t USING(snapshot_id)
+                        WHERE scope=? ORDER BY s.rowid DESC LIMIT 1''', (scope,)).fetchone()
     if not row or row['revision'] != _revision(db) or not row['tree_signature']:
         return None
     sources = sources or _snapshot_sources(db, home)
     if row['signature'] != _snapshot_signature(home, scope, sources):
+        return None
+    large = row['storage'] and row['images'] is not None and (
+        row['images'] + row['videos'] + row['sidecars'] >= _LEASE_MIN_FILES)
+    if row['expires_ns'] <= now and not (quick and os.name == 'nt' and large):
         return None
     # Validation may take longer than the remaining TTL. Check the live row
     # after either traversal, including concurrent cleanup by other requests.
@@ -656,6 +909,8 @@ def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
     selected = [_lookup(sources.values(), scope)] if scope else sources.values()
     if quick and os.name == 'nt':
         try:
+            if large:
+                return _quick_index(db, home, scope, sources, selected, row, progress)
             if row['tree_signature'] == _windows_signature(selected, progress=progress):
                 return validated()
             if progress:
@@ -682,7 +937,7 @@ def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
 def latest_snapshot(scope: str = '') -> str | None:
     """Return the newest snapshot matching the current sources and file tree."""
     _check(isinstance(scope, str), 'bad_param', '无效来源')
-    with _store() as (db, home):
+    with _store() as (db, home), _SCAN_LOCK:
         return _latest(db, home, scope)
 
 

@@ -11,7 +11,7 @@ from . import folders
 
 
 class _WindowsChanges:
-    def __init__(self, root):
+    def __init__(self, root, *, recursive=True):
         import ctypes
         from ctypes import wintypes
 
@@ -27,7 +27,7 @@ class _WindowsChanges:
         self.release = kernel.FindCloseChangeNotification
         self.release.argtypes = (wintypes.HANDLE,)
         # Names (files and directories), size and last write, including descendants.
-        self.handle = first(str(root), True, 0x01 | 0x02 | 0x08 | 0x10)
+        self.handle = first(str(root), recursive, 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x100)
         if self.handle == wintypes.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
 
@@ -53,6 +53,105 @@ def _subscribe(root):
         except (AttributeError, OSError):
             pass
     return None
+
+
+class IndexWatches:
+    """One bounded, demand-driven directory lease shared by all list clients."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.owner = self.timer = self.key = None
+        self.handles = {}
+        self.deadline = 0
+        self.retired = False
+
+    def _close(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        for handle in self.handles.values():
+            handle.close()
+        self.handles.clear()
+        if self.owner:
+            self.owner.shutdown(wait=False)
+            self.owner = None
+        self.key = None
+
+    def _expire(self):
+        with self.lock:
+            if self.timer is threading.current_thread():
+                self._close()
+
+    def release_unpublished(self):
+        # Scans are serialized by folders._SCAN_LOCK. A key is assigned only
+        # when finish has installed a complete, quiet watch set.
+        with self.lock:
+            if self.key is None:
+                self._close()
+
+    def retire(self):
+        with self.lock:
+            self.retired = True
+            self._close()
+
+    def _open(self, paths, recursive):
+        for key, path in paths.items():
+            self.handles[key] = _WindowsChanges(path, recursive=recursive)
+
+    def begin(self, key, roots):
+        # Arm a recursive barrier before enumerating. A write between the read
+        # and installation of the per-directory watches must invalidate the lease.
+        from concurrent.futures import ThreadPoolExecutor
+        with self.lock:
+            if self.retired or len(roots) > 256:
+                return None, None
+            dirty = None
+            if self.key == key and time.monotonic() < self.deadline:
+                try:
+                    dirty = self.owner.submit(self._changes).result()
+                except (OSError, AttributeError):
+                    self._close()
+            if dirty is None:
+                self._close()
+                self.owner = ThreadPoolExecutor(max_workers=1, thread_name_prefix='gallery-index-watch')
+                try:
+                    self.owner.submit(self._open, roots, True).result()
+                except (OSError, AttributeError):
+                    self._close()
+                    return None, None
+                self.deadline = time.monotonic() + 120
+            self.key = None  # An interrupted scan cannot reuse consumed events.
+            if self.timer:
+                self.timer.cancel()
+            self.timer = threading.Timer(60, self._expire)
+            self.timer.daemon = True
+            self.timer.start()
+            return self.owner, dirty
+
+    def _changes(self):
+        return {key for key, handle in self.handles.items() if handle.changed()}
+
+    def finish(self, owner, key, paths, *, install):
+        with self.lock:
+            if owner is None or self.owner is not owner:
+                return
+            if not paths or len(paths) > 256:
+                self._close()
+                return
+            try:
+                if install:
+                    owner.submit(self._open, paths, False).result()
+                if owner.submit(self._changes).result():
+                    self._close()
+                    return
+                if install:
+                    for root in self.handles.keys() - paths.keys():
+                        self.handles.pop(root).close()
+                self.key = key
+            except (OSError, AttributeError):
+                self._close()
+
+
+index_watches = IndexWatches()
 
 
 class _Watch:
