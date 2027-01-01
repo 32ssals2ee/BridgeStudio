@@ -465,6 +465,7 @@ const workspaceShell = (() => {
     }
   }
   function activate(route, label, local) {
+    window.StudioCopilot?.activate(route, label, local);
     const changed = route !== active;
     if(changed && window.MimiPerformance) jobPerformance.activate(route);
     routeDrawer(route, changed);

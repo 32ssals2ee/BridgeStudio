@@ -569,6 +569,7 @@
     el('shelfDateReset').disabled = busy;
     el('shelfSourceRemove').disabled = !sources.some(s => s.scope === el('shelfSource').value && !s.default);
     el('more').disabled = !!listRequest || busy;
+    win.StudioCopilot?.contextChanged('gal');
   }
   function choose(item, checked) {
     if (busy || !versioned(item)) return;
@@ -2265,6 +2266,7 @@
     const previousMode = viewer?.layout.openMode;
     if (!configuring && viewer) win.StudioUI?.viewer.close();
     clearStage(); stopPreview();
+    win.StudioCopilot?.contextChanged('gal');
     el('shelfModelInfo').hidden = true;
     el('shelfPrev').disabled = index === 0;
     el('shelfNext').disabled = index === session.items.length - 1;
@@ -2318,6 +2320,7 @@
     }
     if (request.signal.aborted) return false;
     current = item;
+    win.StudioCopilot?.contextChanged('gal');
     if (viewer) viewer.render();
     else if (!item.previewOnly) renderFields(item);
     return true;
@@ -2855,4 +2858,20 @@
   win.MediaShelf = {load, open, close, closeForDocument, manualFor, indexLimit, trainingAvailable, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
   win.MediaShelf.openPeriod = openPeriod;
+  win.MediaShelf.assistantSelection = () => {
+    if (!active() || trash || confirmState || busy || listRequest) return [];
+    const items = pair ? pair.items : session ? [current] : selection();
+    return items.filter(item => allowed(item) && versioned(item) && item.kind === 'image' && !item.previewOnly &&
+      !errors.has(key(item)) && (!cards.has(key(item)) || sameVersion(item,cards.get(key(item)).item)))
+      .slice(0, 4).map(item => ({...ref(item),name:label(item),positive:effective(item,'positive').slice(0,2400)}));
+  };
+  win.MediaShelf.assistantDetails = async refs => {
+    return Promise.all(refs.map(async item => {
+      const data = await read('detail', ref(item));
+      if (!sameVersion(item,data) || !allowed(data) || !versioned(data) || data.kind !== 'image') {
+        throw Error('图库作品已变更，请重新选择');
+      }
+      return {名称:label(data),版本:data.version,正向词:effective(data,'positive').slice(0,2400)};
+    }));
+  };
 })(window, document);
