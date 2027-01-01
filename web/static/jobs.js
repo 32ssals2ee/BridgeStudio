@@ -1205,6 +1205,7 @@ async function refreshQueue(){
     }
   };
   const reads=[()=>draw('queue','#liveJobs',true),()=>draw('history','#pastJobs',false),refreshMemory,batchJobs.refresh];
+  if(typeof window !== 'undefined' && window.MimiAutomation) reads.push(window.MimiAutomation.refresh);
   if(jobPerformance.snapshot().mode==='priority'){
     for(const read of reads){
       if(ver!==queueVersion || document.hidden || window.BridgeSDK?.isAuthLost?.())return;

@@ -25,6 +25,20 @@ class _Worker(threading.Thread):
         self.stopping = threading.Event()
         self.ready = threading.Event()
         self.archiver = None
+        self.flow_runner = None
+
+    def _flows(self):
+        with plugins.request_context('admin', '127.0.0.1'):
+            try:
+                from . import batch_flow
+                batch_flow.drain(self.stopping.is_set, _report)
+            except Exception as exc:
+                _report('automation', exc)
+
+    def _start_flows(self):
+        if not self.flow_runner or not self.flow_runner.is_alive():
+            self.flow_runner = threading.Thread(target=self._flows, name='batch-flow', daemon=True)
+            self.flow_runner.start()
 
     def _archive(self):
         with plugins.request_context('admin', '127.0.0.1'):
@@ -65,7 +79,7 @@ class _Worker(threading.Thread):
                 self.ready.clear()
                 try:
                     batch_ledger.recover(stopping=self.stopping.is_set, on_error=_report,
-                                         on_originals=self._start_archive)
+                                         on_originals=self._start_archive, on_flows=self._start_flows)
                 except Exception as exc:
                     _report('scan', exc)
                 if not self.stopping.is_set():
@@ -100,3 +114,5 @@ def stop(timeout: float = 2.0):
     worker.join(timeout)
     if worker.archiver:
         worker.archiver.join(timeout)
+    if worker.flow_runner:
+        worker.flow_runner.join(timeout)

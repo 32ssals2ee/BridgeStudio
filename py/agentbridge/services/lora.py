@@ -495,6 +495,17 @@ LORA_NODE_TYPES = ("LoraLoader", "LoraLoaderModelOnly", "Lora Loader (LoraManage
 CHAIN_PREFIX = "ab_lora_"
 LORA_EXTS = (".safetensors", ".ckpt", ".pt", ".bin")
 _batch_indices = ContextVar('lora_batch_indices', default=None)
+_literal_names = ContextVar('lora_literal_names', default=False)
+
+
+@contextmanager
+def literal_names():
+    """Defer native LoRA relocation to the flow's instance-bound confirmation step."""
+    token = _literal_names.set(True)
+    try:
+        yield
+    finally:
+        _literal_names.reset(token)
 
 
 @contextmanager
@@ -509,6 +520,8 @@ def batch_index():
 
 def _lora_index() -> LoraIndex:
     """Keep separate physical files even when two roots expose the same selector."""
+    if _literal_names.get():
+        return LoraIndex([])
     try:
         roots = tuple(_local_roots())
     except CliError:
@@ -567,12 +580,12 @@ class LoraIndex:
         return self.names.get(key.rsplit('/', 1)[-1], [])
 
 
-def manager_inventory(client):
+def manager_inventory(client, *, allow_empty=False):
     try:
         files = client.get('/models/loras')
     except CliError as exc:
         raise CliError(exc.code, '当前实例 LoRA 清单未核实，请检查连接后刷新') from exc
-    if not (isinstance(files, list) and files and all(map(relative_lora, files))):
+    if not (isinstance(files, list) and (files or allow_empty) and all(map(relative_lora, files))):
         raise CliError('bad_param', '当前实例 LoRA 清单未核实，请确认扫描完成后刷新')
     return LoraIndex(files)
 

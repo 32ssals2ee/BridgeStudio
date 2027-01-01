@@ -65,11 +65,17 @@ class GalleryShelfTests(unittest.TestCase):
         (self.output / 'test.mp4').write_bytes(b'no metadata')
         (self.output / 'ignored.txt').write_text('not a picture')
 
-        def state(sub=''):
+        cfg = config.load()
+        cfg['output_dir'] = str(self.output)
+
+        def load():
+            return json.loads(json.dumps(cfg))
+
+        def state(sub='', *, cfg=None):
             p = base / 'state' / sub
             p.mkdir(parents=True, exist_ok=True)
             return p
-        for mock in [patch.object(config, 'output_dir', return_value=self.output),
+        for mock in [patch.object(config, 'load', side_effect=load),
                      patch.object(config, 'state_dir', side_effect=state)]:
             mock.start()
             self.addCleanup(mock.stop)
