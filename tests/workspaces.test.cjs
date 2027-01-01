@@ -25,8 +25,7 @@ test('core tabs reach all five workspaces even before plugin discovery', () => {
   const primary = ['workflow', 'gen', 'presets', 'gal', 'set'];
   assert.deepEqual(groups.map(group => group.list[0].key), primary);
   assert.deepEqual(groupKeys(groups[4]), ['set', 'stat']);
-  const capabilities = [{plugin:'gen', name:'training.start'}];
-  assert.deepEqual(directory(tabs, '', {capabilities, localAdmin:true}), groups);
+  assert.deepEqual(directory(tabs, '', {localAdmin:true}), groups);
   assert.equal(keys(groups).includes('lora'), false);
   assert.ok(keys(directory(tabs, '预设')).includes('lora'));
 });
@@ -50,25 +49,59 @@ test('panel registration order cannot change primary navigation or duplicate int
   assert.deepEqual(directory(remaining, 'custom_tool'), []);
 });
 
-test('training requires a registered panel owned by a local training provider and follows refreshes', () => {
-  const records = panels('forge', 'forge.dataset', 'forge_extra', 'training');
-  const capabilities = [
-    {plugin:'forge', name:'training.start'},
-    {plugin:'forge', name:'training.progress'},
-    {plugin:'forge_extra', name:'training_notes.list'},
-    {plugin:'absent', name:'training.start'}
+test('generic plugin metadata controls directory visibility, authorization, search and sorting', () => {
+  const records = [
+    {key:'forge', title:'Forge Workshop', optional:true, official:false, keywords:'铸造 样本 配方'},
+    {key:'forge_official', title:'Official Forge', optional:true, official:true, keywords:'稳定 发行'},
+    {key:'forge_generic', title:'Generic Forge', optional:true, keywords:'通用 扩展'},
+    {key:'forge.canvas', title:'Forge Canvas', button:{hidden:true}, keywords:'不应出现'},
+    {key:'forge_hidden', title:'Hidden Workspace', hidden:true, keywords:'铸造'},
+    {key:'forge_extra', title:'Forge Diagnostics', keywords:'测量 对照'},
+    {key:'forge.admin', title:'Forge Admin', keywords:'内部 诊断', local_admin_only:true},
+    {key:'characters', title:'角色库'},
+    {key:'$plugins', title:'插件管理'},
   ];
-  const local = {capabilities, localAdmin:true};
-  for (const snapshot of [{capabilities}, {capabilities, localAdmin:false},
-    {capabilities, localAdmin:'false'}, {localAdmin:true}]) {
-    const ordinary = directory(records, '', snapshot);
-    assert.deepEqual(titles(ordinary), ['插件']);
-    assert.deepEqual(keys(ordinary).sort(), records.slice(0, 3).map(item => item.key).sort());
+  const ordinary = directory(records);
+  const restricted = directory(records, '', {localAdmin:false});
+  const multi = directory(records, '', {localAdmin:true});
+  for (const groups of [ordinary, restricted]) {
+    assert.deepEqual(titles(groups), ['插件']);
+    assert.deepEqual(groupKeys(groups[0]), ['forge', 'forge_official', 'forge_generic', 'forge_extra']);
+    assert.deepEqual(keys(directory(records, '第三方可选')), ['forge']);
+    assert.deepEqual(keys(directory(records, '官方可选')), ['forge_official']);
+    assert.deepEqual(keys(directory(records, '稳定')), ['forge_official']);
+    assert.deepEqual(keys(directory(records, '通用')), ['forge_generic']);
+    assert.deepEqual(keys(directory(records.filter(item => item.key === 'forge_generic'), '可选插件')), ['forge_generic']);
+    assert.deepEqual(keys(directory(records, '铸造')), ['forge']);
+    assert.deepEqual(keys(directory(records, '对照')), ['forge_extra']);
+    assert.deepEqual(directory(records, '内部'), []);
+    assert.deepEqual(directory(records, '不应出现'), []);
   }
-  const groups = directory(records, '', local);
-  assert.deepEqual(titles(groups), ['插件']);
-  assert.deepEqual(groupKeys(groups[0]).sort(), ['forge', 'forge.dataset', 'forge_extra']);
-  assert.deepEqual(keys(directory(records, '炼制', local)).sort(), ['forge', 'forge.dataset']);
-  assert.deepEqual(directory(records.slice(2), '炼制', local), []);
-  assert.deepEqual(directory(records, '炼制', {localAdmin:true, capabilities:[]}), []);
+  assert.deepEqual(titles(multi), ['素材', '插件']);
+  assert.deepEqual(groupKeys(multi[1]), ['$plugins', 'forge', 'forge_official', 'forge_generic', 'forge_extra', 'forge.admin']);
+  assert.deepEqual(keys(directory(records, '第三方可选', {localAdmin:true})), ['forge']);
+  assert.deepEqual(keys(directory(records, '官方可选', {localAdmin:true})), ['forge_official']);
+  assert.deepEqual(keys(directory(records, '诊断', {localAdmin:true})), ['forge.admin']);
+
+  const refreshed = records
+    .filter(item => item.key !== 'forge_extra')
+    .map(item => item.key === 'forge' ? {...item, title:'Renamed Workshop', keywords:'更新 元数据'} : item);
+  assert.deepEqual(directory(refreshed, '对照', {localAdmin:true}), []);
+  assert.deepEqual(keys(directory(refreshed, '更新', {localAdmin:true})), ['forge']);
+  assert.deepEqual(groupKeys(directory(refreshed, '', {localAdmin:true})[1]),
+    ['$plugins', 'forge', 'forge_official', 'forge_generic', 'forge.admin']);
+});
+
+test('integrated admin-only entries follow authorization and unavailable panels stay hidden', () => {
+  const records = [
+    {key:'characters', title:'角色库'},
+    {key:'$plugins', title:'插件管理'},
+    {key:'neutral', title:'Neutral Workspace', local_admin_only:false},
+  ];
+  assert.deepEqual(keys(directory(records, '', {localAdmin:'true'})), ['neutral']);
+  const admin = directory(records, '', {localAdmin:true});
+  assert.deepEqual(titles(admin), ['素材', '插件']);
+  assert.deepEqual(keys(admin), ['characters', '$plugins', 'neutral']);
+  assert.deepEqual(directory(records.map(item => item.key === 'neutral' ? {...item, hidden:true} : item),
+    '', {localAdmin:true}).flatMap(groupKeys), ['characters', '$plugins']);
 });
