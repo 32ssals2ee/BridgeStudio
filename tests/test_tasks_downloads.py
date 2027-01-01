@@ -24,7 +24,7 @@ for _key in list(os.environ):
 os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT))
 (HOME / "config.json").write_text("{}", encoding="utf-8")
 
-from agentbridge import config, downloads, instances, tasks  # noqa: E402
+from agentbridge import config, downloads, instances, plugins, tasks  # noqa: E402
 from agentbridge.output import CliError  # noqa: E402
 
 
@@ -492,6 +492,142 @@ class TaskTests(unittest.TestCase):
         tasks.wait(r4["id"], 5)
         removed = tasks.clear_done()["removed"]
         self.assertGreaterEqual(removed, 4)
+
+    def test_plugin_activity_projects_only_current_owner_instance_and_url(self):
+        cfg = {"active_instance": "gpu-a", "comfy_url": "http://127.0.0.1:8188"}
+        old_owner, current_owner = object(), object()
+        release = threading.Event()
+        old_started, new_started = threading.Event(), threading.Event()
+
+        def old_task(handle):
+            old_started.set()
+            release.wait(5)
+
+        def new_task(handle):
+            handle.update(progress=37.6)
+            new_started.set()
+            release.wait(5)
+            return {"private": "result"}
+
+        with patch.object(config, "load", return_value=cfg):
+            old = tasks.start("旧上下文", old_task, plugin="alpha", owner=old_owner)
+            current = tasks.start("当前上下文", new_task, plugin="alpha", owner=current_owner,
+                                  meta={"private": "metadata"})
+        try:
+            self.assertTrue(old_started.wait(2))
+            self.assertTrue(new_started.wait(2))
+            self.assertFalse(any(key.startswith("_") for key in tasks.get(current["id"])))
+            # 投影不得走完整任务序列化，后者会解析 meta/result 并返回标题、详情等负载。
+            with patch.object(tasks, "_public", side_effect=AssertionError("must not serialize")), \
+                 patch.object(tasks, "list_tasks", side_effect=AssertionError("must not list")):
+                rows = tasks.plugin_activity(cfg, {"alpha": current_owner})
+                self.assertEqual(rows, [{
+                    "plugin": "alpha", "status": "running",
+                    "progress": 37.6, "cancel_requested": False,
+                }])
+                self.assertEqual(set(rows[0]), {"plugin", "status", "progress", "cancel_requested"})
+                # 同一快照 owner 精确匹配；换成旧 owner 也不会连带显示新上下文任务。
+                self.assertEqual(len(tasks.plugin_activity(cfg, {"alpha": old_owner})), 1)
+                self.assertEqual(tasks.plugin_activity(cfg, {"alpha": old_owner})[0]["progress"], None)
+                self.assertEqual(tasks.plugin_activity(cfg, {}), [])
+                self.assertEqual(tasks.plugin_activity({**cfg, "active_instance": "gpu-b"},
+                                                       {"alpha": current_owner}), [])
+                self.assertEqual(tasks.plugin_activity({**cfg, "comfy_url": "http://127.0.0.1:9999"},
+                                                       {"alpha": current_owner}), [])
+
+            tasks.cancel(current["id"])
+            with patch.object(tasks, "list_tasks", side_effect=AssertionError("must not list")):
+                cancelling = tasks.plugin_activity(cfg, {"alpha": current_owner})
+            self.assertTrue(cancelling[0]["cancel_requested"])
+        finally:
+            release.set()
+        self.assertEqual(tasks.wait(old["id"], 3)["status"], "done")
+        self.assertEqual(tasks.wait(current["id"], 3)["status"], "done")
+        with patch.object(tasks, "_public", side_effect=AssertionError("must not serialize")):
+            self.assertEqual(tasks.plugin_activity(cfg, {"alpha": current_owner}), [])
+
+    def test_plugin_activity_includes_queued_and_caps_newest_32_without_legacy_records(self):
+        cfg = {"active_instance": "gpu-a", "comfy_url": "http://127.0.0.1:8188"}
+        owner = object()
+        target = (cfg["active_instance"], cfg["comfy_url"])
+        injected = {}
+        with tasks._lock:
+            for index in range(40):
+                tid = f"light-test-{index:02d}"
+                injected[tid] = {
+                    "plugin": "many", "status": "queued" if index % 2 else "running",
+                    "progress": float(index), "cancel_requested": index == 39,
+                    "_owner": owner, "_target": target, "meta": "secret", "result": "secret",
+                }
+            injected["light-legacy"] = {
+                "plugin": "many", "status": "running", "progress": 50,
+                "cancel_requested": False, "_owner": owner,
+            }
+            injected["light-done"] = {
+                "plugin": "many", "status": "done", "progress": 100,
+                "cancel_requested": False, "_owner": owner, "_target": target,
+            }
+            tasks._tasks.update(injected)
+        try:
+            with patch.object(tasks, "_public", side_effect=AssertionError("must not serialize")), \
+                 patch.object(tasks, "list_tasks", side_effect=AssertionError("must not list")):
+                rows = tasks.plugin_activity(cfg, {"many": owner, "other": object()})
+            self.assertEqual(len(rows), tasks.MAX_ACTIVE)
+            self.assertEqual(rows[0]["plugin"], "many")
+            self.assertEqual(rows[0]["progress"], 39.0)
+            self.assertTrue(rows[0]["cancel_requested"])
+            self.assertEqual(rows[-1]["progress"], 8.0)
+            self.assertTrue(all(set(row) == {"plugin", "status", "progress", "cancel_requested"}
+                                for row in rows))
+            self.assertNotIn(40.0, [row["progress"] for row in rows])
+            self.assertNotIn(50.0, [row["progress"] for row in rows])
+        finally:
+            with tasks._lock:
+                for tid in injected:
+                    tasks._tasks.pop(tid, None)
+
+    def test_status_route_exposes_plugin_activity_only_to_local_admin(self):
+        sys.path.insert(0, str(ROOT / "web"))
+        import server
+        from types import SimpleNamespace
+
+        cfg = {"active_instance": "gpu-a", "comfy_url": "http://127.0.0.1:8188"}
+        owner = SimpleNamespace(plugin_id="alpha")
+        started, release = threading.Event(), threading.Event()
+
+        def task(handle):
+            handle.update(progress=61.2)
+            started.set()
+            release.wait(5)
+
+        with patch.object(config, "load", return_value=cfg):
+            row = tasks.start("状态灯任务", task, plugin="alpha", owner=owner,
+                              meta={"secret": "do not serialize"})
+        try:
+            self.assertTrue(started.wait(2))
+            with patch.object(config, "load", return_value=cfg), \
+                 patch.object(server, "_comfy_probe", return_value={"up": False}), \
+                 patch.object(plugins, "discover", return_value=[owner]):
+                with plugins.request_context("admin", "127.0.0.1"):
+                    status, _, raw = server.api_status({})
+                self.assertEqual(status, 200)
+                body = json.loads(raw)["data"]
+                self.assertEqual(body["plugin_tasks"], [{
+                    "plugin": "alpha", "status": "running",
+                    "progress": 61.2, "cancel_requested": False,
+                }])
+                for role, address in (("viewer", "127.0.0.1"), ("admin", "192.0.2.10"),
+                                      ("viewer", "192.0.2.10"), (None, None)):
+                    with self.subTest(role=role, address=address), \
+                         plugins.request_context(role, address):
+                        with patch.object(tasks, "plugin_activity",
+                                          side_effect=AssertionError("not authorized")):
+                            status, _, raw = server.api_status({})
+                        self.assertEqual(status, 200)
+                        self.assertNotIn("plugin_tasks", json.loads(raw)["data"])
+        finally:
+            release.set()
+        self.assertEqual(tasks.wait(row["id"], 3)["status"], "done")
 
 
 if __name__ == "__main__":

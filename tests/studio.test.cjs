@@ -480,6 +480,48 @@ test('page reload recovers in-flight startup by GET, including failure recovery'
   assert.deepEqual(calls,Array(2).fill(['/api/status/launcher',undefined]));
 });
 
+test('status polling binds plugin tasks to the ticket taken before its only request and clears on failure',async()=>{
+  const h=launchHarness(), seen=[], paths=[];
+  h.context.esc=String;
+  h.el('instanceSel').value='local';
+  let epoch=4, resolveRequest;
+  const pluginStatus={
+    ticket(){seen.push(['ticket',epoch]);return {epoch,instance:'local'};},
+    tasks(rows,ticket,instance){seen.push(['tasks',rows,ticket,instance]);},
+    sync(){epoch++;}
+  };
+  h.context.window.StudioUI={pluginStatus};
+  const rows=[{plugin:'alpha',status:'running',progress:42,cancel_requested:false}];
+  h.context.api=path=>{
+    paths.push(path);
+    seen.push(['api',epoch]);
+    return new Promise(resolve=>{resolveRequest=resolve;});
+  };
+  const polling=h.context.refreshStatus();
+  assert.deepEqual(seen,[['ticket',4],['api',4]]);
+  // A catalog refresh while /api/status is in flight cannot let its old answer match the new epoch.
+  pluginStatus.sync();
+  resolveRequest({comfy_up:false,comfy_url:'http://127.0.0.1:8188',queue:{running:0,pending:0},
+    instance:{id:'local'},plugin_tasks:rows,workflows:[],invalid_workflows:[]});
+  await polling;
+  assert.deepEqual(paths,['/api/status']);
+  assert.equal(seen[2][0],'tasks');
+  assert.deepEqual(JSON.parse(JSON.stringify(seen[2][1])),rows);
+  assert.deepEqual({...seen[2][2]},{epoch:4,instance:'local'});
+  assert.equal(seen[2][3],'local');
+
+  seen.length=0;
+  h.context.api=async path=>{paths.push(path);seen.push(['api']);throw Object.assign(new Error('offline'),{code:'offline'});};
+  await h.context.refreshStatus();
+  assert.equal(seen[0][0],'ticket');
+  const cleared=seen.find(item=>item[0]==='tasks');
+  assert.equal(cleared[1].length,0);
+  assert.deepEqual({...cleared[2]},{epoch:5,instance:'local'});
+  assert.equal(cleared[3],'local');
+  assert.deepEqual(paths,['/api/status','/api/status']);
+  assert.equal(paths.includes('/api/tasks'),false);
+});
+
 // Run the companion's actual state machine without requiring a ComfyUI process.
 function inspectorHarness(base='http://127.0.0.1:8190'){
   const h=harness(), sent=[];
