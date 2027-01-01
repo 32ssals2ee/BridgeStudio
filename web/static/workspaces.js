@@ -179,6 +179,9 @@
       }
       head.onclick=()=>{
         if(group.list.length===1)return choose(group.list[0]);
+        if(current==='gal'&&group.list[0].tab==='gen'&&!small()&&!search.value){
+          return choose(group.list[0]);
+        }
         const next=!section.classList.contains('expanded');
         filter=null;expanded=next?group.title:'';
         for(const other of list.querySelectorAll('.toolGroup')){
