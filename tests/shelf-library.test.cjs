@@ -616,3 +616,27 @@ test('closing the detail aborts the original read before import', async () => {
   assert.deepEqual(h.posts, []);
   assert.deepEqual(h.messages, []);
 });
+
+test('indexed command results open only the selected authorized versioned image', async () => {
+  const h = harness();
+  const tabs = [];
+  h.window.agentBridgePanels = {
+    localAdmin:() => true,
+    list:() => [{id:'intake'}],
+    openTab:tab => tabs.push(tab),
+  };
+  h.app.assets = () => detail;
+  await h.window.openIndexedImage(indexed, indexed.scope);
+  assert.equal(h.opened.length, 1);
+  assert.equal(h.opened[0].source, 'asset');
+  assert.equal(h.opened[0].name, '资源-15.webp');
+  assert.deepEqual(queryOf(h.opened[0].url), {
+    scope:indexed.scope, resource_id:indexed.resource_id, version:indexed.version,
+  });
+  assert.equal(tabs.length, 0);
+
+  assert.throws(() => h.window.openIndexedImage({...indexed, scope:'other'}, indexed.scope), /变化/);
+  h.window.agentBridgePanels.localAdmin = () => false;
+  assert.equal(h.window.openIndexedImage(indexed, indexed.scope), undefined);
+  assert.equal(h.opened.length, 1);
+});

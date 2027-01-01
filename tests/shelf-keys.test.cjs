@@ -219,10 +219,83 @@ test('reserved keys are rejected and blur/navigation cancels capture without hij
   assert.equal(api.keyFor('favorite'), '');
 });
 
+test('workbench shortcuts require modifiers, persist, resolve aliases and reject cross-group conflicts', () => {
+  const h = harness(), api = h.api;
+  const press = (code, mods = {}) => ({code, key: code.startsWith('Key') ? code.slice(3).toLowerCase() : '',
+    ctrlKey:false, altKey:false, metaKey:false, shiftKey:false, ...mods});
+  assert.equal(api.workbenchAction(press('KeyK', {ctrlKey:true})), 'palette');
+  assert.equal(api.workbenchAction(press('KeyK', {metaKey:true})), 'palette');
+  assert.equal(api.workbenchAction(press('KeyK', {ctrlKey:true, altKey:true})), '');
+  assert.equal(api.keyFor('gen'), '');
+  assert.equal(api.setKey('gen', 'KeyG').reason, 'invalid');
+  assert.equal(api.setKey('gen', 'Ctrl+Digit1').reason, 'reserved');
+  assert.equal(api.setKey('gen', 'Ctrl+KeyU').ok, true);
+  assert.equal(api.workbenchAction(press('KeyU', {ctrlKey:true})), 'gen');
+  assert.equal(api.setKey('queue', 'Alt+KeyQ').ok, true);
+  assert.equal(api.setKey('gal', 'Ctrl+Alt+KeyG').ok, true);
+  assert.equal(api.workbenchAction(press('KeyQ', {altKey:true})), 'queue');
+  assert.equal(api.workbenchAction(press('KeyG', {ctrlKey:true, altKey:true})), 'gal');
+  const stored = JSON.parse(h.store.get(api.storageKey)).keys;
+  assert.equal(stored.gen, 'Ctrl+KeyU');
+  assert.equal(stored.queue, 'Alt+KeyQ');
+  assert.equal(stored.gal, 'Ctrl+Alt+KeyG');
+
+  assert.equal(api.setKey('queue', 'Ctrl+KeyU').reason, 'conflict');
+  assert.equal(api.keyFor('gen'), 'Ctrl+KeyU');
+  assert.equal(api.keyFor('queue'), 'Alt+KeyQ');
+  assert.equal(api.setKey('favorite', 'ArrowLeft').reason, 'conflict');
+  assert.equal(api.setKey('favorite', 'Meta+KeyK').reason, 'conflict');
+  assert.equal(api.setKey('palette', 'Meta+KeyK').ok, true);
+  assert.equal(api.workbenchAction(press('KeyK', {ctrlKey:true})), '');
+  assert.equal(api.workbenchAction(press('KeyK', {metaKey:true})), 'palette');
+  assert.equal(api.setKey('favorite', 'Meta+KeyK').reason, 'conflict');
+  api.resetDefaults();
+  assert.equal(h.store.has(api.storageKey), false);
+  assert.equal(api.keyFor('palette'), 'Ctrl+KeyK');
+  assert.equal(api.keyFor('gen'), '');
+  assert.equal(api.actionForEvent({...press('Numpad4'), target:{tagName:'INPUT'}}), '');
+  assert.equal(api.actionForEvent({...press('Numpad4'), isComposing:true}), '');
+});
+
+test('workbench settings render capture, reject conflicts and reset with the shared card', () => {
+  const h = harness(), api = h.api;
+  const host = h.ids.workbenchShortcutList;
+  const status = h.ids.shortcutStatus;
+  const rowFor = label => host.children.find(row => row.children[0].children[0].textContent === label);
+  const rows = () => host.children;
+  assert.equal(rows().length, 4);
+  assert.equal(rowFor('命令与索引搜索').children[1].textContent, 'Ctrl + K');
+  assert.match(rowFor('命令与索引搜索').children[0].children[1].textContent, /⌘ \+ K/);
+  assert.equal(rowFor('打开创作台').children[1].textContent, '未设置');
+  assert.equal(rowFor('打开创作台').children[2].disabled, true);
+
+  rowFor('打开创作台').children[1].click();
+  assert.match(status.textContent, /按下新的快捷键/);
+  assert.equal(rowFor('打开创作台').children[1].focused, true);
+  h.press({key:'G', code:'KeyG', altKey:true});
+  assert.equal(api.keyFor('gen'), 'Alt+KeyG');
+  assert.equal(rowFor('打开创作台').children[1].textContent, 'Alt + G');
+
+  rowFor('打开任务中心').children[1].click();
+  h.press({key:'G', code:'KeyG', altKey:true});
+  assert.match(status.textContent, /已用于/);
+  assert.equal(api.keyFor('queue'), '');
+  h.press({key:'Q', code:'KeyQ'});
+  assert.match(status.textContent, /需要搭配 Ctrl、Alt 或 ⌘/);
+  assert.equal(api.keyFor('queue'), '');
+
+  rowFor('打开创作台').children[2].click();
+  assert.equal(api.keyFor('gen'), '');
+  assert.equal(rowFor('打开创作台').children[1].textContent, '未设置');
+  h.ids.shortcutReset.click();
+  assert.equal(api.keyFor('palette'), 'Ctrl+KeyK');
+  assert.equal(rowFor('命令与索引搜索').children[1].textContent, 'Ctrl + K');
+});
+
 test('settings markup and header gear entry are wired in index.html', () => {
   assert.match(html, /id="headerSettings"[^>]*aria-label="打开设置"/);
   assert.match(html, /<symbol id="bi-gear"/);
-  assert.match(html, /id="shortcutCard"[\s\S]*?id="shortcutReset"[\s\S]*?id="galleryShortcutList"[\s\S]*?id="shortcutStatus"/);
+  assert.match(html, /id="shortcutCard"[\s\S]*?id="shortcutReset"[\s\S]*?id="workbenchShortcutList"[\s\S]*?id="galleryShortcutList"[\s\S]*?id="shortcutStatus"/);
   assert.doesNotMatch(html, /<button data-tab="set"/);
   assert.match(html, /<script src="\/static\/shelf-keys\.js" defer><\/script>/);
   assert.match(html, /id="shelfConfirm"[\s\S]*?id="shelfConfirmOk"[\s\S]*?回车确认/);

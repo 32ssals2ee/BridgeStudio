@@ -1,13 +1,16 @@
 """隔离 SQLite 库，按真实入库流程核对资源筛选、计数与游标。"""
+import json
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from test_assets import AssetIndex, png
-from intake_core import catalog
+from intake_core import catalog, catalog_query
 from intake_core.errors import CliError
 
 
@@ -20,6 +23,28 @@ class CatalogQueryTests(unittest.TestCase):
 
     def page(self, **payload):
         return catalog.page(self.index, payload, 'test-scope')
+
+    def quick(self, q, *, limit=24, cursor=None, scope='test-scope', checkpoint=None):
+        payload = {'view': 'image', 'filters': {'q': q}, 'limit': limit}
+        if cursor is not None:
+            payload['cursor'] = cursor
+        prepared = catalog_query.prepare(payload, 'quick:' + scope)
+        with closing(sqlite3.connect(self.index.database)) as db:
+            db.row_factory = sqlite3.Row
+            high = db.execute('SELECT max(after_seq) FROM catalog_progress').fetchone()[0] if checkpoint is None else checkpoint
+            return catalog_query.quick_page(db, prepared, scope, high)
+
+    def ordered_rows(self, count, *, style=None):
+        rows = [self.index.import_image(
+            png(2, 2, i), **({'style': style(i)} if style else {}),
+        ) for i in range(count)]
+        with self.index._transaction(write=True) as db:
+            for i, row in enumerate(rows):
+                row['resource_id'] = f'{i + 1:032x}'
+                db.execute('UPDATE assets SET created_at=?,resource_id=? WHERE id=?',
+                           (f'2026-01-01 00:00:{i:02d}', row['resource_id'], row['id']))
+        self.page()
+        return rows
 
     def assert_matches(self, expected, **filters):
         page = self.page(filters=filters)
@@ -159,6 +184,60 @@ class CatalogQueryTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 'bad_param')
         with self.index._transaction() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog_items'").fetchone())
+
+    def test_quick_page_caps_results_and_requires_manual_cursor_for_older_matches(self):
+        rows = self.ordered_rows(
+            18, style=lambda i: {'positive': 'needle' if i >= 3 else 'other', 'source': 'test'},
+        )
+        first = self.quick('needle', limit=160)
+        self.assertEqual((len(first['items']), first['scanned']), (12, 12))
+        self.assertTrue(first['next_cursor'])
+        self.assertEqual(len({item['resource_id'] for item in first['items']}), 12)
+        for item in first['items']:
+            self.assertEqual(set(item), {'scope', 'resource_id', 'version', 'kind',
+                                         'slug', 'caption', 'last_status'})
+            self.assertEqual((item['scope'], item['kind']), ('test-scope', 'image'))
+
+        second = self.quick('needle', limit=160, cursor=first['next_cursor'])
+        self.assertEqual((len(second['items']), second['scanned'], second['next_cursor']), (3, 6, None))
+        seen = {item['resource_id'] for item in first['items'] + second['items']}
+        self.assertEqual(seen, {row['resource_id'] for row in rows[3:]})
+
+        with self.assertRaises(CliError) as changed:
+            catalog_query.prepare(
+                {'view': 'image', 'filters': {'q': 'other'}, 'limit': 160, 'cursor': first['next_cursor']},
+                'quick:test-scope',
+            )
+        self.assertEqual(changed.exception.code, 'bad_param')
+        with self.assertRaises(CliError) as foreign:
+            catalog_query.prepare(
+                {'view': 'image', 'filters': {'q': 'needle'}, 'limit': 160, 'cursor': first['next_cursor']},
+                'quick:another-scope',
+            )
+        self.assertEqual(foreign.exception.code, 'bad_param')
+
+        self.index.import_image(png(2, 2, 99), style={'positive': 'needle', 'source': 'test'})
+        self.page()
+        with self.assertRaises(CliError) as stale:
+            self.quick('needle', limit=160, cursor=first['next_cursor'])
+        self.assertEqual(stale.exception.code, 'version_conflict')
+
+    def test_quick_page_scans_bounded_window_without_matches_then_continues_on_next_page(self):
+        self.ordered_rows(30)
+        first = self.quick('no-such-needle', limit=24)
+        self.assertEqual((first['indexed_only'], first['scope'], first['items'], first['scanned']),
+                         (True, 'test-scope', [], 24))
+        self.assertTrue(first['next_cursor'])
+        second = self.quick('no-such-needle', limit=24, cursor=first['next_cursor'])
+        self.assertEqual((second['items'], second['scanned'], second['next_cursor']), ([], 6, None))
+        for payload in (
+            {'view': 'resource', 'filters': {'q': 'needle'}, 'limit': 24},
+            {'view': 'image', 'filters': {'q': 'needle', 'status': 'available'}, 'limit': 24},
+            {'view': 'image', 'filters': {'q': 'needle'}, 'limit': 24, 'sort': 'oldest'},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(CliError) as bad:
+                catalog.quick_search(self.index.database, payload, 'test-scope')
+            self.assertEqual(bad.exception.code, 'bad_param')
 
 
 if __name__ == '__main__':
