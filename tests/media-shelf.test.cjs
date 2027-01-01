@@ -3180,3 +3180,309 @@ test('gallery page preview cache enforces an 8 MiB ceiling on rollback reuse', a
   assert.equal(g.fresh.length, 36, 'evicted rollback entries are fetched again instead of retained');
   assert.equal(g.activeUrls(), 12);
 });
+
+function thumbnailRetryHarness() {
+  const h = harness(), grid = h.context.ShelfGrid;
+  const timers = new Map();
+  let nextTimer = 0, created = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++nextTimer;
+    timers.set(id, {fn, delay, id});
+    return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  h.context.URL = {
+    createObjectURL: () => `blob:retry-${++created}`,
+    revokeObjectURL() {},
+  };
+  const requests = [], errors = [];
+  h.context.fetch = (url, {signal}) => new Promise((resolve, reject) => {
+    const record = {url, signal, resolve, reject};
+    requests.push(record);
+    signal.addEventListener('abort', () => {
+      record.aborted = true;
+      reject(Object.assign(new Error('aborted'), {name: 'AbortError'}));
+    }, {once: true});
+  });
+  async function flush() {
+    for (let index = 0; index < 12; index++) await turn();
+  }
+  async function nextTimerStep() {
+    await flush();
+    if (!timers.size) return false;
+    const timer = [...timers.values()].sort((a, b) => a.delay - b.delay || a.id - b.id)[0];
+    timers.delete(timer.id);
+    timer.fn();
+    await flush();
+    return true;
+  }
+  async function drain(limit = 40) {
+    await flush();
+    for (let guard = 0; guard < limit && timers.size; guard++) await nextTimerStep();
+    await flush();
+  }
+  function response(record, status, body = {ok: false, error: {code: 'internal_error'}}) {
+    record.resolve({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+      blob: async () => ({size: 0, type: 'image/webp'}),
+    });
+  }
+  function blob(record, size = 32) {
+    record.resolve({
+      ok: true, status: 200,
+      json: async () => ({ok: true}),
+      text: async () => '',
+      blob: async () => ({size, type: 'image/webp'}),
+    });
+  }
+  function image(size = 320) {
+    const img = new Element('img');
+    img.onerror = () => errors.push(img);
+    const position = {index: 0, visible: true};
+    const url = `/api/gallery/thumb?scope=A&relative=g5roll_scroll_067_cobalt_halo.png&version=v1&size=${size}`;
+    grid.image(img, url, size === 640, {
+      slots: 2, index: 0, first: true, position,
+      ref: {scope: 'A', relative: 'g5roll_scroll_067_cobalt_halo.png', version: 'v-1'},
+    });
+    return {img, position};
+  }
+  return {h, grid, timers, requests, errors, flush, nextTimerStep, drain, response, blob, image,
+    created: () => created};
+}
+
+function trackWindowTimers(h) {
+  const timers = new Set();
+  h.context.setTimeout = (fn, delay = 0) => {
+    let id;
+    id = setTimeout(() => { timers.delete(id); fn(); }, delay);
+    timers.add(id);
+    return id;
+  };
+  h.context.clearTimeout = id => { timers.delete(id); clearTimeout(id); };
+  return () => { for (const id of timers) clearTimeout(id); timers.clear(); };
+}
+
+test('gallery retries one visible graded thumbnail after transient network, gateway and empty failures', async () => {
+  const cases = [
+    ['network', 320, record => record.reject(new TypeError('Failed to fetch'))],
+    ['503', 320, record => record.resolve({
+      ok: false, status: 503, json: async () => ({ok: false, error: {code: 'unavailable'}}),
+      text: async () => '{"ok":false,"error":{"code":"unavailable"}}', blob: async () => ({size: 0}),
+    })],
+    ['408', 320, record => record.resolve({
+      ok: false, status: 408, json: async () => ({ok: false, error: {code: 'timeout'}}),
+      text: async () => '{"ok":false,"error":{"code":"timeout"}}', blob: async () => ({size: 0}),
+    })],
+    ['400-io_error', 320, record => record.resolve({
+      ok: false, status: 400, json: async () => ({ok: false, error: {code: 'io_error'}}),
+      text: async () => '{"ok":false,"error":{"code":"io_error"}}', blob: async () => ({size: 0}),
+    })],
+    ['400-storage_error', 640, record => record.resolve({
+      ok: false, status: 400, json: async () => ({ok: false, error: {code: 'storage_error'}}),
+      text: async () => '{"ok":false,"error":{"code":"storage_error"}}', blob: async () => ({size: 0}),
+    })],
+    ['empty', 640, record => record.resolve({
+      ok: true, status: 200, json: async () => ({ok: true}), text: async () => '',
+      blob: async () => ({size: 0, type: 'image/webp'}),
+    })],
+  ];
+  for (const [name, size, fail] of cases) {
+    const t = thumbnailRetryHarness();
+    const {img} = t.image(size);
+    await t.drain();
+    assert.equal(t.requests.length, 1, name + ' starts one thumbnail read');
+    fail(t.requests[0]);
+    await t.flush();
+    assert.equal(t.errors.length, 0, name + ' keeps the tile recoverable before the retry');
+    while (t.timers.size && t.requests.length < 2) await t.nextTimerStep();
+    assert.equal(t.requests.length, 2, name + ' retries once in the same thumbnail queue');
+    assert.equal(t.requests[1].url, t.requests[0].url, name + ' retries the same graded URL');
+    t.blob(t.requests[1]);
+    await t.drain();
+    assert.equal(t.errors.length, 0, name + ' clears the transient failure');
+    assert.equal(img.src, 'blob:retry-1');
+    assert.equal(t.created(), 1);
+    assert.equal(t.grid.reading(), false);
+  }
+});
+
+test('gallery never retries non-transient thumbnail rejections or repeats a second transient failure', async () => {
+  const rejected = [
+    [401, {ok: false, error: {code: 'unauthorized'}}],
+    [403, {ok: false, error: {code: 'forbidden'}}],
+    [404, {ok: false, error: {code: 'not_found'}}],
+    [409, {ok: false, error: {code: 'conflict'}}],
+    [400, {ok: false, error: {code: 'bad_param'}}],
+  ];
+  for (const [status, body] of rejected) {
+    const t = thumbnailRetryHarness();
+    t.image();
+    await t.drain();
+    t.response(t.requests[0], status, body);
+    await t.drain();
+    assert.equal(t.requests.length, 1, status + ' must not retry');
+    assert.equal(t.errors.length, 1);
+    assert.equal(t.created(), 0);
+    assert.equal(t.grid.reading(), false);
+  }
+  const twice = thumbnailRetryHarness();
+  twice.image();
+  await twice.drain();
+  twice.response(twice.requests[0], 500);
+  await twice.drain();
+  assert.equal(twice.requests.length, 2, 'the first transient error earns exactly one retry');
+  twice.response(twice.requests[1], 500);
+  await twice.drain();
+  assert.equal(twice.requests.length, 2, 'a failed retry is final');
+  assert.equal(twice.errors.length, 1);
+  assert.equal(twice.grid.reading(), false);
+});
+
+test('gallery clears a pending thumbnail retry on release and rechecks visibility before retrying', async () => {
+  const released = thumbnailRetryHarness();
+  const first = released.image();
+  await released.drain();
+  released.requests[0].reject(new TypeError('Failed to fetch'));
+  await released.flush();
+  released.grid.release(first.img);
+  assert.equal(first.img.src, '');
+  await released.drain();
+  assert.equal(released.requests.length, 1, 'release clears the scheduled retry timer');
+  assert.equal(released.errors.length, 0, 'a released tile must not show an error later');
+  assert.equal(released.grid.reading(), false);
+
+  const hidden = thumbnailRetryHarness();
+  const second = hidden.image();
+  await hidden.drain();
+  hidden.requests[0].reject(new TypeError('Failed to fetch'));
+  await hidden.flush();
+  second.position.visible = false;
+  await hidden.drain();
+  assert.equal(hidden.requests.length, 1, 'a tile hidden before the retry fire time is not retried');
+  assert.equal(hidden.errors.length, 1);
+  assert.equal(hidden.grid.reading(), false);
+});
+
+test('gallery thumbnail rollback never bypasses a failing batch permission check with a fresh GET', async () => {
+  const g = thumbnailGridHarness();
+  g.view.set(g.items, 0);
+  await g.settle();
+  assert.equal(g.fresh.length, 12);
+  g.scrollTo(800);
+  await g.settle();
+  const checks = g.checks.length;
+  let batchCalls = 0;
+  g.h.context.api = async (path, options) => {
+    assert.equal(path, '/api/gallery/thumb-check');
+    assert.equal(options.method, 'POST');
+    batchCalls++;
+    throw new TypeError('network unavailable');
+  };
+  g.scrollTo(0);
+  await g.settle();
+  assert.equal(g.fresh.length, 24, 'cached rollback must never silently fetch a fresh image');
+  assert.ok(batchCalls >= 1);
+  assert.equal(g.checks.length, checks, 'failed permission batches never reach readable=true');
+  assert.equal(g.errors.length, 12);
+  assert.equal(g.activeUrls(), 0);
+});
+
+test('gallery shared retry keeps one same-image read for remaining visible consumers', async () => {
+  const t = thumbnailRetryHarness();
+  const first = new Element('img'), second = new Element('img');
+  const errors = [];
+  first.onerror = () => errors.push('first');
+  second.onerror = () => errors.push('second');
+  const position = {index: 0, visible: true};
+  const url = '/api/gallery/thumb?scope=A&relative=g5roll_scroll_067_cobalt_halo.png&version=v-1&size=320';
+  const queue = index => ({slots: 2, index, first: true, position,
+    ref: {scope: 'A', relative: 'g5roll_scroll_067_cobalt_halo.png', version: 'v-1'}});
+  t.grid.image(first, url, false, queue(0));
+  t.grid.image(second, url, false, queue(1));
+  await t.drain();
+  assert.equal(t.requests.length, 1, 'same URL uses one shared read');
+  t.requests[0].reject(new TypeError('Failed to fetch'));
+  await t.flush();
+  assert.deepEqual(errors, [], 'one transient failure does not fail either shared consumer');
+  t.grid.release(first);
+  while (t.timers.size && t.requests.length < 2) await t.nextTimerStep();
+  assert.equal(t.requests.length, 2, 'remaining visible consumer triggers one shared retry');
+  assert.equal(t.requests[1].url, url);
+  t.blob(t.requests[1]);
+  await t.drain();
+  assert.equal(first.src, '');
+  assert.equal(second.src, 'blob:retry-1');
+  assert.deepEqual(errors, []);
+  assert.equal(t.created(), 1);
+  assert.equal(t.grid.reading(), false);
+});
+
+test('gallery graded cards stay hidden with intact labels until load and hide after the final failure', async () => {
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const item = row('g5roll_scroll_067_cobalt_halo.png', {
+    mtime: 50, url: '',
+    thumb: '/api/gallery/thumb?scope=A&relative=g5roll_scroll_067_cobalt_halo.png&version=v-1',
+  });
+  const h = harness({items: [item]});
+  const clearMainTimers = trackWindowTimers(h);
+  let created = 0;
+  class DomURL extends URL {}
+  DomURL.createObjectURL = () => `blob:dom-${++created}`;
+  DomURL.revokeObjectURL = () => {};
+  h.context.URL = DomURL;
+  const requests = [];
+  h.context.fetch = (url, {signal}) => new Promise((resolve, reject) => {
+    const record = {url, signal, resolve};
+    requests.push(record);
+    signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), {name: 'AbortError'})), {once: true});
+  });
+  await h.load(true);
+  for (let i = 0; i < 100 && !requests.length; i++) await sleep(10);
+  assert.equal(requests.length, 1);
+  const frame = h.frame(0), img = frame.children.find(child => child.tagName === 'IMG');
+  const alt = img.alt, label = frame.getAttribute('aria-label');
+  assert.match(alt, /067/);
+  assert.match(label, /067/);
+  assert.equal(img.style.opacity, '0', 'the graded card waits off-opacity while loading');
+  assert.equal(frame.dataset.unavailable, undefined, 'a pending image is not a broken placeholder');
+  assert.equal(img.hidden, false);
+  requests[0].resolve({
+    ok: true, status: 200,
+    blob: async () => ({size: 32, type: 'image/webp'}),
+  });
+  for (let i = 0; i < 100 && !img.src; i++) await sleep(10);
+  assert.equal(img.src, 'blob:dom-1');
+  assert.equal(img.style.opacity, '0', 'the blob URL is not revealed before decode');
+  img.onload();
+  assert.equal(img.style.opacity, '', 'decode reveals the card');
+  assert.equal(img.alt, alt);
+  assert.equal(frame.getAttribute('aria-label'), label);
+  assert.equal(frame.dataset.unavailable, undefined);
+  clearMainTimers();
+
+  const failed = harness({items: [item]});
+  const clearFailedTimers = trackWindowTimers(failed);
+  let attempts = 0;
+  class FailedURL extends URL {}
+  FailedURL.createObjectURL = () => 'blob:never';
+  FailedURL.revokeObjectURL = () => {};
+  failed.context.URL = FailedURL;
+  failed.context.fetch = async () => {
+    attempts++;
+    return {ok: false, status: 503, json: async () => ({ok: false, error: {code: 'unavailable'}})};
+  };
+  await failed.load(true);
+  const failedFrame = failed.frame(0);
+  for (let i = 0; i < 200 && !failedFrame.dataset.unavailable; i++) await sleep(10);
+  const failedImage = failedFrame.children.find(child => child.tagName === 'IMG');
+  assert.equal(attempts, 2, 'the card retries one transient failure before giving up');
+  assert.equal(failedImage.hidden, true);
+  assert.equal(failedImage.style.opacity, '0', 'a failed card never flashes a broken image');
+  assert.equal(failedFrame.dataset.unavailable, '无法预览');
+  assert.match(failedImage.alt, /067/, 'the accessible image label survives the final failure');
+  assert.match(failedFrame.getAttribute('aria-label'), /067/);
+  clearFailedTimers();
+});
