@@ -1,11 +1,7 @@
-# Hello · 验证 API 1 插件
+# Hello · 旧版 API 1 参考源码
 
-在开发副本根目录运行两次命令，观察同一实例的 `calls` 计数逐次增加。命令会写插件存储。
+这里保存旧版同进程接口的写法，便于迁移既有代码。宿主只发现顶层插件目录，发行包及内置信任名单已移除此示例。复制此目录到插件目录会受外部插件的 API 2 兼容性检查限制。
 
-```powershell
-python -I -B -X utf8 py/main.py hello --name demo
-```
+阅读 [plugin.py](plugin.py) 时，可对照命令更新调用次数、同源路由读取计数、静态资源和生成前后钩子的注册方式。
 
-登录该副本后访问同源的 `GET /api/hello`，检查 `plugin`、`calls` 和 `message`。该路由只读取计数。入口还示范了 `register_static`、`before_run` 和 `after_run`。在插件管理页关闭后，原路由应退出注册，重新启用后可再次查询。
-
-新插件请从[开发指南](../../docs/plugin-dev.md)的 API 2 `textsize` 示例开始。子目录 `wordstats` 是[独立进程示例](../../docs/workers.md)，宿主只自动发现顶层插件。
+新插件请从[开发指南](../../../docs/plugin-dev.md)的 API 2 `textsize` 示例开始。另见[词频示例](../wordstats/plugin.py)和[独立进程说明](../../../docs/workers.md)。

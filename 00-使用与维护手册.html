@@ -13,7 +13,7 @@ code{font:0.91em/1.65 Consolas,monospace;background:var(--wash);padding:.08em .2
 @media(max-width:850px){body{display:flex;flex-direction:column}nav{position:static;max-height:none;order:2;columns:2}main{padding:10px}.cards{grid-template-columns:1fr}header a[href="#contents"]{display:inline-block}}
 @media print{body{display:block;background:white;color:black}nav,.cards,.back,.toc{display:none}section,header{border:none;break-before:page;background:white!important;color:black!important;padding:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}p,a,code,header p,header small,h3,pre,.lang{color:black!important;background:white!important}}
 </style></head>
-<body id="home"><nav id="contents" aria-label="章节目录"><a href="#home"><strong>Bridge Studio</strong> · 首页</a><b>使用</b><a href="#start">安装与首次登录</a><a href="#use">图库、参数与生成</a><a href="#features">测试中心与插件速查</a><a href="#creative-studio">创作中心与分镜</a><a href="#previz-guide">构图预演（试验版）</a><b>维护</b><a href="#desktop">Windows 桌面与后台</a><a href="#care">停机、备份与迁移</a><a href="#fix">按症状排障</a><a href="#restore">更新、卸载与恢复</a><a href="#plugin-manage">插件管理与恢复</a><a href="#security">隐私与登录安全</a><b>AI 助手</b><a href="#ai">交给 AI 的操作指南</a><a href="#workflow-adapt">工作流适配与优化</a><a href="#protocol">标准流协议与错误</a><b>扩展</b><a href="#intake">画风档案库与去重</a><a href="#style">工作流配方</a><a href="#workflow">工作流工具台</a><a href="#lora">LoRA 中心</a><a href="#tag-library">素材中心</a><a href="#previz">构图预演插件</a><a href="#civitai">Civitai 中心</a><a href="#qqcollect">群聊采集器（独立版，试验版）</a><a href="#inbox">群聊采集箱（AstrBot 版）</a><a href="#inspector">ComfyUI 保存与读图</a><a href="#style-recorder">MOSS / K2 画风记录</a><a href="#bridge-share">BridgeShare 分享与接收</a><a href="#bot">AstrBot 适配器</a><b>开发</b><a href="#plugins">插件开发</a><a href="#hello">API 1 兼容示例</a><a href="#kano">平台功能与测试</a><a href="#workers">独立进程</a><a href="#ai-upgrade">给 AI 的版本升级</a><a href="#build">构建与回归</a><a href="#licenses">许可与再分发</a><a href="#changes">版本变更</a></nav><main>
+<body id="home"><nav id="contents" aria-label="章节目录"><a href="#home"><strong>Bridge Studio</strong> · 首页</a><b>使用</b><a href="#start">安装与首次登录</a><a href="#use">图库、参数与生成</a><a href="#features">测试中心与插件速查</a><a href="#creative-studio">创作中心与分镜</a><a href="#previz-guide">构图预演（试验版）</a><b>维护</b><a href="#desktop">Windows 桌面与后台</a><a href="#care">停机、备份与迁移</a><a href="#fix">按症状排障</a><a href="#restore">更新、卸载与恢复</a><a href="#plugin-manage">插件管理与恢复</a><a href="#security">隐私与登录安全</a><b>AI 助手</b><a href="#ai">交给 AI 的操作指南</a><a href="#workflow-adapt">工作流适配与优化</a><a href="#protocol">标准流协议与错误</a><b>扩展</b><a href="#intake">画风档案库与去重</a><a href="#style">工作流配方</a><a href="#workflow">工作流工具台</a><a href="#lora">LoRA 中心</a><a href="#tag-library">素材中心</a><a href="#previz">构图预演插件</a><a href="#civitai">Civitai 中心</a><a href="#qqcollect">群聊采集器（独立版，试验版）</a><a href="#inbox">群聊采集箱（AstrBot 版）</a><a href="#inspector">ComfyUI 保存与读图</a><a href="#style-recorder">MOSS / K2 画风记录</a><a href="#bridge-share">BridgeShare 分享与接收</a><a href="#bot">AstrBot 适配器</a><b>开发</b><a href="#plugins">插件开发</a><a href="#kano">平台功能与测试</a><a href="#workers">独立进程</a><a href="#ai-upgrade">给 AI 的版本升级</a><a href="#build">构建与回归</a><a href="#licenses">许可与再分发</a><a href="#changes">版本变更</a></nav><main>
 <header><small>BRIDGE STUDIO　/　0.33.1　·　离线文档</small><h1>使用与维护手册</h1>
 <p>本地整理素材、保存配方、检查工作流，再按需连接 ComfyUI。阅读本页无需启动程序或登录。按 Ctrl + F 搜索症状或命令。</p>
 <div class="cards">
@@ -290,13 +290,13 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td>Agent 命令入口</td><td><code>agent_gateway</code> 1.0.0</td><td>给本机助手使用；只用标准输入输出，不等同于网页登录。</td></tr>
 <tr><td>框架信息</td><td><code>meta</code> 1.1.0</td><td>核对插件注册与加载情况，不公开完整配置。</td></tr>
 <tr><td>Web 界面</td><td><code>web</code> 1.1.0</td><td>提供浏览器界面；与 Windows 桌面外壳是不同层。</td></tr>
-<tr><td>Hello 示例插件</td><td><code>hello</code> 1.0.0</td><td>验证官方 API 1 兼容入口。第三方插件参见<a href="#workers">进程 SDK</a>。</td></tr>
 <tr><td>模型库</td><td><code>model_hub</code> 1.0.0</td><td>全类型模型扫描、只读共享目录、哈希去重、整理与回收站、Civitai/HuggingFace 检索与统一下载队列。</td></tr>
 <tr><td>文件与终端</td><td><code>console</code> 1.0.0</td><td>本机管理员限定根目录浏览、纯文本编辑（乐观锁+备份）与系统终端入口。</td></tr>
 <tr><td>ComfyUI 原生界面</td><td><code>webui</code> 1.0.0</td><td>桌面版点顶栏 ComfyUI，在独立页签打开当前本机实例。自动检测就绪，返回工作台保留画布，关闭页签不停止服务。可按批次看启动日志；远程实例或网页版用浏览器打开。</td></tr>
 </table>
 <p>外装的 <a href="#inspector">ComfyUI 读图节点</a>、<a href="#style-recorder">画风记录节点</a>和 <a href="#bot">AstrBot 适配器</a>需单独安装。</p>
 <h3 id="features-3">使用提示词库</h3>
+<p>自动化流程中的「检查去重词数」沿用已保存的阈值。工作台在本地按中英文逗号和换行拆分抽到的提示词，合并大小写和连续空白，再统计不同词条。低于阈值时跳过后续步骤。</p>
 <p>在「素材 → 提示词库」搜索正反向提示词或标签，可切换到收藏、手动录入、补充例图、随机抽取或复制。选定工作流后，点「一键重跑」会预检并提交这条提示词，其他参数沿用该工作流的默认配置。提取器和提示词预设的收藏也会出现在全部库中。</p>
 <p>把一张带元数据的图片拖入工作区，选提示词库或画风库，核对识别结果与目标库后入库。PNG 还可以读取内嵌的 ComfyUI 工作流。工作流 JSON 可以直接拖入登记。</p>
 <h3 id="features-4">在测试中心选择来源</h3>
@@ -716,6 +716,7 @@ $a.Hash -eq $b.Hash</code></pre>
 <h3 id="restore-3">源码目录原位维护</h3>
 <p>按<a href="#build">发行指南</a>核对源码包摘要，停机后在目标目录运行 <code>tools/upgrade.py</code>，先加 <code>--dry-run</code> 预览。使用独立配置目录时，沿用启动时的 <code>AGENT_BRIDGE_HOME</code>。工具读取该配置中的 <code>data_dir</code>，按全局 <code>.state/plugin_registry.json</code> 保留已明确卸载的扩展和独立安装的官方扩展。核心组件随主程序更新。需要装回或更新扩展时，见<a href="#plugin-manage">插件管理</a>。</p>
 <p>旧源码版若内置群聊采集器或采集箱，请用新源码包的 <code>tools/upgrade.py</code> 指定旧目录为 <code>--target</code>。预览中的 <code>archived_plugins</code> 会列出与旧清单完全一致的原装目录。执行升级时工具将它们移入升级备份，原实例的配置、历史和过滤规则保留在原位。启动后按需<a href="#plugin-manage">安装同版 QQ 独立包</a>。</p>
+<p>同一预览也会列出符合上述条件的旧版 <code>plugins/hello/</code> 教程目录及其嵌套的词频示例。升级将整个目录移入备份。原插件私有数据保留在实例中。旧版自动化流程的词数检查由工作台直接执行。</p>
 <p>已修改的目录、含额外文件的目录，或使用 <code>--no-backup</code>、<code>--no-prune</code> 时，原目录留在原位。如果旧同进程版仍占用插件名，先备份修改，在插件管理中选择普通「卸载」，保留私有资料，再安装独立包并点「启用」。</p>
 <h3 id="restore-4">安装版卸载与恢复</h3>
 <p>从 Windows「设置 → 应用 → 已安装的应用」搜索 MIMI Studio，或按 Win + R 输入 <code>ms-settings:appsfeatures</code>。选择「卸载」，也可双击原目录的 <code>卸载 Bridge Studio.exe</code>。旧版 Bridge Studio 有自己的卸载条目，两版的卸载器文件名相同。检查产品名、目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。</p>
@@ -1784,7 +1785,7 @@ comfyctl previz refs remove &lt;id&gt;</code></pre>
 <p>通过通用服务接口申请能力、注册 UI、菜单、命令和任务。宿主对每次入库等操作核验权限和作用域。核心不得按扩展 ID、实现目录或私有地址导入、调用、轮询或分支。外部插件在隔离边界内按需加载。关闭时不得启动工作进程、扫描资料、轮询服务或加载模型。</p>
 <p>宿主按插件跟踪注册及资源。停用、卸载或发现目录已移除时撤销入口、命令、监听与任务，默认保留私有数据。初始化失败、异常、超时或崩溃时撤销部分注册，清理进程、线程、监听、计时器、资源及无用缓存。仅停用故障插件，保留一次可诊断的状态和原因，限制重复日志与提示。跨重启保持隔离，等待用户修复后手动重试。核心界面、其他插件和无关生成任务须继续运行。</p>
 <p>第三方插件使用 API 2 和 <a href="#workers">进程 SDK 1</a>。直接复制<a href="examples/plugins/sdk_demo/plugin.py">最小调用示例</a>及其<a href="examples/plugins/sdk_demo/manifest.json">清单</a>即可读取已授权的工作流整理信息。</p>
-<p>以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 <code>plugins/textsize/</code>，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。随包的 <a href="#hello">hello 示例</a>使用官方 API 1 兼容入口。第三方插件需要独立进程版 API 2。</p>
+<p>以下保留旧 API 2 示例作为兼容测试。在独立开发副本创建 <code>plugins/textsize/</code>，将清单和入口分别保存为 UTF-8。示例提供文本计数能力和状态路由，无需 ComfyUI。仓库的 <code>examples/plugins/hello/</code> 仅供阅读旧 API 1 接口。该示例已移出发行包及内置信任名单。</p>
 <h3 id="plugins-2">将旧插件迁移到独立进程</h3>
 <ol>
 <li>按<a href="#plugin-manage">插件管理与恢复</a>备份原实例资料，在独立开发副本核对 API、插件 ID 和数据版本。旧清单省略 <code>api</code> 或声明 API 1 时，先取得作者适配版或迁移入口。只修改版本号或填写 <code>execution: inprocess</code> 无法恢复同进程接口。</li>
@@ -1836,7 +1837,7 @@ def setup(ctx):
     )
     ctx.register_route(&quot;GET&quot;, &quot;/api/textsize/status&quot;, lambda query: {&quot;online&quot;: True})</code></pre>
 <h3 id="plugins-6">验证注册结果</h3>
-<p>启动开发副本，在已登录的浏览器中访问同源的 <code>/api/textsize/status</code>，检查返回的 <code>online</code> 是否为 <code>true</code>。在其他插件的处理函数中调用 <code>plugins.call_capability(&quot;textsize.count&quot;, {&quot;text&quot;: &quot; 雨夜 &quot;}, plugin=&quot;textsize&quot;)[&quot;result&quot;]</code>，结果应为 <code>{&quot;chars&quot;: 2}</code>。使用前先 <code>from agentbridge import plugins</code>。</p>
+<p>启动开发副本，在插件管理中启用 <code>textsize</code>。在已登录的浏览器中访问同源的 <code>/api/textsize/status</code>，检查返回的 <code>online</code> 是否为 <code>true</code>。在其他插件的处理函数中调用 <code>plugins.call_capability(&quot;textsize.count&quot;, {&quot;text&quot;: &quot; 雨夜 &quot;}, plugin=&quot;textsize&quot;)[&quot;result&quot;]</code>，结果应为 <code>{&quot;chars&quot;: 2}</code>。使用前先 <code>from agentbridge import plugins</code>。</p>
 <h3 id="plugins-7">随包同进程模块的工作台面板</h3>
 <p>以下代码仅供发行清单内的同进程模块参考，示意如何挂载模块自己的 <code>static/index.html</code>。上面的第三方 <code>textsize</code> 示例到「验证注册结果」即可，进程 SDK 未提供这两个方法。</p>
 <div class="lang">python</div><pre><code>    ctx.register_static(&quot;/plugin/textsize&quot;, &quot;static&quot;)
@@ -1850,7 +1851,7 @@ def setup(ctx):
 <li>插件是可执行程序，独立进程不是安全沙箱；只加载可信源码。</li>
 </ul>
 <h3 id="plugins-9">运行隔离测试</h3>
-<p>在源码根目录执行下列离线回归。插件管理测试会将上面的两个文件复制到临时目录，验证 API 2 示例和 API 1 的 <code>hello</code> 能加载、调用、重载和关闭。</p>
+<p>在源码根目录执行下列离线回归。插件管理测试在临时目录中验证 API 2 示例的加载、调用、重载和关闭，并用独立夹具验证内置模块的 API 1 兼容性。</p>
 <div class="lang">powershell</div><pre><code>python -I -B -X utf8 tests/offline.py tests/test_static_gates.py
 python -I -B -X utf8 tests/offline.py tests/test_plugin_management.py
 python -I -B -X utf8 tests/offline.py tests/test_merged_host.py
@@ -1897,10 +1898,7 @@ node --test tests/plugin-manage-ui.test.cjs</code></pre>
 <li><strong>本地插件包（K-21）</strong>：<code>POST /api/plugins/install-local</code>（仅本机管理员；<code>{archive_base64, confirm:true, upgrade?:true}</code>）与 <code>POST /api/plugins/rollback</code>（<code>{id, confirm:true}</code>）；zip 需根目录含 <code>manifest.json</code>，严格拒绝链接/特殊文件/重复名/越界/超限，预装内置插件不可覆盖；已通过校验但加载失败时自动撤销安装或回滚上一版。</li>
 <li><strong>路由权限装饰</strong>：对敏感插件路由设置 <code>handler.local_browser_only = True</code>（要求本机回环来源与同源浏览器请求）仍是最低要求；按接口所约定的确认字段核对写入意图，耗时操作使用 <code>ctx.run_task</code> 并提供进度和取消处理。</li>
 <li><strong>诊断</strong>：<code>ctx.log(msg)</code> 写入每插件 300 条环形日志（自动脱敏凭据）；<code>GET /api/plugins/logs</code>、<code>POST /api/plugins/logs/clear</code>、<code>GET /api/plugins/diagnostics</code>、<code>POST /api/plugins/reload</code> 仅限本机管理员。</li>
-</ul></section><section id="hello"><a class="back" href="#home">回到首页 ↑</a><h2>Hello · 验证 API 1 插件</h2><p>在开发副本根目录运行两次命令，观察同一实例的 <code>calls</code> 计数逐次增加。命令会写插件存储。</p>
-<div class="lang">powershell</div><pre><code>python -I -B -X utf8 py/main.py hello --name demo</code></pre>
-<p>登录该副本后访问同源的 <code>GET /api/hello</code>，检查 <code>plugin</code>、<code>calls</code> 和 <code>message</code>。该路由只读取计数。入口还示范了 <code>register_static</code>、<code>before_run</code> 和 <code>after_run</code>。在插件管理页关闭后，原路由应退出注册，重新启用后可再次查询。</p>
-<p>新插件请从<a href="#plugins">开发指南</a>的 API 2 <code>textsize</code> 示例开始。子目录 <code>wordstats</code> 是<a href="#workers">独立进程示例</a>，宿主只自动发现顶层插件。</p></section><section id="kano"><a class="back" href="#home">回到首页 ↑</a><h2>平台功能与测试入口</h2><div class="toc"><a href="#kano-1">需求、实现和限制</a><a href="#kano-2">安全边界</a><a href="#kano-3">离线回归入口</a></div><p>按 K-01 至 K-23 查看功能实现与测试。当前宿主按 <code>manifest.json</code> 的 <code>group: core</code> 识别 15 个核心模块，另有 19 个扩展。未写分组时归入扩展。<a href="#features">插件与使用入口</a></p>
+</ul></section><section id="kano"><a class="back" href="#home">回到首页 ↑</a><h2>平台功能与测试入口</h2><div class="toc"><a href="#kano-1">需求、实现和限制</a><a href="#kano-2">安全边界</a><a href="#kano-3">离线回归入口</a></div><p>按 K-01 至 K-23 查看功能实现与测试。当前宿主按 <code>manifest.json</code> 的 <code>group: core</code> 识别 15 个核心模块，另有 19 个扩展。未写分组时归入扩展。<a href="#features">插件与使用入口</a></p>
 <h3 id="kano-1">需求、实现和限制</h3>
 <table>
 <tr><th>编号</th><th>功能</th><th>实现落点</th><th>状态</th></tr>
@@ -2003,7 +2001,7 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip</code></pre>
 <tr><td>health、cleanup</td><td>引用 provides 中的能力名或填 null。调用者可显式调用，故障回收由宿主完成，卸载保留私有数据</td></tr>
 </table>
 <p>处理器调用 <code>ctx.call_capability(&#x27;workflow.meta&#x27;, {}, plugin=&#x27;workflow&#x27;)</code>，返回 <code>{plugin, name, result}</code>。使用稳定资源 ID 和版本、分页小对象或已提交的任务 ID。设置通过 <code>ctx.settings.get</code> 和 <code>get_all</code> 读取。临时文件写到 <code>ctx.temp_dir()</code>，每次请求结束清理。私有文件用 <code>ctx.facade.fs_write</code> 等门面管理，相对目录为实例下的 <code>.state/plugin_data/&lt;id&gt;</code>。门面文件和外部服务的成功写入独立提交。用户资源由资源服务管理。</p>
-<p>旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。随包 hello 仍由官方 API 1 入口加载。第三方 API 1 插件按<a href="#plugins">旧插件迁移步骤</a>适配，并核对<a href="#plugin-manage">原实例资料</a>。</p>
+<p>旧 API 2 的 JSON 能力、路由、相对导入和业务异常保留。依赖宿主配置、CLI、面板、静态页面、事件、同进程服务或钩子的第三方代码需要改用进程接口。宿主配置与凭据不会作为 SDK 参数发送。第三方 API 1 插件按<a href="#plugins">旧插件迁移步骤</a>适配，并核对<a href="#plugin-manage">原实例资料</a>。</p>
 <h3 id="workers-3">按需启动与外部工具适配</h3>
 <p>在开发副本把 <code>examples/plugins/tag_report</code> 复制到空缺的 <code>plugins/tag_report</code> 并启用。在插件设置中切换「只统计收藏的工作流」。本机管理员或本地脚本调用 <code>plugins.call_capability(&#x27;tag_report.top&#x27;, {}, plugin=&#x27;tag_report&#x27;)[&#x27;result&#x27;]</code>，得到最多十个标签及次数。空白实例返回 <code>[]</code>。示例把已授权的 <code>workflow.meta</code> 结果转换为计数器输入。接入已有工具时，可在处理器内导入工具并转换参数与结果，设置由工作台渲染。<a href="examples/plugins/tag_report/manifest.json">适配清单</a> · <a href="examples/plugins/tag_report/plugin.py">适配入口</a></p>
 <ul>
@@ -2017,8 +2015,8 @@ python -I -B -X utf8 tools/draw_author.py index draw_pick.zip</code></pre>
 <p>结果包含原句柄、<code>storage</code>、<code>collections</code>、<code>tags</code>、<code>preview_ready</code> 以及脱敏的 <code>prompt</code> 和 <code>style</code> 元数据。内容版本陈旧返回 <code>asset_conflict</code>，库不匹配或记录不存在返回 <code>not_found</code>，句柄缺项返回 <code>bad_param</code>。调用者可重新选择后再提交。进程擅自换项、按整数编号或候选条件查询、附加文件路径均按越权处理。停用示例后，原记录仍可由资源服务读取。</p>
 <h3 id="workers-5">运行词频示例</h3>
 <ol>
-<li>在独立开发副本中，把 <code>plugins/hello/wordstats/</code> 复制到空缺的 <code>plugins/wordstats/</code>。确认清单的 <code>id</code> 与顶层目录同名。<a href="plugins/hello/wordstats/manifest.json">示例清单</a></li>
-<li>启动该副本，打开「管理 → 设置 → 插件与账号 → 插件管理」，确认 <code>wordstats</code> 已加载。在已登录的同源上下文向 <code>POST /api/wordstats/count</code> 发送下方 JSON，或由插件调用 <code>wordstats.count</code> 并指定提供方 <code>wordstats</code>。</li>
+<li>词频示例仅保留在开发仓库。在独立开发副本中，把仓库的 <code>examples/plugins/wordstats/</code> 复制到空缺的 <code>plugins/wordstats/</code>。确认清单的 <code>id</code> 与顶层目录同名。</li>
+<li>启动该副本，打开「管理 → 设置 → 插件与账号 → 插件管理」，手动启用 <code>wordstats</code>。在已登录的同源上下文向 <code>POST /api/wordstats/count</code> 发送下方 JSON，或由插件调用 <code>wordstats.count</code> 并指定提供方 <code>wordstats</code>。</li>
 <li>检查结果中 <code>total</code> 为 3、<code>unique</code> 为 2，<code>top</code> 中 <code>rain</code> 出现两次。此示例按中英文逗号和换行拆分，合并大小写与连续空白。<code>limit</code> 默认为 20，允许 1 至 100 的整数。</li>
 </ol>
 <div class="lang">json</div><pre><code>{&quot;text&quot;:&quot;Rain，rain, night&quot;, &quot;limit&quot;:2}</code></pre>
