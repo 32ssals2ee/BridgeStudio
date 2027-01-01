@@ -27,7 +27,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'py'), str(ROOT)]
 
-from agentbridge import config, plugins, registry
+from agentbridge import config, plugins, registry, sqlite_util
 from agentbridge.output import CliError
 from agentbridge.services import batch, batch_ledger, preview_files
 from plugins.creative_studio import workspace as ws
@@ -728,6 +728,58 @@ class PreviewCase(unittest.TestCase):
         for album in covers['albums']:
             self.assertEqual(len(album['images']), 1, album)
             self.assertIn('workRef', album['images'][0])
+
+    def test_g5auto42_preview_collection_and_completion_release_coexist_in_one_recover(self):
+        from agentbridge.comfy import ComfyClient
+
+        targets = [LOOK_A]
+        plan = self.plan(targets)
+        preview_summary = self.submit(
+            targets, token=plan['token'], operation_id='pv-coexist',
+        )
+        self.assertEqual(preview_summary['operation_id'], 'pv-coexist')
+        batch_ledger.recover()
+        with self.api.lock:
+            self.assertEqual([row[1] for row in self.api.pending], ['p1'])
+        self.assertEqual(len(self.api.prompt_calls), 1)
+        self.assertEqual(
+            self.api.rows['p1'][3]['bridge_job_id'],
+            preview_summary['items'][0]['job_id'],
+        )
+        normal = batch_ledger.accept({
+            'operation_id': 'completion-coexist', 'target': 'local',
+            'items': [{'workflow': 'pv', 'params': {'seed': 8}}],
+            'after_complete': {'notify': True, 'release_model': True},
+        })
+        self.assertEqual(normal['after_complete']['state'], 'pending')
+        with batch_ledger._ledger() as db, sqlite_util.immediate_tx(db):
+            changed = db.execute(
+                "UPDATE jobs SET status='completed' WHERE operation_id='completion-coexist'",
+            ).rowcount
+        self.assertEqual(changed, 1)
+        self.api.complete('p1')
+
+        free_calls = []
+
+        def capture_release(_client):
+            free_calls.append({'unload_models': True, 'free_memory': True})
+
+        with patch.object(ComfyClient, 'free_memory', capture_release):
+            batch_ledger.recover()
+        preview_final = batch_ledger.get('pv-coexist')
+        self.assertTrue(preview_final['finished'])
+        self.assertEqual(preview_final['counts'], {'completed': 1})
+        album = self.album(targets, 0)
+        self.assertEqual(len(album['images']), 1)
+        self.assertIs(album['busy'], False)
+        self.assertEqual(
+            self.listed(targets)['batches'][0]['items'][0]['cleanup'], 'done',
+        )
+        completion = batch_ledger.get('completion-coexist')['after_complete']
+        self.assertEqual(completion['notify_state'], 'done')
+        self.assertEqual(completion['release_state'], 'done')
+        self.assertEqual(completion['state'], 'done')
+        self.assertEqual(free_calls, [{'unload_models': True, 'free_memory': True}])
 
     def test_submit_is_idempotent_and_rejects_conflicting_reuse(self):
         targets = [LOOK_B]

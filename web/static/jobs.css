@@ -77,6 +77,12 @@
 #batchPlanDialog label:not([hidden]) { gap:5px; min-width:0; }
 #batchPlanDialog h2 { margin:0; }
 #batchPlanDialog :is(input,select) { width:100%; min-width:0; }
+#batchPlanDialog #batchTimingFields:not([hidden]) { display:grid; gap:12px; }
+#batchPlanDialog #batchAfterFields:not([hidden]) { display:grid; gap:8px; margin:0; padding:12px; border:1px solid var(--line); border-radius:var(--r); }
+#batchPlanDialog #batchAfterFields legend { padding:0 6px; color:var(--dim); }
+#batchPlanDialog label.batch-check { display:flex; align-items:center; gap:8px; cursor:pointer; }
+#batchPlanDialog .batch-check input { width:auto; }
+#batchPlanDialog #batchAfterHint { margin-top:2px; }
 #batchPlanDialog .row { flex-wrap:wrap; justify-content:flex-end; }
 #batchPlanCancel { margin-right:auto; }
 #batchZone { color:var(--dim); font-size:13px; font-variant-numeric:tabular-nums; }

@@ -165,7 +165,9 @@ class ComfyClient:
         cfg = config.load()
         self.base_url = (base_url or cfg["comfy_url"]).rstrip("/")
         # K-17：所有经 ComfyClient 的请求都必须先过远端门禁（回环默认放行）。
-        remote.check_allowed(self.base_url, cfg)
+        instance = next((item for item in cfg.get("instances", [])
+                         if str(item.get("comfy_url") or "").rstrip("/") == self.base_url), None)
+        remote.check_allowed(self.base_url, cfg, instance)
         self.timeout = timeout
         self.client_id = bridge_client_id()
         self._session = _rq().Session()

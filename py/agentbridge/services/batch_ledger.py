@@ -16,7 +16,7 @@ from ..comfy import _MEDIA_KIND
 from ..comfy_media import _safe_filename, _safe_subfolder
 from ..filelock import FileLock
 from ..output import CliError, E_BAD_PARAM, E_VALIDATION, E_WF_INVALID
-from . import batch_schedule, batch_snapshot, preview_jobs, queue, run_api, work_index
+from . import batch_completion, batch_schedule, batch_snapshot, preview_jobs, queue, run_api, work_index
 from .batch_snapshot import encode as _encode
 
 MAX_BATCH = 50
@@ -110,6 +110,7 @@ def _schema(db):
     work_index.schema(db)
     preview_jobs.schema(db)
     batch_schedule.schema(db)
+    batch_completion.schema(db)
     db.execute('PRAGMA user_version=3')
 
 
@@ -146,7 +147,7 @@ def _ledger(capability=None):
     try:
         path = config.global_state_dir('batches') / 'ledger.sqlite3'
         with closing(sqlite_util.connect(path)) as db:
-            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule-previews', _schema)
+            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule-previews-completion', _schema)
             db.row_factory = sqlite3.Row
             yield db
     except (sqlite3.Error, OSError) as exc:
@@ -211,6 +212,7 @@ def _summary(db, operation_id, include_inputs=False, *, ranks=None):
             items.append(item)
         counts = Counter(item['status'] for item in items)
         result.update(batch_schedule.describe(db, batch, counts['accepted'], ranks))
+        result['after_complete'] = batch_completion.describe(db, operation_id)
         if include_inputs:
             request = db.execute('SELECT request FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
             result['request'] = json.loads(request[0])
@@ -373,6 +375,8 @@ def _accept(request, prepared, *, preview=False):
                 raise CliError(E_BAD_PARAM, '作品来源只能由接力服务登记')
             if 'draw' in item and item.get('origin', {}).get('action') not in ('retry', 'reseed'):
                 work_index.validate_draw(item['draw'], len(request['items']), [position])
+        after_complete = (batch_completion.normalize(request['after_complete'])
+                          if 'after_complete' in request else None)
         lock = _lock(operation_id, timeout=30)
         try:
             lock.acquire()
@@ -401,6 +405,8 @@ def _accept(request, prepared, *, preview=False):
                               VALUES(?,?,?,?,?,?,?)''',
                            (operation_id, uuid.uuid4().hex, target, url, time.time(), digest, raw.decode()))
                 batch_schedule.register(db, operation_id, schedule)
+                if after_complete is not None:
+                    batch_completion.register(db, operation_id, after_complete)
                 db.executemany('''INSERT INTO jobs(job_id, operation_id, position, workflow, graph_hash)
                                   VALUES(?,?,?,?,?)''', jobs)
                 snapshots.write(db, request, drafts)
@@ -418,6 +424,22 @@ def reschedule(payload):
         batch = _batch(db, payload.get('operation_id'))
         _target(batch['target'], batch['url'])
         batch_schedule.change(db, batch, payload)
+        return _summary(db, batch['operation_id'])
+
+
+def configure_completion(payload):
+    expected = {'operation_id', 'action', 'after_complete_version', 'notify', 'release_model'}
+    version = payload.get('after_complete_version')
+    if (set(payload) != expected or payload.get('action') != 'after_complete'
+            or type(version) is not int or version < 0
+            or type(payload.get('notify')) is not bool
+            or type(payload.get('release_model')) is not bool):
+        raise CliError(E_BAD_PARAM, '请核对完成后操作参数和版本')
+    with _ledger() as db, sqlite_util.immediate_tx(db):
+        batch = _batch(db, payload['operation_id'])
+        _target(batch['target'], batch['url'])
+        batch_completion.configure(db, batch, notify=payload['notify'],
+                                   release_model=payload['release_model'], version=version)
         return _summary(db, batch['operation_id'])
 
 
@@ -773,4 +795,6 @@ def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list
                 on_originals()
         if not stopping():
             preview_jobs.collect(db, stopping, on_error)
+        if not stopping():
+            batch_completion.collect(db, stopping=stopping, on_error=on_error)
         return results

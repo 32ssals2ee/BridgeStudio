@@ -40,12 +40,21 @@ class Handler(BaseHTTPRequestHandler):
         api = self.server
         path = urlsplit(self.path).path
         api.calls.append(path)
+        if path == '/queue' and getattr(api, 'offline', False):
+            self.close_connection = True
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            return
         if path == '/system_stats':
             self.reply({}, 200 if api.online else 503)
         elif path == '/object_info/Draw':
             self.reply({'Draw': {'input': {'required': {'seed': ['INT', {'max': 999}], 'text': ['STRING']}}}})
         elif path == '/queue':
-            self.reply({'queue_running': api.running, 'queue_pending': api.pending})
+            queue_payload = getattr(api, 'queue_payload', None)
+            self.reply(queue_payload if queue_payload is not None
+                       else {'queue_running': api.running, 'queue_pending': api.pending})
         elif path == '/history':
             self.reply(api.history)
         elif path.startswith('/history/'):
@@ -65,7 +74,18 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(api.upload_receipt)
             return
         body = json.loads(raw)
-        if self.path == '/queue':
+        if self.path == '/free':
+            frees = getattr(api, 'frees', None)
+            if frees is not None:
+                frees.append(body)
+            entered = getattr(api, 'free_entered', None)
+            if entered is not None:
+                entered.set()
+            gate = getattr(api, 'free_gate', None)
+            if gate is not None:
+                gate.wait(5)
+            self.reply({}, getattr(api, 'free_status', 200))
+        elif self.path == '/queue':
             api.pending[:] = [row for row in api.pending if row[1] not in body['delete']]
             self.reply({})
         elif self.path.startswith('/api/jobs/') and self.path.endswith('/cancel'):
@@ -110,6 +130,9 @@ class LedgerTests(unittest.TestCase):
         api.uploads, api.upload_receipt = [], {}
         api.entered, api.release = threading.Event(), threading.Event()
         api.release.set()
+        api.frees, api.offline = [], False
+        api.free_gate, api.free_entered = None, None
+        api.free_status, api.queue_payload = 200, None
         thread = threading.Thread(target=api.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(api.server_close)

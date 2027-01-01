@@ -133,6 +133,18 @@ class BatchGatewayTests(unittest.TestCase):
                 child.wait(timeout=10)
                 timer.cancel()
 
+    def test_gateway_cannot_configure_completion_actions(self):
+        accepted, = self.call(self.submit)
+        payload = dict(self.submit, payload=dict(
+            self.submit['payload'],
+            after_complete={'notify': True, 'release_model': True},
+        ))
+        rejected, = self.call(payload, rc=1)
+        self.assertEqual(rejected['error']['code'], 'bad_param')
+        existing, = self.call(self.query)
+        self.assertEqual(existing['data']['result'], accepted['data']['result'])
+        self.assertNotIn('after_complete', existing['data']['result'])
+
 
 if __name__ == '__main__':
     unittest.main()
