@@ -60,14 +60,20 @@ def setup(ctx):
             store.wardrobe({'rev': p['rev']})
         return result
 
+    def character_export(payload):
+        return character_packages.export_package(store, payload)
+
+    def character_import(payload):
+        return character_packages.import_package(store, payload)
+
     for name, fn in {
         'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
         'previews':Previews(store).execute,
         'character-loras':character_loras,
         'character-history':store.character_history, 'character-version':store.character_version,
         'character-restore':store.character_restore,
-        'character-export':character_packages.export_package,
-        'character-import':character_packages.import_package,
+        'character-export':character_export,
+        'character-import':character_import,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
