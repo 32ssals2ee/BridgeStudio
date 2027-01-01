@@ -18,15 +18,15 @@ import source_release
 DESKTOP = 'tests/test_desktop_lifecycle.py'
 PLUGIN_CHECKS = ('--plugin-discovery', '--plugin-reverse')
 OPTIONAL_SUITES = frozenset({
-    'tests/test_astrbridge.py',
-    'tests/test_group_files.py',
-    'tests/test_qq_process.py',
-    'tests/test_qqcollect.py',
-    'tests/test_qqcollect_http.py',
-    'tests/test_qqinbox.py',
-    'tests/test_qqreceiver.py',
-    'tests/qqcollect.test.cjs',
-    'tests/qqinbox.test.cjs',
+    'optional/tests/test_astrbridge.py',
+    'optional/tests/test_group_files.py',
+    'optional/tests/test_qq_process.py',
+    'optional/tests/test_qqcollect.py',
+    'optional/tests/test_qqcollect_http.py',
+    'optional/tests/test_qqinbox.py',
+    'optional/tests/test_qqreceiver.py',
+    'optional/tests/qqcollect.test.cjs',
+    'optional/tests/qqinbox.test.cjs',
 })
 
 
