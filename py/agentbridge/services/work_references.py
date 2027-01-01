@@ -365,7 +365,7 @@ def recent_usage(db, target, url, result):
     for job_id, workflow, created, raw, references in rows:
         result['jobs'] += 1
         links = json.loads(references)
-        if raw == '' or len(links) > 128:
+        if raw == '' or (raw is None and links) or len(links) > 128:
             result['partial'] = True
         try:
             materials = _used_materials(json.loads(raw or '{}'), links[:128])
