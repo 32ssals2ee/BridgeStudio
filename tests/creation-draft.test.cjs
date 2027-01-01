@@ -10,6 +10,13 @@ const scripts = ['workflow','desk','studio-edits'].map(name =>
 const ref = {scope:'example',resource_id:'r1',version:'v2'};
 const record = (content={},revision=0,draft_id='main') => ({draft_id,revision,format_version:1,content});
 const pause = () => new Promise(resolve=>setImmediate(resolve));
+class RuntimeEvent {
+  constructor(type,options={}){
+    this.type=type;this.bubbles=options.bubbles!==false;this.defaultPrevented=false;this.propagationStopped=false;
+  }
+  preventDefault(){this.defaultPrevented=true;}
+  stopPropagation(){this.propagationStopped=true;}
+}
 
 function service(...records) {
   const documents = new Map(records.map(row=>[row.draft_id,row]));
@@ -34,30 +41,145 @@ function service(...records) {
   return {api,writes,documents};
 }
 
-async function open(store,workflow='demo') {
-  const elements = new Map(), callbacks = new Map(), timers = new Set();
+async function open(store,workflow='demo',options={}) {
+  const elements = new Map(), callbacks = new Map(), timers = new Set(), parts = new Map();
   const state = {wf:null,detail:null};
-  function el(id) {
-    if(!elements.has(id)) elements.set(id,{
-      id, dataset:{}, value:'', hidden:false, children:[], style:{}, classList:{contains:()=>false},
-      append(child){this.children.push(child);}, close(){}, setAttribute(k,v){this[k]=v;},
-      getAttribute(k){return this[k];}, querySelectorAll:()=>[], closest:()=>null,
-      addEventListener(event,fn){callbacks.set(id+' '+event,fn);},
-      set textContent(value){this.text=value;this.children=[];}, get textContent(){return this.text;}
+  const fragmentCalls = [];
+  let fragmentScope = 'scope-workbench', fragmentRows = [
+    {id:1,category:'光影',text:'暖橙侧光'},
+    {id:2,category:'服装',text:'银白外套'}
+  ];
+  let document;
+  function makeNode(key,tag='DIV') {
+    const node = {
+      _key:key,tagName:String(tag).toUpperCase(),dataset:{},value:'',hidden:false,disabled:false,
+      readOnly:false,children:[],style:{},attributes:{},listeners:{},parentNode:null,
+      ownerDocument:document,isConnected:true,open:false,inert:false,scrollTop:0,
+      selectionStart:0,selectionEnd:0,type:'',checked:false,
+      classList:{contains:()=>false,toggle(){},add(){},remove(){}},
+      append(...children){
+        for(const child of children){
+          if(child && typeof child==='object')child.parentNode=this;
+          this.children.push(child);
+        }
+      },
+      appendChild(child){this.append(child);return child;},
+      replaceChildren(...children){
+        for(const child of this.children)if(child)child.parentNode=null;
+        this.children=[];this.append(...children);
+      },
+      remove(){
+        if(!this.parentNode)return;
+        const index=this.parentNode.children.indexOf(this);
+        if(index>=0)this.parentNode.children.splice(index,1);
+        this.parentNode=null;this.isConnected=false;
+      },
+      contains(other){for(let cursor=other;cursor;cursor=cursor.parentNode)if(cursor===this)return true;return false;},
+      showModal(){this.open=true;},
+      close(){this.open=false;if(typeof this.onclose==='function')this.onclose();},
+      focus(){document.activeElement=this;this.dispatchEvent(new RuntimeEvent('focusin',{bubbles:true}));},
+      click(){if(!this.disabled&&typeof this.onclick==='function')return this.onclick({});},
+      setAttribute(name,value){this.attributes[name]=String(value);if(name==='id')this.id=value;else this[name]=String(value);},
+      getAttribute(name){return Object.hasOwn(this.attributes,name)?this.attributes[name]:(this[name]??null);},
+      querySelector(selector){return selector==='[data-k]'?this.children.find(child=>child?.dataset?.k!==undefined)||null:null;},
+      querySelectorAll(){return [];},
+      matches(selector){
+        const parts=String(selector).split(',').map(value=>value.trim());
+        return (this.id&&parts.some(value=>value==='#'+this.id))||
+          (this.tagName==='TEXTAREA'&&this.dataset.k!==undefined&&parts.some(value=>value.includes('textarea[data-k]')));
+      },
+      closest(selector){
+        for(let cursor=this;cursor;cursor=cursor.parentNode){
+          if(selector==='[hidden]'&&cursor.hidden)return cursor;
+          if(selector==='[data-fkey]'&&cursor.dataset?.fkey!==undefined)return cursor;
+        }
+        return null;
+      },
+      addEventListener(type,fn){
+        (this.listeners[type]||=([])).push(fn);
+        if(typeof this._key==='string')callbacks.set(this._key+' '+type,fn);
+      },
+      dispatchEvent(event){
+        if(!event.target)event.target=this;
+        for(let cursor=this;cursor;){
+          event.currentTarget=cursor;
+          if(typeof cursor['on'+event.type]==='function')cursor['on'+event.type](event);
+          for(const fn of cursor.listeners?.[event.type]||[])fn(event);
+          if(!event.bubbles||event.propagationStopped||cursor===document)break;
+          cursor=cursor.parentNode||cursor.ownerDocument;
+        }
+        return !event.defaultPrevented;
+      },
+      setRangeText(replacement,start,end,mode='preserve'){
+        const value=String(this.value??''),from=Math.max(0,Math.min(start,value.length)),to=Math.max(from,Math.min(end,value.length));
+        this.value=value.slice(0,from)+replacement+value.slice(to);
+        const caret=from+replacement.length;
+        this.selectionStart=mode==='start'||mode==='select'?from:caret;
+        this.selectionEnd=mode==='start'?from:caret;
+      },
+      setSelectionRange(start,end=start){this.selectionStart=start;this.selectionEnd=end;},
+      checkVisibility(){
+        if(this.hidden||this.disabled||!this.isConnected)return false;
+        for(let cursor=this.parentNode;cursor;cursor=cursor.parentNode){
+          if(cursor.hidden||cursor.style?.display==='none'||cursor.style?.visibility==='hidden')return false;
+        }
+        return true;
+      },
+      set textContent(value){this.text=String(value);for(const child of this.children)if(child)child.parentNode=null;this.children=[];},
+      get textContent(){return (this.text||'')+this.children.map(child=>typeof child==='string'?child:(child?.textContent||'')).join('');}
+    };
+    let idValue=typeof key==='string'?key.replace(/^#/,''):'';
+    Object.defineProperty(node,'id',{
+      get:()=>idValue,
+      set:value=>{
+        idValue=String(value||'');
+        if(idValue){elements.set('#'+idValue,node);elements.set(idValue,node);}
+      }
     });
+    if(idValue){elements.set('#'+idValue,node);elements.set(idValue,node);}
+    return node;
+  }
+  const parents={
+    '#positive':'#tab-gen','#negative':'#tab-gen','#promptParts':'#params','#params':'#tab-gen',
+    '#promptBox':'#tab-gen','#genbar':'#tab-gen','#undoDraft':'#promptBox','#clearDraft':'#promptBox',
+    '#promptFragmentOpen':'#promptBox'
+  };
+  function el(id) {
+    if(!elements.has(id)){
+      const tag=id==='#positive'||id==='#negative'?'TEXTAREA':id==='#promptFragmentOpen'||id==='#undoDraft'?'BUTTON':'DIV';
+      const node=makeNode(id,tag);elements.set(id,node);
+      if(parents[id])node.parentNode=el(parents[id]);
+    }
     return elements.get(id);
   }
   const fields = new Map();
-  const document = {
-    createElement:()=>el(Symbol()),addEventListener:(name,fn)=>callbacks.set(name,fn),
+  function descendants(node){
+    return node.children.flatMap(child=>child&&typeof child==='object'?[child,...descendants(child)]:[]);
+  }
+  document = {
+    listeners:{},activeElement:null,
+    createElement:tag=>makeNode(Symbol(),tag),
+    getElementById:id=>el('#'+id),
+    addEventListener(name,fn){
+      (document.listeners[name]||=([])).push(fn);
+      callbacks.set(name,fn);
+    },
     querySelectorAll:selector=>{
       if(selector==='#params [data-k]') return [...fields.values()];
+      if(selector==='#promptParts [data-k]'||selector==='#promptParts textarea[data-k]') return [...parts.values()];
+      if(selector==='#params [data-fkey]') return descendants(el('#params')).filter(node=>node.dataset.fkey!==undefined);
+      if(selector==='#promptParts [data-fkey]') return descendants(el('#promptParts')).filter(node=>node.dataset.fkey!==undefined);
+      if(selector==='#positive,#negative,#promptParts textarea[data-k]') return [el('#positive'),el('#negative'),...parts.values()];
+      if(selector==='#params select[data-k="mode"]') return [fields.get('mode')].filter(Boolean);
       if(selector==='[data-seed]') return [...fields.values()].filter(input=>'seed' in input.dataset);
       return [];
-    }
+    },
+    querySelector(selector){return document.querySelectorAll(selector)[0]||null;}
   };
+  document.body=el('#body');document.activeElement=document.body;
   const context = vm.createContext({
-    state,document,$:el,structuredClone,esc:String,confirm:()=>true,updateSubmit(){},Blob,
+    state,document,location:{origin:'http://localhost'},$:el,structuredClone,esc:String,
+    confirm:()=>true,updateSubmit(){},Blob,Event:RuntimeEvent,
     agentBridgePanels:{ready:()=>true,localAdmin:()=>true},
     addEventListener:(name,fn)=>callbacks.set(name,fn),toast(){},
     setTimeout:fn=>{timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn),
@@ -74,12 +196,36 @@ async function open(store,workflow='demo') {
             {key:'moss',type:'loras',node:'2',input:'loras',variants:['dual','moss']},
             {key:'k2',type:'loras',node:'3',input:'loras',variants:['dual','k2']});
         }
+        if(id==='fragments'){
+          detail.variant_field='mode';
+          detail.fields.push({key:'mode',type:'select',default:'a',choices:[{value:'a'},{value:'b'}]},
+            {key:'positive_part',type:'textarea',section:'提示词'},
+            {key:'negative_part',type:'textarea',section:'提示词'},
+            {key:'variant_part',type:'textarea',section:'提示词',variants:['a']});
+        }
         return detail;
       }
       if(path==='/api/studio/draft'){
         const {workflow,action} = JSON.parse(options.body);
         assert.equal(action,undefined);
         return {rev:0,fingerprint:'graph-'+workflow};
+      }
+      if(path.startsWith('/api/intake/prompts/fragments')){
+        const url=new URL(path,'http://localhost');
+        const body=options?.body?JSON.parse(options.body):{};
+        fragmentCalls.push({path:url.pathname,method:options?.method,body});
+        if(url.pathname==='/api/intake/prompts/fragments/save'){
+          if(body.scope!==fragmentScope)throw Error('提示词片段库已切换，请刷新。');
+          const duplicate=fragmentRows.some(row=>row.text===body.text&&row.category===body.category);
+          if(!duplicate)fragmentRows.push({id:fragmentRows.length+1,category:body.category,text:body.text});
+          return {created:!duplicate,scope:fragmentScope,item:fragmentRows.at(-1)};
+        }
+        const query=String(body.q||'').toLowerCase(),category=String(body.category||'');
+        const offset=Number(body.offset||0),limit=Number(body.limit||24);
+        const matches=fragmentRows.filter(row=>(!category||row.category===category)&&
+          (!query||row.text.toLowerCase().includes(query)));
+        return {scope:fragmentScope,items:matches.slice(offset,offset+limit),total:matches.length,
+          categories:['光影','服装','表情','构图']};
       }
       return store.api(path,options);
     }
@@ -88,13 +234,19 @@ async function open(store,workflow='demo') {
   for(const script of scripts) script.runInContext(context);
   // Only replace the HTML builder. Use actual switch, apply, collect and LoRA paths.
   context.renderParams = detail=>{
-    fields.clear();
+    fields.clear();parts.clear(),el('#promptParts').replaceChildren();
     for(const f of detail.fields.slice(2)){
       if(f.type==='loras') continue;
-      const input=el(Symbol()); input.dataset.k=f.key;
+      if(f.type==='textarea'&&f.section==='提示词'){
+        const group=document.createElement('div');group.dataset.fkey=f.key;
+        const input=document.createElement('textarea');input.dataset.k=f.key;
+        group.append(input);el('#promptParts').append(group);parts.set(f.key,input);continue;
+      }
+      const input=document.createElement(f.type==='select'?'SELECT':f.type==='textarea'?'TEXTAREA':'INPUT');
+      input.dataset.k=f.key;
       if(f.type==='select'){
         input.value=f.default;
-        input.options=['dual','moss','k2'].map(value=>({value}));
+        input.options=(f.choices||['dual','moss','k2'].map(value=>({value}))).map(row=>({...row}));
       }
       if(f.type==='seed') {
         input.dataset.seed='';input.value='1';
@@ -106,6 +258,13 @@ async function open(store,workflow='demo') {
     el('#positive').value='default';el('#negative').value='';context.setEmptyNegative();
   };
   el('#copies').value='1';el('#seedPlan').value='fixed';
+  el('#instanceSel').value='instance-a';
+  if(options.fragments){
+    new vm.Script(readFileSync(join(__dirname,'../plugins/intake/static/prompt-fragments.js'),'utf8'),
+      {filename:'prompt-fragments-ui.js'}).runInContext(context);
+    new vm.Script(readFileSync(join(__dirname,'../web/static/prompt-fragments.js'),'utf8'),
+      {filename:'prompt-fragments.js'}).runInContext(context);
+  }
   if(workflow) await context.selectWf(workflow);
   assert.equal(state.wf,workflow);
   function action(label){
@@ -113,7 +272,7 @@ async function open(store,workflow='demo') {
     assert.ok(button,label);
     return button.onclick();
   }
-  return {context,state,el,fields,callbacks,timers,action,draft:context.MimiDraft};
+  return {context,state,el,fields,parts,callbacks,timers,action,draft:context.MimiDraft,document,fragmentCalls};
 }
 
 test('select a workflow, save an incomplete edit, reopen and retain seeds, images, selections and LoRA state',async()=>{
@@ -967,4 +1126,162 @@ test('cross-area references retain version and unavailable status without storin
   await next.draft.ready();
   assert.deepEqual(next.draft.snapshot().content.references,[{...ref,last_status:'missing'}]);
   assert.match(next.el('#promptBox').children.at(-1).textContent,/已保留引用/);
+});
+
+function fragmentButton(root,label){
+  const pending=[root];
+  while(pending.length){
+    const node=pending.shift();
+    if(node.tagName==='BUTTON'&&node.textContent.trim()===label)return node;
+    pending.push(...node.children.filter(child=>child&&typeof child==='object'));
+  }
+  return null;
+}
+
+const settleFragments=async()=>{for(let index=0;index<8;index++)await pause();};
+
+async function openFragments(store=service()){
+  const h=await open(store,'fragments',{fragments:true});
+  await h.draft.ready();
+  await settleFragments();
+  return h;
+}
+
+async function flushDraft(h){
+  for(const timer of [...h.timers]){
+    h.timers.delete(timer);
+    timer();
+  }
+  await pause();
+  await pause();
+}
+
+test('workbench chooser prefills a selection, inserts at its end, and undo restores the saved draft',async()=>{
+  const store=service(),h=await openFragments(store),original='头部选择尾部';
+  h.el('#positive').value=original;
+  h.el('#positive').setSelectionRange(2,4);
+  h.el('#positive').focus();
+  h.el('#promptFragmentOpen').click();
+  await settleFragments();
+  const dialog=h.document.getElementById('prompt-fragments-dialog');
+  assert.ok(dialog&&dialog.open);
+  assert.equal(h.document.getElementById('pf-save-text').value,'选择');
+  assert.equal(h.fragmentCalls[0].path,'/api/intake/prompts/fragments');
+  assert.equal(h.fragmentCalls[0].method,'POST');
+  assert.equal(h.fragmentCalls[0].body.scope,undefined);
+  const insert=fragmentButton(h.document.getElementById('pf-list'),'插入');
+  assert.ok(insert&&!insert.disabled);
+  insert.click();
+  await pause();
+  assert.equal(h.el('#positive').value,'头部选择暖橙侧光尾部');
+  assert.equal(h.el('#positive').selectionStart,'头部选择暖橙侧光'.length);
+  assert.equal(h.el('#positive').selectionEnd,h.el('#positive').selectionStart);
+  assert.equal(h.el('#undoDraft').disabled,false);
+  insert.click();
+  assert.equal(h.el('#positive').value,'头部选择暖橙侧光尾部');
+  await flushDraft(h);
+  assert.equal(store.writes.at(-1).content.params.text,'头部选择暖橙侧光尾部');
+
+  const reopened=await openFragments(store);
+  assert.equal(reopened.el('#positive').value,'头部选择暖橙侧光尾部');
+  h.el('#undoDraft').onclick();
+  assert.equal(h.el('#positive').value,original);
+  assert.equal(h.el('#undoDraft').disabled,true);
+  await flushDraft(h);
+  const afterUndo=await openFragments(store);
+  assert.equal(afterUndo.el('#positive').value,original);
+});
+
+test('workbench chooser inserts into positive, negative, and prompt-part fields at the saved caret',async()=>{
+  const h=await openFragments(),fragment='暖橙侧光';
+  for(const [key,initial,start] of [
+    ['positive','甲乙丙',1],['negative','左中右',2],
+    ['positive_part','开头结尾',2],['negative_part','AB',0]
+  ]){
+    const field=key.startsWith('positive_part')||key==='negative_part'?h.parts.get(key):h.el('#'+key);
+    assert.ok(field,key+' exists');
+    field.value=initial;field.setSelectionRange(start,start);field.focus();
+    h.el('#promptFragmentOpen').click();
+    await settleFragments();
+    const insert=fragmentButton(h.document.getElementById('pf-list'),'插入');
+    assert.ok(insert&&!insert.disabled,key+' has an enabled insert action');
+    insert.click();
+    await pause();
+    assert.equal(field.value,initial.slice(0,start)+fragment+initial.slice(start));
+    assert.equal(field.selectionStart,start+fragment.length);
+    assert.equal(field.selectionEnd,field.selectionStart);
+    h.el('#undoDraft').onclick();
+    assert.equal(field.value,initial);
+  }
+});
+
+test('workbench fragments save selected text with the active scope',async()=>{
+  const h=await openFragments();
+  h.el('#positive').value='前缀；收藏我；后缀';
+  h.el('#positive').setSelectionRange(3,6);
+  h.el('#positive').focus();
+  h.el('#promptFragmentOpen').click();
+  await settleFragments();
+  assert.equal(h.document.getElementById('pf-save-text').value,'收藏我');
+  h.document.getElementById('pf-save-category').value='构图';
+  h.document.getElementById('pf-save').click();
+  await settleFragments();
+  const save=h.fragmentCalls.find(call=>call.path==='/api/intake/prompts/fragments/save');
+  assert.ok(save);
+  assert.deepEqual(JSON.parse(JSON.stringify(save.body)),
+    {scope:'scope-workbench',category:'构图',text:'收藏我'});
+  assert.equal(h.document.getElementById('pf-save-text').value,'');
+  assert.match(h.document.getElementById('pf-status').textContent,/保存|已有/);
+});
+
+test('workbench fragments browse without a target and reject stale, hidden, mode, instance and generation changes',async()=>{
+  const browse=await openFragments();
+  browse.el('#promptFragmentOpen').click();
+  await settleFragments();
+  assert.ok(browse.document.getElementById('prompt-fragments-dialog')?.open);
+  assert.equal(browse.el('#positive').value,'default');
+  const noTarget=fragmentButton(browse.document.getElementById('pf-list'),'插入');
+  assert.equal(noTarget.disabled,true);
+  noTarget.click();
+  assert.equal(browse.el('#positive').value,'default');
+  assert.match(browse.document.getElementById('pf-target').textContent,/先在正文/);
+
+  async function refusal(key,mutate,expected='原值'){
+    const h=await openFragments(),field=key==='variant_part'?h.parts.get(key):h.el('#'+key);
+    field.value='原值';field.setSelectionRange(1,1);field.focus();
+    h.el('#promptFragmentOpen').click();
+    await settleFragments();
+    const dialog=h.document.getElementById('prompt-fragments-dialog');
+    const insert=fragmentButton(h.document.getElementById('pf-list'),'插入');
+    assert.ok(insert&&!insert.disabled);
+    mutate(h,field);
+    insert.click();
+    await pause();
+    assert.equal(field.value,expected);
+    if(dialog.open)assert.match(h.document.getElementById('pf-status').textContent,/变化|重新选择/);
+  }
+
+  await refusal('positive',(_h,field)=>{field.value='外部修改';},'外部修改');
+  await refusal('positive',(_h,field)=>{field.disabled=true;});
+  await refusal('positive',(_h,field)=>{field.hidden=true;});
+  await refusal('positive',(_h,field)=>{field.readOnly=true;});
+  await refusal('positive',(_h,field)=>{field.setSelectionRange(0,1);});
+  await refusal('variant_part',(_h,field)=>{field.closest('[data-fkey]').hidden=true;});
+  await refusal('variant_part',(_h,field)=>{field.closest('[data-fkey]').style.display='none';});
+  await refusal('variant_part',h=>{h.fields.get('mode').value='b';});
+  await refusal('positive',h=>{h.state.detail={...h.state.detail,id:'changed'};});
+  await refusal('positive',h=>{h.state.wf='changed';});
+  await refusal('positive',h=>{h.el('#instanceSel').value='instance-b';});
+  await refusal('positive',h=>{vm.runInContext('selection++',h.context);});
+  await refusal('positive',(_h,field)=>{field.remove();});
+});
+
+test('workbench has no cross-frame write listener for retired fragment messages',async()=>{
+  const h=await openFragments();
+  h.el('#positive').value='原值';
+  h.el('#positive').setSelectionRange(1,1);
+  h.el('#positive').focus();
+  const listener=h.callbacks.get('message');
+  if(listener)listener({origin:'http://localhost',source:{},data:{type:'mimi.prompt-fragment',version:1,text:'越权写入'}});
+  assert.equal(h.el('#positive').value,'原值');
 });
