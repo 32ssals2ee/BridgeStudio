@@ -115,7 +115,7 @@ node --test tests/plugin-manage-ui.test.cjs
 
 ## 管理公开文件和数据
 
-在 `tools/source_release.py` 的 `PLUGINS` 和 `GROUPS` 登记随包清单、源码、静态资源与测试，执行 `python -I -B -X utf8 tools/source_release.py --check`。测试用临时实例和合成素材。发布材料按允许清单逐项收集，截图先人工检查内容再登记摘要。配置、用户目录、原图、账号、真实日志、会话、队列和运行缓存都应排除。[发行检查](release.md)
+可选插件在自己的仓库目录登记包内容及专属测试。仅内置模块和通用宿主测试在 `tools/source_release.py` 的 `PLUGINS` 和 `GROUPS` 登记随包文件，执行 `python -I -B -X utf8 tools/source_release.py --check`。测试用临时实例和合成素材。发布材料按允许清单逐项收集，截图先人工检查内容再登记摘要。配置、用户目录、原图、账号、真实日志、会话、队列和运行缓存都应排除。[发行检查](release.md)
 
 输出给 API、网关、日志和报告的字段各自按用途列出，嵌套对象也要投影。若新增能力需要给本机助手使用，单独核对提供方、输入验证、输出投影、确认要求与权限拒绝测试。[Agent 协议](agent-gateway.md)
 

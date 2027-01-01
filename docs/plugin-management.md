@@ -200,8 +200,8 @@ python -I -B -X utf8 tools/source_release.py --check
 
 ## 新插件扩展清单
 
-1. 在 `plugins/<id>/manifest.json` 中填写 `id`、`name`、`version`、`api`、`entry`、简短 `description`，可选 `homepage`、`group`、`author`。
-2. 按[插件开发说明](plugin-dev.md)实现 `plugin.py` 的 `setup(ctx)` 与注册项。
-3. 把清单、源码与测试登记到 `tools/source_release.py` 的 `PLUGINS` 与 `GROUPS` 白名单。
-4. 运行 `tests/run_release.py` 与 `tools/source_release.py --check`；在设置页确认能看到该插件、简介和分组。
-5. 如需验证管理功能，在测试中覆盖关闭后能力移除、重新启用恢复以及服务端联动降级。
+1. 在独立目录的 `manifest.json` 声明 ID、名称、描述、作者、版本、入口、API 兼容范围、加载阶段、权限、必需与可选服务。
+2. 按[插件开发说明](plugin-dev.md)使用版本化 SDK 注册所需能力，独立管理依赖、数据和更新。
+3. 在插件自己的发布流程中验证包内容、兼容性、安装与升级。仅在仓库提供独立下载。核心发行白名单只登记内置内容与通用宿主测试。
+4. 用隔离实例确认首次安装默认关闭，管理页可见名称、简介、版本、分组及状态。手动启用后核对业务入口与已授权的调用。
+5. 测试关闭后能力撤销、缺少可选服务时降级、卸载后保留资料、故障隔离和手动恢复。另在纯核心副本按[发行指南](release.md)验收。
