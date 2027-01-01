@@ -51,7 +51,8 @@ export function previewNode(item,label) {
   if(item.workRef) {
     const {work_id,role,sha256}=item.workRef;
     image.dataset.workRef=JSON.stringify({work_id,role,sha256});
-    image.src='/api/creative_studio/preview-file?'+new URLSearchParams({work_id,role,sha256});
+    const path='/api/creative_studio/preview-file?'+new URLSearchParams({work_id,role,sha256});
+    image.src=globalThis.withToken ? globalThis.withToken(path) : path;
   } else if(item.ref) {
     const {scope,resource_id,version} = item.ref;
     const preview = '/api/intake/assets/preview?'+new URLSearchParams({scope,resource_id,version});
@@ -180,6 +181,11 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
     const choices = candidates();
     catalog.replaceChildren();
     const covers=[];
+    const shared=look.scope==='shared';
+    const owned=shared && actor.oc ? new Set([
+      ...(actor.sharedWardrobe?.sets || []).map(set=>set.id),
+      ...(actor.sharedWardrobe?.links || []).map(link=>link.setId)
+    ]) : null;
     for(const set of choices.slice(0,limit)) {
       const preset=actor.wardrobe?.preset;
       const cover=preset?.setId===set.id && resolveLook(actor,preset,expressions).images;
@@ -190,10 +196,11 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
       const metadata=[set.category,...(set.tags||[]),set.styles?.length && set.styles.length+' 个变种'].filter(Boolean);
       if(metadata.length)card.append(node('small','hint',metadata.join(' · ')));
       catalog.append(card);
-      const selection={setId:set.id};
-      if(look.scope==='shared')selection.scope='shared';
-      if(actor.oc)covers.push({root:card,insert:true,title:set.title,manual:!!image,
-        target:{kind:'wardrobe',actorId:actor.id,look:selection}});
+      if(actor.oc && (!shared || owned.has(set.id))) {
+        const selection=shared ? {setId:set.id,scope:'shared'} : {setId:set.id};
+        covers.push({root:card,insert:true,title:set.title,manual:!!image,
+          target:{kind:'wardrobe',actorId:actor.id,look:selection}});
+      }
     }
     if(covers.length && globalThis.BridgeSDK?.api)import('./preview-jobs.js')
       .then(jobs=>jobs.fillCovers(covers)).catch(error=>{if(catalog.isConnected)note.textContent=error.message;});
@@ -247,8 +254,9 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
           stage.append(strip);
         }
       }
-      if(chosen || actor.oc)detail.append(stage);
-      if(actor.oc && globalThis.BridgeSDK?.api) {
+      const automatic=actor.oc && (look.scope!=='shared' || result.link || byId(actor.sharedWardrobe?.sets,look.setId));
+      if(chosen || automatic)detail.append(stage);
+      if(automatic && globalThis.BridgeSDK?.api) {
         const currentActor=actor, selected={...look};
         import('./preview-jobs.js').then(jobs=>{
           if(!stage.isConnected)return;

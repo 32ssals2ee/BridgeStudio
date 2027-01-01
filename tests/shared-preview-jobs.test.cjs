@@ -3,11 +3,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 const {setImmediate: settle} = require('node:timers/promises');
 
+const COMBO_DIR = process.env.PV01_COMBO_SIM || '';
+function sourceText(relative) {
+  const direct = require.resolve('../' + relative);
+  const simulated = COMBO_DIR && path.join(COMBO_DIR, path.basename(relative) + '.merged');
+  return fs.readFileSync(simulated && fs.existsSync(simulated) ? simulated : direct, 'utf8');
+}
 const SOURCE = fs.readFileSync(require.resolve(
   '../plugins/creative_studio/static/preview-jobs.js'), 'utf8');
+const SHARED_WARDROBE_BASE =
+  /export function resolveLook\(actor,look,expressions=\[\],sharedWardrobe\)/.test(
+    sourceText('plugins/creative_studio/static/wardrobe.js')) &&
+  /doc,page,actor,target,initial,tab,current/.test(
+    sourceText('plugins/creative_studio/static/wardrobe-editor.js'));
 const SHA = 'a'.repeat(64);
 
 class FakeElement {
@@ -1203,8 +1215,7 @@ test('openActors inspects creative.inspect and resists a project change during i
 
 function wardrobeFixture() {
   const {document, head, body} = fakeDocument();
-  const source = fs.readFileSync(require.resolve(
-    '../plugins/creative_studio/static/wardrobe.js'), 'utf8');
+  const source = sourceText('plugins/creative_studio/static/wardrobe.js');
   assert.match(source, /import\('\.\/preview-jobs\.js'\)/);
   const transformed = source.replace(/^export\s+/gm, '')
     .replaceAll("import('./preview-jobs.js')", '__previewJobs()');
@@ -1237,6 +1248,12 @@ test('wardrobe preview nodes accept formal work references while retaining legac
   assert.equal(node.src,
     '/api/creative_studio/preview-file?work_id=00000000000000000000000000000001%3A0' +
     '&role=formal_preview&sha256=' + SHA);
+  fixture.ctx.withToken = value => '/token?target=' + encodeURIComponent(value);
+  const wrapped = fixture.api.previewNode({workRef:ref}, '套装');
+  assert.equal(wrapped.src, '/token?target=' + encodeURIComponent(
+    '/api/creative_studio/preview-file?work_id=00000000000000000000000000000001%3A0' +
+    '&role=formal_preview&sha256=' + SHA));
+  delete fixture.ctx.withToken;
   const holder = new FakeElement('div');
   holder.replaceChildren(node);
   node.onerror();
@@ -1328,10 +1345,70 @@ test('wardrobe catalog and selected outfit detail request automatic large covers
   assert.equal(manualDetail.manual, true);
 });
 
+test('shared wardrobe covers follow links and independent copies but ignore unlinked public sets and ordinary actors',
+  {skip: SHARED_WARDROBE_BASE ? false : '需要 #149 公共衣柜基线；设置 PV01_COMBO_SIM 运行隔离组合'}, async () => {
+    const fixture = wardrobeFixture();
+    const preview = loadModule();
+    const filled = [];
+    fixture.setPreview({
+      fillCovers: async entries => filled.push(...entries),
+      wardrobeTarget: preview.api.wardrobeTarget,
+    });
+    const sharedWardrobe = {sets:[
+      {id:'linked-set', title:'关联公共', styles:[], views:[]},
+      {id:'free-set', title:'未关联公共', styles:[], views:[]},
+    ]};
+    const actor = {
+      id:'oc-a', title:'甲', oc:true,
+      wardrobe:{sets:[{id:'private-set', title:'专属', styles:[], views:[]}]},
+      sharedWardrobe:{
+        sets:[{id:'copy-set', title:'独立副本', styles:[], views:[]}],
+        links:[{setId:'linked-set', override:{positive:'局部覆盖'}}],
+      },
+    };
+    const mount = (tab, who = actor) => {
+      filled.length = 0;
+      const root = new FakeElement('div');
+      fixture.api.mountWardrobe(root, {
+        characters:[who], actorId:who.id, expressions:[], actions:() => [], sharedWardrobe, tab,
+      });
+      return root;
+    };
+
+    mount('public');
+    await settle();
+    assert.equal(filled.length, 2);
+    assert.equal(filled.every(entry => entry.target.look.setId === 'linked-set'), true);
+    assert.equal(filled.every(entry => entry.target.look.scope === 'shared'), true);
+    assert.equal(filled.some(entry => entry.target.look.setId === 'free-set'), false);
+
+    mount('saved');
+    await settle();
+    assert.equal(filled.length, 2);
+    assert.equal(filled.every(entry => entry.target.look.setId === 'copy-set'), true);
+    assert.equal(filled.every(entry => entry.target.look.scope === 'shared'), true);
+
+    const unlinked = {
+      ...actor,
+      sharedWardrobe:{sets:[], links:[]},
+    };
+    mount('public', unlinked);
+    await settle();
+    assert.equal(filled.length, 0);
+
+    const ordinary = {
+      ...actor, id:'normal', title:'普通乙', oc:false,
+      wardrobe:{sets:[]},
+      sharedWardrobe:{sets:[], links:[{setId:'linked-set'}]},
+    };
+    mount('public', ordinary);
+    await settle();
+    assert.equal(filled.length, 0);
+  });
+
 function charactersFixture(jobs) {
   const {document, head, body} = fakeDocument();
-  const source = fs.readFileSync(require.resolve(
-    '../plugins/creative_studio/static/characters.js'), 'utf8');
+  const source = sourceText('plugins/creative_studio/static/characters.js');
   assert.equal(source.match(/import\('\.\/preview-jobs\.js'\)/g).length, 3);
   const transformed = source.replaceAll("import('./preview-jobs.js')", '__previewJobs()')
     .replace(/^export\s+function mountCharacters/m, 'function mountCharacters') +
@@ -1443,6 +1520,13 @@ test('character library exposes preview jobs only for OC entries and refreshes c
   assert.equal(filled[0].target.actorId, 'oc-a');
   assert.equal(filled[0].manual, true);
   const batch = findButton(board, '批量补图');
+  assert.equal(batch.disabled, false);
+  findButton(board, '普通角色').onclick();
+  assert.equal(batch.disabled, true);
+  findButton(board, '原创角色（OC）').onclick();
+  assert.equal(batch.disabled, false);
+  findButton(board, '全部角色').onclick();
+  assert.equal(batch.disabled, false);
   await batch.onclick();
   assert.equal(opened.length, 1);
   assert.deepEqual(plain(opened[0][0].map(actor => actor.id)), ['oc-a', 'normal']);
@@ -1588,8 +1672,7 @@ test('recipe browser loads covers and bridges inspect through beginRecipeDraft o
 
 test('wardrobe editor sends the exact selected look through preview-jobs for an OC outfit', async () => {
   const preview = loadModule().api;
-  const source = fs.readFileSync(require.resolve(
-    '../plugins/creative_studio/static/wardrobe-editor.js'), 'utf8');
+  const source = sourceText('plugins/creative_studio/static/wardrobe-editor.js');
   assert.match(source, /import\('\.\/preview-jobs\.js'\)/);
   const transformed = source
     .replace(/^import .*$/m, 'const {features,mountWardrobe,previewNode,resolveLook}=__wardrobe;')
@@ -1652,6 +1735,103 @@ test('wardrobe editor sends the exact selected look through preview-jobs for an 
   });
   assert.equal(normalControls.some(item => item.title === '补图与预览管理'), false);
 });
+
+test('shared wardrobe editor gates management by owned tab/link and refreshes the same tab',
+  {skip: SHARED_WARDROBE_BASE ? false : '需要 #149 公共衣柜基线；设置 PV01_COMBO_SIM 运行隔离组合'}, async () => {
+    const preview = loadModule().api;
+    const source = sourceText('plugins/creative_studio/static/wardrobe-editor.js');
+    const transformed = source
+      .replace(/^import .*$/m, 'const {features,mountWardrobe,previewNode,resolveLook}=__wardrobe;')
+      .replaceAll("import('./preview-jobs.js')", '__previewJobs()')
+      .replace(/^export\s+/gm, '');
+    const mountCalls = [];
+    const opened = [];
+    const jobs = {
+      wardrobeTarget: preview.wardrobeTarget,
+      openActors: async (...args) => {opened.push(args); return {open:true};},
+    };
+    const ctx = {
+      __wardrobe:{
+        features:{hair:'发型'},
+        previewNode(){},
+        resolveLook(){return {missing:[], positive:'', negative:''};},
+        mountWardrobe(root, options) {mountCalls.push(options);},
+      },
+      __previewJobs: async () => jobs,
+      structuredClone,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(transformed + '\nglobalThis.__editor={openWardrobe};', ctx, {filename:'wardrobe-editor.js'});
+    const actor = {
+      id:'oc-a', title:'原创甲', oc:true,
+      wardrobe:{sets:[{id:'private-set', title:'专属'}]},
+      sharedWardrobe:{
+        sets:[{id:'copy-set', title:'独立副本'}],
+        links:[{setId:'linked-set'}],
+      },
+    };
+    const doc = {
+      characters:[actor],
+      expressions:[],
+      sharedWardrobe:{sets:[
+        {id:'linked-set', title:'公共关联'},
+        {id:'free-set', title:'未关联公共'},
+      ]},
+    };
+    let currentCalls = 0;
+    function controlsFor(who, tab, outfit, look, link) {
+      const root = new FakeElement('div');
+      const before = mountCalls.length;
+      ctx.__editor.openWardrobe(root, {
+        doc, page:{sections:[]}, actor:who, target:null, initial:null, tab,
+        current(){currentCalls++;}, save(){}, insertSection(){}, tagsOf:()=>[],
+      });
+      assert.equal(mountCalls.length, before + 1);
+      return {
+        root,
+        controls: mountCalls.at(-1).actions({
+          actor:who, outfit, style:{id:'style-a', title:'变种'}, view:null,
+          look, positive:'正向', negative:'', tab, link,
+        }),
+      };
+    }
+
+    const linkedLook = {scope:'shared', setId:'linked-set'};
+    const linked = controlsFor(actor, 'public', {id:'linked-set', title:'公共关联'},
+      linkedLook, {setId:'linked-set'});
+    const manage = linked.controls.find(item => item.title === '补图与预览管理');
+    assert.ok(manage);
+    await manage.run();
+    assert.equal(opened.length, 1);
+    assert.deepEqual(plain(opened[0][1]), {
+      target:{kind:'wardrobe', actorId:'oc-a', look:{setId:'linked-set', scope:'shared'}},
+      title:'原创甲 · 公共关联 · 变种',
+    });
+    await opened[0][2]();
+    assert.equal(mountCalls.at(-1).tab, 'public');
+    assert.deepEqual(plain(mountCalls.at(-1).initial), linkedLook);
+
+    const free = controlsFor(actor, 'public', {id:'free-set', title:'未关联公共'},
+      {scope:'shared', setId:'free-set'}, undefined);
+    assert.equal(free.controls.some(item => item.title === '补图与预览管理'), false);
+
+    const copyLook = {scope:'shared', setId:'copy-set'};
+    const saved = controlsFor(actor, 'saved', {id:'copy-set', title:'独立副本'}, copyLook, undefined);
+    const savedManage = saved.controls.find(item => item.title === '补图与预览管理');
+    assert.ok(savedManage);
+    await savedManage.run();
+    await opened.at(-1)[2]();
+    assert.equal(mountCalls.at(-1).tab, 'saved');
+    assert.deepEqual(plain(mountCalls.at(-1).initial), copyLook);
+
+    const ordinary = {...actor, id:'normal', title:'普通乙', oc:false};
+    const publicForOrdinary = controlsFor(ordinary, 'public', {id:'linked-set', title:'公共关联'},
+      linkedLook, {setId:'linked-set'});
+    assert.equal(publicForOrdinary.controls.some(item => item.title === '补图与预览管理'), false);
+
+    const noOutfit = controlsFor(actor, 'oc', null, {setId:'private-set'}, undefined);
+    assert.equal(noOutfit.controls.some(item => item.title === '补图与预览管理'), false);
+  });
 
 function recipeDraftParentFixture() {
   const nodes = new Map();

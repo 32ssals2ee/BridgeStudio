@@ -86,16 +86,16 @@ function mountBoard(root,doc,page) {
   const undo=undoByProject.get(doc);
   const create=btn('新建角色',()=>editCharacter(),'primary');
   create.prepend(glyph('plus'));
-  const header=el('div','actorHeader',el('h1','','角色库'),count,
+  const previews=btn('批量补图',async()=>{
+    const jobs=await import('./preview-jobs.js');
+    return jobs.openActors(matches,null,()=>{
+      const visible=matches.slice(0,offset);
+      [...grid.querySelectorAll('.actorPortrait')].forEach((frame,i)=>frame.replaceWith(portrait(visible[i])));
+      if(visible.length)loadPortraits(grid,visible);
+    });
+  });
+  const header=el('div','actorHeader',el('h1','','角色库'),count,previews,
     undo && (!undo.page || undo.page===page)?btn('撤销'+undo.label,()=>undoAction(doc,undo)):null,
-    btn('批量补图',async()=>{
-      const jobs=await import('./preview-jobs.js');
-      return jobs.openActors(matches,null,()=>{
-        const visible=matches.slice(0,offset);
-        [...grid.querySelectorAll('.actorPortrait')].forEach((frame,i)=>frame.replaceWith(portrait(visible[i])));
-        if(visible.length)loadPortraits(grid,visible);
-      });
-    }),
     btn('版本记录',revisions),create);
   const query=field('','搜索角色名、别名、作品或标签',filter,'search');
   const categories=[...new Set(actors.map(actor=>actor.category).filter(Boolean))];
@@ -130,6 +130,7 @@ function mountBoard(root,doc,page) {
       return !term || searchable(actor).join(' ').toLowerCase().includes(term);
     });
     count.textContent=matches.length===actors.length?'共 '+actors.length+' 位':matches.length+' / '+actors.length+' 位';
+    previews.disabled=!matches.some(actor=>actor.oc);
     offset=0;
     grid.replaceChildren();
     appendCards();
