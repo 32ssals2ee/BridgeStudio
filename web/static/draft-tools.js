@@ -74,8 +74,11 @@ window.DraftTools=(()=>{
   function remember({target}){
     if(isField(target)) fieldValues.set(target,valueOf(target));
   }
-  function entered({target,isTrusted}){
-    if(isTrusted===false || !isField(target) || !state.detail || target===editControl) return;
+  function entered({target}){
+    if(!state.detail || target===editControl) return;
+    // Capture before the row's handler writes the slider/number value into the LoRA stack.
+    if(target.closest?.('#loraMini .lm-weights')) return saveUndo(undefined,target);
+    if(!isField(target)) return;
     const previous=fieldValues.get(target);
     if(previous===undefined || previous===valueOf(target)) return;
     const before=draft();
@@ -93,7 +96,7 @@ window.DraftTools=(()=>{
     host.addEventListener('beforeinput',remember);
     host.addEventListener('input',entered,true);
     host.addEventListener('change',event=>{remember(event); editControl=null;});
-    host.addEventListener('focusout',()=>{editControl=null;});
+    host.addEventListener('focusout',({target})=>{fieldValues.delete(target);editControl=null;});
   }
 
   function previewRows(patch){

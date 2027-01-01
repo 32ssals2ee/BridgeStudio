@@ -146,6 +146,7 @@ function moveEdit(redo){
   const previous=JSON.parse(stack.pop());
   rememberEdit(history,redo?history.past:history.future,current);
   historyRevision++;
+  if(!previous.loraDrafts && !previous.stack && state.loraDirty) renderLoraMini(state.detail);
   applyDraft(previous);
   $('#validation').hidden=true;
 }

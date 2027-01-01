@@ -804,16 +804,13 @@ function renderLoraEditor(){
     for(const role of ['strength','clipStrength']){
       const number=el.querySelector(`[data-role=${role}]`);
       const slider=el.querySelector(`[data-slide=${role}]`);
-      const changeWeight = control => {
-        saveUndo(undefined,control);
-        const value=control.value;
-        if(control===slider) number.value=value;
+      if(slider) slider.oninput=()=>{number.value=slider.value;number.oninput({target:number});};
+      number.oninput = e => {
+        const value=e.target.value;
         state.loraStack[i][role]=value==='' ? null : Number(value);
-        if(slider && control!==slider && value!=='') slider.value=value;
+        if(slider && value!=='') slider.value=value;
         state.loraDirty=true;
       };
-      if(slider) slider.oninput=()=>changeWeight(slider);
-      number.oninput=event=>changeWeight(event.target);
     }
     el.querySelector('[data-role=del]').onclick = () => {
       saveUndo();

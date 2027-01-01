@@ -356,6 +356,8 @@
       const slot=state.detail.prompt_slot;
       const merged=cell.mergedPrompt??item.summary.mergedPrompt;
       if(slot&&merged!=null&&(item.complete||item.plan.axes.some(a=>a.kind==='file')))values[slot]=merged;
+      if(item.complete && window.DraftTools?.hasLocks()) throw Error('整套回填会重置草稿，请先在创作台解除回填锁');
+      window.DraftTools?.checkLocks({params:values});
       // 档案、图库和批次未指定的参数沿用工作流默认，不叠加当前草稿。
       if(item.complete){
         if(values.__studio_words&&merged==null)throw Error('无法还原触发词，请更新主程序后重试');
