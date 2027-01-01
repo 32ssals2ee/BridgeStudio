@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT / 'plugins/intake'), str(ROOT / 'py')]
 from agentbridge import plugins
-from intake_core import api, assets, resources
+from intake_core import api, assets, catalog, resources
 from intake_core.errors import CliError
 import standalone
 from test_intake_paths import picture
@@ -64,6 +64,11 @@ class Resources(unittest.TestCase):
     def get(self, suffix='', **params):
         route = self.routes['GET', '/api/intake/assets' + suffix]
         return plugins.call_route(route, {k: [str(v)] for k, v in params.items()})
+
+    def indexed(self, q='needle', **params):
+        query = {'indexed_only': 1, 'view': 'image', 'filters': json.dumps({'q': q}),
+                 'limit': 24, **params}
+        return self.get(**query)
 
     def registration(self):
         first = self.post('external', path=self.frame.name, collections=['favorites'], tags=['manual'])
@@ -414,6 +419,114 @@ class Resources(unittest.TestCase):
         self.assertFalse(list(index.root.glob('.import-*')))
         self.assertEqual(list(index.root.rglob('*.png')), [before])
         self.assertEqual(self.get('/original', **ref(saved))[2], picture(9))
+
+    def test_indexed_only_does_not_create_migrate_or_catch_up_an_unready_index(self):
+        missing = self.state / 'index' / 'missing.sqlite3'
+        api.update_settings({'asset_index': str(missing)})
+        with self.assertRaises(CliError) as error:
+            self.indexed()
+        self.assertEqual(error.exception.code, 'index_pending')
+        self.assertFalse(missing.exists())
+        self.assertFalse(missing.parent.exists())
+
+        legacy = self.legacy()
+        api.update_settings({'asset_index': str(legacy)})
+        before = legacy.read_bytes()
+        with self.assertRaises(CliError) as error:
+            self.indexed()
+        self.assertEqual(error.exception.code, 'index_pending')
+        self.assertEqual(legacy.read_bytes(), before)
+        self.assertEqual(list(self.state.glob('legacy.sqlite3.v1-*.bak')), [])
+        with closing(sqlite3.connect(legacy)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+
+        backlog = self.state / 'backlog.sqlite3'
+        api.update_settings({'asset_index': str(backlog)})
+        index = resources.open_index()
+        index.import_image(picture(11), style={'positive': 'needle', 'source': 'test'})
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+        index.import_image(picture(12), style={'positive': 'needle', 'source': 'test'})
+        with self.assertRaises(CliError) as error:
+            self.indexed()
+        self.assertEqual(error.exception.code, 'index_pending')
+        with closing(sqlite3.connect(backlog)) as db:
+            self.assertEqual(db.execute('SELECT after_seq FROM catalog_progress').fetchone(), (1,))
+            self.assertEqual(db.execute('SELECT max(change_seq) FROM assets').fetchone(), (2,))
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items').fetchone(), (1,))
+
+    def test_indexed_only_reads_published_summaries_and_pages_manually(self):
+        database = self.state / 'index' / 'ready.sqlite3'
+        api.update_settings({'asset_index': str(database)})
+        index = resources.open_index()
+        for number in range(15):
+            index.import_image(picture(20 + number),
+                               style={'positive': 'needle', 'source': 'test'})
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+        index.import_text(prompt={'positive': 'needle', 'source': 'test'})
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+
+        first = self.indexed(limit=24)
+        self.assertEqual((first['indexed_only'], len(first['items']), first['scanned']), (True, 12, 12))
+        self.assertTrue(first['scope'])
+        self.assertTrue(first['next_cursor'])
+        for item in first['items']:
+            self.assertEqual(set(item), {'scope', 'resource_id', 'version', 'kind',
+                                         'slug', 'caption', 'last_status'})
+            self.assertEqual((item['scope'], item['kind']), (first['scope'], 'image'))
+
+        second = self.indexed(limit=24, scope=first['scope'], cursor=first['next_cursor'])
+        self.assertEqual((len(second['items']), second['scanned'], second['next_cursor']), (3, 3, None))
+        self.assertEqual(len({item['resource_id'] for item in first['items'] + second['items']}), 15)
+
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items').fetchone(), (16,))
+            self.assertEqual(db.execute('SELECT after_seq FROM catalog_progress').fetchone(), (16,))
+
+    def test_indexed_only_is_local_admin_readonly_and_rejects_non_quick_shapes(self):
+        database = self.state / 'index' / 'scope.sqlite3'
+        api.update_settings({'asset_index': str(database)})
+        index = resources.open_index()
+        index.import_image(picture(31), style={'positive': 'needle', 'source': 'test'})
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+        for role, remote in (('viewer', '127.0.0.1'), ('admin', '203.0.113.9')):
+            with self.subTest(role=role, remote=remote), plugins.request_context(role, remote):
+                with self.assertRaises(CliError) as error:
+                    self.indexed()
+            self.assertEqual(error.exception.code, 'forbidden')
+        for changes in (
+            {'indexed_only': 0},
+            {'view': 'resource'},
+            {'sort': 'oldest'},
+            {'filters': json.dumps({'q': 'needle', 'status': 'available'})},
+            {'scope': 'stale'},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(CliError) as error:
+                self.indexed(**changes)
+            self.assertIn(error.exception.code, ('bad_param', 'not_found'))
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (assets._VERSION,))
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items').fetchone(), (1,))
+
+    def test_intake_wrapper_skips_state_prepare_only_for_indexed_lookup(self):
+        ctx, entry = plugins._prepare(ROOT / 'plugins' / 'intake')
+        plugins._setup_local(ctx, entry)
+        self.addCleanup(plugins._drop_package, ctx._package)
+        module = sys.modules[ctx._package]
+        module._CTX = ctx
+        handler = lambda query: query
+        handler.indexed_lookup = True
+        seen = []
+        with patch.dict(os.environ, {'INTAKE_STATE': str(self.state)}), \
+                patch.object(module, '_prepared_state', object()), \
+                patch.object(module, '_prepare_state', side_effect=lambda state: seen.append(state)), \
+                patch.object(module.framework_config, 'load',
+                             return_value={'active_instance': 'local', 'output_dir': str(self.output)}), \
+                patch.object(module.framework_config, 'path', return_value=self.output):
+            wrapped = module._in_instance(handler)
+            self.assertEqual(wrapped({'indexed_only': ['1']}), {'indexed_only': ['1']})
+            self.assertEqual(seen, [])
+            self.assertEqual(wrapped({}), {})
+            self.assertEqual(seen, [self.state])
 
     def legacy(self):
         db_path = self.state / 'legacy.sqlite3'
