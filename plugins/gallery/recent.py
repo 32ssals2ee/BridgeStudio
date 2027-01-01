@@ -40,8 +40,8 @@ def _recent_outputs(source):
 def _indexed(db, home, sources, scope, kind, offset):
     # Expiry governs snapshot operations. Even an expired ordering can give us a
     # bounded set of hints to validate, before cleanup and the next full scan.
-    row = db.execute('''SELECT snapshot_id FROM gallery_snapshots
-        WHERE scope=? AND signature=? AND revision=? ORDER BY created_ns DESC LIMIT 1''',
+    row = db.execute('''SELECT storage FROM gallery_snapshots s JOIN gallery_versions USING(snapshot_id)
+        WHERE scope=? AND signature=? AND revision=? ORDER BY s.rowid DESC LIMIT 1''',
         (scope, folders._snapshot_signature(home, scope, sources), folders._revision(db))).fetchone()
     if not row:
         return
@@ -71,6 +71,7 @@ class _Window:
         self.chunk = 4 if self.slow else 12
         self.limit = min(48, int(params['limit']))
         self.published = {}
+        self.receipts = {}
         self.sent = {}
         self.newest = []
         self.candidates = {}
@@ -95,6 +96,7 @@ class _Window:
                 outputs = _recent_outputs(self.selected[0])
                 first = next(outputs, None)
                 if first:
+                    self.receipts[first['scope'], first['relative']] = first['version']
                     cached = next(indexed, None)
                     for row in sorted([first, cached] if cached else [first], key=_order):
                         self.offer(row)
@@ -105,8 +107,13 @@ class _Window:
         for row in indexed:
             self.offer(row)
         for row in outputs:
+            self.receipts[row['scope'], row['relative']] = row['version']
             self.offer(row)
         self.flush()
+
+    def waiting(self):
+        self.check()
+        self.emit(dict(visited=self.visited))
 
     def tick(self):
         self.visited += 1
@@ -201,10 +208,7 @@ def _stream(params, emit, retired):
         window.check()
         window.seed(db)
         quick = params.get('refresh') != '1'
-        snapshot = folders._latest(db, home, scope, sources, quick=quick, progress=window)
-        verify_hint = bool(snapshot and quick and os.name == 'nt')
-        if not snapshot:
-            snapshot = folders._build_snapshot(db, home, scope, sources, progress=window)
+        snapshot, verify_hint = folders._open_snapshot(db, home, scope, sources, quick=quick, progress=window)
         window.check()
     query = {k: v for k, v in params.items() if v}
     if window.slow:
@@ -216,7 +220,7 @@ def _stream(params, emit, retired):
             raise
         window.check()
         with folders._store() as (db, home):
-            snapshot = folders._build_snapshot(db, home, scope, sources, progress=window)
+            snapshot, _ = folders._open_snapshot(db, home, scope, sources, quick=False, progress=window)
         page = shelf.listing(dict(query, snapshot=snapshot, index_batch='0'), streaming=True)
     if window.offset and page['count'] <= window.offset:
         page = shelf.listing(dict(query, snapshot=snapshot, offset='0', index_batch='0'), streaming=True)

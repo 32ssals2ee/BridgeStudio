@@ -196,7 +196,7 @@ def _move_files(body):
         with folders._store() as (db, home):
             folders._check_snapshot(db, home, body["snapshot"], scope)
             refs = db.execute(
-                "SELECT scope,relative,version FROM media_index WHERE snapshot_id=? AND scope=? "
+                "SELECT scope,relative,version FROM gallery_files WHERE snapshot_id=? AND scope=? "
                 "AND kind IN ('image','video') AND substr(relative,1,?)=? ORDER BY relative",
                 (body["snapshot"], scope, len(prefix), prefix)).fetchall()
         _require(refs and type(body["count"]) is int and len(refs) == body["count"], "目录内容已变化，请刷新后重试")

@@ -402,6 +402,24 @@ _MEDIA = _CATALOG + ' LEFT JOIN media m USING(scope,relative,version)'
 _PARSED = 'FROM media m CROSS JOIN catalog.media_index i USING(scope,relative,version)'
 
 
+def _page_source(db, candidates, args):
+    # Choose inside the same read transaction as the query. Current cursors
+    # keep the ordered index and sparse lookup plans. Only pinned older pages
+    # need the bounded before-images from the history view.
+    version = db.execute('''SELECT v.storage, EXISTS(
+        SELECT 1 FROM catalog.gallery_history h WHERE h.storage=v.storage AND h.generation>v.generation)
+        FROM catalog.gallery_versions v WHERE v.snapshot_id=:snapshot''', args).fetchone()
+    if not version:
+        raise CliError('stale', '图库快照已过期，请刷新。')
+    if version[1]:
+        args['storage'] = args['snapshot']
+        return candidates.replace('catalog.media_index', 'catalog.gallery_files')
+    # Joining the version view inside CROSS JOIN makes SQLite scan all files
+    # before probing sparse metadata. Bind the physical key for this read only.
+    args['storage'] = version[0]
+    return candidates
+
+
 def _enrich(db, candidates, args, sources):
     batch = args['index_batch']
     if not batch or not _INDEX.acquire(blocking=False):
@@ -414,12 +432,14 @@ def _enrich(db, candidates, args, sources):
         keys = f'SELECT i.scope, i.relative, i.version, m.auto, {_PENDING} AS parse, {tone} AS tone '
         wanted = {}
         order = _SORTS[args['sort']]
-        if args['offset'] and not args['term'] and not args['tone']:
-            page = f'SELECT * FROM ({keys + candidates + order + _PAGE}) WHERE parse LIMIT :index_batch'
-            wanted = {row[:3]: row for row in db.execute(page, args)}
-        if len(wanted) < batch:
-            sql = keys + candidates + ' AND ' + pending + order + ' LIMIT :index_batch'
-            wanted.update((row[:3], row) for row in db.execute(sql, args))
+        with sqlite_util.read_tx(db):
+            candidates = _page_source(db, candidates, args)
+            if args['offset'] and not args['term'] and not args['tone']:
+                page = f'SELECT * FROM ({keys + candidates + order + _PAGE}) WHERE parse LIMIT :index_batch'
+                wanted = {row[:3]: row for row in db.execute(page, args)}
+            if len(wanted) < batch:
+                sql = keys + candidates + ' AND ' + pending + order + ' LIMIT :index_batch'
+                wanted.update((row[:3], row) for row in db.execute(sql, args))
         deadline = time.monotonic() + 0.65
         parsed, tones = [], []
         for key, row in islice(wanted.items(), batch):
@@ -504,7 +524,8 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
     condition = ' AND '.join(visible)
     total = 'COUNT(*)' if term or not condition else f'COUNT(CASE WHEN {condition} THEN 1 END)'
     missing = _TONE_PENDING if args['tone'] else _PENDING
-    if args['simple'] and not db.execute('SELECT 1 FROM media LIMIT 1 OFFSET 4096').fetchone():
+    if (args['simple'] and candidates.startswith(_MEDIA)
+            and not db.execute('SELECT 1 FROM media LIMIT 1 OFFSET 4096').fetchone()):
         where = candidates[len(_MEDIA):]
         count, pending = _sparse_counts(db, where, args, condition)
         if not count or args['offset'] >= count:
@@ -553,7 +574,7 @@ def calendar(q):
           closing(sqlite_util.connect(index, readonly=True)) as db):
         for stamp, count in db.execute("""
                 SELECT strftime('%Y-%m-%d %H', mtime, 'unixepoch', 'localtime'), COUNT(*)
-                FROM media_index WHERE snapshot_id=? AND kind=? GROUP BY 1
+                FROM gallery_files WHERE snapshot_id=? AND kind=? GROUP BY 1
                 """, (snapshot_id, kind)):
             if stamp and stamp[:10] <= today:
                 day = stamp[:10]
@@ -697,7 +718,7 @@ def _list_page(q, *, streaming, verify_hint):
         candidates = _MEDIA
         if tone:
             candidates += ' LEFT JOIN tones t USING(scope,relative,version)'
-        candidates += ' WHERE i.snapshot_id=:snapshot'
+        candidates += ' WHERE i.snapshot_id=:storage'
         if tone:
             candidates += " AND i.kind='image'"
         if dates:
@@ -715,7 +736,7 @@ def _list_page(q, *, streaming, verify_hint):
                 sub = f"substr({tail},1,instr({tail},'/')-1)"
                 children_query = (
                     f"SELECT {sub} AS child, COUNT(*), SUM(kind IN ('image','video')) "
-                    "FROM catalog.media_index i WHERE snapshot_id=:snapshot AND scope=:scope "
+                    "FROM catalog.gallery_files i WHERE snapshot_id=:snapshot AND scope=:scope "
                     "AND substr(relative,1,length(:prefix))=:prefix GROUP BY child ORDER BY child COLLATE NOCASE")
                 for child, count, media_count in db.execute(children_query, args):
                     folder_media_count += media_count
@@ -746,6 +767,7 @@ def _list_page(q, *, streaming, verify_hint):
         if not image_pool:
             _enrich(db, candidates, args, sources)
         with sqlite_util.read_tx(db):
+            candidates = _page_source(db, candidates, args)
             page, count, pending = _read_page(db, candidates, args, star, marks, family, meta_only)
             stamp = db.execute('SELECT output_signature FROM catalog.gallery_snapshots WHERE snapshot_id=?',
                                (snapshot_id,)).fetchone()
@@ -1168,6 +1190,8 @@ def register(ctx):
 
     def stop_watches():
         nonlocal retired
+        from .watch import index_watches
+        index_watches.retire()
         with watch_lock:
             retired = True
             if watches:

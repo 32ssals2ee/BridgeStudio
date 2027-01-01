@@ -10,40 +10,9 @@ from agentbridge.output import CliError
 from . import folders
 
 
-class _WindowsChanges:
-    def __init__(self, root):
-        import ctypes
-        from ctypes import wintypes
-
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        first = kernel.FindFirstChangeNotificationW
-        first.argtypes = (wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD)
-        first.restype = wintypes.HANDLE
-        self.wait = kernel.WaitForSingleObject
-        self.wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-        self.wait.restype = wintypes.DWORD
-        self.rearm = kernel.FindNextChangeNotification
-        self.rearm.argtypes = (wintypes.HANDLE,)
-        self.release = kernel.FindCloseChangeNotification
-        self.release.argtypes = (wintypes.HANDLE,)
-        # Names (files and directories), size and last write, including descendants.
-        self.handle = first(str(root), True, 0x01 | 0x02 | 0x08 | 0x10)
-        if self.handle == wintypes.HANDLE(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def changed(self):
-        # Rearming can immediately surface more changes from the same burst.
-        # Bound the drain so a continuous writer cannot hold up another client.
-        for count in range(8):
-            status = self.wait(self.handle, 0)
-            if status == 258:  # WAIT_TIMEOUT
-                return count > 0
-            if status != 0 or not self.rearm(self.handle):
-                raise OSError('目录通知中断')
-        return True
-
-    def close(self):
-        self.release(self.handle)
+def _WindowsChanges(root):
+    from .win_directory import DirectoryChanges
+    return DirectoryChanges(root)
 
 
 def _subscribe(root):
@@ -53,6 +22,105 @@ def _subscribe(root):
         except (AttributeError, OSError):
             pass
     return None
+
+
+class IndexWatches:
+    """One bounded, demand-driven directory lease shared by all list clients."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.owner = self.timer = self.key = None
+        self.handles = {}
+        self.deadline = 0
+        self.retired = False
+
+    def _close(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        for handle in self.handles.values():
+            handle.close()
+        self.handles.clear()
+        if self.owner:
+            self.owner.shutdown(wait=False)
+            self.owner = None
+        self.key = None
+
+    def _expire(self):
+        with self.lock:
+            if self.timer is threading.current_thread():
+                self._close()
+
+    def release_unpublished(self):
+        # Scans are serialized by folders._SCAN_LOCK. A key is assigned only
+        # when finish has installed a complete, quiet watch set.
+        with self.lock:
+            if self.key is None:
+                self._close()
+
+    def retire(self):
+        with self.lock:
+            self.retired = True
+            self._close()
+
+    def _open(self, paths):
+        for key, path in paths.items():
+            self.handles[key] = _WindowsChanges(path)
+
+    def begin(self, key, roots):
+        # Keep this recursive request from before enumeration until expiry.
+        # A write during the scan invalidates the lease at publication.
+        from concurrent.futures import ThreadPoolExecutor
+        with self.lock:
+            if self.retired or len(roots) > 256:
+                return None, None
+            dirty = None
+            if self.key == key and time.monotonic() < self.deadline:
+                try:
+                    dirty = self.owner.submit(self._changes).result()
+                except (OSError, AttributeError):
+                    self._close()
+            if dirty is None:
+                self._close()
+                self.owner = ThreadPoolExecutor(max_workers=1, thread_name_prefix='gallery-index-watch')
+                try:
+                    self.owner.submit(self._open, roots).result()
+                except (OSError, AttributeError):
+                    self._close()
+                    return None, None
+                self.deadline = time.monotonic() + 120
+            self.key = None  # An interrupted scan cannot reuse consumed events.
+            if self.timer:
+                self.timer.cancel()
+            self.timer = threading.Timer(60, self._expire)
+            self.timer.daemon = True
+            self.timer.start()
+            return self.owner, dirty
+
+    def _changes(self):
+        dirty = set()
+        for scope, handle in self.handles.items():
+            dirty.update((scope, relative) for relative in handle.changed())
+            if len(dirty) > 256:
+                raise OSError('目录变化数量超限')
+        return dirty
+
+    def finish(self, owner, key, paths):
+        with self.lock:
+            if owner is None or self.owner is not owner:
+                return
+            if not paths or len(paths) > 256:
+                self._close()
+                return
+            try:
+                if owner.submit(self._changes).result():
+                    self._close()
+                    return
+                self.key = key
+            except (OSError, AttributeError):
+                self._close()
+
+
+index_watches = IndexWatches()
 
 
 class _Watch:
