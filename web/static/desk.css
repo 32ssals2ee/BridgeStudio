@@ -3,6 +3,14 @@
 .workstrip h2 { font-size:clamp(21px,1.6vw,29px); line-height:1.45; margin:0 auto 0 0; font-weight:700; }
 #activeName { display:none; }
 .workstrip button { padding:8px 13px; }
+#draftTabs:not([hidden]) {
+  display:flex; align-items:center; gap:6px; overflow-x:auto; padding:4px 0;
+}
+#draftTabs > * { flex:none; max-width:16em; }
+#draftTabs button { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#draftTabs button[aria-pressed="true"] {
+  background:color-mix(in srgb,var(--accent) 14%,var(--panel)); border-color:var(--accent);
+}
 #jobCount { color:var(--accent); background:var(--accent-soft); font-variant-numeric:tabular-nums; padding:0 6px; border-radius:6px; }
 .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 14px; }
 #params > * { min-width:0; }

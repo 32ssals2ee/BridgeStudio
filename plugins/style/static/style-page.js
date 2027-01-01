@@ -106,10 +106,20 @@
       card.onclick = function () { use(card.dataset.name); };
       const name = card.dataset.name;
       const item = state.items.find(row => row.name === name);
+      card.tabIndex = 0;
+      card.oncontextmenu = event => window.StudioActions?.show(event, card, [
+        ['预览应用方案', card],
+        ['复制画风名', async () => {
+          try { await navigator.clipboard.writeText(name); toast('画风名已复制'); }
+          catch { toast('无法写入剪贴板', true); }
+        }],
+        ['查看关联原图', card.querySelector('.related-work')]
+      ]);
       if (item?.work_version && window.parent?.MimiWorks?.related) {
         const link = document.createElement('button');
         link.type = 'button';
         link.textContent = '查看关联原图';
+        link.className = 'related-work';
         link.onclick = event => {
           event.stopPropagation();
           const recipe_id = JSON.stringify([item.workflow,name]);

@@ -1,0 +1,20 @@
+#prompt-fragments-dialog {
+  box-sizing:border-box;
+  width:min(670px,94vw);
+  max-height:88dvh;
+  padding:18px;
+  color:var(--fg);
+  overflow:auto;
+}
+#prompt-fragments-dialog .row {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0}
+#prompt-fragments-dialog > .row + .row {margin-top:12px}
+#pf-title {margin:0; font-size:18px; flex:1}
+#pf-target {color:var(--dim); margin:6px 0 12px; overflow-wrap:anywhere}
+#prompt-fragments-dialog select {flex:0 1 auto; width:auto; min-width:6em}
+#prompt-fragments-dialog :is(textarea,input) {flex:1 1 180px; min-width:0}
+#prompt-fragments-dialog textarea {min-height:68px; max-height:28vh}
+#pf-status {flex:1 1 170px; font-size:14px; overflow-wrap:anywhere}
+#pf-list {margin-top:10px; max-height:43dvh; overflow:auto; overscroll-behavior:contain}
+#pf-list .row {border-top:1px solid var(--line); padding:10px 0}
+#pf-list small {color:var(--dim)}
+#pf-list pre {flex:1 1 140px; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; margin:0}

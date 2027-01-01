@@ -5,6 +5,37 @@ const effortNotes=[
   '由模型服务决定思考强度','关闭请求需接口支持','适合快速润色','兼顾速度与推理深度',
   '适合复杂构图，响应可能较慢','推理更深入，耗时和用量可能增加'
 ];
+function costAmount(value,currency=''){
+  if(value==null)return '未知';
+  const number=Number(value);
+  if(!Number.isFinite(number))return '未知';
+  const text=number.toFixed(10).replace(/0+$/,'').replace(/\.$/,'');
+  return (currency?currency+' ':'')+text;
+}
+function traceCost(cost,error=''){
+  if(error)return error;
+  if(!cost?.calls)return '';
+  return '供应商实付 '+costAmount(cost.provider_cost,cost.currency)+
+    ' · 用量推算 '+costAmount(cost.estimated_cost,cost.currency)+
+    ' · 费用未知 '+(cost.unknown_calls||0)+' 次';
+}
+function billingSummaryText(b){
+  if(!b)return '';
+  const parts=['累计已知 '+costAmount(b.known_cost,b.currency),
+    '供应商实付 '+costAmount(b.provider_cost,b.currency),
+    '用量推算 '+costAmount(b.estimated_cost,b.currency),
+    '费用未知 '+(b.unknown_calls||0)+' 次','共 '+(b.calls||0)+' 次调用'];
+  if(b.budget!=null)parts.push('预算 '+costAmount(b.budget,b.currency)+'，剩余 '+
+    costAmount(b.remaining,b.currency)+(b.over_budget>0?'，超出 '+costAmount(b.over_budget,b.currency):''));
+  return parts.join('；');
+}
+function estimateCostText(cost){
+  if(!cost)return '';
+  const text=cost.estimated==null?'首轮输入费用未知':
+    '首轮输入约 '+costAmount(cost.estimated,cost.currency)+
+    '（'+cost.input_tokens+' token，按 '+costAmount(cost.input_rate,cost.currency)+'/百万）';
+  return text+(cost.unknown?.length?'\n费用未知项：'+cost.unknown.join('；'):'');
+}
 // Serialize changes across model switches. Never send with a half-saved setting.
 let tuning=Promise.resolve();
 const wantedEffort=new Map();
@@ -66,12 +97,13 @@ function effortControl(m){
 }
 function updateTrace(container,r){
   const searches=r.lookups||[],refs=r.refs||[];
+  const fee=traceCost(r.cost,r.costError);
   const summary=container.querySelector('summary');
-  container.hidden=!r.thinking&&!searches.length&&!refs.length&&!r.note;
+  container.hidden=!r.thinking&&!searches.length&&!refs.length&&!r.note&&!fee;
   summary.textContent=[searches.length?'已查 '+searches.length+' 组':'',refs.length?'参考卡 '+refs.length+' 张':'',
-    r.thinking?'模型思考':'',r.note?'兼容提示':''].filter(Boolean).join(' · ');
+    fee?'费用':'',r.thinking?'模型思考':'',r.note?'兼容提示':''].filter(Boolean).join(' · ');
   container.querySelector('pre').textContent=[r.note,...searches.map(x=>x.source+' · '+x.query+' · '+x.count+' 条'),
-    ...refs.map(x=>x.includes(' · ')?x:'prompt-craft · '+x),r.thinking].filter(Boolean).join('\n');
+    ...refs.map(x=>x.includes(' · ')?x:'prompt-craft · '+x),fee,r.thinking].filter(Boolean).join('\n');
 }
 function trace(r={}){
   const details=el('details','aiTrace',el('summary'),el('pre'));
@@ -128,11 +160,30 @@ function optionCard(card,chat,message){
 async function settingsView(){
   await tuning;
   const c=S.config;
+  const billing=c.billing||{},currency=billing.currency||'USD';
   const model=field('','模型名称',()=>{}),url=field('http://127.0.0.1:1234/v1','兼容服务根地址',()=>{}),
     key=field('','API Key，可留空',()=>{},'password');
   key.autocomplete='new-password';
   async function config(data){
     S.config=await api('configure',data);key.value='';assistant();settingsView();
+  }
+  function rateValue(raw,label){
+    const cleaned=String(raw).trim();
+    if(!cleaned)return null;
+    const number=Number(cleaned);
+    if(!Number.isFinite(number)||number<0)throw Error(label+'须为非负数字');
+    return number;
+  }
+  async function editRate(item){
+    const input=prompt('输入费率（'+currency+' / 百万 token，留空表示未知）',item.input_rate??'');
+    if(input===null)return;
+    const output=prompt('输出费率（'+currency+' / 百万 token，留空表示未知）',item.output_rate??'');
+    if(output===null)return;
+    return config({tune:item.id,input_rate:rateValue(input,'输入费率'),output_rate:rateValue(output,'输出费率')});
+  }
+  function rateLabel(item){
+    if(item.input_rate==null&&item.output_rate==null)return '费率未知';
+    return '费率 '+costAmount(item.input_rate,'')+' / '+costAmount(item.output_rate,'')+' '+currency;
   }
   const mem=area(c.memory,'明确保存的跨会话偏好',()=>{});let on=c.enabled;
   const bindings=window.BridgeAgentBindings.panel(api,(models,id)=>{
@@ -142,6 +193,35 @@ async function settingsView(){
     S.binding=pending;
     assistant();
   });
+  const currencyInput=field(currency,'预算币种（ISO 三位，如 USD、CNY）',()=>{});
+  const budgetInput=field(billing.budget??'','币种预算（留空不设上限）',()=>{});
+  const recent=(billing.recent||[]).slice(0,10).map(call=>{
+    const kind=call.cost_source==='provider'?'供应商实付 '+costAmount(call.provider_cost,call.provider_currency):
+      call.cost_source==='estimated'?'用量推算 '+costAmount(call.estimated_cost,call.currency):
+      '费用未知'+(call.unknown_reason?'（'+call.unknown_reason+'）':'');
+    const source=call.usage_source==='provider'?'供应商用量':
+      call.usage_source==='estimated'?'文本推算用量':
+      call.usage_source==='mixed'?'供应商与推算混合':'用量未知';
+    return el('div','billingCall',el('strong','',(call.model||call.model_id||'未知模型')+
+      (call.fallback?' · 回退':'')+' · 第 '+call.turn+' 轮'),
+      el('span','',kind+' · '+source+
+        (call.input_tokens!=null?' · '+call.input_tokens+' 入 / '+(call.output_tokens??'?')+' 出':'')));
+  });
+  const feeBox=el('section','billingBox',
+    row(el('strong','','费用与预算'),el('span','grow',''),
+      btn('刷新',async()=>{S.config=await api('settings');assistant();settingsView();})),
+    el('p','billingSummary',billing.calls==null?'尚无费用记录。':billingSummaryText(billing)),
+    billing.warning?el('p','budgetWarning','⚠ '+billing.warning):null,
+    billing.unknown_note?el('p','billingUnknown',billing.unknown_note):null,
+    hint('按每百万 token 填写模型输入和输出费率。供应商实付、按用量推算与未知费用分开累计，未知不计入已知累计。本机 Agent 由客户端计费，费用未知。'),
+    row(currencyInput,budgetInput,btn('保存费用设置',()=>{
+      const code=currencyInput.value.trim().toUpperCase();
+      if(!/^[A-Z]{3}$/.test(code))throw Error('币种须为三位字母代码，例如 USD 或 CNY');
+      const raw=budgetInput.value.trim(),limit=raw===''?null:Number(raw);
+      if(limit!==null&&(!Number.isFinite(limit)||limit<0))throw Error('预算须为非负数字');
+      return config({billing:{currency:code,budget:limit}});
+    },'primary')),
+    recent.length?el('details','billingRecent',el('summary','','最近调用'),...recent):null);
   dialog('AI 设置',bindings,row(el('strong','','兼容接口与后备顺序'),window.BridgeHelp.button(
     '填入服务根地址、模型名和服务需要的密钥，添加后在对话框选择模型。开启「失败时切换接口模型」后，首选接口没有输出时会按顺序尝试后备接口。','模型设置')),
     ...c.models.filter(m=>!m.agent).map(m=>div(row(el('span','grow',m.model+' · '+m.url+(m.keyed?' · 已设密钥':'')),
@@ -149,10 +229,12 @@ async function settingsView(){
         const raw=prompt('模型上下文长度（token，留空仅显示用量估算）',m.context||'');
         if(raw!==null)return config({tune:m.id,context:Number(raw)});
       }),
+      btn(rateLabel(m),()=>editRate(m),'','设置输入和输出费率（每百万 token）'),
       btn('移除',()=>confirm('移除此模型及本地密钥？')&&config({remove:m.id}),'danger')),
       check('通用接口关闭思考时传 chat_template_kwargs',m.template,
         v=>config({tune:m.id,effort:m.effort||'default',template:v})))),
     url,model,key,btn('添加模型',()=>config({model:model.value,url:url.value,key:key.value}),'primary'),
+    feeBox,
     el('hr'),check('启用长期记忆',c.enabled,v=>on=v),mem,
     row(btn('保存偏好',async()=>{await config({enabled:on,memory:mem.value});notify('已保存');}),
     btn('清除偏好',()=>config({memory:'',enabled:false}),'danger')));
@@ -218,6 +300,12 @@ function assistant(){
   if(!model.value&&conf.models.length)model.selectedIndex=0;
   S.model=model.value;
   const current=conf.models.find(m=>m.id===S.model);
+  const billing=conf.billing;
+  const budgetAlert=billing?.warning?el('div','budgetWarning','⚠ '+billing.warning):null;
+  const costButton=billing&&(billing.calls||billing.budget!=null)?
+    btn('费用 '+costAmount(billing.known_cost,billing.currency)+
+      (billing.unknown_calls?' · 未知 '+billing.unknown_calls:''),settingsView,'',
+      billingSummaryText(billing)):null;
   const effort=current?.agent?null:effortControl(current);
   const messages=el('div','messages');
   for(const m of c?.messages||[]){
@@ -297,8 +385,9 @@ function assistant(){
       '直接发送可讨论当前页。「先提问」让助手先列选项，「改稿」会生成待审建议，采纳后写入。点「选项」可设置写作预设、查词和模型。','创作助手'),
     c&&!S.side?select(S.s.chats.map(t=>[t.id,t.title]),c.id,id=>{S.attachment=null;S.sideChat=null;S.chat[S.s.id]=id;assistant();},'会话'):null,
     count?btn('待审 '+count,jump,'active'):null,btn(S.side?'回主对话':'副聊',()=>switchChat()),S.side?null:newButton),
-    messages,...(effort?[effort]:[]),compose,el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),
-      btn('估算用量',()=>ask('chat',promptBox.value,undefined,undefined,true)),options));
+    messages,...(budgetAlert?[budgetAlert]:[]),...(effort?[effort]:[]),compose,
+    el('div','chatSettings',conf.models.length?model:btn('配置模型',settingsView),
+      btn('估算用量',()=>ask('chat',promptBox.value,undefined,undefined,true)),costButton,options));
   messages.scrollTop=messages.scrollHeight;
 }
 function assistSection(x,a,translate,refresh=false){
@@ -394,8 +483,14 @@ async function ask(mode,request,focus,targets,estimateOnly=false,{refresh=false,
     (estimate.cards?'\n模型可按需读取 '+estimate.cards+' 份章节与参考文件。':'')+
     (lookup?'\n已允许本地查词。命中的标签、译文、作品及上述角色特征将发给所选模型，最多 4 轮请求。':'')+
     (craft?'\n提示词技能 prompt-craft 已启用，模型可按需读取随包参考卡。':'');
-  if(estimateOnly)return dialog('上下文用量 · '+first.model,el('p','',usage),el('p','',scope));
-  if(!confirm('发送给以下模型\n'+chain.map(window.BridgeAgentBindings.destination).join('\n')+'\n\n'+usage+'\n\n'+scope+
+  const fee=estimateCostText(estimate.cost);
+  const total=estimate.cost?.budget?billingSummaryText(estimate.cost.budget):'';
+  const budgetNotice=estimate.cost?.budget?.warning||estimate.cost?.budget?.projected_warning||'';
+  if(estimateOnly)return dialog('上下文用量 · '+first.model,...[
+    el('p','',usage),fee&&el('p','',fee),total&&el('p','',total),
+    budgetNotice&&el('p','budgetWarning','⚠ '+budgetNotice),el('p','',scope)].filter(Boolean));
+  if(!confirm('发送给以下模型\n'+chain.map(window.BridgeAgentBindings.destination).join('\n')+'\n\n'+
+    [usage,fee,total,budgetNotice?'⚠ '+budgetNotice:''].filter(Boolean).join('\n\n')+'\n\n'+scope+
     (chain.length>1?'\n首选无输出时将依次尝试后备模型。':'')))return;
   const c=drafting?null:current||newChat(),task={chat:c?.id};S.task=task;
   const draftPreview=drafting?el('pre','','正在整理…'):null;
@@ -418,6 +513,7 @@ async function ask(mode,request,focus,targets,estimateOnly=false,{refresh=false,
       await new Promise(resolve=>setTimeout(resolve,320));
       const stop=!!task.cancel||obsolete();
       const r=await api('poll',{id:task.id,stop});
+      if(r.billing)S.config.billing=r.billing;
       if(task.cancel||obsolete()){
         if(!stop&&!task.cancel&&r.status==='running')await api('poll',{id:task.id,stop:true});
         break;
@@ -450,7 +546,8 @@ async function ask(mode,request,focus,targets,estimateOnly=false,{refresh=false,
         reply={role:'assistant',content:r.text,model:r.model,page:pg.id,failed:r.status!=='done',
           structured:['edit','layout','manga','polish','translate'].includes(mode)};
         c.messages.push(reply);
-        replyInfo.set(reply,{thinking:r.thinking,lookups:r.lookups,refs:r.refs,note:r.note});
+        replyInfo.set(reply,{thinking:r.thinking,lookups:r.lookups,refs:r.refs,note:r.note,
+          cost:r.cost,costError:r.cost_error});
       }
       if(r.status!=='done')throw Error(r.error);
       if(side||CreativeReplies.options(r.text))break;

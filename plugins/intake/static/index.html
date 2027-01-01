@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#0b0d12">
 <title>画风档案库 · intake</title>
 <link rel="stylesheet" href="/plugin/intake/app.css">
+<link rel="stylesheet" href="/plugin/intake/prompt-fragments.css">
 <link rel="stylesheet" href="/plugin/intake/recipe-browser.css">
 <link rel="stylesheet" href="/plugin/annotations/annotations.css">
 <link rel="stylesheet" href="/static/help.css">
@@ -187,6 +188,7 @@
         </div>
         <div class="row" id="prompt-tools" hidden>
           <button class="btn primary" id="prompt-new">＋ 新建提示词</button>
+          <button class="btn" id="prompt-fragments">片段收藏</button>
           <button class="btn" id="prompt-ingest">从图片导入</button>
           <button class="btn" id="prompt-draw">随机抽取</button>
           <label>重跑工作流<select id="prompt-workflow"></select></label>
@@ -402,6 +404,7 @@
 <script src="/plugin/intake/app-core.js" defer></script>
 <script src="/plugin/intake/app-ingest.js" defer></script>
 <script src="/plugin/intake/app-styles.js" defer></script>
+<script src="/plugin/intake/prompt-fragments.js" defer></script>
 <script src="/plugin/intake/recipe-filters.js" defer></script>
 <script src="/plugin/intake/recipe-variants.js" defer></script>
 <script src="/plugin/intake/style-advice.js" defer></script>

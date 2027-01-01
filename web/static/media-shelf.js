@@ -646,6 +646,11 @@
         else return open(item, displayed());
       });
       card.frame = frame; frame.className = 'ms-frame';
+      if (item.kind === 'image') figure.oncontextmenu = event => win.StudioActions?.show(event, figure, [
+        [selecting && versioned(item) ? (check.checked ? '取消选择' : '选择图片') : '查看图片', frame],
+        [card.star?.title, card.star],
+        [card.toggle?.textContent, card.toggle]
+      ]);
       frame.dataset.index = index;
       card.media = media(item, false, index); frame.append(card.media);
       if (item.kind === 'video') {
