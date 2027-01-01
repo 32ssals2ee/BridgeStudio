@@ -452,7 +452,7 @@
     if (picker.value === 'temporary') refresh();
   }));
   const input=document.createElement('input'); input.type='file';input.multiple=true;input.accept='image/png,image/jpeg,image/webp';
-  function addFiles(files) {
+  function addFiles(files, {inspectSingle = true} = {}) {
     const incoming = [...files].filter(file => file.size > 0 && (/\.(png|webp|jpe?g)$/i.test(file.name) ||
       /^image\/(png|jpeg|webp)$/i.test(file.type)) && file.size <= maxBytes);
     if (!incoming.length) return toast('请选择 PNG、JPEG 或 WebP，单张不超过 11 MiB。');
@@ -462,9 +462,22 @@
     browse(true);
     if (selected.length!==files.length) say('已跳过不支持、超过 11 MiB 或超过临时上限（48 张）的图片。' +
       (selected.some(file => file.size > scanLimit) ? scanHint : ''));
-    else if (selected.length===1) readItem(dropped[0]);
+    else if (inspectSingle && selected.length === 1) readItem(dropped[0]);
   }
   window.openGalleryFiles = addFiles;
+  window.addEventListener('paste', event => {
+    if (event.defaultPrevented || !event.clipboardData || !visible() || suspended || lightbox.open ||
+        window.agentBridgePanels?.current?.()) return;
+    const path = event.composedPath?.() || [event.target];
+    const editing = node => node?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node?.tagName);
+    if (editing(document.activeElement) || path.some(editing)) return;
+    if (path.some(node => node.tagName === 'DIALOG' && node !== ui)) return;
+    const files = window.StudioImageDrop?.imageFiles?.(event.clipboardData);
+    if (!files?.length) return;
+    event.preventDefault();
+    // Clipboard contents stay local until the user explicitly opens a card for inspection.
+    addFiles(files, {inspectSingle:false});
+  });
   input.onchange=()=>{addFiles(input.files);input.value='';};
   for (const el of [tab,ui]) {
     el.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files')) e.preventDefault();});
@@ -475,7 +488,11 @@
     });
   }
   const libraryTools = $('#shelfLibraryTools');
-  if (libraryTools) libraryTools.append(action('库内图片',()=>browse()),action('临时查看',()=>input.click()));
+  if (libraryTools) {
+    const temporary = action('临时查看', () => input.click());
+    temporary.title = '选择图片，或在图库直接粘贴截图和图片文件';
+    libraryTools.append(action('库内图片', () => browse()), temporary);
+  }
   const scanPreference = () => 'mimi.gallery.auto.' + $('#instanceSel').value;
   const loadScans = async () => {
     const {mountScans} = await import('/static/shelf-scans.js');

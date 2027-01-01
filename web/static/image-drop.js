@@ -7,6 +7,18 @@
   const hasLoRA = transfer => Array.from(transfer.files || []).some(file => /\.safetensors$/i.test(file.name));
   const installed = new WeakSet();
 
+  function imageFiles(transfer) {
+    // A pasted screenshot can be available only as a DataTransferItem.
+    const files = Array.from(transfer.files || []);
+    if (!files.length) {
+      for (const item of transfer.items || []) {
+        const file = item.kind === 'file' && item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    return files.filter(image);
+  }
+
   function gallery(files) {
     const panels = window.agentBridgePanels;
     if (!window.openGalleryFiles) return toast('图库暂不可用，请刷新后重试');
@@ -123,6 +135,6 @@
     doc.querySelectorAll('iframe').forEach(installPanel);
   }
 
-  window.StudioImageDrop = {installPanel, hasImage, hasLoRA};
+  window.StudioImageDrop = {installPanel, hasImage, hasLoRA, imageFiles};
   install(document);
 })();

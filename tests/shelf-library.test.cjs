@@ -100,6 +100,83 @@ function harness() {
     lightbox,grid,picker,search,status,browse};
 }
 
+function clipboardHarness() {
+  const h = harness();
+  const {window, context} = h;
+  context.document.defaultView = window;
+  window.agentBridgePanels = {current:() => h.panel};
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../web/static/image-drop.js'), 'utf8'), context);
+  h.paste = (files, options = {}) => {
+    let claimed = false;
+    const event = {target:h.tab, clipboardData:{files}, preventDefault() { claimed = true; }, ...options};
+    window.events.paste?.(event);
+    return claimed;
+  };
+  return h;
+}
+
+test('gallery paste accepts screenshots and copied files locally, inspecting only on click', async () => {
+  const h = clipboardHarness();
+  const shot = new File(['pixels'], 'image.png', {type:'image/png'});
+  const item = {kind:'file', type:shot.type, getAsFile:() => shot};
+  assert.ok(h.paste([], {clipboardData:{items:[item]}}));
+  await tick();
+  assert.equal(h.picker.value, 'temporary');
+  assert.equal(h.grid.children.length, 1);
+  assert.equal(h.posts.length, 0);
+  const files = [new File(['jpeg'], 'photo.JPG'), new File(['text'], 'todo.txt')];
+  assert.ok(h.paste(files, {clipboardData:{files, items:[item]}}));
+  await tick();
+  assert.equal(h.grid.children.length, 2);
+  assert.equal(h.grid.firstElementChild.firstElementChild.title, 'photo.JPG');
+  assert.equal(h.gets.length + h.posts.length + h.opened.length, 0);
+  await h.grid.children[1].firstElementChild.onclick();
+  assert.equal(h.opened[0].file, shot);
+  assert.deepEqual(h.posts.map(([path]) => path), ['/api/intake/scan']);
+  assert.equal(h.posts[0][1].temporary, true);
+});
+
+test('paste keeps the temporary size, format, preview and cumulative count limits', async () => {
+  const h = clipboardHarness(), mib = 1024 * 1024;
+  h.paste([{name:'large.webp', size:11*mib}, {name:'other.gif', type:'image/gif', size:15},
+    {name:'empty.png', size:0}, {name:'huge.png', size:11*mib+1}]);
+  assert.equal(h.grid.children.length, 1);
+  assert.match(h.status.textContent, /8 MiB/);
+  await h.grid.firstElementChild.firstElementChild.onclick();
+  h.paste(Array.from({length:48}, (_, i) => ({name:i+'.png', size:12})));
+  assert.equal(h.grid.children.length, 48);
+  assert.match(h.status.textContent, /48/);
+  assert.equal(h.posts.length, 0);
+});
+
+test('gallery paste respects editable focus, other panels, hidden views and non-image data', () => {
+  const h = clipboardHarness(), doc = h.context.document, files = [{name:'a.png', size:10}];
+  for (const target of [{tagName:'INPUT'}, {tagName:'SELECT'}, {tagName:'TEXTAREA'}, {isContentEditable:true}]) {
+    assert.equal(h.paste(files, {target}), false);
+    doc.activeElement = target;
+    assert.equal(h.paste(files), false);
+    doc.activeElement = null;
+  }
+  assert.equal(h.paste(files, {composedPath:() => [{isContentEditable:true}, h.tab]}), false);
+  assert.equal(h.paste(files, {composedPath:() => [h.tab, {tagName:'DIALOG'}]}), false);
+  assert.equal(h.paste(files, {defaultPrevented:true}), false);
+  assert.equal(h.paste([], {clipboardData:{items:[{kind:'string', type:'text/plain'}]}}), false);
+  assert.equal(h.paste([{name:'text.txt', type:'text/plain'}]), false);
+  assert.equal(h.paste([], {clipboardData:{items:[{kind:'file', getAsFile:() => null}]}}), false);
+  for (const [node, key] of [[doc,'hidden'], [doc.body,'hidden'], [h.lightbox,'open']]) {
+    node[key] = true;
+    assert.equal(h.paste(files), false);
+    node[key] = false;
+  }
+  h.panel = 'creative_studio';
+  assert.equal(h.paste(files), false);
+  h.panel = '';
+  h.tab.classList.contains = () => false;
+  assert.equal(h.paste(files), false);
+  assert.equal(h.dialog.open, undefined);
+  assert.equal(h.posts.length, 0);
+});
+
 function manualDetail() {
   const h = harness();
   h.app.libraries = [{id:'styles',type:'style-md'},{id:'words',type:'prompt-json'}];
