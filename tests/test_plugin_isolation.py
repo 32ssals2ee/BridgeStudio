@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -84,7 +85,7 @@ class Isolation(unittest.TestCase):
             if folder.is_dir() and folder.name not in self.official:
                 shutil.rmtree(folder)
 
-    def write(self, pid, code=None, **fields):
+    def write(self, pid, code=None, enabled=True, **fields):
         path = self.app / 'plugins' / pid
         path.mkdir(exist_ok=True)
         manifest = dict(id=pid, api=2, version='1.0.0', **fields)
@@ -92,6 +93,10 @@ class Isolation(unittest.TestCase):
         if code is None:
             code = f"def setup(ctx): ctx.register_capability('{pid}.read', lambda: 1)"
         (path / 'plugin.py').write_text(code, encoding='utf8')
+        if enabled:
+            config.update(lambda cfg: cfg.__setitem__(
+                'enabled_plugins', sorted(set(cfg.get('enabled_plugins') or ()) | {pid})
+            ))
         return path
 
     def example(self, pid):
@@ -107,6 +112,103 @@ class Isolation(unittest.TestCase):
         with self.assertRaises(CliError) as err:
             yield
         self.assertEqual(err.exception.code, code)
+
+    def _restart_probe(self):
+        probe = """
+import json, sys
+sys.path.insert(0, 'py')
+from agentbridge import plugins
+rows = {r['id']: r for r in plugins.catalog()}
+loaded = sorted(c.plugin_id for c in plugins.discover())
+print(json.dumps({'rows': rows, 'loaded': loaded}))
+"""
+        result = subprocess.run(
+            [sys.executable, '-I', '-B', '-X', 'utf8', '-c', probe], cwd=self.app,
+            env=os.environ.copy(), capture_output=True, text=True, encoding='utf8',
+            timeout=20, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        return json.loads(result.stdout)
+
+    def test_new_external_directory_stays_off_until_enabled_across_restart(self):
+        pid = 'dormant'
+        marker = self.home / 'setup-ran.txt'
+        code = f"""
+def setup(ctx):
+    open({str(marker)!r}, 'w', encoding='utf8').write('ran')
+    ctx.register_capability('dormant.read', lambda: 'ready')
+    ctx.register_route('GET', '/api/dormant/state', lambda q: {{'ready': True}})
+"""
+        self.write(pid, code, enabled=False)
+        plugins.discover(refresh=True)
+        self.assertFalse(marker.exists())
+        row = self.catalog(pid)
+        self.assertEqual((row['status'], row['enabled'], row['loaded'], row['lifecycle']),
+                         ('disabled', False, False, 'disabled'))
+        self.assertFalse(plugins.capability_providers('dormant.read'))
+        self.assertFalse(any(path == '/api/dormant/state' for _, path, _ in plugins.all_routes()))
+        self.assertFalse(any(panel['plugin_id'] == pid for panel in plugins.panels()))
+        self.assertEqual(plugins.errors(), [])
+
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
+        self.assertEqual(marker.read_text(encoding='utf8'), 'ran')
+        self.assertIn(pid, config.load()['enabled_plugins'])
+        restarted = self._restart_probe()
+        self.assertIn(pid, restarted['loaded'])
+        self.assertEqual(restarted['rows'][pid]['status'], 'loaded')
+        self.assertEqual(plugins.call_capability('dormant.read', plugin=pid)['result'], 'ready')
+
+        self.assertFalse(plugins.set_enabled(pid, False)['loaded'])
+        restarted = self._restart_probe()
+        self.assertNotIn(pid, restarted['loaded'])
+        self.assertEqual(restarted['rows'][pid]['status'], 'disabled')
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
+        self.assertIn(pid, self._restart_probe()['loaded'])
+
+    def test_legacy_receipt_without_default_state_keeps_installed_plugin_enabled(self):
+        pid = 'legacy_pkg'
+        manifest = dict(id=pid, version='1.0.0', api=2, permissions={'storage': True})
+        code = "def setup(ctx): ctx.register_capability('legacy_pkg.read', lambda: 'old-receipt')"
+        installed = plugin_packages.install_local(package(manifest, code), confirm=True)
+        self.assertNotIn('loaded', installed)
+        registry = plugin_packages.registry_snapshot()
+        record = registry['packages'][pid]
+        self.assertIs(record['default_enabled'], False)
+        record.pop('default_enabled')
+        plugin_packages._registry_save(registry)
+
+        # A receipt written before opt-in default policy has no initial-state
+        # field. Its previously installed plugin must remain enabled.
+        plugins.discover(refresh=True)
+        self.assertEqual(self.catalog(pid)['status'], 'loaded')
+        self.assertEqual(plugins.call_capability('legacy_pkg.read', plugin=pid)['result'], 'old-receipt')
+        restarted = self._restart_probe()
+        self.assertIn(pid, restarted['loaded'])
+        self.assertTrue(restarted['rows'][pid]['enabled'])
+
+    def test_resource_load_is_read_only_local_admin_and_never_starts_worker(self):
+        root = config.state_root()
+        private = root / 'sample'
+        manifest = {'execution': 'process', 'panel': {'resource_load': True}}
+        worker = SimpleNamespace(closed=False, instance=root)
+        context = SimpleNamespace(plugin_id='sample', manifest=manifest, _worker=worker,
+                                  root=self.app / 'plugins' / 'sample')
+        with patch.object(plugins, '_loaded', [context]):
+            for role, remote in (('viewer', '127.0.0.1'), ('admin', '192.0.2.1')):
+                with plugins.request_context(role, remote), self.error('forbidden'):
+                    plugins.resource_load()
+            self.assertTrue(plugins.resource_load(available_only=True))
+            with patch('agentbridge.worker_panel.resource_load', return_value=True) as probe:
+                self.assertEqual(plugins.resource_load(), {'instance': 'default', 'active': True})
+            probe.assert_called_once_with(manifest, private)
+            with patch('agentbridge.worker_panel.resource_load',
+                       side_effect=AssertionError('status probe touched provider')), \
+                    patch.object(worker, 'closed', True):
+                self.assertFalse(plugins.resource_load(available_only=True))
+                self.assertIsNone(plugins.resource_load())
+            self.assertFalse(private.exists())
+        with patch.object(plugins, '_loaded', []):
+            self.assertFalse(plugins.resource_load(available_only=True))
+            self.assertIsNone(plugins.resource_load())
 
     def test_host_owns_identity_and_entry_points(self):
         self.assertLessEqual(self.official, self.release_plugins)
@@ -672,7 +774,8 @@ def setup(ctx):
                 self.manage('install-repository', **request)
             self.assertFalse((self.app / 'plugins/draw_pick').exists())
         publish(entries)
-        self.assertTrue(self.manage('install-repository', **request)['loaded'])
+        self.assertFalse(self.manage('install-repository', **request)['loaded'])
+        self.assertTrue(self.manage('enable', id='draw_pick')['loaded'])
         self.assertEqual(plugins.draw_providers('strategy')[0]['provider'], 'draw_pick')
         self.assertEqual(self.managed_row('draw_pick')['permissions'], rows[1]['permissions'])
 
@@ -693,7 +796,8 @@ def setup(ctx):
         def report():
             return plugins.call_capability('tag_report.top', plugin=pid)['result']
 
-        self.assertTrue(install('1.0.0', code, False)['loaded'])
+        self.assertFalse(install('1.0.0', code, False)['loaded'])
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
         plugins.discover(refresh=True)
         ctx = next(c for c in plugins.discover() if c.plugin_id == pid)
         info = plugins.capability_providers('tag_report.top')[0]
@@ -799,7 +903,8 @@ def setup(ctx):
                     self.manage(action, **request)
         with self.error('bad_param'):
             self.manage(action, **dict(request, confirm=1))
-        self.assertTrue(self.manage(action, **request)['loaded'])
+        self.assertFalse(self.manage(action, **request)['loaded'])
+        self.assertTrue(self.manage('enable', id=pid)['loaded'])
         self.assertEqual(self.managed_row(pid)['source'], 'repository')
         self.assertEqual(self.managed_row(pid)['sha256'], request['sha256'])
         self.assertFalse(self.managed_row(pid)['official'])
@@ -828,6 +933,7 @@ def setup(ctx):
         manifest = dict(id=pid, api=2, version='1.0.0', permissions={'storage': True}, data_version=2)
         code = "def setup(ctx): ctx.register_capability('demo.read', lambda: 3)"
         plugin_packages.install_local(package(manifest, code), confirm=True, activate=True)
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
         state = config.state_root()
         saved = ['plugins/demo.json', 'plugin_settings/demo.json', 'plugin_data/demo/test.bin']
         shared = ['plugins/other.json', 'instances/second/plugins/demo.json', 'assets/item.bin']
@@ -879,6 +985,7 @@ def setup(ctx):
         digest = hashlib.sha256(data).hexdigest()
         first = plugin_packages.install_local(data, confirm=True, activate=True, expected_sha256=digest)
         self.assertEqual(first['sha256'], digest)
+        self.assertTrue(plugins.set_enabled('third', True)['loaded'])
         with self.error('already_exists'):
             plugin_packages.install_local(data, confirm=True)
         second = plugin_packages.install_local(package(dict(base, version='2.0.0'), code.replace('1', '2')),
