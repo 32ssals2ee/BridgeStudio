@@ -243,7 +243,10 @@ async function assetSource(name,{q='',library,cursor,signal}={}){
       if(!library||signal?.aborted)return {items:[],total:0};
     }
     const params={limit:80,library};
-    if(q)params.q=q;
+    if(q){
+      params.q=q;
+      params.ignore_case=1;
+    }
     if(cursor!=null)params.cursor=cursor;
     const page=await assetRead('/api/extractor/v1/entries',params,signal);
     return {...page,library};
@@ -313,10 +316,10 @@ function materialActions({title,record,positive,style,workflow,verify}){
   return actions;
 }
 async function assets(name,it,signal){
-  const page=S.pageRequest,request=S.assetRequest=(S.assetRequest||0)+1;
+  const page=S.pageRequest;
   const type=name==='LoRA 预设'?'lora':'prompt';
   let d=it;
-  const current=()=>!signal?.aborted&&page===S.pageRequest&&request===S.assetRequest;
+  const current=()=>!signal?.aborted&&page===S.pageRequest;
   try{
     if(name==='抽取器'){
       if(!it.library_id||it.id==null)throw Error('缺少条目来源，请刷新后重新选择');
@@ -331,7 +334,7 @@ async function assets(name,it,signal){
   if(!current())return;
   const archive=name==='画风档案';
   const value=d.positive||d.prompt||d.text||d.content||d.entry?.text||d.prompt_text||d.trigger||d.style_words||'';
-  if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items);
+  if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items,signal);
   const title=archive?[name,archiveLabel(it),it.title].join(' · '):name;
   dialog(name,hint(title),el('pre','',JSON.stringify(d,null,2)),materialActions({title,record:d,positive:value,
     style:value,verify:archive?()=>checkArchive(it):null,
@@ -460,7 +463,6 @@ async function materialPage(kind,q,position,signal){
 }
 function galleryView(){return materialPicker(true);}
 function materialPicker(images){
-  S.assetRequest=(S.assetRequest||0)+1;
   const page=S.pageRequest,root=el('div','unified'),content=div(),status=hint('');
   const sources=images?[['gallery','图库 · 全部来源'],['index','已索引图片']]:[['recipe','画风配方'],['archive','画风档案']];
   const source=select(sources,sources[0][0],search,'资料来源');

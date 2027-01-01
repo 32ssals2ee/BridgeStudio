@@ -45,6 +45,8 @@ function notify(t){
   toastTime=setTimeout(()=>$('toast').hidden=true,5000);
 }
 function dialog(t,...nodes){
+  // A pending library detail must not replace a newer dialog, even after it closes.
+  S.assetDetail?.abort();
   $('caption').textContent=t;$('body').replaceChildren(...nodes);
   if(!modal.open)modal.showModal();
 }

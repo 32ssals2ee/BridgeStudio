@@ -928,6 +928,106 @@ test('unified assets narrow capped archives and send only the selected library e
   assert.equal(h.sent[0].positive,expected);
 });
 
+test('creative extractor search sends case-insensitive mode on each page',async()=>{
+  const h=await assetPanel();
+  h.intercept=r=>{
+    if(r.name!=='entries'||!r.q)return null;
+    return r.cursor==='80'
+      ?{items:[{id:'b',library_id:'lib-b',library_name:'乙',seq:2,preview:'Second Case'}],total:2,next_cursor:null}
+      :{items:[{id:'a',library_id:'lib-a',library_name:'甲',seq:1,preview:'First Case'}],total:2,next_cursor:'80'};
+  };
+  await h.search('cAsE');
+  let request=h.requests.at(-1);
+  assert.deepEqual([request.q,request.ignore_case,request.limit],['cAsE','1','80']);
+  assert.deepEqual(h.entries().map(n=>n.title),['First Case']);
+  await h.find('加载更多抽取器条目').onclick();
+  request=h.requests.at(-1);
+  assert.deepEqual([request.q,request.cursor,request.ignore_case],['cAsE','80','1']);
+  assert.deepEqual(h.entries().map(n=>n.title),['First Case','Second Case']);
+  const entryRequests=h.requests.filter(x=>x.name==='entries').length;
+  await h.select('提示词预设');
+  await h.search('PROMPT 本地');
+  assert.deepEqual(h.entries().map(n=>n.title),['prompt 本地']);
+  assert.equal(h.requests.filter(x=>x.name==='entries').length,entryRequests);
+});
+
+test('late extractor details never replace another dialog or reopen after it closes',async()=>{
+  const h=await assetPanel();
+  const pending=[];
+  h.intercept=r=>r.name==='entry'?new Promise(resolve=>pending.push({r,resolve})):null;
+  let detail=h.find('marker-001').onclick();
+  await new Promise(setImmediate);
+  h.ctx.dialog('其他弹窗',h.ctx.el('p','','保留这个窗口'));
+  pending.shift().resolve({library_id:'a+b',id:'1',text:'迟到正文 A'});
+  await detail;
+  assert.equal(h.get('caption').textContent,'其他弹窗');
+  assert.match(h.text(h.get('body')),/保留这个窗口/);
+  assert.doesNotMatch(h.text(h.get('body')),/迟到正文 A/);
+  assert.equal(h.get('modal').open,true);
+  h.get('modal').close();
+  detail=h.find('marker-002').onclick();
+  await new Promise(setImmediate);
+  h.ctx.dialog('短暂弹窗',h.ctx.el('p','','关闭'));
+  h.get('modal').close();
+  pending.shift().resolve({library_id:'a+b',id:'2',text:'迟到正文 B'});
+  await detail;
+  assert.equal(h.get('modal').open,false);
+  assert.doesNotMatch(h.text(h.get('body')),/迟到正文 B/);
+  detail=h.find('marker-005').onclick();
+  await new Promise(setImmediate);
+  pending.shift().resolve({library_id:'a+b',id:'5',text:'正常详情 E'});
+  await detail;
+  assert.equal(h.get('modal').open,true);
+  assert.match(h.text(h.get('body')),/正常详情 E/);
+  h.get('modal').close();
+  const earlier=h.find('marker-003').onclick();
+  const later=h.find('marker-004').onclick();
+  await new Promise(setImmediate);
+  assert.equal(pending.length,2);
+  pending[1].resolve({library_id:'a+b',id:'4',text:'稍后点击'});
+  await later;
+  pending[0].resolve({library_id:'a+b',id:'3',text:'更早点击'});
+  await earlier;
+  assert.equal(h.get('modal').open,true);
+  assert.match(h.text(h.get('body')),/稍后点击/);
+  assert.doesNotMatch(h.text(h.get('body')),/更早点击/);
+});
+
+test('aborted workflow detail stops before requesting the live draft or opening its picker',async()=>{
+  const h=await studioHarness({}, {available:()=>false,cursor:()=>null,take:()=>null,list:()=>[],send:()=>{}});
+  const api=h.ctx.BridgeSDK.api;
+  let finishCatalog;
+  h.ctx.BridgeSDK.api=async(path,...args)=>{
+    if(path==='/api/workflows')return new Promise(resolve=>finishCatalog=resolve);
+    return api(path,...args);
+  };
+  const first=new AbortController();
+  const pending=h.ctx.workflowPicker(null,first.signal);
+  first.abort();
+  finishCatalog({workflows:[{id:'wf',name:'工作流'}]});
+  await pending;
+  assert.ok(!h.get('modal').open);
+  let finishCurrent,catalogCalls=0;
+  h.ctx.BridgeSDK.api=async path=>{
+    assert.equal(path,'/api/workflows');
+    catalogCalls++;
+    return {workflows:[{id:'wf',name:'工作流'}]};
+  };
+  h.ctx.BridgeSDK.BridgeChannel.prototype.request=async action=>{
+    assert.equal(action,'creative.current');
+    return new Promise(resolve=>finishCurrent=resolve);
+  };
+  const second=new AbortController();
+  const late=h.ctx.workflowPicker(null,second.signal);
+  await new Promise(setImmediate);
+  assert.equal(typeof finishCurrent,'function');
+  second.abort();
+  finishCurrent({workflow:'wf'});
+  await late;
+  assert.equal(catalogCalls,1);
+  assert.ok(!h.get('modal').open);
+});
+
 test('material paging binds the search to its scope and rejects a different recipe revision or archive',async()=>{
   const {ctx}=await studioHarness();loadStudioLibrary(ctx);
   const calls=[];
