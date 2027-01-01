@@ -368,7 +368,8 @@ class ManualWorkReferenceTests(unittest.TestCase):
                 self.assertEqual(original['work_id'], f"{item['job_id']}:0")
                 self.assertEqual(original['output_index'], 0)
                 self.assertTrue(original['filename'].endswith('.png'))
-                self.assertTrue(original.get('src'))
+                self.assertIs(original.get('archive_pending'), True)
+                self.assertNotIn('src', original)
 
         detail = self.http(WORKS, dict(action='detail', job_id=first))
         self.assertIn('sources', detail)
@@ -1136,7 +1137,8 @@ class ManualWorkReferenceTests(unittest.TestCase):
         )
         self.assertEqual(none['items'], [])
 
-    def test_metadata_is_lazy_and_fallback_image_matches_original(self):
+    @patch('agentbridge.services.work_originals._storage', return_value=None)
+    def test_metadata_is_lazy_and_fallback_image_matches_original(self, _storage):
         accepted = self.draft_batch(
             'metadata-image',
             dict(seed=91, caption='只按需读取原图'),
