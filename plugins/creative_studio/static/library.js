@@ -45,13 +45,37 @@ function library(){
     btn('全选页面',()=>{S.selection=new Set(s.pages.map(p=>p.id));drawPages();preview();}),
     btn('清除选择',()=>{S.selection.clear();drawPages();preview();}));
 }
-async function loadCharacters(root){
+// Both routes live in the same retained frame. Hiding the editor keeps its live forms and canvas.
+function syncCharacterView(){
+  const open=window.frameElement?.dataset.libraryView==='characters';
+  if(open===!!S.characterView)return;
+  S.characterView=open;
+  const board=$('characterBoard');
+  board.hidden=!open;
+  $('shell').hidden=open;
+  document.querySelector('body > header').hidden=open;
+  if(open){
+    S.assetDetail?.abort();
+    drawCharacterBoard();
+  }else{
+    board.replaceChildren();
+  }
+}
+function drawCharacterBoard(){
+  const board=$('characterBoard');
+  const root=el('div','characterManager');
+  if(!board.hidden){
+    board.replaceChildren(root);
+    loadCharacters(root,true);
+  }
+}
+async function loadCharacters(root,fullPage=false){
   root.replaceChildren(hint('正在读取角色库…'));
   try{
     const {mountCharacters}=await import('./characters.js');
-    if(root.isConnected)mountCharacters(root);
+    if(root.isConnected)mountCharacters(root,fullPage);
   }catch(error){
-    if(root.isConnected)root.replaceChildren(hint('角色库加载失败：'+error.message),btn('重试',()=>loadCharacters(root)));
+    if(root.isConnected)root.replaceChildren(hint('角色库加载失败：'+error.message),btn('重试',()=>loadCharacters(root,fullPage)));
   }
 }
 async function importFile(f){

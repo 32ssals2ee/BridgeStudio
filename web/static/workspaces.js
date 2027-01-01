@@ -3,7 +3,7 @@
   'use strict';
   const sets=[
     ['工作流','toolflow',['workflow','toolflow','queue']],
-    ['创作','gen',['gen','creative_studio','extractor','previz']],
+    ['创作','gen',['gen','characters','creative_studio','extractor','previz']],
     ['素材','lora',['presets','tag_library','intake','prompts','style','lora_hub','lora']],
     ['成品','gal',['gal','activity']],
     ['管理','gear',['set','stat','gallery','model_hub','civitai_hub']],
@@ -14,7 +14,7 @@
     keys.forEach((key,rank)=>categories.set(key,{title,rank}));
   }
   const names=new Map(Object.entries({
-    activity:'创作统计',set:'设置',presets:'提示词预设',
+    activity:'创作统计',set:'设置',presets:'提示词预设',characters:'角色库',
     gen:'创作台',creative_studio:'创作中心',previz:'构图预演',workflow:'工作流列表',toolflow:'工作流工具台',
     style:'参数配方',gal:'本地图库',tag_library:'素材中心',extractor:'测试中心',intake:'画风库',prompts:'提示词库',
     annotations:'收藏与标记',lora:'工作流默认 LoRA',lora_hub:'LoRA 模型库',civitai_hub:'Civitai',
@@ -25,6 +25,7 @@
   words.workflow='登记 导入 配置';
   words.intake+=' 画风族 图片 例图 组合筛选 变种 对照生成';
   words.activity='创作日历 热力图 作品趋势 创作时段';
+  words.characters='原创角色 OC 角色卡 人物 表情 服装 衣柜 形态';
   const isTraining=cap=>cap?.plugin && /^training[.].+/.test(cap.name);
   function directory(records,query='',{capabilities=[],localAdmin=false}={}){
     const ids=new Set(records.map(x=>x.key));
@@ -264,12 +265,15 @@
     for(const p of panels){
       if((p.id==='creative_studio'||p.id==='gallery')&&!local)continue;
       options.push({key:p.id,title:p.title});
+      if(p.id==='creative_studio' && local)options.push({key:'characters',title:'角色库'});
       if(p.id==='intake')options.push({key:'prompts',title:'提示词库'});
     }
     if(!local)options=options.filter(x=>x.key!=='activity');
     const ids=new Set(panels.map(p=>p.id));
-    const wardrobe=document.getElementById('wardrobeOpen');
-    if(wardrobe)wardrobe.hidden=!local||!ids.has('creative_studio');
+    for(const id of ['studioCharacters','galleryCharacters','wardrobeOpen']){
+      const entry=document.getElementById(id);
+      if(entry)entry.hidden=!local||!ids.has('creative_studio');
+    }
     document.getElementById('toolEdit').hidden=!local||!ids.has('toolflow');
     document.getElementById('feOpenToolflow').hidden=!ids.has('toolflow');
     const fragments=document.getElementById('promptFragmentOpen');
