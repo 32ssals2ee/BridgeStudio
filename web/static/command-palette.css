@@ -6,4 +6,6 @@
 .cp-row.on,.cp-row:hover{background:var(--accent-soft);color:var(--accent)}
 .cp-group{font-size:11px;color:var(--dim);min-width:52px}
 .cp-empty{padding:16px;color:var(--dim);text-align:center}
+.cp-empty:empty{display:none}
+.cp-row span:last-child{overflow-wrap:anywhere}
 @media (max-width:720px){.cp-overlay{display:none!important}}

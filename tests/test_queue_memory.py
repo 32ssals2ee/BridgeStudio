@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'py'))
 from agentbridge import comfy, config, plugins
 from agentbridge.output import CliError
-from agentbridge.services import queue_memory
+from agentbridge.services import queue_memory, run_api
 
 
 def graph(text='positive prompt', seed=7):
@@ -37,16 +37,32 @@ def hist_error(interrupted=False):
     return {'prompt': [0, 'pid', {}, {}], 'status': {'status_str': 'error', 'messages': msgs}}
 
 
+def array_history(pid, prompt, *, status='error', interrupted=False):
+    messages = ([['execution_interrupted', {}]] if interrupted else
+                [['execution_error', {'exception_message': 'boom'}]]) if status == 'error' else []
+    return {'prompt': [0, pid, prompt, {}],
+            'status': {'status_str': status, 'messages': messages}, 'outputs': {}}
+
+
+OBJECT_INFO = {
+    'CLIPTextEncode': {'input': {'required': {'text': ['STRING']}}},
+    'KSampler': {'input': {'required': {'seed': ['INT'], 'steps': ['INT'], 'positive': ['CONDITIONING']}}},
+}
+
+
 class FakeClient:
-    def __init__(self, queue_data=None, histories=None):
+    def __init__(self, queue_data=None, histories=None, *, counter=0):
         self.queue_data = queue_data if queue_data is not None else {'queue_running': [], 'queue_pending': []}
         self.histories = histories or {}
         self.queue_error = None
         self.history_errors = {}
         self.submitted = []
-        self.counter = 0
+        self.counter = counter
         self.fail_submit = None
         self.closed = False
+        self.info_calls = []
+        self.object_info = {}
+        self.receipt = None
 
     def queue(self):
         if self.queue_error is not None:
@@ -79,8 +95,12 @@ class FakeClient:
                                  'subfolder': item.get('subfolder', ''), 'type': 'output'})
         return rows
 
-    def submit(self, prompt, extra_data=None, *, remember=True):
-        self.submitted.append({'prompt': prompt, 'remember': remember})
+    def object_info_for(self, classes, *, refresh=False):
+        self.info_calls.append((list(classes), refresh))
+        return self.object_info
+
+    def submit(self, prompt, extra_data=None, *, remember=True, require_receipt=False):
+        self.submitted.append({'prompt': prompt, 'remember': remember, 'require_receipt': require_receipt})
         if self.fail_submit:
             if isinstance(self.fail_submit, list):
                 exc = self.fail_submit.pop(0)
@@ -88,6 +108,8 @@ class FakeClient:
                 exc = self.fail_submit
             if exc is not None:
                 raise exc
+        if self.receipt is not None:
+            return self.receipt
         self.counter += 1
         pid = f'rerun-{self.counter}'
         self.queue_data.setdefault('queue_pending', []).append([90 + self.counter, pid, prompt, {}])
@@ -118,6 +140,25 @@ class MemoryTests(unittest.TestCase):
 
     def tasks(self):
         return queue_memory._load_tasks()
+
+    def fail_tasks(self, *ids):
+        prompts = {pid: graph('prompt ' + pid) for pid in ids}
+        histories = {}
+        for pid, prompt in prompts.items():
+            self.record(pid, 'prompt ' + pid)
+            histories[pid] = array_history(pid, prompt)
+        client = FakeClient(histories=histories)
+        queue_memory.poll_once(client)
+        by_id = {task['prompt_id']: task for task in self.tasks()}
+        for pid in ids:
+            self.assertEqual(by_id[pid]['status'], 'error')
+        return prompts
+
+    def repair_client(self, receipt=None, info=None):
+        client = FakeClient(counter=10)
+        client.receipt = receipt
+        client.object_info = OBJECT_INFO if info is None else info
+        return client
 
     def test_long_prompt_survives_queue_cache(self):
         text = '🌟' * 999_999 + '尾'
@@ -254,7 +295,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(by_id['fail-a']['status'], 'lost')
         self.assertEqual(by_id['rerun-1']['previous_prompt_ids'], ['fail-b'])
         self.record('solo-1', 'solo')
-        client2 = FakeClient()
+        client2 = FakeClient(counter=1)
         client2.histories = {'solo-1': {}}
         queue_memory.poll_once(client2)
         queue_memory.poll_once(client2)
@@ -320,6 +361,7 @@ class MemoryTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('_queue_memory_web_api_test', root / 'web_api.py')
         api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(api)
+        self.assertIs(api.api_queue_rerun.recheck_admin, True)
         self.record('api-1', 'api prompt')
         for role in ('viewer', None):
             with plugins.request_context(role):
@@ -342,7 +384,13 @@ class MemoryTests(unittest.TestCase):
                     api.api_queue_memory_detail(query, None)
                 self.assertEqual(err.exception.code, 'bad_param')
             for query, body in (({'x': '1'}, {}), ({}, {'other': 1}), ({}, {'prompt_id': 1}),
-                                ({}, {'prompt_id': '../bad'}), ({}, [])):
+                                ({}, {'prompt_id': '../bad'}), ({}, []),
+                                ({}, {'prompt_id': 'api-1', 'retry_failed': False, 'target': 'local'}),
+                                ({}, {'prompt_id': 'api-1', 'retry_failed': 'true', 'target': 'local'}),
+                                ({}, {'prompt_id': 'api-1', 'retry_failed': True}),
+                                ({}, {'prompt_id': 'api-1', 'retry_failed': True, 'target': ''}),
+                                ({}, {'prompt_id': 'api-1', 'retry_failed': True, 'target': 'local', 'extra': 1}),
+                                ({}, {'prompt_id': '../bad', 'retry_failed': True, 'target': 'local'})):
                 with self.assertRaises(CliError) as err:
                     api.api_queue_rerun(query, body)
                 self.assertEqual(err.exception.code, 'bad_param')
@@ -352,6 +400,9 @@ class MemoryTests(unittest.TestCase):
             with patch.object(queue_memory, 'rerun_unfinished', return_value={'reran': []}) as rerun:
                 api.api_queue_rerun({}, {'prompt_id': 'api-1'})
                 rerun.assert_called_once_with('api-1')
+            with patch.object(queue_memory, 'rerun_unfinished', return_value={'reran': []}) as rerun:
+                api.api_queue_rerun({}, {'prompt_id': 'api-1', 'retry_failed': True, 'target': 'local'})
+                rerun.assert_called_once_with('api-1', retry_target='local')
 
     def test_start_clears_previous_cache_and_disabled_skips_watcher(self):
         self.record('old-1')
@@ -433,6 +484,203 @@ class MemoryTests(unittest.TestCase):
             result = queue_memory.rerun_unfinished('timeout-1')
         self.assertEqual(result['failed'][0]['code'], 'uncertain')
         self.assertEqual({t['prompt_id']: t for t in self.tasks()}['timeout-1']['status'], 'uncertain')
+
+    def test_repair_retry_verifies_failed_history_refreshes_nodes_and_uses_strict_receipt(self):
+        prompts = self.fail_tasks('failed-1')
+        history = array_history('failed-1', prompts['failed-1'])
+        client = self.repair_client(receipt='new-ok')
+        client.histories = {'failed-1': history}
+        built = []
+
+        def batch(base_url):
+            built.append(base_url)
+            return client
+
+        with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')), \
+                patch.object(run_api, 'BatchClient', side_effect=batch), \
+                plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+            result = queue_memory.rerun_unfinished('failed-1', retry_target='local')
+        self.assertEqual(result['reran'], [{'prompt_id': 'new-ok', 'previous_prompt_id': 'failed-1'}])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(result['skipped'], 0)
+        self.assertEqual(client.submitted, [{
+            'prompt': prompts['failed-1'], 'remember': False, 'require_receipt': True,
+        }])
+        self.assertEqual(built, ['http://127.0.0.1:8188'])
+        self.assertEqual(client.info_calls, [(list(('CLIPTextEncode', 'KSampler')), True)])
+        self.assertTrue(client.closed)
+        by_id = {task['prompt_id']: task for task in self.tasks()}
+        self.assertNotIn('failed-1', by_id)
+        task = by_id['new-ok']
+        self.assertEqual((task['status'], task['run_count'], task['previous_prompt_ids']),
+                         ('queued', 2, ['failed-1']))
+        self.assertNotIn('error', task)
+
+    def test_repair_retry_requires_local_admin_current_target_and_verified_error_history(self):
+        prompts = self.fail_tasks('failed-1')
+        with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')):
+            for role, remote, browser, expected in (
+                ('viewer', '127.0.0.1', lambda: 'live', 'forbidden'),
+                ('admin', '203.0.113.7', lambda: 'live', 'forbidden'),
+                ('admin', '127.0.0.1', lambda: None, 'forbidden'),
+                ('admin', '127.0.0.1', lambda: 'live', 'target_changed'),
+            ):
+                target = 'other' if expected == 'target_changed' else 'local'
+                with self.subTest(role=role, remote=remote, expected=expected), \
+                        plugins.request_context(role, remote, browser_check=browser):
+                    with self.assertRaises(CliError) as caught:
+                        queue_memory.rerun_unfinished('failed-1', retry_target=target)
+                self.assertEqual(caught.exception.code, expected)
+        self.assertEqual({t['prompt_id']: t['status'] for t in self.tasks()}, {'failed-1': 'error'})
+
+        good = array_history('failed-1', prompts['failed-1'])
+        forged = [
+            ({'prompt': prompts['failed-1'], 'status': good['status']}, 'history_changed'),
+            (array_history('wrong-id', prompts['failed-1']), 'history_failed'),
+            (array_history('failed-1', graph('changed')), 'history_changed'),
+            ({}, 'history_changed'),
+        ]
+        for history, code in forged:
+            with self.subTest(history=history):
+                client = self.repair_client(receipt='must-not-submit')
+                client.histories = {'failed-1': history}
+                with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')), \
+                        patch.object(run_api, 'BatchClient', return_value=client), \
+                        plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+                    result = queue_memory.rerun_unfinished('failed-1', retry_target='local')
+                self.assertEqual(result['reran'], [])
+                self.assertEqual(result['failed'][0]['code'], code)
+                self.assertEqual(client.submitted, [])
+                self.assertEqual({t['prompt_id']: t['status'] for t in self.tasks()}, {'failed-1': 'error'})
+
+        for state, history in (
+            ('done', array_history('failed-1', prompts['failed-1'], status='success')),
+            ('cancelled', array_history('failed-1', prompts['failed-1'], interrupted=True)),
+        ):
+            with self.subTest(terminal=state):
+                client = self.repair_client(receipt='must-not-submit')
+                client.histories = {'failed-1': history}
+                with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')), \
+                        patch.object(run_api, 'BatchClient', return_value=client), \
+                        plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+                    result = queue_memory.rerun_unfinished('failed-1', retry_target='local')
+                self.assertEqual((result['reran'], result['failed'], result['skipped']), ([], [], 1))
+                self.assertEqual(client.submitted, [])
+                self.assertEqual({t['prompt_id']: t['status'] for t in self.tasks()}, {'failed-1': state})
+                # reset the same fixture to an error for the next terminal state
+                self.assertTrue(queue_memory._update_record('failed-1', {'status': 'error'}))
+
+    def test_repair_retry_rejects_target_change_and_refresh_validation_failure_before_claim(self):
+        prompts = self.fail_tasks('failed-1')
+        client = self.repair_client(receipt='new-ok')
+        client.histories = {'failed-1': array_history('failed-1', prompts['failed-1'])}
+        targets = iter((('local', 'http://127.0.0.1:8188'), ('local', 'http://127.0.0.1:8189')))
+        with patch.object(run_api, 'submission_target', side_effect=lambda: next(targets)), \
+                patch.object(run_api, 'BatchClient', return_value=client), \
+                plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+            with self.assertRaises(CliError) as caught:
+                queue_memory.rerun_unfinished('failed-1', retry_target='local')
+        self.assertEqual(caught.exception.code, 'target_changed')
+        self.assertEqual(client.submitted, [])
+        self.assertEqual({t['prompt_id']: t['status'] for t in self.tasks()}, {'failed-1': 'error'})
+
+        client = self.repair_client(receipt='new-ok', info={})
+        client.histories = {'failed-1': array_history('failed-1', prompts['failed-1'])}
+        with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')), \
+                patch.object(run_api, 'BatchClient', return_value=client), \
+                plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+            with self.assertRaises(CliError) as caught:
+                queue_memory.rerun_unfinished('failed-1', retry_target='local')
+        self.assertEqual(caught.exception.code, 'workflow_validation_failed')
+        self.assertRegex(str(caught.exception), r'节点 #1 CLIPTextEncode')
+        self.assertEqual(client.submitted, [])
+        self.assertEqual({t['prompt_id']: t['status'] for t in self.tasks()}, {'failed-1': 'error'})
+
+    def test_repair_retry_rejects_duplicate_and_unconfirmed_receipts_without_automatic_retry(self):
+        self.fail_tasks('keep-current', 'keep-prev', 'dup-current', 'dup-prev',
+                        'bad-receipt', 'unknown-receipt', 'rejected')
+        def mark_previous(tasks):
+            for item in tasks:
+                if item['prompt_id'] == 'keep-prev':
+                    item['previous_prompt_ids'] = ['used-before']
+                    return True
+            return False
+
+        self.assertTrue(queue_memory._mutate_tasks(mark_previous))
+
+        def attempt(pid, client):
+            with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')), \
+                    patch.object(run_api, 'BatchClient', return_value=client), \
+                    plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+                return queue_memory.rerun_unfinished(pid, retry_target='local')
+
+        for pid, receipt, code in (
+            ('dup-current', 'keep-current', 'uncertain'),
+            ('dup-prev', 'used-before', 'uncertain'),
+            ('bad-receipt', 'not a valid prompt id', 'uncertain'),
+        ):
+            with self.subTest(pid=pid):
+                client = self.repair_client(receipt=receipt)
+                prompts = {t['prompt_id']: t['prompt'] for t in self.tasks()}
+                client.histories = {pid: array_history(pid, prompts[pid])}
+                result = attempt(pid, client)
+                self.assertEqual(result['failed'][0]['code'], code)
+                self.assertEqual(client.submitted[0]['require_receipt'], True)
+                by_id = {task['prompt_id']: task for task in self.tasks()}
+                self.assertEqual(by_id[pid]['status'], 'uncertain')
+                again = self.repair_client(receipt='should-not-send')
+                again.histories = {pid: array_history(pid, prompts[pid])}
+                with self.assertRaises(CliError) as caught:
+                    attempt(pid, again)
+                self.assertEqual(caught.exception.code, 'version_conflict')
+                self.assertEqual(again.submitted, [])
+
+        prompts = {t['prompt_id']: t['prompt'] for t in self.tasks()}
+        unknown = self.repair_client()
+        unknown.histories = {'unknown-receipt': array_history('unknown-receipt', prompts['unknown-receipt'])}
+        unknown.fail_submit = CliError('receipt_unknown', '提交回执未确认')
+        result = attempt('unknown-receipt', unknown)
+        self.assertEqual(result['failed'][0]['code'], 'uncertain')
+        self.assertEqual({t['prompt_id']: t['status'] for t in self.tasks()}['unknown-receipt'], 'uncertain')
+        again = self.repair_client(receipt='should-not-send')
+        again.histories = {'unknown-receipt': array_history('unknown-receipt', prompts['unknown-receipt'])}
+        with self.assertRaises(CliError) as caught:
+            attempt('unknown-receipt', again)
+        self.assertEqual(caught.exception.code, 'version_conflict')
+        self.assertEqual(again.submitted, [])
+
+        rejected = self.repair_client()
+        rejected.histories = {'rejected': array_history('rejected', prompts['rejected'])}
+        rejected.fail_submit = CliError('prompt_rejected', '上游已拒绝任务')
+        result = attempt('rejected', rejected)
+        self.assertEqual(result['failed'][0]['code'], 'prompt_rejected')
+        task = {t['prompt_id']: t for t in self.tasks()}['rejected']
+        self.assertEqual(task['status'], 'error')
+        self.assertNotIn('rerun_claim', task)
+
+    def test_repair_retry_keeps_rerunning_claim_when_final_record_update_loses_race(self):
+        self.fail_tasks('race-1')
+        prompt = {t['prompt_id']: t['prompt'] for t in self.tasks()}['race-1']
+        client = self.repair_client(receipt='race-new')
+        client.histories = {'race-1': array_history('race-1', prompt)}
+        original = queue_memory._update_record
+
+        def lose_success(old_pid, fields, remove=(), *, expected=None):
+            if fields.get('prompt_id') == 'race-new':
+                return False
+            return original(old_pid, fields, remove, expected=expected)
+
+        with patch.object(run_api, 'submission_target', return_value=('local', 'http://127.0.0.1:8188')), \
+                patch.object(run_api, 'BatchClient', return_value=client), \
+                patch.object(queue_memory, '_update_record', side_effect=lose_success), \
+                plugins.request_context('admin', '127.0.0.1', browser_check=lambda: 'live'):
+            result = queue_memory.rerun_unfinished('race-1', retry_target='local')
+        self.assertEqual(result['reran'], [])
+        self.assertEqual(result['failed'][0]['code'], 'record_update_failed')
+        task = {t['prompt_id']: t for t in self.tasks()}['race-1']
+        self.assertEqual(task['status'], 'rerunning')
+        self.assertIn('rerun_claim', task)
+        self.assertEqual(client.submitted[0]['require_receipt'], True)
 
 
 if __name__ == '__main__':

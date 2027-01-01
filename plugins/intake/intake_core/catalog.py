@@ -1,10 +1,12 @@
 """资源查询投影。变更读取、受影响的成员替换和游标推进共用写事务。"""
 import json
 import math
+import sqlite3
+from contextlib import closing
 
 from .assets import _CAPTION, _change_rows, _normalized
 from .catalog_query import prepare, query
-from .errors import CliError
+from .errors import CliError, HAS_FRAMEWORK
 from .metadata import _as_float
 
 
@@ -144,3 +146,30 @@ def page(index, payload, scope):
         with index._transaction(write=True) as db:
             if _consume(db, 200)['done']:
                 return query(db, prepared, scope)
+
+
+def quick_search(database, payload, scope):
+    """Only read a published projection. Even a cold search must not initialize or migrate the index."""
+    from . import assets, catalog_query
+
+    if (payload.get('view') != 'image' or not isinstance(payload.get('filters'), dict)
+            or set(payload['filters']) != {'q'} or payload.get('sort', 'newest') != 'newest'):
+        raise CliError('bad_param', '请提供图片索引关键词。')
+    prepared = prepare(payload, 'quick:' + scope)
+    pending = '图片索引尚未就绪，请到图库 → 索引管理 → 增量扫描 / 续扫。'
+    if not HAS_FRAMEWORK or not database.is_file():
+        raise CliError('index_pending', pending)
+    from agentbridge import sqlite_util
+
+    try:
+        with closing(sqlite_util.connect(database, readonly=True)) as db, sqlite_util.read_tx(db):
+            db.row_factory = sqlite3.Row
+            if (db.execute('PRAGMA application_id').fetchone()[0] != assets._APP_ID or
+                    db.execute('PRAGMA user_version').fetchone()[0] != assets._VERSION):
+                raise CliError('index_pending', pending)
+            checkpoint = _checkpoint(db)
+            if checkpoint is None or checkpoint != _latest(db):
+                raise CliError('index_pending', pending)
+            return catalog_query.quick_page(db, prepared, scope, checkpoint)
+    except sqlite3.Error:
+        raise CliError('index_unavailable', '无法读取图片索引，请在图库的索引管理中核对。') from None

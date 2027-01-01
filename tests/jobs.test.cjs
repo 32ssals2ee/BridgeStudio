@@ -910,6 +910,73 @@ test('task memory lists unfinished tasks, opens saved params and reruns once',as
   assert.deepEqual(h.writes.at(-1),['/api/queue/memory/rerun',{prompt_id:lost}]);
 });
 
+test('failed task repair retry is admin-only, carries exact target and stops when state changes',async()=>{
+  const items=[
+    {prompt_id:'fail-open',status:'error',source:'framework',created_at:1700000000,run_count:1,
+      preview:'failed prompt',can_rerun:false,has_prompt:true,output_count:0,error:'missing node'},
+    {prompt_id:'fail-empty',status:'error',source:'comfyui',created_at:1700000000,run_count:1,
+      preview:'no saved graph',can_rerun:false,has_prompt:false,output_count:0,error:'missing node'},
+    {prompt_id:'lost-open',status:'lost',source:'comfyui',created_at:1700000000,run_count:1,
+      preview:'lost prompt',can_rerun:true,has_prompt:true,output_count:0},
+    {prompt_id:'uncertain-open',status:'uncertain',source:'framework',created_at:1700000000,run_count:2,
+      preview:'unknown',can_rerun:false,has_prompt:true,output_count:0},
+  ];
+  const memory={enabled:true,limit:100,count:4,unfinished:1,statuses:{error:2,lost:1,uncertain:1},
+    watcher:{comfy_up:true},items};
+  const h=harness();
+  h.$('#instanceSel').value='local';
+  h.context.window.agentBridgePanels={localAdmin:()=>true};
+  h.memory=memory;
+  const detail=async pid=>({...details(pid),source:'memory'});
+  h.memoryDetail=detail;
+  await h.show();
+  const rowFor=id=>h.$('#memoryJobs').children.find(row=>row.textContent.includes(id));
+  assert.equal(rowFor('fail-open').buttons('修复后重试').length,1);
+  assert.equal(rowFor('fail-empty').buttons('修复后重试').length,0);
+  assert.equal(rowFor('lost-open').buttons('修复后重试').length,0);
+  assert.equal(rowFor('uncertain-open').buttons('修复后重试').length,0);
+  assert.equal(rowFor('lost-open').buttons('重跑').length,1);
+
+  for(const setup of [
+    h=>{h.context.window.agentBridgePanels={localAdmin:()=>false};},
+    h=>{h.$('#instanceSel').value='';},
+  ]){
+    const other=harness();
+    other.$('#instanceSel').value='local';
+    other.context.window.agentBridgePanels={localAdmin:()=>true};
+    other.memory=structuredClone(memory);
+    other.memoryDetail=detail;
+    setup(other);
+    await other.show();
+    assert.equal(other.$('#memoryJobs').all().filter(el=>el.tag==='button'&&el.textContent==='修复后重试').length,0);
+  }
+
+  const retryButton=rowFor('fail-open').button('修复后重试');
+  h.confirm=false;
+  await retryButton.onclick();
+  assert.equal(h.writes.length,0);
+  assert.match(h.questions.at(-1),/已修复缺失的节点、模型或输入文件/);
+  assert.match(h.questions.at(-1),/fail-open/);
+
+  const sent=[];
+  h.confirm=true;
+  h.rerun=async body=>{
+    sent.push(structuredClone(body));
+    return {reran:[{prompt_id:'new-1',previous_prompt_id:'fail-open'}],skipped:0,failed:[],unfinished:0};
+  };
+  await retryButton.onclick();
+  assert.deepEqual(sent,[{prompt_id:'fail-open',retry_failed:true,target:'local'}]);
+  assert.deepEqual(h.writes.at(-1),['/api/queue/memory/rerun',
+    {prompt_id:'fail-open',retry_failed:true,target:'local'}]);
+  assert.match(h.toasts.at(-1),/已重跑 1 条/);
+
+  h.memory.items.find(row=>row.prompt_id==='fail-open').status='done';
+  const before=h.writes.length;
+  await retryButton.onclick();
+  assert.equal(h.writes.length,before);
+  assert.match(h.toasts.at(-1),/任务状态或实例已变化/);
+});
+
 test('batch planning mounts before jobs and provides a native plan dialog with every priority',()=>{
   const html=readFileSync(join(__dirname,'../web/static/index.html'),'utf8');
   const schedule=html.indexOf('/static/batch-schedule.js');
