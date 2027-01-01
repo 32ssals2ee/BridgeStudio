@@ -1810,8 +1810,6 @@ test('[LV-20] every plugin page declares the shared viewer once and retired dial
     'plugins/intake/static/index.html',
     'plugins/lora_hub/static/index.html',
     'plugins/previz/static/index.html',
-    'plugins/qqcollect/static/index.html',
-    'plugins/qqinbox/static/index.html',
     'plugins/tag_library/static/index.html',
     'plugins/toolflow/static/index.html',
     'plugins/training/static/index.html',

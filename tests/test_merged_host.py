@@ -130,8 +130,6 @@ class MergedHost(unittest.TestCase):
             'extractor': ('/api/extractor/v1/mix/sources', None, 'capability_not_found'),
             'lora_hub': ('/api/lora_hub/styles', {}, 'unavailable'),
             'civitai_hub': (HUB + 'libraries', None, 'unavailable'),
-            'qqinbox': ('/api/qqinbox/libraries', None, 'unavailable'),
-            'qqcollect': ('/api/qqcollect/libraries', None, 'unavailable'),
         }
         caps = {c['name'] for c in plugins.capabilities() if c['plugin'] == 'intake'}
         impacts = self._catalog()['intake']['impacts']
