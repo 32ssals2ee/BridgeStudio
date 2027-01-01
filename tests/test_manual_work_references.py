@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 import test_batch_http as host
 import test_batch_ledger as ledger
-from agentbridge import plugins, sqlite_util
+from agentbridge import plugins, registry, sqlite_util
 from agentbridge.output import CliError
-from agentbridge.services import batch, batch_ledger, work_index, work_references
+from agentbridge.services import batch, batch_ledger, batch_snapshot, preview_jobs, work_index, work_references
 
 BATCHES = '/api/batches'
 WORKS = '/api/studio/works'
@@ -67,7 +67,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
         applied=None,
         character=None,
         item=None,
-        purpose=None,
+        preview=False,
         target=None,
         bind_sources=None,
     ):
@@ -101,10 +101,19 @@ class ManualWorkReferenceTests(unittest.TestCase):
             revision=saved['revision'],
             items=[dict(workflow='moss', params=params, **(item or {}))],
         )
-        if purpose is not None:
-            request['purpose'] = purpose
         if bind_sources is not None:
             request['bind_sources'] = bind_sources
+        if preview:
+            request['purpose'] = 'preview'
+            self.http(BATCHES, request, status=400, error='bad_param')
+            spec = registry.get('moss')
+            request['template'] = batch_snapshot.template_digest(spec, params, registry.load_graph(spec, params))
+            request['destination'] = preview_jobs.digest([request['target'], self.api.url])
+            key = preview_jobs.digest([request['destination'], MATERIAL])
+            with batch_ledger._ledger() as db:
+                before = preview_jobs.album_version(db, key)
+            request['items'][0]['preview'] = dict(key=key, before=before, title='自动补图')
+            return preview_jobs.submit(request)
         return self.http(BATCHES, request)
 
     def finish(self, operation_id='op1', *, status='success', outputs=None, upstream=None):
@@ -542,7 +551,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
             'preview-purpose',
             dict(seed=32, caption='自动补图'),
             materials=[MATERIAL],
-            purpose='preview',
+            preview=True,
         )
         preview_result = self.finish('preview-purpose')
         preview_job = preview_result['items'][0]['job_id']

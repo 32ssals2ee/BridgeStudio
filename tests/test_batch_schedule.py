@@ -22,7 +22,7 @@ import test_batch_http as http
 import test_batch_ledger as ledger
 from agentbridge import sqlite_util
 from agentbridge.output import CliError
-from agentbridge.services import batch, batch_ledger, batch_worker, run_api
+from agentbridge.services import batch, batch_ledger, batch_schedule, batch_worker, run_api
 
 LOCAL = '127.0.0.1'
 BATCHES = '/api/batches'
@@ -50,12 +50,6 @@ def iso_at(epoch, offset_minutes=None, *, millis=False):
 
 def iso_in(seconds, offset_minutes=None, *, millis=False):
     return iso_at(math.ceil(time.time()) + seconds, offset_minutes, millis=millis)
-
-
-def wait_until(epoch):
-    delay = epoch + 0.15 - time.time()
-    if delay > 0:
-        time.sleep(min(delay, 10))
 
 
 def request_for(operation_id, *, seeds=(101,), priority=_MISSING,
@@ -144,6 +138,17 @@ class ScheduleBase(unittest.TestCase):
 
 
 class ScheduleLedgerTests(ScheduleBase):
+    def schedule_clock(self, due):
+        # Keep the real clock for locks, HTTP and the restarted worker.
+        scheduler = patch.object(batch_schedule, 'time', wraps=time)
+        clock = scheduler.start()
+        self.addCleanup(scheduler.stop)
+        ledger_clock = patch.object(batch_ledger, 'time', clock)
+        ledger_clock.start()
+        self.addCleanup(ledger_clock.stop)
+        clock.time.return_value = due - 1
+        return clock
+
     def test_priority_front_positions_and_dispatch_order(self):
         self.accept('high-first', seeds=(21,), priority='high')
         self.accept('low', seeds=(22,), priority='low')
@@ -181,7 +186,8 @@ class ScheduleLedgerTests(ScheduleBase):
             self.assertTrue(self.summary(name)['finished'])
 
     def test_schedule_absolute_time_gate_and_clear(self):
-        due = math.ceil(time.time()) + 2
+        due = math.floor(time.time())
+        clock = self.schedule_clock(due)
         stamps = [iso_at(due), iso_at(due, 480), iso_at(due, -300)]
         for index, stamp in enumerate(stamps):
             state = self.accept(f'due-{index}', seeds=(31 + index,),
@@ -196,7 +202,7 @@ class ScheduleLedgerTests(ScheduleBase):
         self.assertEqual(self.posted_seeds(), [30])
         self.finish_first()
 
-        wait_until(due)
+        clock.time.return_value = due
         self.assertEqual([self.summary(f'due-{index}')['queue_position']
                           for index in range(3)], [1, 2, 3])
         expected = [30, 31, 32, 33]
@@ -351,16 +357,15 @@ class ScheduleLedgerTests(ScheduleBase):
         self.assertTrue(state['finished'])
 
     def test_freeze_crossing_due_still_accepts_as_ready(self):
-        due = math.ceil(time.time()) + 1
+        due = math.floor(time.time())
+        clock = self.schedule_clock(due)
         stamp = iso_at(due, 480)
         original_prepare = run_api.prepare_submission
         crossed = []
 
         def slow_prepare(*args, **kwargs):
             prepared = original_prepare(*args, **kwargs)
-            delay = due + 0.15 - time.time()
-            if delay > 0:
-                time.sleep(min(delay, 5))
+            clock.time.return_value = due + 0.15
             crossed.append(True)
             return prepared
 
@@ -680,7 +685,8 @@ class ScheduleLedgerTests(ScheduleBase):
         self.assertEqual(self.posted_seeds(), [170, 171])
 
     def test_restart_after_due_runs_only_due_high_task(self):
-        due = math.ceil(time.time()) + 2
+        due = math.floor(time.time())
+        clock = self.schedule_clock(due)
         due_stamp = iso_at(due, 480)
         later = iso_at(due + 3600, -300, millis=True)
         self.accept('normal', seeds=(180,), priority='normal')
@@ -692,7 +698,7 @@ class ScheduleLedgerTests(ScheduleBase):
         batch.recover()
         self.assertEqual(self.api.posts, [])
 
-        wait_until(due)
+        clock.time.return_value = due
         self.api.running.clear()
         retried = batch.accept(due_payload)
         self.assertEqual((retried['batch_id'], retried['scheduled_at'],
