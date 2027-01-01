@@ -19,8 +19,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.client import HTTPException
 from pathlib import Path
 
-from agentbridge import config as host_config
-from agentbridge import media_meta, pathsafe, plugins, registry
+from agentbridge import media_meta, pathsafe, registry
 from agentbridge.output import CliError
 
 from . import config as cfg_mod
@@ -102,7 +101,9 @@ def _read_bounded(path: Path, limit: int = MAX_IMAGES) -> bytes:
 class CollectorService(FileJobsMixin):
     def __init__(self, ctx):
         self.ctx = ctx
-        self.root = Path(ctx.state_dir("qqcollect"))
+        integration.bind(ctx)
+        cfg_mod.bind(ctx)
+        self.root = Path(ctx.state_dir())
         self.config, self.config_error = cfg_mod.load(self.root)
         self.store = Store(self.root)
         self._lock = threading.RLock()
@@ -1163,10 +1164,7 @@ class CollectorService(FileJobsMixin):
         ids = {t["id"] for t in targets}
         default = self.config.get("run_workflow") or ""
         if default not in ids:
-            try:
-                host_default = str(host_config.load().get("default_workflow") or "")
-            except Exception:  # noqa: BLE001
-                host_default = ""
+            host_default = self.ctx.default_workflow
             default = host_default if host_default in ids else ""
         return {"workflows": targets, "default_run_workflow": default,
                 "run_available": integration._has("run.submit", integration.RUN)}
@@ -1177,10 +1175,9 @@ class CollectorService(FileJobsMixin):
         workflow = body.get("workflow")
         if not isinstance(workflow, str) or not workflow or not registry.valid_id(workflow):
             raise CliError("bad_param", "请选择已登记的工作流。")
-        try:
-            spec = registry.get(workflow)
-        except CliError as exc:
-            raise CliError("bad_param", exc.message) from None
+        spec = self.ctx.workflows.get(workflow)
+        if spec is None:
+            raise CliError("bad_param", "请选择已登记的工作流。")
         variant = registry.variant_id(spec, None) if registry.variants(spec) else None
         fields = {}
         for field in spec.get("fields") or []:

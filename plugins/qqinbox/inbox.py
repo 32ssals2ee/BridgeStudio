@@ -13,7 +13,6 @@ import time
 from collections import Counter, OrderedDict
 from pathlib import Path
 
-from agentbridge import plugins
 from agentbridge.output import CliError
 from .receiver import MAX_IMAGE, MAX_TEXT, Receiver
 
@@ -39,9 +38,14 @@ def _qq_list(raw, label):
     return out
 
 
+def bind(ctx):
+    global _host
+    _host = ctx
+
+
 def _cap(name, data):
     try:
-        return plugins.call_capability('asset.' + name, data, plugin='intake')['result']
+        return _host.call_capability('asset.' + name, data, plugin='intake')['result']
     except CliError as exc:
         if exc.code == 'capability_not_found':
             raise CliError('unavailable', '请安装或启用本版图片入库插件，再重试。') from None

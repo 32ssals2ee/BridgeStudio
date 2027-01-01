@@ -1,12 +1,46 @@
 {
   "id": "qqinbox",
   "name": "群聊采集箱（AstrBot 版）",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "api": 2,
   "description": "按需接收 AstrBot 指定群新素材，逐项复核、添加例图、选择资源库。",
   "author": "Bridge Studio",
   "entry": "plugin.py",
-  "min_framework_version": "0.11.0",
+  "min_framework_version": "0.33.1",
+  "sdk": 1,
+  "execution": "process",
+  "worker": {"on_demand": true, "startup_timeout": 15, "timeout": 180},
+  "requires": [],
+  "provides": {},
+  "optional": [
+    {"provider": "intake", "capability": "asset.inspect", "version": 1},
+    {"provider": "intake", "capability": "asset.libraries", "version": 1},
+    {"provider": "intake", "capability": "asset.contribute", "version": 1}
+  ],
+  "permissions": {
+    "fs": ["read", "write"],
+    "capabilities": [
+      "intake:asset.inspect",
+      "intake:asset.libraries",
+      "intake:asset.contribute"
+    ]
+  },
+  "ui": {},
+  "data_version": 1,
+  "health": null,
+  "cleanup": null,
+  "panel": {
+    "title": "群聊采集箱 · AstrBot 版",
+    "icon": "▤",
+    "order": 27,
+    "GET": ["status", "items", "libraries"],
+    "POST": ["filters", "start", "stop", "detail", "inspect", "discard", "clear", "approve"],
+    "large_post": "approve",
+    "calls": {
+      "GET libraries": ["intake:asset.libraries"],
+      "POST approve": ["intake:asset.contribute"]
+    }
+  },
   "uses": [
     {"provider": "intake", "capability": "asset.inspect", "operation": "解析收件箱图片和文本"},
     {"provider": "intake", "capability": "asset.libraries", "operation": "选择入库目标"},
