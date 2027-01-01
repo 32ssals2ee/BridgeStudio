@@ -1,5 +1,6 @@
 """Local, versioned projects. Private preferences are never part of project history."""
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -102,6 +103,7 @@ def validate_tags(item):
 def validate_look(look):
     require(isinstance(look, dict), '请检查服装选择')
     ident(look.get('setId'))
+    require('scope' not in look or look['scope'] == 'shared', '请检查服装来源')
     for key in ('styleId', 'viewId', 'previewId'):
         if key in look:
             ident(look[key])
@@ -134,7 +136,7 @@ def validate_layer(layer, group):
     return previews
 
 
-def validate_wardrobe(actor, group):
+def validate_wardrobe(actor, group, public_ids):
     require(type(actor.get('oc', False)) is bool, '请选择角色类型')
     validate_tags(actor)
     forms = actor.get('formIds', [])
@@ -147,6 +149,34 @@ def validate_wardrobe(actor, group):
     preset = closet.get('preset')
     if preset is not None:
         validate_look(preset)
+        require('scope' not in preset, '默认展示需要本角色的专属套装')
+    validate_sets(closet, group, preset)
+    if 'sharedWardrobe' in actor:
+        validate_shared_wardrobe(actor['sharedWardrobe'], group, public_ids)
+
+
+def validate_shared_wardrobe(closet, group, public_ids):
+    require(isinstance(closet, dict), '请检查角色的公共搭配')
+    validate_sets(closet, group)
+    links = closet.get('links', [])
+    require(isinstance(links, list) and len(links) <= 3000, '请检查公共款关联')
+    linked = set()
+    for link in links:
+        require(isinstance(link, dict) and set(link) <= {'setId', 'override'}, '请检查公共款关联')
+        key = ident(link.get('setId'))
+        require(key in public_ids, '公共款不存在，请先解除关联再删除')
+        require(key not in linked, '此角色已关联该公共款')
+        linked.add(key)
+        if 'override' in link:
+            override = link['override']
+            allowed = {'mode', 'positive', 'negative', 'expressionId', *VARIANT_KEYS}
+            require(isinstance(override, dict) and set(override) <= allowed and set(override) - {'mode'},
+                    '请选择要覆盖的服装词或外观')
+            require(override.get('mode', 'append') in ('append', 'replace'), '请选择局部提示词合并方式')
+            validate_layer(override, group)
+
+
+def validate_sets(closet, group, preset=None):
     found = False
     for outfit in group(closet, 'sets', 3000, optional=True):
         require(outfit['title'].strip(), '请填写套装名称')
@@ -192,6 +222,32 @@ def validate_image(image):
             '请使用小于 100 万字符的 PNG、JPEG 或 WebP 预览')
 
 
+def validate_character_loras(item):
+    if 'loraLinks' not in item:
+        return
+    from agentbridge import models_ops
+    from agentbridge.services.lora import LORA_EXTS, relative_lora
+
+    links = item['loraLinks']
+    require(isinstance(links, list) and len(links) <= 128, '每个角色最多关联 128 条 LoRA')
+    seen = set()
+    for link in links:
+        require(isinstance(link, dict) and set(link) == {'name', 'strength', 'clipStrength'}, '请检查角色 LoRA')
+        name = text(link['name'], 512)
+        require(relative_lora(name) and name == name.strip() and name.lower().endswith(LORA_EXTS),
+                '请从 LoRA 清单选择完整相对文件名')
+        parts = models_ops._normalize_rel(name)
+        require(all(not re.match(r'^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:[.]|$)', part, re.I)
+                    for part in parts), 'LoRA 文件名无效')
+        key = '/'.join(parts).lower()
+        require(key not in seen, '请移除重复关联的 LoRA')
+        seen.add(key)
+        for field in ('strength', 'clipStrength'):
+            value = link[field]
+            require(type(value) in (int, float) and abs(value) < 2**53 and math.isfinite(value),
+                    '请填写有效的模型和 CLIP 权重')
+
+
 def validate_character_use(section):
     # 已插入的是正文快照。删除档案或表情后仍可读取、编辑和保存原稿。
     if 'expressionId' in section:
@@ -201,6 +257,7 @@ def validate_character_use(section):
         choice = section['characterUse']
         require(isinstance(choice, dict), '请检查段落的角色来源')
         ident(choice.get('id'))
+        validate_character_loras(choice)
         if 'look' in choice:
             validate_look(choice['look'])
             text(choice.get('negative', ''), MAX_PROMPT_CHARS)
@@ -236,13 +293,20 @@ def validate(doc, old=None):
             require(name and name not in names, '表情名称为空或重复')
             names.add(name)
             require(text(item.get('text'), message='表情提示词最多 32000 字').strip(), '请填写表情提示词')
+    public_ids = set()
+    if 'sharedWardrobe' in doc:
+        shared = doc['sharedWardrobe']
+        require(isinstance(shared, dict), '请检查公共服装库')
+        validate_sets(shared, group)
+        public_ids = {item['id'] for item in shared.get('sets', [])}
     for c in group(doc, "characters", 3000):
         for key in ('traits', 'alias', 'ip', 'info', 'lora'):
             text(c.get(key, ''))
         require(isinstance(c.get("clothes"), list))
         if 'variants' in c:
             validate_variants(c['variants'])
-        validate_wardrobe(c, group)
+        validate_wardrobe(c, group, public_ids)
+        validate_character_loras(c)
         if 'image' in c:
             validate_image(c['image'])
         for line in c.get("clothes", []):
@@ -396,9 +460,22 @@ class Store:
                 require(type(p['rev']) is int and self.get(con, 'head') == p['rev'], '角色库已更新，请重新选衣', 'conflict')
                 return dict(rev=p['rev'])
             rev, doc = self.read(con)
-        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants', 'wardrobe', 'clothes')
-        characters = [{key: c[key] for key in fields if key in c} for c in doc['characters'] if c.get('oc')]
-        return dict(rev=rev, characters=characters, expressions=doc.get('expressions', []))
+        fields = ('id', 'title', 'oc', 'category', 'tags', 'formIds', 'traits', 'variants',
+                  'sharedWardrobe', 'wardrobe', 'clothes', 'lora', 'loraLinks')
+        shared = doc.get('sharedWardrobe', {})
+        characters = []
+        for actor in doc['characters']:
+            if not (actor.get('oc') or shared.get('sets') or actor.get('sharedWardrobe', {}).get('sets')):
+                continue
+            projection = {key: actor[key] for key in fields if key in actor}
+            if not actor.get('oc'):
+                projection.pop('wardrobe', None)
+                projection.pop('formIds', None)
+            characters.append(projection)
+        result = dict(rev=rev, characters=characters, expressions=doc.get('expressions', []))
+        if shared.get('sets') or any(actor.get('sharedWardrobe', {}).get('sets') for actor in characters):
+            result['sharedWardrobe'] = shared
+        return result
 
     def save_skills(self, p):
         items = p.get('global_skills')

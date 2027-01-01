@@ -24,6 +24,22 @@ class _Worker(threading.Thread):
         super().__init__(name='batch-worker', daemon=True)
         self.stopping = threading.Event()
         self.ready = threading.Event()
+        self.archiver = None
+
+    def _archive(self):
+        with plugins.request_context('admin', '127.0.0.1'):
+            try:
+                from . import original_storage
+                original_storage.drain(stopping=self.stopping.is_set)
+            except Exception as exc:
+                _report('originals', exc)
+
+    def _start_archive(self):
+        # A slow output drive must not delay new dispatches or cancellation.
+        if not self.archiver or not self.archiver.is_alive():
+            archiver = threading.Thread(target=self._archive, name='work-originals', daemon=True)
+            archiver.start()
+            self.archiver = archiver
 
     def run(self):
         with plugins.request_context('admin', '127.0.0.1'):
@@ -48,7 +64,8 @@ class _Worker(threading.Thread):
             while not self.stopping.is_set() and root == config.global_state_root() / 'batches':
                 self.ready.clear()
                 try:
-                    batch_ledger.recover(stopping=self.stopping.is_set, on_error=_report)
+                    batch_ledger.recover(stopping=self.stopping.is_set, on_error=_report,
+                                         on_originals=self._start_archive)
                 except Exception as exc:
                     _report('scan', exc)
                 if not self.stopping.is_set():
@@ -81,3 +98,5 @@ def stop(timeout: float = 2.0):
         worker.ready.set()
     # 慢请求可继续登记回执。文件锁由实际持有者退出时释放，重启也不会抢先派发。
     worker.join(timeout)
+    if worker.archiver:
+        worker.archiver.join(timeout)

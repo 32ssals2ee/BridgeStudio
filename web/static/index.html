@@ -36,6 +36,7 @@ try{
 <link rel="stylesheet" href="/static/command-palette.css">
 <link rel="stylesheet" href="/static/platform-extra.css">
 <link rel="stylesheet" href="/static/workbench-grid.css">
+<link rel="stylesheet" href="/static/studio-ui.css">
 <link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
@@ -621,6 +622,16 @@ try{
         </select>
       </div>
 
+      <div class="card settings-away" id="originalStorage">
+        <div class="row">
+          <h2>原图存储 <button type="button" class="fieldHelp" aria-label="原图存储说明" data-help="每张手动作图只归档一次。引用多个库时，按引用顺序优先使用第一个指定了目录的库。已有原图按归档时的归属库迁移。缓存清理会保留原图和正式预览。">?</button></h2>
+          <button type="button" id="originalRefresh">刷新</button>
+        </div>
+        <p class="hint" id="originalUsage"></p>
+        <p role="status" id="originalStatus"></p>
+        <div id="originalOptions"></div>
+      </div>
+
       <div class="card" id="shortcutCard">
         <div class="row"><h2>图库快捷键</h2><button id="shortcutReset" type="button">恢复默认</button></div>
         
@@ -1116,6 +1127,7 @@ try{
 <script src="/static/status.js" defer></script>
 <script src="/static/help.js" defer></script>
 <script src="/static/workbench-grid.js" defer></script>
+<script src="/static/studio-ui.js" defer></script>
 <script src="/static/shelf-keys.js" defer></script>
 <script src="/static/workflow.js" defer></script>
 <script src="/static/jobs.js" defer></script>

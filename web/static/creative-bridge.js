@@ -34,7 +34,38 @@
        control.closest('[data-fkey][hidden]'))return null;
     return {control,target:[key,node,port]};
   }
-  function applyOutfit(preview,source,positive,negative){
+  function characterTarget(preview,instance){
+    const detail=state.detail, key=state.loraActiveKey;
+    const variant=currentVariant(detail), fields=visibleLoraFields(detail);
+    const group=preview.content.loraDrafts?.[key];
+    const field=fields.find(item=>item.key===key);
+    if(!field || field.hidden || field.lora_model_only || field.lora_error || !group || group.active===false ||
+       state.loraDetail!==detail || state.loraTarget!==loraTarget(field,variant) || group.target!==state.loraTarget)
+      throw Error('请在创作台选择已启用且可调模型和 CLIP 双权重的 LoRA 组');
+    const target=JSON.parse(state.loraTarget);
+    const [,node,input]=target;
+    if(loraFieldError(detail,{...field,node,input}) || fields.some(other=>{
+      const [,n,port]=JSON.parse(loraTarget(other,variant));
+      return field!==other && n===node && port===input;
+    }))throw Error('LoRA 映射重复或不可用，请核对当前变体');
+    const bases=detail.fields.filter(item=>!item.hidden && fieldVisibleInVariant(item,variant) &&
+      ['ckpt_name','checkpoint_name','unet_name','diffusion_model','model_name'].includes(item.input));
+    const base=bases.length===1?bases[0]:bases.find(item=>item.key===key+'_unet');
+    const model=base && (preview.content.params[base.key] || base.default);
+    return {instance,key,target,label:field.label||key,stack:checkedLoraStack(group.stack),
+      model:typeof model==='string'?model:''};
+  }
+  function selectedInstance(){
+    const picker=document.getElementById('instanceSel');
+    return picker && !picker.disabled ? picker.value : '';
+  }
+  function characterPatch(preview,instance,additions){
+    if(!instance || selectedInstance()!==instance)throw Error('实例已变化，请重新选择角色');
+    const {key}=characterTarget(preview,instance);
+    if(!Array.isArray(additions))throw Error('请重新确认角色 LoRA');
+    return additions.length?{ loraDrafts:{[key]:{append:additions}} }:{};
+  }
+  function applyOutfit(preview,source,positive,negative,patch={}){
     const draft=window.MimiDraft;
     draft.checkPreview(preview);
     const target=negativeField(state.detail,currentVariant(state.detail));
@@ -45,7 +76,7 @@
     const params=mappedPrompts({positive,negative:negative || (restore?before:undefined)});
     const wardrobe={...source};
     if(negative)Object.assign(wardrobe,{negative,before,slot:target.target[0]});
-    draft.apply({params,wardrobe},preview);
+    draft.apply({params,wardrobe,...patch},preview);
     toast('已回填角色服装，可撤回');
   }
   const wardrobeOpen=document.getElementById('wardrobeOpen');
@@ -70,12 +101,23 @@
       popup.append(close,root);
       popup.onclose=()=>popup.remove();
       module.mountWardrobe(root,{...data,actorId:saved?.actorId,initial:saved?.look,
-        actions:({actor,look,positive,negative})=>[{
+        actions:({actor,look,positive,negative,loraLinks})=>[{
           title:'穿戴到当前草稿',primary:true,async run(){
-            if(!confirm('写入 '+state.wf+' 的本次草稿？将替换正向正文和本次提供的反向词。'))return;
-            await post('/api/creative_studio/wardrobe',{rev:data.rev});
+            const question=['写入 '+state.wf+' 的本次草稿？将替换正向正文和本次提供的反向词。'];
+            let review,tools;
+            if(loraLinks){
+              tools=await import('/plugin/creative_studio/character-loras.js');
+              review=await tools.review(characterTarget(preview,instance),[loraLinks],data.rev);
+              question.push(...review.summary,...review.plans[0].messages);
+            }
             if(!popup.open || !current())throw Error('工作流或面板已变化，请重新选衣');
-            applyOutfit(preview,{actorId:actor.id,rev:data.rev,look},positive,negative);
+            window.MimiDraft.checkPreview(preview);
+            if(!confirm(question.join('\n')))return;
+            if(review)await tools.recheck(review);
+            else await post('/api/creative_studio/wardrobe',{rev:data.rev});
+            if(!popup.open || !current())throw Error('工作流或面板已变化，请重新选衣');
+            const patch=review?characterPatch(preview,instance,review.plans[0].additions):{};
+            applyOutfit(preview,{actorId:actor.id,rev:data.rev,look},positive,negative,patch);
             popup.close();
           }
         }]});
@@ -144,7 +186,7 @@
     if(!pending||window.agentBridgePanels?.current()!=='creative_studio')return;
     activeFrame().contentWindow.postMessage({type:'creative.mode',mode:pending},location.origin);pending='';
   }
-  window.BridgeWorkshop={workflow,open(mode){
+  window.BridgeWorkshop={workflow,instance:selectedInstance,open(mode){
     pending=mode;
     if(!window.agentBridgePanels?.open('creative_studio')){pending='';return false;}
     if(activeFrame()?.contentWindow.resumeWorkflow)deliver();
@@ -190,7 +232,9 @@
       if(m.action==='creative.inspect'){
         const stack=state.loraStack?checkedLoraStack(state.loraStack):null;
         stackPreview=m.editStack ? window.MimiDraft.snapshot() : null;
-        outfitPreview=m.wardrobe ? {draft:window.MimiDraft.snapshot(),instance:document.getElementById('instanceSel')?.value} : null;
+        outfitPreview=m.wardrobe || m.characterLoras ? {draft:window.MimiDraft.snapshot(),
+          instance:document.getElementById('instanceSel')?.value,characterLoras:!!m.characterLoras,doc:frame.contentDocument} : null;
+        const characterLoras=m.characterLoras?characterTarget(outfitPreview.draft,outfitPreview.instance):undefined;
         stack?.forEach((row,i)=>{
           const {version}=state.loraStack[i];
           if(version)row.version=version;
@@ -198,7 +242,7 @@
         ticket=crypto.randomUUID();snapshot=current;generation=bus.generation();
         return reply({ticket,workflow:state.wf,slot,params,online:typeof launcher!=='undefined'&&launcher.online,
           negative:!!negative,negativeTarget,
-          stack,stackName:state.loraActiveKey});
+          stack,stackName:state.loraActiveKey,characterLoras});
       }
       if(!ticket || m.ticket!==ticket || snapshot!==current || generation!==bus.generation()) throw Error('创作台草稿有变化，请重新确认');
       if(m.action==='creative.lora'){
@@ -252,6 +296,21 @@
       }
       ticket='';stackPreview=null;
       if(typeof m.text!=='string'||typeof m.negative!=='string') throw Error('提示词格式无效');
+      if(m.characterLoras || outfitPreview?.characterLoras){
+        const preview=outfitPreview;
+        outfitPreview=null;
+        if(!preview?.characterLoras || !m.characterLoras || preview.doc!==frame.contentDocument)
+          throw Error('角色或面板已变化，请重新确认');
+        const patch=characterPatch(preview.draft,preview.instance,m.characterLoras.additions);
+        if(m.wardrobe)applyOutfit(preview.draft,m.wardrobe,m.text,m.negative,patch);
+        else {
+          if(m.negative.trim() && !negative)throw Error('当前模式没有唯一可写的反向提示词字段，请核对工作流');
+          const params=mappedPrompts({positive:m.text,negative:m.negative.trim()?m.negative:undefined});
+          window.MimiDraft.apply({params,...patch},preview.draft);
+          toast('已回填本次草稿，可撤回');
+        }
+        reply({ok:true});bus.openTab('gen');return;
+      }
       if(m.wardrobe){
         const preview=outfitPreview, turn=generation;
         outfitPreview=null;
