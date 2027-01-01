@@ -138,14 +138,15 @@ class SetupTests(unittest.TestCase):
         for path, before in keep.items():
             self.assertEqual((path.read_bytes(), path.stat().st_ino), before, path.name)
 
-    def installed(self, hello_removed=False):
+    def installed(self, removed_plugins=()):
         manifest = (self.root / META).read_bytes()
         self.assertEqual(manifest, CURRENT)
-        if hello_removed:
-            self.assertIn('plugins/hello/plugin.py', json.loads(manifest)['files'])
-            self.assertFalse((self.root / 'plugins/hello').exists())
-        for name, digest in json.loads(manifest)['files'].items():
-            if hello_removed and name.startswith('plugins/hello/'):
+        files = json.loads(manifest)['files']
+        for pid in removed_plugins:
+            self.assertIn(f'plugins/{pid}/plugin.py', files)
+            self.assertFalse((self.root / 'plugins' / pid).exists())
+        for name, digest in files.items():
+            if any(name.startswith(f'plugins/{pid}/') for pid in removed_plugins):
                 continue
             self.assertEqual(sha((self.root / name).read_bytes()), digest, name)
         with self.reg.OpenKey(self.hive.value, self.key) as key:
@@ -158,14 +159,14 @@ class SetupTests(unittest.TestCase):
                                     ('ShortcutSHA256', sha(self.link.read_bytes()))):
                 self.assertEqual(self.reg.QueryValueEx(key, field)[0], expected)
 
-    def archive_hello(self, keep):
+    def archive_plugin(self, plugin, keep):
         # Model the host's completed uninstall and retained archive.
-        record = removed_record('hello')
+        record = removed_record(plugin)
         archive = self.root / '.state/plugins-removed' / record['archive']
         archive.parent.mkdir(parents=True, exist_ok=True)
-        (self.root / 'plugins/hello').rename(archive)
+        (self.root / 'plugins' / plugin).rename(archive)
         registry = self.root / REGISTRY
-        registry.write_text(json.dumps(dict(packages={}, removed={'hello': record})), encoding='utf-8')
+        registry.write_text(json.dumps(dict(packages={}, removed={plugin: record})), encoding='utf-8')
         config = self.root / 'config.json'
         config.write_bytes(b'{}')
         for path in (config, registry, *archive.rglob('*')):
@@ -175,9 +176,9 @@ class SetupTests(unittest.TestCase):
     def test_optional_plugin_repair(self):
         self.apply()
         keep = self.seeded()
-        self.archive_hello(keep)
+        self.archive_plugin('console', keep)
         self.apply()
-        self.installed(hello_removed=True)
+        self.installed(removed_plugins=('console',))
         self.apply('remove')
         self.retained(keep)
         self.assertFalse((self.root / 'Bridge Studio.exe').exists())
@@ -185,12 +186,12 @@ class SetupTests(unittest.TestCase):
         # A restored package is no longer removed. Reinstallation must repair it.
         registry = self.root / REGISTRY
         del keep[registry]
-        hello = self.root / 'plugins/hello'
-        archive = self.root / '.state/plugins-removed' / removed_record('hello')['archive']
-        shutil.copytree(archive, hello)
-        (hello / 'plugin.py').unlink()
+        console = self.root / 'plugins/console'
+        archive = self.root / '.state/plugins-removed' / removed_record('console')['archive']
+        shutil.copytree(archive, console)
+        (console / 'plugin.py').unlink()
         package = dict(version='1.0.0', previous=[], official=True, data_version=1, tree_sha256='a' * 64)
-        packages = {'hello': package}
+        packages = {'console': package}
         registry.write_text(json.dumps(dict(packages=packages, removed={})), encoding='utf-8')
         self.apply()
         self.installed()
@@ -198,14 +199,14 @@ class SetupTests(unittest.TestCase):
 
     def test_optional_plugin_invalid_state(self):
         self.apply()
-        hello = self.root / 'plugins/hello'
+        console = self.root / 'plugins/console'
         registry = self.root / REGISTRY
         registry.parent.mkdir(exist_ok=True)
         # A removal record cannot authorize replacement of local edits.
-        removed = {'hello': removed_record('hello')}
+        removed = {'console': removed_record('console')}
         valid = json.dumps(dict(packages={}, removed=removed))
         registry.write_text(valid, encoding='utf-8')
-        changed = hello / 'plugin.py'
+        changed = console / 'plugin.py'
         changed.write_bytes(b'local changes')
         self.apply(error=True)
         self.assertEqual(changed.read_bytes(), b'local changes')
@@ -214,10 +215,10 @@ class SetupTests(unittest.TestCase):
         other = external / REGISTRY
         other.parent.mkdir(parents=True)
         other.write_text(valid, encoding='utf-8')
-        packages = {'hello': dict(version='1.0.0', previous=[])}
-        invalid = {'hello': dict(removed['hello'], archive='bad')}
-        bad_version = {'hello': dict(removed['hello'], data_version=True)}
-        bad_digest = {'hello': dict(removed['hello'], tree_sha256='')}
+        packages = {'console': dict(version='1.0.0', previous=[])}
+        invalid = {'console': dict(removed['console'], archive='bad')}
+        bad_version = {'console': dict(removed['console'], data_version=True)}
+        bad_digest = {'console': dict(removed['console'], tree_sha256='')}
         for reason, data in (
                 ('damaged', valid[:-1]),
                 ('duplicate', '{"removed": {}, ' + valid[1:]),
@@ -227,7 +228,7 @@ class SetupTests(unittest.TestCase):
                 ('conflicting', json.dumps(dict(packages=packages, removed=removed))),
                 ('external', valid)):
             with self.subTest(reason=reason):
-                hello.rename(self.work / ('missing-' + reason))
+                console.rename(self.work / ('missing-' + reason))
                 registry.write_text(data, encoding='utf-8')
                 if reason == 'external':
                     (self.root / 'config.json').write_text(json.dumps(dict(data_dir=str(external))), encoding='utf-8')
@@ -240,33 +241,33 @@ class SetupTests(unittest.TestCase):
         (self.root / 'config.json').unlink()
         registry.unlink()
         registry.hardlink_to(other)
-        hello.rename(self.work / 'missing-linked')
+        console.rename(self.work / 'missing-linked')
         self.assertIn('无法核实', self.apply())
         self.installed()
         self.assertEqual(other.read_text(encoding='utf-8'), valid)
 
     def test_optional_plugin_retry(self):
         self.apply()
-        self.archive_hello({})
+        self.archive_plugin('console', {})
         registry = self.root / REGISTRY
-        record = dict(removed_record('hello'), official=False, restorable=False, version='')
+        record = dict(removed_record('console'), official=False, restorable=False, version='')
         other = dict(version='1.0.0', previous=[dict(version='0.9.0', backup='saved')])
-        data = dict(packages={'example': other}, removed={'hello': record})
+        data = dict(packages={'example': other}, removed={'console': record})
         registry.write_text(json.dumps(data), encoding='utf-8-sig')
         (self.root / 'config.json').write_text(json.dumps(dict(data_dir=str(self.root))), encoding='utf-8')
         lock = registry.with_suffix('.lock')
         with lock.open('a+b'):
             self.apply(error=True)
-        self.installed(hello_removed=True)
+        self.installed(removed_plugins=('console',))
 
         # Activation can stop after moving the old manifest but before publishing its replacement.
         marker = self.root / '.bridge-setup.pending'
         (self.root / META).rename(marker)
         self.assertIn('登记未完成', self.apply('registration', error=True))
-        self.assertFalse((self.root / 'plugins/hello').exists())
+        self.assertFalse((self.root / 'plugins/console').exists())
         self.assertEqual(marker.read_bytes(), CURRENT)
         self.apply()
-        self.installed(hello_removed=True)
+        self.installed(removed_plugins=('console',))
         self.assertFalse(marker.exists())
 
     def test_side_by_side(self):
@@ -325,7 +326,7 @@ class SetupTests(unittest.TestCase):
         self.installed()
         keep = self.seeded()
         (self.root / 'py/main.py').unlink()
-        (self.root / 'plugins/hello/plugin.py').unlink()
+        (self.root / 'plugins/console/plugin.py').unlink()
         self.apply()
         self.installed()
         self.apply('remove')
@@ -472,7 +473,7 @@ class SetupTests(unittest.TestCase):
                 keep = self.seeded()
                 removed = 'plugins/hello/plugin.py' in old
                 if removed:
-                    self.archive_hello(keep)
+                    self.archive_plugin('hello', keep)
                 collision = self.root / 'companions/desktop/Setup.cs'
                 collision.parent.mkdir(parents=True, exist_ok=True)
                 self.assertIn('确认转换', self.apply(error=True))
@@ -486,7 +487,7 @@ class SetupTests(unittest.TestCase):
                 else:
                     collision.write_bytes(original)
                 self.apply('convert')
-                self.installed(hello_removed=removed)
+                self.installed()
                 for name in old.keys() - json.loads(CURRENT)['files'].keys():
                     self.assertFalse((self.root / name).exists())
                 self.retained(keep)
