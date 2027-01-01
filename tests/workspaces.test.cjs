@@ -105,3 +105,58 @@ test('integrated admin-only entries follow authorization and unavailable panels 
   assert.deepEqual(directory(records.map(item => item.key === 'neutral' ? {...item, hidden:true} : item),
     '', {localAdmin:true}).flatMap(groupKeys), ['characters', '$plugins']);
 });
+
+test('loaded plugin panels mirror into the plugin group with owner ids and headless services stay non-interactive', () => {
+  const tabs = ['workflow','gen','presets','gal','activity','stat','queue','set'].map(key => ({key, title:key}));
+  const apps = ['toolflow','creative_studio','intake','style','previz','gallery','annotations','webui','node_manager']
+    .map(key => ({key, plugin_id:key, title:key}));
+  const records = [
+    ...tabs,
+    {key:'$plugins', title:'插件管理'},
+    {key:'characters', title:'角色库'},
+    {key:'prompts', title:'提示词库'},
+    ...apps,
+    {key:'$service.status', plugin_id:'status', title:'状态服务', service:true},
+  ];
+  const groups = directory(records, '', {localAdmin:true});
+  assert.deepEqual(titles(groups), [...workspaces, '插件']);
+  const plugin = groups.find(group => group.title === '插件');
+  assert.equal(plugin.list[0].key, '$plugins');
+  for (const item of apps) {
+    assert.ok(plugin.list.some(row => row.key === item.key && row.plugin_id === item.key), item.key);
+  }
+  assert.equal(plugin.list.at(-1).service, true);
+  assert.equal(plugin.list.at(-1).plugin_id, 'status');
+  assert.equal(keys(groups.filter(group => group.title === '素材')).includes('style'), false);
+  assert.equal(keys(groups.filter(group => group.title === '成品')).includes('annotations'), false);
+  assert.equal(groups.find(group => group.title === '工作流').list.find(row => row.key === 'webui').plugin_id, 'webui');
+
+  const search = directory(records, '插件', {localAdmin:true}).find(group => group.title === '插件');
+  assert.deepEqual(search.list.map(row => row.key),
+    ['$plugins', 'toolflow', 'creative_studio', 'intake', 'style', 'previz', 'gallery',
+      'annotations', 'webui', 'node_manager', '$service.status']);
+});
+
+test('plugin mirrors keep original workspace routes and search falls back to their inline purpose', () => {
+  const records = [
+    ...['gen','presets','gal'].map(key => ({key, title:key})),
+    ...['creative_studio','intake','style','previz','gallery','annotations']
+      .map(key => ({key, plugin_id:key, title:key})),
+  ];
+  const all = directory(records, '', {localAdmin:true});
+  assert.equal(groupKeys(all.find(group => group.title === '创作')).includes('previz'), false);
+  assert.equal(groupKeys(all.find(group => group.title === '素材')).includes('style'), false);
+  assert.equal(groupKeys(all.find(group => group.title === '成品')).includes('annotations'), false);
+  const mirror = all.find(group => group.title === '插件');
+  assert.deepEqual(mirror.list.map(row => row.key),
+    ['creative_studio','intake','style','previz','gallery','annotations']);
+
+  const composition = directory(records, '构图', {localAdmin:true});
+  assert.deepEqual(titles(composition), ['创作']);
+  assert.deepEqual(groupKeys(composition[0]), ['previz']);
+  const parameter = directory(records, '参数', {localAdmin:true});
+  assert.deepEqual(groupKeys(parameter.find(group => group.title === '素材')), ['intake']);
+  assert.deepEqual(groupKeys(parameter.find(group => group.title === '插件')), ['style']);
+  const favorite = directory(records, '收藏', {localAdmin:true});
+  assert.deepEqual(groupKeys(favorite.find(group => group.title === '插件')), ['annotations']);
+});
