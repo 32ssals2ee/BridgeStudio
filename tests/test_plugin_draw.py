@@ -65,6 +65,10 @@ class DrawHost(unittest.TestCase):
             save(folder, dict(manifest(folder), id=alias))
         return folder
 
+    def enable(self, pid):
+        result = plugins.set_enabled(pid, True)
+        self.assertTrue(result['loaded'], plugins.errors())
+
     def test_two_sources_scope_paging_and_lifecycle(self):
         first = self.add('draw_pack')
         second = self.add('draw_pack', 'other_pack')
@@ -74,6 +78,8 @@ class DrawHost(unittest.TestCase):
         (second / 'looks.json').write_text('[{"sku":"s42","tint":"other"}]', encoding='utf8')
         (second / 'plugin.py').write_text('raise RuntimeError()', encoding='utf8')
         original = (first / 'styles.csv').read_bytes()
+        self.enable('draw_pack')
+        self.enable('other_pack')
         rows = plugins.draw_providers('source')
         self.assertEqual([row['provider'] for row in rows], ['draw_pack', 'other_pack'])
         workers = {ctx.plugin_id: ctx._worker for ctx in plugins.discover()}
@@ -110,6 +116,8 @@ class DrawHost(unittest.TestCase):
         self.add('draw_pack')
         self.add('draw_pick')
         self.add('draw_outfits')
+        for pid in ('draw_pack', 'draw_pick', 'draw_outfits'):
+            self.enable(pid)
         request = json.loads((ROOT / 'docs/contracts-v1.json').read_bytes())['draw']['request']
         page = plugins.call_draw('source', 'styles', request, version='1.0')
         request['candidates'] = page['items']
@@ -159,6 +167,7 @@ class DrawHost(unittest.TestCase):
         from agentbridge.services import draw
 
         self.add('draw_pick')
+        self.enable('draw_pick')
         sources = []
         expected = {}
         for provider, width in [('draw_pack', 4096), ('other_pack', 8192)]:
@@ -171,6 +180,7 @@ class DrawHost(unittest.TestCase):
                 weight = int(provider == 'other_pack' and i == 49)
                 lines.append(f'{i},{text},,,{weight}')
             (folder / 'styles.csv').write_text('\n'.join(lines), encoding='utf8')
+            self.enable(provider)
 
         body = dict(draft_id='main', revision=0, draw_seed=15, scope=['style'], sources=sources,
                     strategy=dict(provider='draw_pick', id='weighted', version='1.0'))
@@ -191,10 +201,12 @@ class DrawHost(unittest.TestCase):
         from agentbridge.services import draw
 
         self.add('draw_pick')
+        self.enable('draw_pick')
         folder = self.add('draw_pack')
         text = '文' * 3000
         lines = ['code,palette,group,labels,chance'] + [f'{i},{text},,,1' for i in range(100)]
         (folder / 'styles.csv').write_text('\n'.join(lines), encoding='utf8')
+        self.enable('draw_pack')
         body = dict(draft_id='main', revision=0, draw_seed=15, scope=['style'], sources=[dict(id='styles')],
                     strategy=dict(provider='draw_pick', id='weighted'))
         frames = self.strategy_frames()
@@ -232,6 +244,9 @@ def setup(ctx: Context):
     ctx.register_draw('source', 'styles', search)
 ''', encoding='utf8')
         self.add('draw_outfits')
+        self.enable('draw_pack')
+        self.enable('draw_outfits')
+
         def search(q):
             return plugins.call_draw('source', 'styles', {'q': q})
         self.assertEqual(search('stop')['status'], 'cancelled')
@@ -264,6 +279,8 @@ def setup(ctx):
     ctx.register_draw('strategy', 'weighted', pick)
 ''', encoding='utf8')
         self.add('draw_pack')
+        self.enable('draw_pick')
+        self.enable('draw_pack')
         items = plugins.call_draw('source', 'styles', {})['items']
         with self.error('worker_protocol'):
             plugins.call_draw('strategy', 'weighted', dict(draw_seed=15, candidates=items))
@@ -283,7 +300,10 @@ def setup(ctx):
         self.assertTrue(local.is_file())
         self.tool('pack', pack, archive)
         data = archive.read_bytes()
-        packages.install_local(data, confirm=True, activate=True)
+        installed = packages.install_local(data, confirm=True, activate=True)
+        self.assertFalse(installed['loaded'])
+        self.assertFalse(plugins.draw_providers())
+        self.assertTrue(plugins.set_enabled('draw_pack', True)['loaded'])
         self.assertEqual(plugins.draw_providers()[0]['version'], '1.0')
         with self.assertRaises(CliError):
             packages.install_local(data, confirm=True, activate=True)
