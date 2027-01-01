@@ -162,10 +162,18 @@ function unifiedAssets(){
         seen.add(key);
         label=[name,data.library_name||data.library_id,data.seq].filter(Boolean).join(' · ');
       }
-      const button=btn(title,()=>{
+      const button=btn(title,async()=>{
+        if(signal.aborted)return;
         selected?.classList.toggle('active',false);
         selected=button;button.classList.toggle('active',true);
-        return assets(name,data,signal);
+        S.assetDetail?.abort();
+        const detail=new AbortController();
+        S.assetDetail=detail;
+        try{
+          await assets(name,data,AbortSignal.any([signal,detail.signal]));
+        }finally{
+          if(S.assetDetail===detail)delete S.assetDetail;
+        }
       },'line assetLine');
       button.append(hint(label));items.append(button);
     }
@@ -231,9 +239,17 @@ function unifiedAssets(){
   return root;
 }
 
-async function workflowPicker(preset=null){
-  const catalog=await BridgeSDK.api('/api/workflows');
-  const current=await bridge.request('creative.current',{});
+async function workflowPicker(preset=null,signal){
+  let catalog,current;
+  try{
+    catalog=await BridgeSDK.api('/api/workflows');
+    if(signal?.aborted)return;
+    current=await bridge.request('creative.current',{});
+  }catch(error){
+    if(signal?.aborted)return;
+    throw error;
+  }
+  if(signal?.aborted)return;
   const editor=div(),listing=el('div','pickerList');
   const query=field('','按名称或标识筛选工作流',paint,'search');
   const pick=async wf=>{

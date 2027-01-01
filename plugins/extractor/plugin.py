@@ -301,6 +301,7 @@ def _api_entries(ctx):
             "limit": _first(q, "limit") or None,
             "favorite": favorite,
             "query": _first(q, "q") or None,
+            "ignore_case": _truthy(_first(q, "ignore_case")),
         }
         kwargs['previews'] = ctx.can_write() and ctx.is_loopback()
         if len(ids) > 1:

@@ -88,7 +88,8 @@ function editSkill(seed={},scope){
     if(save.disabled)return;
     if(doc!==S.doc)throw Error('工程已切换，请重新打开技能');
     const global=destination.value==='全局';
-    const items=[...(global?S.globalSkills:doc.skills)];
+    const previous=global?S.globalSkills:doc.skills;
+    const items=[...previous];
     if(deleting){
       if(!confirm('从'+scope+'删除「'+draft.title+'」？'))return;
       const index=items.indexOf(seed);
@@ -120,12 +121,7 @@ function editSkill(seed={},scope){
         const r=await api('global-skills',{skill_version:S.skillVersion,global_skills:items});
         S.globalSkills=items;S.skillVersion=r.skill_version;
       }else{
-        await flush();
-        if(doc!==S.doc)throw Error('工程已切换，请重新打开技能');
-        saving=api('save',{doc:{...doc,skills:items},rev:S.rev,label:'更新工程技能'}).then(r=>{
-          doc.skills=items;S.rev=r.rev;status(dirty?'保存中':'已保存 · '+S.rev);
-        }).finally(()=>saving=null);
-        await saving;
+        await saveProjectList(doc,'skills',previous,items,'更新工程技能');
       }
       if(save.isConnected)modal.close();
       library();assistant();notify(deleting?'已删除技能':'已保存到'+destination.value+' · '+draft.title);

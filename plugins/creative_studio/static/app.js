@@ -45,6 +45,8 @@ function notify(t){
   toastTime=setTimeout(()=>$('toast').hidden=true,5000);
 }
 function dialog(t,...nodes){
+  // A pending library detail must not replace a newer dialog, even after it closes.
+  S.assetDetail?.abort();
   $('caption').textContent=t;$('body').replaceChildren(...nodes);
   if(!modal.open)modal.showModal();
 }
@@ -81,6 +83,24 @@ async function flush(){
   dirty=false;
   await saving;
   if(dirty)await flush();
+}
+// Keep a library edit in its dialog until the versioned project save succeeds.
+async function saveProjectList(doc,key,previous,items,label){
+  await flush();
+  if(saving||dirty||doc!==S.doc||doc[key]!==previous)throw Error('工程资料已变化，请重新打开');
+  const rev=S.rev;
+  saving=api('save',{doc:{...doc,[key]:items},rev,label}).then(result=>{
+    if(!Number.isSafeInteger(result?.rev)||result.rev<rev)throw Error('未能确认工程保存版本');
+    if(doc!==S.doc||S.rev!==rev)throw Error('工程已切换，请重新打开');
+    if(items===undefined)delete doc[key];
+    else doc[key]=items;
+    S.rev=result.rev;
+    status(dirty?'保存中':'已保存 · '+S.rev);
+  }).catch(error=>{
+    if(error.code==='conflict'&&doc===S.doc)conflict=error;
+    throw error;
+  }).finally(()=>saving=null);
+  await saving;
 }
 window.beforeCreativeClose=async()=>{
   try{
@@ -161,7 +181,7 @@ function testButton(positive){
     const page=S.p;
     await flush();
     if(page!==S.p)throw Error('页面已变化，请重新选择');
-    const data=positive==null?{positive:M.positive(S.s,page),negative:page.negative}:{positive};
+    const data=positive==null?{positive:M.positive(S.s,page),negative:M.negative(page)}:{positive};
     if(!testCenter.open(data))throw Error('请检查测试中心是否已启用');
   });
 }
@@ -191,10 +211,11 @@ function editor(){
   root.append(row(el('strong','grow','正向提示词'),btn('＋ 分段',()=>{pg.sections.push(M.section());change('新建段落',true);}),
     btn('合并',()=>{
       if(pg.sections.some(x=>x.locked))throw Error('请先解锁各段');
+      pg.negative=M.negative(pg);
       pg.sections=[M.section('正文',M.paragraphs(pg.sections).join('\n'))];change('合并段落',true);
     }),btn('自动分段',()=>{
       if(pg.sections.some(x=>x.locked))throw Error('请先解锁各段');
-      pg.sections=pg.sections.flatMap(x=>/^【/m.test(x.text)?M.splitSections(x.text):[x]);change('分段',true);
+      pg.sections=pg.sections.flatMap(x=>!x.characterUse && /^【/m.test(x.text)?M.splitSections(x.text):[x]);change('分段',true);
     })));
   pg.sections.forEach((x,i)=>{
     const a=area(x.text,'输入'+x.title+'描述…',v=>{x.text=v;delete x.translation;change();});
@@ -216,6 +237,7 @@ function editor(){
             ...M.section(x.title,text),fragment:x.fragment||x.id,locked:index===1
           })).filter(v=>v.text);
           if(pg.sections.length-1+parts.length>250)throw Error('局部锁定后将超过 250 段，请先合并段落');
+          if(x.characterUse)parts.find(part=>part.locked).characterUse=x.characterUse;
           pg.sections.splice(i,1,...parts);
         }else x.locked=!x.locked;
         change('更新锁定',true);await flush();
@@ -229,6 +251,10 @@ function editor(){
     root.append(box);
   });
   root.append(el('strong','sub','反向提示词'),area(pg.negative,'留空时沿用创作台设置',v=>{pg.negative=v;change();}));
+  for(const section of pg.sections){
+    const use=section.characterUse;
+    if(use?.look && use.negative)root.append(hint(section.title+' · 随装反向'),el('pre','',use.negative));
+  }
 }
 function render(){
   $('modes').replaceChildren(...['写词',...(S.pre?.available?['构图']:[]),'区域','分镜','反推'].map(t=>btn(t,()=>switchMode(t),S.mode===t?'active':'')));
@@ -274,7 +300,7 @@ async function confirmedSubmission(button,submit){
   }finally{submissions--;}
 }
 function pageNegative(page,info){
-  const value=page.negative||'';
+  const value=M.negative(page);
   if(!value.trim())return '';
   if(!info.negativeTarget)throw Error(page.title+' · 当前模式没有唯一可写的反向提示词字段，请核对工作流');
   return value;
@@ -391,7 +417,7 @@ async function send(generating){
     hint(repeat?'另画一组会重新提交以下全部页面。':'按页序提交，使用下列参数。真实节点和模型尚未验证。'),
     ...plan.map((x,i)=>{
       const field=x.negative_target?.[0];
-      const source=pages[i].negative?.trim()?'本页':'沿用创作台设置';
+      const source=M.negative(pages[i]).trim()?'本页':'沿用创作台设置';
       const note=field?' · 反向提示词 → '+field+'（'+source+'）':'';
       return el('pre','',x.title+note+'\n'+JSON.stringify(x.params,null,2));
     }),commit);
