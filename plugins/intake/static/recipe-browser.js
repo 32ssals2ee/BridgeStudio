@@ -251,6 +251,12 @@ window.RecipeBrowser = (() => {
       rows = data.items;
       pages[view] = page;
       grid.replaceChildren(...rows.map(card));
+      if (view === 'recipe' && previewAvailable()) {
+        const covers = rows.map((item,i) => ({root:grid.children[i].querySelector('.recipe-cover'),
+          title:item.title, manual:!!(item.cover || item.thumb_url), target:{kind:'style', recipe:ref(item)}}));
+        import('/plugin/creative_studio/preview-jobs.js').then(jobs => jobs.fillCovers(covers))
+          .catch(error => { if (!request.signal.aborted) toast(errText(error), 'err'); });
+      }
       grid.scrollTop = page.top;
       grid.inert = detail.inert = false;
       markViews(data.counts);
@@ -451,10 +457,24 @@ window.RecipeBrowser = (() => {
     renderContext();
   }
 
+  function previewAvailable() {
+    const panels=window.parent?.agentBridgePanels;
+    return panels?.localAdmin?.() && panels.list?.().some(p=>p.id==='creative_studio') && window.parent.beginRecipeDraft;
+  }
+
+  async function previewJobs(selected) {
+    try {
+      const jobs=await import('/plugin/creative_studio/preview-jobs.js');
+      const entries=selected.map(item=>({title:item.title,target:{kind:'style',recipe:ref(item)}}));
+      jobs.openPreviews(entries,()=>window.parent.beginRecipeDraft(document).previewParams(),()=>reload({keepDetail:true}));
+    } catch(error) { toast(errText(error),'err'); }
+  }
+
   function renderContext() {
     context.inert = false;
     context.replaceChildren();
     const host = window.parent, panels = host?.agentBridgePanels;
+    if (view==='recipe' && previewAvailable())context.append(button('本页补图',()=>previewJobs(rows)));
     if (panels?.localAdmin?.() && panels.list?.().some(p => p.id === 'extractor') && host.TestCenter?.open) {
       context.append(button('按筛选抽取', () => {
         if (writing || grid.inert || search !== styleSearch.value.trim()) return toast('请等画风库更新完成');
@@ -759,6 +779,7 @@ window.RecipeBrowser = (() => {
     }
     const bar = actions();
     if (editable(item)) bar.append(favorite('recipe', item));
+    if (editable(item) && previewAvailable())bar.append(button('补图与预览管理',()=>previewJobs([item])));
     if (!family && item.family_id) bar.append(button('查看画风族', () => switchView('family')));
     if (!same(compare, item)) bar.append(button('设为对照', () => pin(item)));
     detail.append(bar);

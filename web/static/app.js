@@ -269,7 +269,11 @@ window.beginRecipeDraft = doc => {
     }
     return window.LoRASweep.open({...axis, workflow, params:base});
   }
-  return {workflow, revision:preview.revision, prompt:detail.prompt_slot, negative:detail.negative_slot || 'negative',
+  function previewParams() {
+    if (!current()) throw Error('画风面板、工作流或实例已变化，请重新预览');
+    return {workflow, params:structuredClone(collectParams(true))};
+  }
+  return {workflow, previewParams, revision:preview.revision, prompt:detail.prompt_slot, negative:detail.negative_slot || 'negative',
     model:detail.model_slot, variantField:detail.variant_field, params:structuredClone(content.params),
     fixed:content.fixed || [], seedPlan:content.seedPlan, loraGroups:draft.loraGroups,
     fields:fields.map(({key,label,type,input}) => ({key,label,type,input})),

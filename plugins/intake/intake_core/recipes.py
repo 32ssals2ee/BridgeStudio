@@ -80,6 +80,26 @@ def get(query):
 
 def candidates(payload):
     """本机抽取可在同一读事务分批消费。只为选中项取当前版本的完整快照。"""
+    if set(payload) == {'preview_recipes'}:
+        refs = payload['preview_recipes']
+        if not isinstance(refs, list) or not 1 <= len(refs) <= 50 or not isinstance(refs[0], dict):
+            raise CliError('bad_param', '每批请选择 1 至 50 张画风配方。')
+        index, state, settings = _open(refs[0])
+        scope = resources.index_scope(index.database)
+        items = []
+        with recipe_store.ready(index, state, settings) as db:
+            recipe_query._edges(db, scope)
+            for ref in refs:
+                key, version = _reference(ref, scope, 'recipe_id')
+                item = recipe_query.current_candidate(db, scope, key, version)
+                title, thumb = db.execute('SELECT title,thumb_url FROM recipe_cards WHERE recipe_id=?',
+                                          (key,)).fetchone()
+                picture = db.execute('''SELECT 1 FROM edges e JOIN catalog_items c USING(asset_id)
+                                        WHERE e.recipe_id=? AND e.version=?
+                                        AND (c.kind='image' OR c.preview_sha256 IS NOT NULL) LIMIT 1''',
+                                     (key, version)).fetchone()
+                items.append(dict(item, title=title, hasPreview=bool(thumb or picture)))
+        return {'items': items}
     if set(payload) == {'recipe'} and isinstance(payload['recipe'], dict):
         ref = payload['recipe']
         index, state, settings = _open(ref)
