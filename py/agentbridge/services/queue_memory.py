@@ -401,7 +401,13 @@ def _scrub_error(text) -> str:
 
 def _terminal_from_history(client, pid: str, *, expected_prompt=None):
     """返回 (found, state, fields)。仅接受明确的终态 status_str；网络错误向上抛。"""
-    hist = client.history(pid)
+    if expected_prompt is None:
+        hist = client.history(pid)
+    else:
+        from . import queue
+        hist, graph = queue._history(client, pid)
+        if graph != expected_prompt or not isinstance(hist.get("prompt"), (list, tuple)):
+            return False, None, None
     if not isinstance(hist, dict) or not hist:
         return False, None, None
     status = hist.get("status")
@@ -429,11 +435,8 @@ def _terminal_from_history(client, pid: str, *, expected_prompt=None):
         state, detail = client.history_status(hist)
         if state == "cancelled":
             return True, "cancelled", {"error": "任务被中断"}
-        if expected_prompt is not None:
-            entry = hist.get("prompt")
-            if (state != "error" or not isinstance(entry, (list, tuple)) or len(entry) < 3
-                    or entry[1] != pid or entry[2] != expected_prompt):
-                return False, None, None
+        if expected_prompt is not None and state != "error":
+            return False, None, None
         return True, "error", {"error": _scrub_error(detail)}
     return False, None, None
 
@@ -577,6 +580,8 @@ def poll_once(client=None) -> dict:
 def _update_record(old_pid: str, fields: dict, remove=(), *, expected=None) -> bool:
     now = time.time()
     def mutate(tasks):
+        if "prompt_id" in fields and any(task["prompt_id"] == fields["prompt_id"] for task in tasks):
+            return False
         for rec in tasks:
             if rec.get("prompt_id") != old_pid:
                 continue
@@ -651,7 +656,8 @@ def rerun_unfinished(prompt_id=None, *, retry_target=None) -> dict:
         poll_held = True
         selected = None
         if prompt_id is not None:
-            matches = [t for t in _load_tasks() if t.get("prompt_id") == prompt_id]
+            records = _load_tasks()
+            matches = [t for t in records if t.get("prompt_id") == prompt_id]
             if not matches:
                 raise CliError("not_found", "任务记忆中没有这个任务")
             selected = matches[0]
@@ -730,7 +736,8 @@ def rerun_unfinished(prompt_id=None, *, retry_target=None) -> dict:
                 try:
                     if repair:
                         new_pid = require_id(client.submit(prompt, remember=False, require_receipt=True))
-                        if new_pid == old_pid or new_pid in live:
+                        if new_pid in live or any(new_pid == rec["prompt_id"] or new_pid in rec["previous_prompt_ids"]
+                                                  for rec in records):
                             raise CliError("receipt_unknown", "重试回执与已有任务重复")
                     else:
                         new_pid = client.submit(prompt, remember=False)
