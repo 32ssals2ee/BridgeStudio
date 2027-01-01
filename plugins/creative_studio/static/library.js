@@ -1,5 +1,7 @@
 'use strict';
 function library(){
+  S.cancelAssetSearch?.();
+  delete S.cancelAssetSearch;
   const box=$('library'),s=S.s;
   box.replaceChildren(row(el('strong','grow','资料库'),btn('导入',()=>pick('.json',importFile)),
     btn('导出',()=>download('Bridge-创作工程.json',JSON.stringify(S.doc,null,2)))),
@@ -223,20 +225,30 @@ const archivePath='/api/intake/styles',recipePath='/api/intake/recipes',imageInd
 const materialURL=(path,params)=>path+'?'+new URLSearchParams(params);
 const shortKey=value=>String(value||'').slice(0,10);
 const archiveLabel=it=>[it.library_name||it.library_id,it.path||it.file,shortKey(it.archive_version)].filter(Boolean).join(' · ');
-async function assetSource(name){
+function assetRead(path,params,signal){
+  // BridgeSDK only installs its default timeout if the caller supplies no signal.
+  const request=signal&&AbortSignal.any([signal,AbortSignal.timeout(45000)]);
+  return BridgeSDK.api(params?materialURL(path,params):path,{signal:request});
+}
+async function assetSource(name,{q='',library,cursor,signal}={}){
   if(name==='画风档案'){
-    const data=await BridgeSDK.api(archivePath+'?limit=500');
+    const data=await assetRead(archivePath,{q,limit:500},signal);
     if(data.hint)throw Error('画风库未连接');
-    return data.items.map(it=>({...it,name:it.title+' · '+archiveLabel(it)}));
+    return {limited:data.items.length===500,items:data.items.map(it=>({...it,name:it.title+' · '+archiveLabel(it)}))};
   }
-  const get=path=>BridgeSDK.api('/api/'+path);
-  const type=name==='LoRA 预设'?'lora':'prompt';
-  let data;
   if(name==='抽取器'){
-    const libs=await get('extractor/v1/libraries');
-    data=libs.libraries.length?await get('extractor/v1/entries?limit=80&library='+encodeURIComponent(libs.libraries.map(x=>x.id).join(','))):{};
-  }else data=await get('presets?type='+type);
-  return data.items||[];
+    if(!library){
+      const {libraries}=await assetRead('/api/extractor/v1/libraries',null,signal);
+      library=libraries.map(x=>x.id).join(',');
+      if(!library||signal?.aborted)return {items:[],total:0};
+    }
+    const params={limit:80,library};
+    if(q)params.q=q;
+    if(cursor!=null)params.cursor=cursor;
+    const page=await assetRead('/api/extractor/v1/entries',params,signal);
+    return {...page,library};
+  }
+  return assetRead('/api/presets',{type:name==='LoRA 预设'?'lora':'prompt'},signal);
 }
 async function checkArchive(it){
   const {items}=await BridgeSDK.api(materialURL(archivePath,{q:it.file,limit:500}));
@@ -300,14 +312,23 @@ function materialActions({title,record,positive,style,workflow,verify}){
   }));
   return actions;
 }
-async function assets(name,it){
+async function assets(name,it,signal){
   const page=S.pageRequest,request=S.assetRequest=(S.assetRequest||0)+1;
-  const get=path=>BridgeSDK.api('/api/'+path);
   const type=name==='LoRA 预设'?'lora':'prompt';
   let d=it;
-  if(name==='抽取器')d=await get('extractor/v1/entry?library='+encodeURIComponent(it.library_id)+'&id='+encodeURIComponent(it.id));
-  if(name.endsWith('预设'))d=(await get('presets?type='+type+'&name='+encodeURIComponent(it.name))).preset;
-  if(page!==S.pageRequest||request!==S.assetRequest)return;
+  const current=()=>!signal?.aborted&&page===S.pageRequest&&request===S.assetRequest;
+  try{
+    if(name==='抽取器'){
+      if(!it.library_id||it.id==null)throw Error('缺少条目来源，请刷新后重新选择');
+      d=await assetRead('/api/extractor/v1/entry',{library:it.library_id,id:it.id},signal);
+      if(d.library_id!==it.library_id||d.id!==it.id)throw Error('抽取器条目已变化，请刷新后重新选择');
+    }
+    if(name.endsWith('预设'))d=(await assetRead('/api/presets',{type,name:it.name},signal)).preset;
+  }catch(error){
+    if(current())throw error;
+    return;
+  }
+  if(!current())return;
   const archive=name==='画风档案';
   const value=d.positive||d.prompt||d.text||d.content||d.entry?.text||d.prompt_text||d.trigger||d.style_words||'';
   if(type==='lora'&&Array.isArray(d.items)&&!workflowEnabled())return workflowPicker(d.items);
