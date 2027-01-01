@@ -66,3 +66,25 @@
 }
 #tab-queue .batch-item code { min-width:0; flex:1 1 230px; user-select:text; }
 #tab-queue .generation-batches .job-notice button { margin:4px; }
+#tab-queue .batch-row select { width:auto; max-width:100%; }
+#batchPlanDialog {
+  width:min(410px,92vw); max-height:88dvh; overflow:auto; padding:20px;
+  border:1px solid var(--line); border-radius:var(--r); background:var(--panel);
+  color:var(--fg); box-shadow:var(--shadow);
+}
+#batchPlanDialog::backdrop { background:#020910a8; }
+#batchPlanDialog[open], #batchPlanDialog label:not([hidden]) { display:grid; gap:12px; }
+#batchPlanDialog label:not([hidden]) { gap:5px; min-width:0; }
+#batchPlanDialog h2 { margin:0; }
+#batchPlanDialog :is(input,select) { width:100%; min-width:0; }
+#batchPlanDialog .row { flex-wrap:wrap; justify-content:flex-end; }
+#batchPlanCancel { margin-right:auto; }
+#batchZone { color:var(--dim); font-size:13px; font-variant-numeric:tabular-nums; }
+#batchPlanError { color:var(--warn); }
+#batchPlanError:empty, #batchPlanDialog [hidden], #genbar #batchPlan[hidden] { display:none; }
+@media(max-width:1100px) {
+  #workspaceBar #batchPlan span { display:none; }
+}
+@media(min-width:631px) and (max-width:780px) {
+  #workspaceBar #genbar { flex-wrap:wrap; gap:4px; }
+}

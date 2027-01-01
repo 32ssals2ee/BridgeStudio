@@ -60,6 +60,10 @@ def list_recent(payload: dict) -> dict:
 def control(payload: dict) -> dict:
     action = payload.get('action')
     operation_id = payload.get('operation_id')
+    if action in ('priority', 'schedule'):
+        result = batch_ledger.reschedule(payload)
+        batch_worker.wake()
+        return result
     if set(payload) == {'action', 'operation_id'}:
         if action == 'pause':
             return pause(operation_id)
@@ -68,7 +72,7 @@ def control(payload: dict) -> dict:
     elif set(payload) != {'action', 'operation_id', 'job_id'} or not payload['job_id']:
         raise CliError(E_BAD_PARAM, '请核对批次控制参数')
     if action != 'cancel':
-        raise CliError(E_BAD_PARAM, '批次支持暂停、恢复或取消，仅取消可指定子任务')
+        raise CliError(E_BAD_PARAM, '批次支持暂停、恢复、取消、调整优先级或定时，仅取消可指定子任务')
     result = cancel(operation_id, job_id=payload.get('job_id'), defer=True)
     batch_worker.wake()
     return result
