@@ -2,33 +2,28 @@
 from __future__ import annotations
 
 import sqlite3
-from threading import RLock
-from contextlib import closing
-from pathlib import Path
+from contextlib import closing, contextmanager
 
 from agentbridge.output import CliError
 from .intake_core import api
 
 _CATEGORIES = ('光影', '服装', '表情', '构图')
 _MAX_TEXT = 4096
-_DB_LOCK = RLock()
 
 
-def _db_path() -> Path:
-    return api.state_dir() / 'prompt-fragments.sqlite3'
-
-
-def _connect() -> sqlite3.Connection:
-    path = _db_path()
+@contextmanager
+def _database():
+    path = api.state_dir() / 'prompt-fragments.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=15)
-    db.row_factory = sqlite3.Row
-    db.execute('''CREATE TABLE IF NOT EXISTS prompt_fragments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, category TEXT NOT NULL,
-        text TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(scope, category, text))''')
-    db.execute('CREATE INDEX IF NOT EXISTS prompt_fragments_scope_category ON prompt_fragments(scope, category, id DESC)')
-    return db
+    with closing(sqlite3.connect(path, timeout=15)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute('''CREATE TABLE IF NOT EXISTS prompt_fragments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, category TEXT NOT NULL,
+            text TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(scope, category, text))''')
+        db.execute('''CREATE INDEX IF NOT EXISTS prompt_fragments_scope_category
+                      ON prompt_fragments(scope, category, id DESC)''')
+        yield db
 
 
 def _scope() -> str:
@@ -51,17 +46,19 @@ def _category(value) -> str:
 
 
 def search(query):
-    q = query.get('q', '') if isinstance(query, dict) else ''
-    category = query.get('category', '') if isinstance(query, dict) else ''
+    if not isinstance(query, dict):
+        raise CliError('bad_param', '缺少片段检索条件。')
+    q = query.get('q', '')
+    category = query.get('category', '')
     try:
         offset, limit = int(query.get('offset', 0)), int(query.get('limit', 24))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise CliError('bad_param', '分页参数无效。')
-    if offset < 0 or not 1 <= limit <= 48:
+    if not 0 <= offset < 2 ** 63 or not 1 <= limit <= 48:
         raise CliError('bad_param', '分页参数无效。')
-    if category and category not in _CATEGORIES:
+    if category != '' and category not in _CATEGORIES:
         raise CliError('bad_param', '分类无效。')
-    if not isinstance(q, str) or len(q) > 256:
+    if not isinstance(q, str) or len(q) > 256 or '\x00' in q:
         raise CliError('bad_param', '搜索词无效。')
     scope = _scope()
     if 'scope' in query and query.get('scope') != scope:
@@ -69,12 +66,15 @@ def search(query):
     where = ['scope=?']
     args = [scope]
     if category:
-        where.append('category=?'); args.append(category)
+        where.append('category=?')
+        args.append(category)
     if q.strip():
         needle = q.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-        where.append("text LIKE ? ESCAPE '\\\'"); args.append('%' + needle + '%')
+        where.append(r"text LIKE ? ESCAPE '\'")
+        args.append('%' + needle + '%')
     clause = ' AND '.join(where)
-    with closing(_connect()) as db:
+    with _database() as db:
+        db.execute('BEGIN')
         total = db.execute('SELECT COUNT(*) FROM prompt_fragments WHERE ' + clause, args).fetchone()[0]
         rows = db.execute('SELECT id, category, text, created_at FROM prompt_fragments WHERE ' + clause +
                           ' ORDER BY id DESC LIMIT ? OFFSET ?', args + [limit, offset]).fetchall()
@@ -88,20 +88,13 @@ def save(body):
     if body.get('scope') != scope:
         raise CliError('not_found', '提示词片段库已切换，请刷新。')
     category, text = _category(body.get('category')), _text(body.get('text'))
-    with _DB_LOCK, closing(_connect()) as db:
-        db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT id, category, text, created_at FROM prompt_fragments WHERE scope=? AND category=? AND text=?',
-                         (scope, category, text)).fetchone()
-        created = False
-        if row is None:
-            try:
-                db.execute('INSERT INTO prompt_fragments(scope, category, text) VALUES(?,?,?)', (scope, category, text))
-                created = True
-            except sqlite3.IntegrityError:
-                created = False
-            row = db.execute('SELECT id, category, text, created_at FROM prompt_fragments WHERE scope=? AND category=? AND text=?',
-                             (scope, category, text)).fetchone()
-        db.commit()
+    key = (scope, category, text)
+    with _database() as db:
+        inserted = db.execute('''INSERT INTO prompt_fragments(scope, category, text) VALUES(?,?,?)
+                                 ON CONFLICT(scope, category, text) DO NOTHING''', key)
+        created = inserted.rowcount == 1
+        row = db.execute('''SELECT id, category, text, created_at FROM prompt_fragments
+                            WHERE scope=? AND category=? AND text=?''', key).fetchone()
     return {'item': dict(row), 'created': created, 'scope': scope}
 
 

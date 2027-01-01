@@ -812,4 +812,3 @@ def setup(ctx):
         from .capabilities import register_capabilities
 
         register_capabilities(ctx, _in_instance)
-
