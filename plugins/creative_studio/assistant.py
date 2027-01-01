@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 from agentbridge import local_agents
+from agentbridge.output import CliError
 from .workspace import require, text, uid, ident, find_page
 from .assistant_tools import Channels, EFFORTS, LOOKUP_INSTRUCTION, effort_fields, lookup, queries, reference
 from . import prompt_craft as craft, skill_library
@@ -355,6 +356,57 @@ class Assistant:
         self.store = store
         self.tasks = {}
         self.lock = threading.Lock()
+        self.thread_choices = {}
+        self.listing = threading.BoundedSemaphore(2)
+
+    def internal(self, p):
+        require(not p or (set(p) == {'enabled'} and type(p['enabled']) is bool))
+        with self.lock:
+            with self.store.db() as con:
+                if p:
+                    self.store.put(con, 'internal_assistant', p['enabled'])
+                enabled = self.store.get(con, 'internal_assistant', True)
+            if p and not enabled:
+                for task in self.tasks.values():
+                    if 'binding' not in task and task['status'] == 'running':
+                        task['cancel'].set()
+        return dict(enabled=enabled)
+
+    def codex_threads(self, p):
+        require(p.get('confirm') is True and set(p) <= {'model', 'confirm', 'cursor'},
+                '请先确认读取 Codex 会话列表')
+        binding = ident(p.get('model'))
+        cursor = text(p.get('cursor', ''), 2048)
+        with self.store.db() as con:
+            model = next((m for m in self.store.get(con, 'models', []) if m['id'] == binding), None)
+        require(model and model.get('agent') == 'codex', '请先绑定本机 Codex')
+        require(self.listing.acquire(blocking=False), '正在读取会话，请稍候', 'busy')
+        try:
+            rows, more = local_agents.codex_threads(model, cursor=cursor)
+        except local_agents.AgentError as exc:
+            raise CliError('unavailable', str(exc)) from None
+        finally:
+            self.listing.release()
+        with self.lock:
+            with self.store.db() as con:
+                require(model in self.store.get(con, 'models', []), 'Codex 已解绑，请重新检测')
+            for row in rows:
+                ticket = uid()
+                self.thread_choices[ticket] = (binding, model['stamp'], row['id'])
+                row['ticket'] = ticket
+            while len(self.thread_choices) > 500:
+                del self.thread_choices[next(iter(self.thread_choices))]
+        return dict(threads=rows, cursor=more)
+
+    def _resume(self, p, model):
+        require(model.get('agent') == 'codex' and len(p['models']) == 1 and p.get('craft') is False
+                and p.get('workflow_chat') is True and p.get('resume_confirm') is True
+                and set(p) <= {'models','prompt','workflow_chat','craft','confirm','resume','resume_confirm'},
+                '续接仅支持明确选择的 Codex 会话和本次文字请求')
+        with self.lock:
+            choice = self.thread_choices.get(ident(p['resume']))
+        require(choice and choice[:2] == (model['id'], model['stamp']), '会话选择已过期，请重新读取 Codex 会话')
+        model['_codex_thread'] = choice[2]
 
     @staticmethod
     def _billing_config(con):
@@ -653,6 +705,7 @@ class Assistant:
                 self.store.put(con, 'models', models)
         if 'remove' in payload:
             with self.lock:
+                self.thread_choices = {k:v for k,v in self.thread_choices.items() if v[0] != payload['remove']}
                 for task in self.tasks.values():
                     if payload['remove'] == task.get('binding') and task['status'] == 'running':
                         task['cancel'].set()
@@ -673,6 +726,8 @@ class Assistant:
             if any('agent' in m for m in chain):
                 require(len(chain) == 1, '本机 Agent 只允许单独使用，请关闭后备模型')
                 require(not p.get('image'), '本机 Agent 只支持文字，请移除图片或选择看图模型')
+            else:
+                require(self.store.get(con, 'internal_assistant', True), '内置 AI 已关闭，请在悬浮助手中开启或选择本机 Agent')
             use_lookup = p.get('lookup') is True and not diagnose
             actors, scope = [], ''
             if use_lookup or 'sections' in p or any(k.startswith('project:') for k in skills):
@@ -704,6 +759,9 @@ class Assistant:
                         p.get('memory_version') == self.store.get(con,'memory_version',0),
                         '长期偏好已变更，请刷新并重新确认', 'conflict')
                 memory = self.store.get(con,'memory','')
+        if 'resume' in p or 'resume_confirm' in p:
+            require('resume' in p, '请明确选择要续接的会话')
+            self._resume(p, chain[0])
         if 'fantasy-design' in skills:
             selected_skills.append(skill_library.fantasy())
         require(len(selected_skills) == len(skills), '技能已变化或重复，请重新选择')
@@ -798,6 +856,16 @@ class Assistant:
                     require(any(m['id'] == binding for m in self.store.get(con, 'models', [])),
                             '本机 Agent 已解绑')
                 item['binding'] = binding
+                thread = chain[0].get('_codex_thread')
+                if thread:
+                    require(not any(t.get('thread') == thread and t['status'] == 'running'
+                                    for t in self.tasks.values()), '此 Codex 会话正在回复，请稍后再发', 'busy')
+                    item['thread'] = thread
+            else:
+                with self.store.db() as con:
+                    require(self.store.get(con, 'internal_assistant', True), '内置 AI 已关闭')
+                    available = {m['id'] for m in self.store.get(con, 'models', [])}
+                    require(all(m['id'] in available for m in chain), '模型已移除，请刷新后重新选择')
             self.tasks[key] = item
         threading.Thread(target=self._worker, args=(item,chain,messages,cards), daemon=True).start()
         return dict(id=key)
@@ -806,7 +874,11 @@ class Assistant:
         analysis = item.pop('analysis', None)
         if not analysis:
             if self._generate(item, chain, messages, cards):
-                item['status'] = 'done'
+                with self.lock:
+                    if item['cancel'].is_set():
+                        item.update(status='stopped', error='已停止')
+                    else:
+                        item['status'] = 'done'
             return
 
         def generate():

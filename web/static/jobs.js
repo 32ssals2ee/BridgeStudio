@@ -535,6 +535,7 @@ const batchJobs = (() => {
     reading = null;
     project();
     toast('后台已接管 ' + batch.items.length + ' 个任务');
+    if(request.items) window.StudioCopilot?.batch(batch.target,request.items);
   }
 
   async function readList(replayStatus = false){

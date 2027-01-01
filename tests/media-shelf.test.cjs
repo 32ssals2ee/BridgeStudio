@@ -197,6 +197,59 @@ test('markup exposes both stable extension slots; classic scripts ordered; shelf
   assert.doesNotMatch(src('media-shelf.js'),/\bfetch\s*\(|\/api\/(?:run|intake)|postMessage\(|innerHTML|shelfLibraryTools/);
 });
 
+test('assistant references use at most four current images and re-read details with version checks', async () => {
+  const items = [
+    row('a.png',{positive:'自动 A',manual:{positive:'手补 A'}}),
+    row('b.png',{positive:'自动 B',manual:{positive:'手补 B'}}),
+    row('c.png',{positive:'长'.repeat(3000)}),
+    row('d.png',{positive:''}),
+    row('e.png'), row('f.png'), row('video.mp4'),
+    row('external.png',{external:true,source:'vault'}),
+    row('masked.png',{masked:true}), row('unversioned.png',{version:''}),
+    row('data.json',{kind:'json'}),
+  ];
+  const h = harness({items});
+  await h.load(true);
+  h.$('shelfSelectMode').click();
+  const check = figure => {
+    const pending=[figure];
+    while(pending.length){
+      const node=pending.shift();
+      if(node?.type==='checkbox')return node;
+      pending.push(...(node?.children||[]));
+    }
+  };
+  for (const index of [0,1,2,3,4,5,7,8,9,10]) {
+    const box=check(h.card(index));
+    box.checked=true; box.onchange();
+  }
+  const refs=JSON.parse(JSON.stringify(h.shelf.assistantSelection()));
+  assert.deepEqual(refs.map(item=>item.name), ['a.png','b.png','c.png','d.png']);
+  assert.equal(refs[0].positive,'手补 A');
+  assert.equal(refs[1].positive,'手补 B');
+  assert.equal(refs[2].positive.length,2400);
+  assert.equal(refs[3].positive,'');
+  for (const item of refs) assert.deepEqual(Object.keys(item).sort(),
+    ['name','positive','relative','scope','version']);
+
+  const before=h.log.reads.filter(read=>read.name==='detail').length;
+  const details=JSON.parse(JSON.stringify(await h.shelf.assistantDetails(refs)));
+  assert.equal(h.log.reads.filter(read=>read.name==='detail').length-before,4);
+  assert.deepEqual(details.map(item=>item.名称),['a.png','b.png','c.png','d.png']);
+  assert.equal(details[0].正向词,'手补 A');
+  assert.equal(details[2].正向词.length,2400);
+
+  h.get=(name,q)=>name==='detail'?row(q.file,{version:'v2'}):undefined;
+  await assert.rejects(()=>h.shelf.assistantDetails([refs[0]]),/已变更/);
+  h.get=(name,q)=>name==='detail'?row(q.file,{allowed:false}):undefined;
+  await assert.rejects(()=>h.shelf.assistantDetails([refs[0]]),/已变更/);
+
+  const pair=harness({items:[row('one.png'),row('two.png')]});
+  pair.shelf.compareImages([row('one.png'),row('two.png')]);
+  assert.deepEqual(JSON.parse(JSON.stringify(pair.shelf.assistantSelection().map(item=>item.name))),
+    ['one.png','two.png']);
+});
+
 function calendarHarness() {
   const h = harness();
   const daily = {'2023-12-31':21, '2024-01-01':2, '2024-02-29':3, '2024-12-30':4,

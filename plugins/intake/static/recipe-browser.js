@@ -761,6 +761,7 @@ window.RecipeBrowser = (() => {
     const item = recipe;
     const other = same(item, compare) ? null : compare;
     const heading = el('h2', '', item.title);
+    heading.setAttribute('data-style-words', (item.snapshot?.style_words || '').slice(0,1600));
     const versions = el('select');
     versions.setAttribute('aria-label', '配方版本');
     for (const row of item.versions) {

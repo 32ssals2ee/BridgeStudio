@@ -25,6 +25,7 @@ try{
 <link rel="stylesheet" href="/static/panel.css">
 <link rel="stylesheet" href="/static/workspaces.css">
 <link rel="stylesheet" href="/static/desk.css">
+<link rel="stylesheet" href="/static/copilot.css">
 <link rel="stylesheet" href="/static/lora-sweep.css">
 <link rel="stylesheet" href="/static/jobs.css">
 <link rel="stylesheet" href="/static/media-shelf.css">
@@ -1194,6 +1195,51 @@ try{
   <div id="pluginDetailBody"></div>
 </dialog>
 
+<template id="copilotTemplate">
+  <aside class="copilot-panel" aria-label="AI 助手" hidden>
+    <div class="copilot-row"><strong data-key="title"></strong><button data-key="close">收起</button></div>
+    <div class="copilot-row">
+      <select data-key="model" aria-label="本页助手"></select>
+      <button data-key="refresh">刷新</button>
+    </div>
+    <div data-key="connection"></div>
+    <button data-key="carry" hidden></button>
+    <div data-key="codex" hidden>
+      <div class="copilot-row">
+        <button data-key="list">选择已有 Codex 会话</button>
+        <button data-key="more" hidden>下一页</button>
+        <button data-key="disconnect" hidden>断开续接</button>
+      </div>
+      <select data-key="threads" aria-label="选择已有 Codex 会话" hidden></select>
+      <small data-key="threadStatus"></small>
+    </div>
+    <details data-key="settings"><summary>助手设置与偏好</summary>
+      <label><input type="checkbox" data-key="internal" disabled>启用内置 AI（创作中心与工作流等兼容接口）</label>
+      <div data-key="bindings"></div>
+      <div data-key="preferences"></div>
+      <small data-key="storage" role="status"></small>
+    </details>
+    <details data-key="review"><summary data-key="summary">本次参考与对话</summary>
+      <pre data-key="scope"></pre>
+      <div class="copilot-row"><button data-key="pin"></button><button data-key="clear">清空本地对话</button></div>
+      <pre data-key="history"></pre>
+    </details>
+    <button data-key="suggest"></button>
+    <textarea data-key="question" rows="3" maxlength="12000" placeholder="描述想法或要修改的内容" aria-label="问题"></textarea>
+    <div class="copilot-row">
+      <button data-key="send" class="primary">核对并发送</button>
+      <button data-key="stop" hidden>停止</button>
+      <button data-key="retry" hidden>重新查询回复</button>
+    </div>
+    <div role="status" data-key="status"></div>
+    <details data-key="sent" hidden><summary>最近发送的参考与目标</summary><pre data-key="sentScope"></pre></details>
+    <textarea data-key="answer" rows="5" aria-label="回复，可编辑后使用" hidden></textarea>
+    <div class="copilot-row">
+      <button data-key="apply" hidden>替换创作台正向词</button>
+      <button data-key="search" hidden>用回复搜索图库</button>
+    </div>
+  </aside>
+</template>
 <script src="/static/bridge-sdk.js" defer></script>
 <script src="/static/core.js" defer></script>
 <script src="/plugin/annotations/annotations.js" defer></script>
@@ -1330,6 +1376,7 @@ try{
 <script src="/static/lora-sweep.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/composer.js" defer></script>
+<script src="/static/copilot.js" defer></script>
 <script src="/static/shell.js" defer></script>
 <script src="/static/workspaces.js" defer></script>
 <script src="/static/panel.js" defer></script>

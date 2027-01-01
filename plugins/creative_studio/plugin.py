@@ -4,6 +4,7 @@ from agentbridge.output import CliError
 from .assistant import Assistant
 from .workspace import Store, require
 from .jobs import Jobs
+from . import character_packages
 from . import vision, skill_library
 
 
@@ -59,13 +60,24 @@ def setup(ctx):
             store.wardrobe({'rev': p['rev']})
         return result
 
+    def character_export(payload):
+        return character_packages.export_package(store, payload)
+
+    def character_import(payload):
+        return character_packages.import_package(store, payload)
+
     for name, fn in {
         'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
         'previews':Previews(store).execute,
         'character-loras':character_loras,
+        'character-history':store.character_history, 'character-version':store.character_version,
+        'character-restore':store.character_restore,
+        'character-export':character_export,
+        'character-import':character_import,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
+        'internal':ai.internal, 'codex-threads':ai.codex_threads,
         'plan':jobs.plan, 'prepare':jobs.prepare,
         'submit':jobs.submit, 'jobs':jobs.list, 'refresh':jobs.refresh,
         'models':lambda p:vision.models(store.base), 'inspect':lambda p:vision.inspect(store.base,p)
