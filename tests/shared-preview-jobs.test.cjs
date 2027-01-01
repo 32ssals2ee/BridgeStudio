@@ -15,11 +15,16 @@ function sourceText(relative) {
 }
 const SOURCE = fs.readFileSync(require.resolve(
   '../plugins/creative_studio/static/preview-jobs.js'), 'utf8');
+const WARDROBE_EDITOR = sourceText('plugins/creative_studio/static/wardrobe-editor.js');
+const WARDROBE_EDITOR_OPTIONS = (() => {
+  const match = WARDROBE_EDITOR.match(/export function openWardrobe\([^,]+,\{([^}]*)\}[^)]*\)/);
+  return new Set((match?.[1] || '').split(',').map(part => part.trim().split('=')[0].trim()).filter(Boolean));
+})();
 const SHARED_WARDROBE_BASE =
   /export function resolveLook\(actor,look,expressions=\[\],sharedWardrobe\)/.test(
     sourceText('plugins/creative_studio/static/wardrobe.js')) &&
-  /doc,page,actor,target,initial,tab,current/.test(
-    sourceText('plugins/creative_studio/static/wardrobe-editor.js'));
+  ['doc', 'page', 'actor', 'target', 'initial', 'tab', 'current'].every(name => WARDROBE_EDITOR_OPTIONS.has(name)) &&
+  /\bdoc\.sharedWardrobe\b/.test(WARDROBE_EDITOR);
 const SHA = 'a'.repeat(64);
 
 class FakeElement {
