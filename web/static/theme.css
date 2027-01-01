@@ -42,17 +42,17 @@
   --panel2:#ecf1f6;
   --card:#ffffff;
   --field:#f7f9fa;
-  --line:#d5dfe7;
+  --line:#c1ced9;
   --fg:#182735;
-  --dim:#53636b;
-  --accent:#006e63;
-  --accent2:#485aba;
+  --dim:#455661;
+  --accent:#005e55;
+  --accent2:#394ca5;
   --on-accent:#ffffff;
-  --accent-soft:#dcf2ed;
-  --ok:#287550;
-  --warn:#94520e;
-  --err:#af353b;
-  --focus:#098573;
+  --accent-soft:#d5eee9;
+  --ok:#18603f;
+  --warn:#804407;
+  --err:#9f2935;
+  --focus:#007363;
   --sun:#f39d59;
   --grid:#cedeeb;
   --shadow:0 6px 18px #25385808,0 1px 2px #2538580a;
@@ -78,6 +78,30 @@
   --sun:#ff816c;
   --grid:#43304d;
   --shadow:0 8px 22px #180c231f,0 1px 2px #180c2326;
+}
+
+/* Native fields and menus also appear in plugin frames without studio.css. */
+:root[data-theme=porcelain] :is(input,textarea)::placeholder {color:var(--dim); opacity:1}
+:root[data-theme=porcelain] :is(option,optgroup) {background:var(--field); color:var(--fg)}
+:root[data-theme=porcelain] :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select):where(:not(:focus,[aria-invalid=true],:user-invalid)) {
+  border-color:#738390;
+}
+:root[data-theme=porcelain] :is(input,textarea,select):focus-visible {outline:2px solid var(--focus)}
+:root[data-theme=porcelain] :is(button,input:not([type=radio],[type=checkbox],[type=range],[type=color]),textarea,select,option):disabled {
+  /* Override ID-specific hover/primary pairs together, including WebView's disabled text fill. */
+  opacity:1 !important;
+  background:var(--panel2) !important;
+  color:var(--dim) !important;
+  -webkit-text-fill-color:currentColor;
+  border-color:var(--line) !important;
+  cursor:not-allowed;
+}
+:root[data-theme=porcelain] fieldset:disabled {opacity:1}
+:root[data-theme=porcelain] :is(.sui-check,.ac-choice,.check):has(:disabled) {opacity:1; color:var(--dim)}
+:root[data-theme=porcelain] nav :is(.toolHeading.selected,.toolEntry.chosen,.dockButton.selected):hover,
+:root[data-theme=porcelain] #settingsGroups button:hover,
+:root[data-theme=porcelain] .studio-ui-settings .sui-scope button:enabled:hover {
+  color:var(--accent); background:var(--accent-soft);
 }
 @media (prefers-reduced-motion:reduce) {
   :root:not([data-motion=on]) { --motion-fast:0ms; --motion-normal:0ms; }
