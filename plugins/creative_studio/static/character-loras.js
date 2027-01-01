@@ -158,7 +158,8 @@ export async function review(target,groups,rev) {
   const data=await catalog({instance:target.instance,names,rev});
   const failures=names.flatMap((name,i)=>data.states[i]==='available'?[]:[name+' · '+issues[data.states[i]]]);
   if(failures.length)throw Error('请在角色资料中重新关联 LoRA，或只带入文字。'+failures.join('、'));
-  const advice=await compatibility(target.model,names);
+  const advice=data.remote?'当前使用远程实例，请手动核对运行端的模型兼容性。':await compatibility(target.model,names);
+  if(instance()!==data.instance)throw Error('实例已切换，请重新选择 LoRA');
   const summary=['LoRA 组 · '+target.label+'（'+target.instance+'）',advice];
   if(data.source==='local')summary.push('运行端清单不可用，已核对本机目录。');
   return {scope:data.scope,instance:data.instance,rev,names,plans,summary};

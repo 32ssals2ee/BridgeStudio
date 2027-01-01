@@ -10,7 +10,7 @@ from .workspace import require, text, validate_character_loras
 
 
 def scope(cfg):
-    keys = ('active_instance', 'comfy_url', 'comfy_dir', 'comfy_lora_dir', 'extra_model_dirs',
+    keys = ('active_instance', 'comfy_url', 'comfy_dir', 'comfy_lora_dir', 'download_dirs', 'extra_model_dirs',
             'shared_model_dirs', 'remote', 'ssh')
     return hashlib.sha256(batch_snapshot.encode([cfg.get(key) for key in keys])).hexdigest()
 
@@ -34,7 +34,7 @@ def inventory(cfg):
     disk = [path.relative_to(root).as_posix() for root, path, _ in lora.local_files(roots)]
     paths = lora.LoraIndex(files if files is not None else disk)
     copies = Counter(name.lower() for name in disk)
-    return paths, copies, 'local' if files is None else 'comfy'
+    return paths, copies, 'local' if files is None else 'comfy', not local
 
 
 def catalog(payload):
@@ -48,7 +48,7 @@ def catalog(payload):
     query = text(payload.get('query', ''), 512).strip().lower().replace(chr(92), '/')
     offset = payload.get('offset', 0)
     require(type(offset) is int and offset >= 0, '请检查 LoRA 页码')
-    paths, copies, source = inventory(cfg)
+    paths, copies, source, is_remote = inventory(cfg)
     require(scope(config.load()) == token, '实例或模型目录已切换，请刷新后重试', 'conflict')
 
     def status(name):
@@ -67,7 +67,7 @@ def catalog(payload):
             if offset <= count < offset + 40:
                 items.append(dict(name=name, status=status(name)))
             count += 1
-    return dict(instance=instance, scope=token, source=source, count=count, items=items,
+    return dict(instance=instance, scope=token, source=source, remote=is_remote, count=count, items=items,
                 states=[status(name) for name in names])
 
 
