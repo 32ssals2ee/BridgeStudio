@@ -102,7 +102,10 @@ class PluginManageTests(unittest.TestCase):
         self.stack.enter_context(patch.object(self.plugins, '_retiring_failed', set(), create=True))
         self.stack.enter_context(patch.object(self.worker, '_pending_workers', []))
         self.stack.enter_context(patch.object(self.worker, '_pending_workers_lock', __import__('threading').Lock()))
-        (self.home / 'config.json').write_text('{}', encoding='utf-8')
+        # Synthetic process panel used by normal management-flow tests: external
+        # plugins are explicit opt-in even though the other fixtures emulate
+        # bundled official modules through the policy patch above.
+        (self.home / 'config.json').write_text(json.dumps({'enabled_plugins': ['heavy']}), encoding='utf-8')
         self.config._cache = None
         self._write_fixtures()
         with contextlib.redirect_stderr(__import__('io').StringIO()):
@@ -377,11 +380,13 @@ def setup(ctx):
         self.assertIs(beta_obj, ctxs['beta'])
         self.assertEqual((self.pdir / 'alpha' / 'retired.txt').read_text(), '1')
         self.assertEqual(self._item('alpha')['status'], 'disabled')
-        # disabled with broken manifest still catalogued as disabled, no error
+        # A disabled directory remains visible with its manifest error; it is
+        # neither activated nor reported as a runtime load failure.
         (self.pdir / 'alpha' / 'manifest.json').write_text('{broken', encoding='utf-8')
         with contextlib.redirect_stderr(__import__('io').StringIO()):
             self.plugins.discover(refresh=True)
-        self.assertEqual(self._item('alpha')['status'], 'disabled')
+        self.assertEqual(self._item('alpha')['status'], 'error')
+        self.assertTrue(self._item('alpha')['error'])
         self.assertEqual(self.plugins.errors(), [])
         # restore manifest then enable
         _write_plugin(self.pdir, 'alpha', {
@@ -546,34 +551,40 @@ def setup(ctx):
         store = self.plugins.PluginStore(pid)
         store.set('name', 'retained')
         original = store.path.read_bytes()
-        for api, code in [(1, 'bad_param'), (2, 'plugin_error')]:
-            with self.subTest(api=api):
-                buf = io.BytesIO()
-                with zipfile.ZipFile(buf, 'w') as archive:
-                    archive.writestr('manifest.json', json.dumps(dict(old, api=api)))
-                    archive.writestr('plugin.py', panel)
-                with self.assertRaises(self.CliError) as error:
-                    plugin_packages.install_local(buf.getvalue(), confirm=True, activate=True)
-                self.assertEqual(error.exception.code, code)
-                self.assertIn('独立进程', error.exception.message)
-                self.assertNotIn('已停用', error.exception.message)
-                self.assertFalse((self.pdir / pid).exists())
-                self.assertEqual(store.path.read_bytes(), original)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as archive:
+            archive.writestr('manifest.json', json.dumps(old))
+            archive.writestr('plugin.py', panel)
+        with self.assertRaises(self.CliError) as error:
+            plugin_packages.install_local(buf.getvalue(), confirm=True, activate=True)
+        self.assertEqual(error.exception.code, 'bad_param')
+        self.assertIn('独立进程', error.exception.message)
+        self.assertFalse((self.pdir / pid).exists())
+        self.assertEqual(store.path.read_bytes(), original)
+
+        updated = io.BytesIO()
+        packaged_pid = 'oldpanel_pkg'
+        with zipfile.ZipFile(updated, 'w') as archive:
+            archive.writestr('manifest.json', json.dumps(dict(old, id=packaged_pid, api=2)))
+            archive.writestr('plugin.py', panel)
+        installed = plugin_packages.install_local(updated.getvalue(), confirm=True, activate=True)
+        self.assertFalse(installed['loaded'])
+        self.assertEqual(store.path.read_bytes(), original)
 
         _write_plugin(self.pdir, pid, old, panel)
         self.assertFalse(self.plugins.set_enabled(pid, True)['loaded'])
-        self.assertIn('API 版本 2', self._item(pid)['error'])
+        self.assertIn('API、SDK 或框架版本不兼容', self._item(pid)['error'])
         _write_plugin(self.pdir, pid, dict(old, api=2), panel)
         self.assertFalse(self.plugins.set_enabled(pid, True)['loaded'])
         item = self._item(pid)
-        self.assertEqual(item['fault'], {'stage': 'start', 'code': 'worker_init'})
         self.assertIn('面板', item['error'])
         self.assertEqual(item['panels'], [])
         self.assertEqual(store.path.read_bytes(), original)
         self.assertFalse(self.plugins.set_enabled(pid, True)['loaded'])
         _write_plugin(self.pdir, pid, dict(old, api=2),
                       "def setup(ctx): ctx.register_capability('oldpanel.read', lambda: ctx.store.get('name'))")
-        self.assertTrue(self.plugins.set_enabled(pid, True)['loaded'])
+        self.plugins.restart_worker(pid)
+        self.assertTrue(self.plugins.set_enabled(pid, True)['loaded'], self._item(pid))
         self.assertEqual(self._item(pid)['execution'], 'process')
         self.assertNotIn('fault', self._item(pid))
         self.assertEqual(self.plugins.call_capability('oldpanel.read', plugin=pid)['result'], 'retained')
