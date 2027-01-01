@@ -1962,7 +1962,16 @@
         // A thin object at the right/bottom edge can collapse after snap16 + clamp.
         const boxes = items.filter(({ bbox: [x, y, r, b] }) => x < r && y < b)
           .map(({ sourceId, name, label, bbox }) => ({ sourceId, name, type: label, bbox }));
-        view.contentWindow.show({ image, layout: { width, height, items: boxes } });
+        // The native picker can return keyboard focus to the outer desktop shell.
+        // Move to a different, visible dialog control once WebView has resumed.
+        function returnedFromPicker() {
+          requestAnimationFrame(() => {
+            if (panel.open && view.isConnected && visible && !document.hidden) {
+              back.focus({preventScroll:true});
+            }
+          });
+        }
+        view.contentWindow.show({ image, layout: { width, height, items: boxes }, returnedFromPicker });
         view.contentDocument.addEventListener('keydown', (event) => {
           if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
           event.preventDefault();
