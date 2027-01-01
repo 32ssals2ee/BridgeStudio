@@ -484,13 +484,21 @@
     card.tags.title = card.tags.textContent;
   }
   function paintPromptPreview(card) {
-    const {relative, positive, negative} = card.item;
+    const {relative, positive, negative, missing_positive} = card.item;
     const lines = [relative];
+    if (card.badge) {
+      const details = [evidence(card.item)];
+      if (missing_positive) details.push('缺有效正向词');
+      card.badge.textContent = card.badge.title = details.join(' · ');
+      lines.push(card.badge.title);
+    }
     if (positive) lines.push('正向词 · ' + positive.slice(0, 320));
     if (negative) lines.push('负向词 · ' + negative.slice(0, 320));
     card.name.title = lines.join('\n');
   }
   function evidence(item) {
+    if (item.metadata_pending) return '待解析';
+    if (item.metadata_pending === false && !item.source) return '未识别元数据';
     const labels = item.families?.length ? item.families : [item.family].filter(Boolean);
     if (labels.length) return labels.join(' → ');
     const source = item.auto?.source || item.source;
@@ -544,9 +552,9 @@
       }
       if (card.media.hidden) frame.dataset.unavailable = '无法预览';
       // Insert first so the drag guard can verify the media's real direct frame parent.
-      if (item.source) {
-        const badge = node('span','ms-evidence',evidence(item));
-        badge.title = badge.textContent; frame.append(badge);
+      if (item.source || item.metadata_pending != null) {
+        card.badge = node('span','ms-evidence');
+        frame.append(card.badge);
       }
       figure.append(frame); if (item.kind !== 'json') drag(card.media, item);
     }
@@ -1039,6 +1047,7 @@
         folderMediaCount = data.folder_media_count || 0;
         filterKey = signature;
         snapshot = !trash && !target && typeof data.snapshot === 'string' ? data.snapshot : '';
+        if (session === oldFocus && session?.refreshPending) session.refreshPending = false;
       }
       annotations = !trash && data.annotations !== false;
       const criteria = ['tag','meta','missing','noted','color','tone','sort','family'].filter(key => filter[key]);
@@ -1125,6 +1134,7 @@
         if (!sameVersion(item, target) || target.external) continue;
         Object.assign(target, options);
         target.manual = {...target.manual, ...options};
+        if ('positive' in options) target.missing_positive = !target.metadata_pending && !options.positive.trim();
       }
       if (card && sameVersion(item, card.item)) paintPromptPreview(card);
       if (sameVersion(item, current) && !current.external) renderFields(current);
@@ -1347,7 +1357,8 @@
     void renderLoras(item.auto?.loras);
     const unsaved = editing && manualDrafts.get(manualKey(item));
     if (unsaved) detailStatus('已恢复未保存的补录');
-    el('shelfDetailSource').textContent = item.auto?.warning || item.auto?.source || item.source || '未识别来源';
+    el('shelfDetailSource').textContent = item.metadata_pending ? '待解析' :
+      item.auto?.warning || item.auto?.source || item.source || '未识别元数据';
     for (const name of ['positive','negative']) {
       const text = effective(item, name), automatic = original(item, name);
       highlight(el('shelf-' + name), text || '（空）');
@@ -1797,6 +1808,7 @@
     try {
       var data = await post(base + 'diff', { a: ref(a), b: ref(b) });
       if (pair !== owner || request !== owner.diffRequest) return;
+      if (filters().missing === 'pending') session.refreshPending = true;
       host.replaceChildren();
       var head = node('div', 'ms-line');
       head.append(node('strong', '', '参数差异 · ' + data.changed + ' 项不同'));
@@ -1911,7 +1923,10 @@
         const data = await read('detail', ref(item), request.signal);
         if (request.signal.aborted) return false;
         if (!sameVersion(item, data)) throw Error('文件版本或来源已变更，请刷新图库。');
+        if (filters().missing === 'pending' && data.metadata_pending === false) session.refreshPending = true;
         Object.assign(item, data); detailStatus('');
+        const card = cards.get(key(item));
+        if (card?.item === item) paintPromptPreview(card);
       } catch (err) {
         if (!request.signal.aborted) detailStatus(message(err), true);
         return false;
@@ -1935,6 +1950,7 @@
     return show(index);
   }
   function close() {
+    const refreshPending = session?.refreshPending;
     detailRequest?.abort(); session = null;
     box.classList.remove('ms-preview-only');
     if (immersive) fullscreen(false);
@@ -1944,6 +1960,10 @@
     }
     clearStage(); stopPreview();
     if (box.open) box.close();
+    // Opening a detail (or comparing parameters) can resolve several pending files in one visit.
+    if (refreshPending && !busy && !listRequest && active() && !doc.hidden && !away && filters().missing === 'pending') {
+      return refreshMetadata({edited:true, keepFailures:true});
+    }
   }
   function leave() {
     lastPick = null;

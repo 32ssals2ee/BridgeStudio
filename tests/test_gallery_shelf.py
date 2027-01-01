@@ -473,6 +473,78 @@ class GalleryShelfTests(unittest.TestCase):
         with self.assertRaises(CliError):
             self.get('list', missing='negative')
 
+    def test_metadata_flags_and_diff_preserve_pending_and_explicit_empty(self):
+        plain = self.src.with_name('plain.png')
+        Image.new('RGB', (40, 40), 'pink').save(plain)
+        pending = self.get('list', kind='image', missing='pending')
+        self.assertEqual(pending['count'], 2)
+        self.assertTrue(all(item['metadata_pending'] and not item['missing_positive']
+                            for item in pending['items']))
+        pending_refs = {item['name']: ref(item) for item in pending['items']}
+        opts = dict(kind='image', snapshot=pending['snapshot'], index_batch=0)
+
+        known = self.get('detail', **pending_refs['a.png'])
+        self.assertFalse(known['metadata_pending'])
+        self.assertFalse(known['missing_positive'])
+        plain_detail = self.get('detail', **pending_refs['plain.png'])
+        self.assertFalse(plain_detail['metadata_pending'])
+        self.assertTrue(plain_detail['missing_positive'])
+        self.assertEqual(plain_detail['source'], '')
+
+        left = self.get('list', missing='pending', **opts)
+        self.assertEqual(left['count'], 1)
+        self.assertEqual(left['items'][0]['name'], 'plain.png')
+        self.assertNotIn('a.png', {item['name'] for item in left['items']})
+        unknown = self.get('list', missing='unrecognized', **opts)
+        self.assertEqual([item['name'] for item in unknown['items']], ['plain.png'])
+        missing = self.get('list', missing='positive', **opts)
+        self.assertEqual([item['name'] for item in missing['items']], ['plain.png'])
+        both = {item['name']: item for item in self.get('list', **opts)['items']}
+        self.assertEqual((both['a.png']['metadata_pending'], both['a.png']['missing_positive']), (False, False))
+        self.assertEqual((both['plain.png']['metadata_pending'], both['plain.png']['missing_positive']), (False, True))
+
+        self.post('edit', **pending_refs['plain.png'], positive='manual')
+        manual = self.get('detail', **pending_refs['plain.png'])
+        self.assertFalse(manual['metadata_pending'])
+        self.assertFalse(manual['missing_positive'])
+        self.assertEqual(manual['source'], '')
+        self.assertIn('plain.png', {item['name'] for item in self.get('list', missing='unrecognized', **opts)['items']})
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 0)
+
+        self.post('edit', **pending_refs['plain.png'], positive='')
+        cleared = self.get('detail', **pending_refs['plain.png'])
+        self.assertFalse(cleared['metadata_pending'])
+        self.assertTrue(cleared['missing_positive'])
+        self.assertEqual(cleared['positive'], '')
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 1)
+
+        # A full nonblank manual value remains effective beyond the 320-character list preview.
+        self.post('edit', **pending_refs['a.png'], positive=' ' * 350 + 'tail', negative='')
+        long_detail = self.get('detail', **pending_refs['a.png'])
+        self.assertFalse(long_detail['metadata_pending'])
+        self.assertFalse(long_detail['missing_positive'])
+        listed = {item['name']: item for item in self.get('list', **opts)['items']}
+        self.assertFalse(listed['a.png']['missing_positive'])
+
+        picture(self.output / 'b.png', 'harbour')
+        rows = {item['name']: ref(item) for item in self.get('list', kind='image', index_batch=0)['items']}
+        self.post('edit', **rows['a.png'], positive='', negative='')
+        self.post('edit', **rows['b.png'], positive='', negative='')
+        detail_a = self.get('detail', **rows['a.png'])
+        self.assertEqual((detail_a['positive'], detail_a['negative']), ('', ''))
+        both_empty = self.post('diff', a=rows['a.png'], b=rows['b.png'])
+        empty_keys = {field['key'] for field in both_empty['fields']}
+        self.assertNotIn('positive', empty_keys)
+        self.assertNotIn('negative', empty_keys)
+        self.assertTrue(both_empty['identical'])
+
+        self.post('edit', **rows['b.png'], positive='harbour')
+        changed = self.post('diff', a=rows['a.png'], b=rows['b.png'])
+        by_key = {field['key']: field for field in changed['fields']}
+        self.assertEqual((by_key['positive']['a'], by_key['positive']['b'],
+                          by_key['positive']['changed']), ('', 'harbour', True))
+        self.assertNotIn('negative', by_key)
+
     def test_missing_filter_scopes_paging_and_replacement(self):
         for folder in ('night', 'night/deep', 'nightfall'):
             (self.output / folder).mkdir(exist_ok=True)

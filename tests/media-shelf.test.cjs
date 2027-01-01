@@ -1635,3 +1635,103 @@ test('releasing a card cancels queued and in-flight preview reads and revokes on
   grid.release(img); grid.image(img,'blob:temporary'); grid.release(img);
   assert.deepEqual(revoked,['blob:preview']);
 });
+
+function cardText(node) {
+  return [node.textContent || '', ...node.children.map(cardText)].join(' ');
+}
+
+test('cards distinguish pending, unrecognized metadata and missing positive independently', async () => {
+  const h = harness({items:[
+    row('pending.png', {metadata_pending:true, missing_positive:false, auto:{}, manual:{},
+      source:'', positive:'', negative:''}),
+    row('unknown.png', {metadata_pending:false, missing_positive:true, auto:{}, manual:{},
+      source:'', positive:'', negative:''}),
+    row('manual.png', {metadata_pending:false, missing_positive:false, auto:{}, manual:{positive:'typed'},
+      source:'', positive:'typed', negative:''}),
+    row('cleared.png', {metadata_pending:false, missing_positive:true,
+      auto:{source:'comfyui',positive:'sky',negative:'noise'},
+      manual:{positive:''}, source:'comfyui', positive:'', negative:'noise'}),
+    row('recognized.png', {metadata_pending:false, missing_positive:false,
+      auto:{source:'comfyui',positive:'sky',negative:'noise'},
+      manual:{}, source:'comfyui', positive:'sky', negative:'noise'}),
+  ]});
+  await h.load(true);
+  const text = index => cardText(h.card(index));
+  assert.match(text(0), /待解析/);
+  assert.doesNotMatch(text(0), /未识别元数据|缺有效正向词/);
+  assert.match(text(1), /未识别元数据/);
+  assert.match(text(1), /缺有效正向词/);
+  assert.match(text(2), /未识别元数据/);
+  assert.doesNotMatch(text(2), /缺有效正向词/);
+  assert.match(text(3), /缺有效正向词/);
+  assert.doesNotMatch(text(3), /未识别元数据/);
+  assert.doesNotMatch(text(4), /待解析|未识别元数据|缺有效正向词/);
+});
+
+test('closing a parsed pending item requeries the pending view without parsing unrelated rows', async () => {
+  const pending = row('pending.png', {metadata_pending:true, missing_positive:false,
+    auto:{}, manual:{}, source:'', positive:'', negative:''});
+  const other = row('other.png', {metadata_pending:true, missing_positive:false,
+    auto:{}, manual:{}, source:'', positive:'', negative:''});
+  const h = harness({items:[pending, other]}), {$,log} = h;
+  let parsed = false;
+  h.get = (name, q) => {
+    if (name === 'list') {
+      assert.equal(q.missing, 'pending');
+      const items = parsed ? [other] : [pending, other];
+      return {items, count:items.length, pending:items.length, annotations:false, snapshot:'s1'};
+    }
+    if (name === 'detail') {
+      parsed = true;
+      return {...pending, metadata_pending:false, missing_positive:false,
+        auto:{source:'comfyui',positive:'orchard',negative:''},
+        manual:{}, source:'comfyui', positive:'orchard', negative:''};
+    }
+  };
+  $('shelfMissing').value = 'pending';
+  await h.load(true);
+  assert.equal(log.reads.filter(read => read.name === 'list').length, 1);
+  await h.frame(0).click();
+  assert.equal(log.reads.filter(read => read.name === 'detail').length, 1);
+  const listsBeforeClose = log.reads.filter(read => read.name === 'list').length;
+  $('shelfClose').click();
+  for (let i = 0; i < 8 && log.reads.filter(read => read.name === 'list').length === listsBeforeClose; i++) await turn();
+  const lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.length, 2);
+  assert.deepEqual([lists[1].q.missing, lists[1].q.index_batch, lists[1].q.snapshot],
+    ['pending', '0', 's1']);
+  assert.equal(log.reads.filter(read => read.name === 'detail').length, 1);
+  assert.equal(h.$('gal').children.length, 1);
+  assert.match(cardText(h.card(0)), /待解析/);
+});
+
+test('comparison sends full refs and renders an explicit empty prompt difference', async () => {
+  const h = harness({items:[
+    row('a.png', {manual:{positive:''}, positive:''}),
+    row('b.png', {manual:{positive:'harbour'}, positive:'harbour'}),
+  ]}), {$,log} = h;
+  await h.load(true);
+  $('shelfSelectMode').click();
+  h.frame(0).click();
+  h.frame(1).click();
+  $('shelfCompare').click();
+  h.post = (name, body) => {
+    assert.equal(name, 'diff');
+    assert.deepEqual(plain(body), {
+      a:{scope:'A', relative:'a.png', version:'v-1'},
+      b:{scope:'A', relative:'b.png', version:'v-1'},
+    });
+    return {changed:1, fields:[
+      {key:'positive', label:'正向提示词', a:'', b:'harbour', changed:true},
+      {key:'negative', label:'反向提示词', a:'noise', b:'noise', changed:false},
+    ]};
+  };
+  $('shelfDiffToggle').click();
+  for (let i = 0; i < 5 && !cardText($('shelfCompareDiff')).includes('正向提示词'); i++) await turn();
+  const content = cardText($('shelfCompareDiff'));
+  assert.match(content, /参数差异 · 1 项不同/);
+  assert.match(content, /正向提示词/);
+  assert.match(content, /—/);
+  assert.match(content, /harbour/);
+  assert.doesNotMatch(content, /反向提示词/);
+});

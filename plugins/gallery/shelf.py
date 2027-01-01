@@ -331,6 +331,15 @@ def _mark_filter(q, excluded):
     return matches
 
 
+def _blank_prompt(value):
+    return not str(value or '').strip()
+
+
+def _metadata_state(auto, manual, pending):
+    positive = manual.get('positive', auto.get('positive'))
+    return dict(metadata_pending=pending, missing_positive=not pending and _blank_prompt(positive))
+
+
 def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     keys = identity(row)
     scope, rel, version = keys
@@ -338,6 +347,8 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     note = marks.get(key, {})
     query = urlencode(dict(scope=scope, relative=rel, version=version))
     data = {k: row[k] for k in ('scope', 'relative', 'version', 'kind', 'name', 'mtime', 'size')}
+    if 'metadata_pending' in row:
+        data.update(metadata_pending=row['metadata_pending'], missing_positive=row['missing_positive'])
     data.update(default=default, favorite=favorite, tags=note.get('tags', []), annotation=note,
                 url='/api/gallery/file?' + query, source=auto.get('source', ''),
                 positive=manual.get('positive', auto.get('positive', '')),
@@ -434,8 +445,10 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             return family in names or family == 'NAI' and any(x.startswith('NAI ') for x in names)
         db.create_function('family_matches', 1, matches)
         visible.append('family_matches(m.auto)')
-    if meta_only or args['kind'] not in ('image', 'video'):
-        visible.append(_HAS_SOURCE if meta_only else "(i.kind!='json' OR " + _HAS_SOURCE + ")")
+    if meta_only:
+        visible.extend(('NOT ' + _PENDING, _HAS_SOURCE))
+    elif args['kind'] not in ('image', 'video'):
+        visible.append("(i.kind!='json' OR " + _HAS_SOURCE + ")")
     if args['missing'] == 'pending':
         visible.append(_PENDING)
     elif args['missing']:
@@ -444,7 +457,7 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             visible.append('NOT (' + _HAS_SOURCE + ')')
         else:
             # Only null inherits. Check the complete value before truncating the page preview.
-            db.create_function('blank_prompt', 1, lambda value: not str(value or '').strip())
+            db.create_function('blank_prompt', 1, _blank_prompt)
             visible.append("""blank_prompt(coalesce(
                 json_extract(CASE WHEN json_valid(m.manual) THEN m.manual END, '$.positive'),
                 json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END, '$.positive')))""")
@@ -456,7 +469,8 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
                                 candidates, args).fetchone()
     if condition:
         candidates += ' AND ' + condition
-    sql = 'SELECT i.*, m.auto, m.manual, ' + star + ' AS favorite ' + candidates + _SORTS[args['sort']]
+    sql = (f'SELECT i.*, m.auto, m.manual, {_PENDING} AS metadata_pending, {star} AS favorite '
+           + candidates + _SORTS[args['sort']])
     if term:
         count = 0
     else:
@@ -476,12 +490,14 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
             count += 1
             if not args['offset'] < count <= args['offset'] + args['limit']:
                 continue
+        item = folders._snapshot_row(row)
+        item.update(_metadata_state(auto, manual, bool(row['metadata_pending'])))
         # 列表仅保留预览，全文搜索和详情读取完整缓存。
         for fields in (auto, manual):
             for key in ('positive', 'negative'):
                 if key in fields:
                     fields[key] = fields[key][:320]
-        page.append((folders._snapshot_row(row), bool(row['favorite']), auto, manual))
+        page.append((item, bool(row['favorite']), auto, manual))
     return page, count, pending
 
 
@@ -654,10 +670,12 @@ def detail(q):
             cached = _cached(db, keys)
             previous = cached['auto'] if cached else None
             auto = None
-            if not previous or cached['parser'] != PARSER_VERSION:
+            pending = not previous or cached['parser'] != PARSER_VERSION
+            if pending:
                 auto = _parse(path, keys[2], previous)
                 if auto is not None:
                     _cache_metadata(db, [(keys, auto)])
+                    pending = False
             if auto is None:
                 auto = _json_object(previous, {})
             manual = _json_object(cached['manual'], {}) if cached else {}
@@ -669,6 +687,7 @@ def detail(q):
         if config.state_dir('gallery') != home or folders._target(catalog, home, *keys, metadata=True)[0] != source:
             raise CliError('stale_root', '目录已切换。')
     row = folders._row(*keys, st.st_size, st.st_mtime)
+    row.update(_metadata_state(auto, manual, pending))
     _resolve_workflows([auto])
     return dict(_decorate(row, source.default, fav, marks, auto, manual, full=True), annotations=enabled)
 
