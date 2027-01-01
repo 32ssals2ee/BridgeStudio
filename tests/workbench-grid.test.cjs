@@ -168,7 +168,7 @@ function browser(storage) {
     }
     append(...nodes) { this.children.push(...nodes); }
     replaceChildren(...nodes) { this.children = nodes; }
-    get clientWidth() { return 920; }
+    get clientWidth() { return this.width ?? 920; }
     get offsetHeight() { return 70; }
     getBoundingClientRect() { return {top:0, left:0}; }
     setAttribute(name, value) { this[name] = value; }
@@ -198,8 +198,83 @@ function browser(storage) {
   const tile = () => host.children[0];
   const handle = () => tile().children[0].children[0];
   const hide = () => tile().children[0].children[1].onclick();
-  return {window, host, toolbar, mount, tile, handle, hide, items};
+  return {window, host, toolbar, mount, tile, handle, hide, items, node};
 }
+
+test('named layouts snapshot each breakpoint, reset independently and survive workflow and module changes', () => {
+  const key = 'bridge.workbench.v1/test';
+  const views = {};
+  for (const count of [1,6,12]) views[count] = [{id:'prompt', x:0, w:count, height:100+count}];
+  const legacy = JSON.stringify({version:1, hidden:['output'], views});
+  const data = new Map([[key, legacy]]);
+  const {window, host, toolbar, mount, tile, hide, items, node} = browser({
+    getItem:id=>data.get(id), setItem:(id, raw)=>data.set(id, raw)
+  });
+  const controls = () => toolbar.children.find(node=>node.className === 'wb-presets').children;
+  const saved = () => JSON.parse(data.get(key));
+  assert.equal(data.get(key), legacy);
+  const [picker, name, store] = controls();
+  name.value = '  工作  区 ';
+  store.onclick();
+  assert.equal(picker.value, '工作  区');
+  const [snapshot] = saved().presets;
+  assert.deepEqual(snapshot.hidden, ['output']);
+  for (const count of [1,6,12]) assert.deepEqual(snapshot.views[count][0], views[count][0]);
+  hide();
+  assert.deepEqual(saved().presets, [snapshot]);
+  const before = data.get(key);
+  window.confirm = () => false;
+  store.onclick();
+  assert.equal(data.get(key), before);
+  toolbar.children[2].onclick();
+  assert.deepEqual(saved().views, {});
+  assert.deepEqual(saved().presets, [snapshot]);
+  mount('other');
+  assert.equal(controls()[0].disabled, true);
+  items.splice(1,1);
+  items.push({...items[0], id:'added', node:node()});
+  const api = mount();
+  const [choice, input, save, remove] = controls();
+  choice.value = snapshot.name;
+  choice.onchange();
+  assert.deepEqual(saved().hidden, []);
+  assert.equal(host.children[items.length-1].classList.contains('wb-hidden'), false);
+  for (const [width,count] of [[360,1],[600,6],[1000,12]]) {
+    host.width = width;
+    api.refresh();
+    assert.equal(tile().children[1].style.height, (100+count)+'px');
+  }
+  assert.deepEqual(saved().presets, [snapshot]);
+  hide();
+  window.confirm = () => true;
+  save.onclick();
+  assert.deepEqual(saved().presets[0].hidden, ['prompt']);
+  input.value = '__proto__';
+  save.onclick();
+  window.confirm = () => false;
+  remove.onclick();
+  assert.equal(saved().presets.length, 2);
+  window.confirm = () => true;
+  remove.onclick();
+  assert.deepEqual(saved().presets.map(p=>p.name), [snapshot.name]);
+  assert.ok(tile().classList.contains('wb-hidden'));
+});
+
+test('malformed presets are isolated and a concurrent edit wins over a stale confirmation', () => {
+  const valid = {name:'一', hidden:['prompt'], views:{6:[null]}};
+  let raw = JSON.stringify({version:1, presets:[null, {}, {name:'x',views:3}, valid]});
+  const {window, toolbar, tile} = browser({getItem:()=>raw, setItem:(key,data)=>{raw=data;}});
+  const [picker, name, save] = toolbar.children[3].children;
+  assert.equal(picker.children.length, 2);
+  name.value = '一';
+  const next = JSON.stringify({version:1, hidden:['prompt'], presets:[{...valid,name:'二'}]});
+  window.confirm = () => {raw = next; return true;};
+  save.onclick();
+  assert.equal(raw, next);
+  assert.equal(picker.children[1].value, '二');
+  assert.ok(tile().classList.contains('wb-hidden'));
+  assert.match(toolbar.children.at(-1).textContent, /其他窗口/);
+});
 
 test('a disabled or full browser store keeps hidden fields connected through a redraw and recovers on the next successful save', () => {
   for (const name of ['SecurityError', 'QuotaExceededError']) {
@@ -213,7 +288,11 @@ test('a disabled or full browser store keeps hidden fields connected through a r
     };
     const {mount, hide, tile, items, toolbar} = browser(storage);
     hide();
+    const [,input,save] = toolbar.children[3].children;
+    input.value = '临时';
+    save.onclick();
     const api = mount();
+    assert.equal(toolbar.children[3].children[0].children[1].value, '临时');
     assert.equal(tile().classList.contains('wb-hidden'), true);
     assert.equal(tile().children[1].children[0], items[0].node);
     assert.ok(!tile().hidden);
@@ -222,6 +301,7 @@ test('a disabled or full browser store keeps hidden fields connected through a r
     api.reveal('prompt');
     assert.equal(tile().classList.contains('wb-hidden'), false);
     assert.deepEqual([...values.values()][0].hidden, []);
+    assert.deepEqual([...values.values()][0].presets[0].hidden, ['prompt']);
     assert.equal(toolbar.children.at(-1).textContent, '');
   }
 });

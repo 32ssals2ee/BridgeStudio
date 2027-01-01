@@ -24,11 +24,16 @@
   scrollbar-color:var(--line) transparent;
 }
 .wb-body.wb-fixed>* {min-height:100%}
-.wb-tools,.wb-shelf,.wb-editing .wb-bar {display:flex;align-items:center;gap:6px;min-width:0}
-.wb-tools,.wb-shelf {flex-wrap:wrap}
+.wb-tools,.wb-shelf,.wb-presets,.wb-editing .wb-bar {display:flex;align-items:center;gap:6px;min-width:0}
+.wb-tools,.wb-shelf,.wb-presets {flex-wrap:wrap}
+.wb-presets {max-width:100%}
+:is(#tab-gen,#tab-adapt,body) .wb-presets :is(input,select) {
+  flex:1 1 8em;width:8em;min-width:0;max-width:100%;min-height:30px;padding:4px 6px;
+  color:var(--fg);background:var(--field);border:1px solid var(--line);border-radius:8px;font-size:13px;
+}
 .wb-shelf {flex:1 1 180px}
 .wb-notice {font-size:12px;color:var(--warn)}
-:is(#tab-gen,#tab-adapt,body) :is(.wb-tools,.wb-bar)>button {
+:is(#tab-gen,#tab-adapt,body) :is(.wb-tools,.wb-bar,.wb-presets)>button {
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
   min-width:0;min-height:30px;max-width:100%;padding:4px 10px;
   background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;
@@ -93,6 +98,6 @@
   transition:top var(--motion-normal) var(--ease),left var(--motion-normal) var(--ease),box-shadow var(--motion-fast);
 }
 @media (pointer:coarse) {
-  :is(#tab-gen,#tab-adapt,body) :is(.wb-bar,.wb-tools)>button {min-height:38px}
+  :is(#tab-gen,#tab-adapt,body) :is(.wb-bar,.wb-tools,.wb-presets)>:is(button,input,select) {min-height:38px}
   :is(#tab-gen,#tab-adapt,body) .wb-footer .wb-resize {width:38px;height:34px}
 }

@@ -1,4 +1,4 @@
-/* Shared, offline workbench. Stored rows contain module ids and geometry only. */
+/* Shared, offline workbench. Presets contain names and layout, never field values. */
 (() => {
   'use strict';
   const GAP = 12;
@@ -11,28 +11,42 @@
   const mounted = new WeakMap();
   const unsaved = new Map();
 
-  function readLayout(raw) {
-    const state = {version: 1, hidden: [], views: {}};
-    let data;
-    try { data = JSON.parse(raw); }
-    catch (error) {
-      if (error instanceof SyntaxError) return state;
-      throw error;
-    }
-    if (data?.version !== 1) return state;
-    if (Array.isArray(data.hidden)) state.hidden = [...new Set(data.hidden.filter(id => typeof id === 'string'))];
+  function geometry(data, tiles) {
+    const state = {hidden: [], views: {}};
+    const known = id => typeof id === 'string' && (!tiles || tiles.has(id));
+    if (Array.isArray(data.hidden)) state.hidden = [...new Set(data.hidden.filter(known))];
     for (const count of [1, 6, 12]) {
       const list = data.views?.[count];
       if (!Array.isArray(list)) continue;
       const seen = new Set();
       state.views[count] = [];
       for (const row of list) {
-        if (typeof row?.id !== 'string' || seen.has(row.id)) continue;
+        if (!known(row?.id) || seen.has(row.id)) continue;
         if (!Number.isInteger(row.x) || !Number.isInteger(row.w) || row.x < 0 || row.w < 1 || row.x + row.w > count) continue;
         const height = Number.isInteger(row.height) ? clamp(row.height, MIN_HEIGHT, MAX_HEIGHT) : null;
         state.views[count].push({id: row.id, x: row.x, w: row.w, height});
         seen.add(row.id);
       }
+    }
+    return state;
+  }
+
+  function readLayout(raw) {
+    let data;
+    try { data = JSON.parse(raw); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    if (data?.version !== 1) return {version:1, hidden:[], views:{}};
+    const state = {version:1, ...geometry(data)};
+    if (Array.isArray(data.presets)) {
+      const presets = new Map();
+      for (const entry of data.presets) {
+        const name = typeof entry?.name === 'string' && entry.name.trim();
+        if (!name || !Array.isArray(entry.hidden) || !entry.views || typeof entry.views !== 'object' || Array.isArray(entry.views)) continue;
+        presets.set(name, {name, ...geometry(entry)});
+      }
+      state.presets = [...presets.values()];
     }
     return state;
   }
@@ -158,9 +172,19 @@
     const tiles = new Map();
     const toggle = button('wb-edit', '', '调整布局');
     const help = window.BridgeHelp.button('点「调整布局」后，拖动模块标题移动位置，拖动左下角或右下角调整宽高，双击手柄恢复自动高度。' +
-      '也可聚焦手柄后按方向键调整。按 Esc 取消本次拖动。点工具栏中的模块名称可恢复隐藏项。', '布局调整');
+      '也可聚焦手柄后按方向键调整。按 Esc 取消本次拖动。点工具栏中的模块名称可恢复隐藏项。' +
+      '输入名称另存当前工作流在各屏宽下的布局。选取预设即可切换，修改后再次另存才会更新预设。重置布局会保留预设。', '布局调整');
     const reset = button('wb-reset', '重置布局', '恢复所有屏幕尺寸的默认布局，并显示隐藏的模块');
     const shelf = element('div', 'wb-shelf');
+    const presets = element('div', 'wb-presets');
+    const picker = element('select', 'wb-picker');
+    picker.setAttribute('aria-label', '切换布局预设');
+    const name = element('input', 'wb-name');
+    name.placeholder = '预设名称';
+    name.setAttribute('aria-label', '布局预设名称');
+    const store = button('wb-save', '另存', '将当前布局另存为预设');
+    const remove = button('wb-delete', '删除', '删除选中的布局预设');
+    presets.append(picker, name, store, remove);
     const notice = element('span', 'wb-notice');
     notice.setAttribute('role', 'status');
     const preview = element('div', 'wb-preview');
@@ -170,13 +194,17 @@
     const life = new AbortController();
     const {signal} = life;
     let width = 0, count, stride, rows = [], drag, frame;
+    let lastStored = unsaved.get(storageKey)?.lastStored;
     let state = load();
     function load() {
       if (unsaved.has(storageKey)) {
         notice.textContent = '布局仅本次有效';
-        return unsaved.get(storageKey);
+        return unsaved.get(storageKey).state;
       }
-      try { return readLayout(window.localStorage?.getItem(storageKey)); }
+      try {
+        lastStored = window.localStorage?.getItem(storageKey);
+        return readLayout(lastStored);
+      }
       catch (error) {
         if (error.name !== 'SecurityError') throw error;
         notice.textContent = '布局仅本次有效';
@@ -186,15 +214,83 @@
     function save() {
       try {
         if (!window.localStorage) throw new DOMException('Storage unavailable', 'SecurityError');
-        window.localStorage.setItem(storageKey, JSON.stringify(state));
+        // A different window can write while an overwrite confirmation is open.
+        if (lastStored !== undefined && window.localStorage.getItem(storageKey) !== lastStored) {
+          unsaved.delete(storageKey);
+          state = load();
+          updatePresets();
+          refresh();
+          notice.textContent = '布局已在其他窗口更新，请重新操作';
+          return false;
+        }
+        const raw = JSON.stringify(state);
+        window.localStorage.setItem(storageKey, raw);
+        lastStored = raw;
         unsaved.delete(storageKey);
         notice.textContent = '';
       } catch (error) {
         if (error.name !== 'SecurityError' && error.name !== 'QuotaExceededError') throw error;
-        unsaved.set(storageKey, state);
+        unsaved.set(storageKey, {state, lastStored});
         notice.textContent = '布局仅本次有效';
       }
+      return true;
     }
+
+    function updatePresets(selected = '') {
+      const empty = element('option', '', '切换布局');
+      empty.value = '';
+      const choices = (state.presets || []).map(entry => {
+        const option = element('option', '', entry.name);
+        option.value = entry.name;
+        return option;
+      });
+      picker.replaceChildren(empty, ...choices);
+      picker.disabled = !choices.length;
+      picker.value = name.value = selected;
+      remove.disabled = !selected;
+    }
+
+    function changed() {
+      picker.value = '';
+      remove.disabled = true;
+      save();
+      refresh();
+    }
+
+    picker.onchange = () => {
+      const preset = state.presets?.find(entry => entry.name === picker.value);
+      remove.disabled = !preset;
+      if (!preset) return;
+      name.value = preset.name;
+      Object.assign(state, geometry(preset, tiles));
+      save();
+      refresh();
+    };
+    store.onclick = () => {
+      const title = name.value.trim();
+      if (!title) { name.value = ''; name.focus(); return; }
+      const entries = state.presets || [];
+      const index = entries.findIndex(entry => entry.name === title);
+      if (index >= 0 && !window.confirm('覆盖布局预设「' + title + '」？')) return;
+      const preset = {name:title, ...geometry(state, tiles)};
+      if (width) preset.views[count] = mergeRows(preset.views[count] || [], rows);
+      if (index < 0) entries.push(preset);
+      else entries[index] = preset;
+      state.presets = entries;
+      if (save()) updatePresets(title);
+    };
+    name.onkeydown = event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      store.click();
+    };
+    remove.onclick = () => {
+      const title = picker.value;
+      if (!title || !window.confirm('删除布局预设「' + title + '」？当前布局会保留。')) return;
+      state.presets = state.presets.filter(entry => entry.name !== title);
+      save();
+      updatePresets();
+    };
 
     function makeTile(item) {
       const {id, label, node} = item;
@@ -216,8 +312,7 @@
       tiles.set(id, {...item, tile, body, bar, footer, size});
       hide.onclick = () => {
         state.hidden.push(id);
-        save();
-        refresh();
+        changed();
       };
       for (const [control, edge] of [[move, null], [left, 'left'], [right, 'right']]) {
         control.onpointerdown = event => start(event, id, edge);
@@ -231,7 +326,8 @@
       if (!tiles.has(id) || signal.aborted) return;
       if (state.hidden.includes(id)) {
         state.hidden = state.hidden.filter(key => key !== id);
-        save();
+        changed();
+        return;
       }
       refresh();
     }
@@ -298,7 +394,7 @@
       toggle.title = toggle.textContent;
       toggle.setAttribute('aria-label', toggle.textContent);
       toggle.setAttribute('aria-pressed', String(editing));
-      reset.hidden = !editing;
+      reset.hidden = presets.hidden = !editing;
       const visible = controls();
       width = host.clientWidth;
       if (!width) return;
@@ -311,8 +407,7 @@
 
     function commit(layout) {
       state.views[count] = mergeRows(state.views[count] || [], layout);
-      save();
-      refresh();
+      changed();
     }
 
     function autoHeight(id) {
@@ -472,13 +567,22 @@
 
     host.classList.add('wb-grid');
     toolbar.classList.add('wb-tools');
-    toolbar.replaceChildren(toggle, help, reset, shelf, notice);
+    toolbar.replaceChildren(toggle, help, reset, presets, shelf, notice);
+    updatePresets();
     host.replaceChildren(...items.map(makeTile), preview, ruler);
     toggle.onclick = () => { editing = !editing; refresh(); };
-    reset.onclick = () => { state = readLayout(null); save(); refresh(); };
+    reset.onclick = () => {
+      state.hidden = [];
+      state.views = {};
+      name.value = '';
+      changed();
+    };
     window.addEventListener('storage', event => {
-      if (event.key === storageKey && !unsaved.has(storageKey)) {
-        state = readLayout(event.newValue);
+      if ((event.key === storageKey || event.key === null) && !unsaved.has(storageKey)) {
+        if (event.storageArea && event.storageArea !== window.localStorage) return;
+        notice.textContent = '';
+        state = load();
+        updatePresets();
         refresh();
       }
     }, {signal});
