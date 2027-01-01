@@ -997,6 +997,59 @@ test('panel discovery uses catalog availability, generic metadata and local-admi
   assert.equal(resources.at(-1), true);
 });
 
+test('panel catalog snapshots attach owners, expose only loaded headless services and sync status lights', async () => {
+  const h = panelHarness([{ok:true, json:async()=>({ok:true, data:{panels:[], plugins:[], catalog:[], local_admin:true}})}]);
+  await new Promise(setImmediate);
+  const api = h.context.agentBridgePanels;
+  const directories = [], synced = [];
+  h.context.BridgeDirectory = (panels, active, admin, services) => {
+    directories.push(JSON.parse(JSON.stringify({panels, active, admin, services})));
+  };
+  h.context.StudioUI = {pluginStatus:{sync:catalog => synced.push(JSON.parse(JSON.stringify(catalog)))}};
+  const loaded = (id, extra = {}) => ({
+    id, name:id + ' plugin', summary:id + ' summary', status:'loaded',
+    enabled:true, loaded:true, compatible:true, lifecycle:'running', panels:[], ...extra,
+  });
+  const catalog = [
+    loaded('alpha', {panels:[{id:'alpha'}, {id:'alpha.extra'}]}),
+    loaded('proc', {execution:'process', panels:[{id:'proc'}]}),
+    loaded('private', {local_admin_only:true, panels:[{id:'private'}]}),
+    loaded('beta_svc'),
+    loaded('private_svc', {local_admin_only:true}),
+    loaded('stopping_svc', {lifecycle:'stopping'}),
+    loaded('fault_svc', {fault:{stage:'init', code:'boom'}}),
+    loaded('disabled_svc', {status:'disabled', enabled:false, loaded:false}),
+    loaded('removed_svc', {status:'removed', loaded:false}),
+  ];
+  const panels = [
+    {id:'alpha', title:'Alpha', url:'/plugin/alpha/', order:4},
+    {id:'alpha.extra', plugin_id:'alpha', title:'Alpha Extra', url:'/plugin/alpha.extra/', order:1},
+    {id:'alpha', title:'Duplicate Alpha', url:'/plugin/alpha/', order:0},
+    {id:'proc', title:'Proc', url:'/plugin/proc/', order:2},
+    {id:'private', title:'Private', url:'/plugin/private/', order:3},
+  ];
+  const snapshot = {panels, plugins:[], catalog, local_admin:true, resource_load:false};
+  assert.equal(await api.refresh(snapshot), true);
+  let current = directories.at(-1);
+  assert.equal(current.admin, true);
+  assert.deepEqual(current.panels.map(item => item.id), ['alpha.extra', 'proc', 'private', 'alpha']);
+  const owner = id => current.panels.find(item => item.id === id).plugin_id;
+  assert.equal(owner('alpha'), 'alpha');
+  assert.equal(owner('alpha.extra'), 'alpha');
+  assert.equal(owner('proc'), 'proc');
+  assert.equal(owner('private'), 'private');
+  assert.deepEqual(current.services, [{id:'beta_svc', title:'beta_svc plugin'}, {id:'private_svc', title:'private_svc plugin'}]);
+  assert.deepEqual(synced.at(-1), catalog);
+
+  snapshot.local_admin = false;
+  assert.equal(await api.refresh(snapshot), true);
+  current = directories.at(-1);
+  assert.equal(current.admin, false);
+  assert.deepEqual(current.panels.map(item => item.id), ['alpha.extra', 'alpha']);
+  assert.deepEqual(current.services, [{id:'beta_svc', title:'beta_svc plugin'}]);
+  assert.deepEqual(synced.at(-1), catalog, 'status lights receive the unfiltered catalog before role-based rendering');
+});
+
 test('catalog snapshots drive the boolean MediaShelf switch and late boot responses cannot overwrite them', async () => {
   let resolveBoot;
   const boot = new Promise(resolve => { resolveBoot = resolve; });
