@@ -130,7 +130,101 @@
     module.exports = {readLayout, mergeRows, project, pack, relocate, columns, resize, resizedRows};
     return;
   }
-  window.WorkbenchGrid = {mount};
+  window.WorkbenchGrid = {mount, layoutStore, savePreset};
+
+  function savePreset(state, preset) {
+    const entries = state.presets || [];
+    const index = entries.findIndex(entry => entry.name === preset.name);
+    if (index >= 0 && !window.confirm('覆盖布局预设「' + preset.name + '」？')) return false;
+    if (index < 0) entries.push(preset);
+    else entries[index] = preset;
+    state.presets = entries;
+    return true;
+  }
+
+  // Both the grid and scene preferences keep an in-memory draft during storage failures.
+  // undefined means we never saw the original record. null means the key was absent.
+  function layoutStore(key, decode, notice, reload, {signal, merge} = {}) {
+    let lastStored = unsaved.get(key)?.lastStored;
+    const temporary = () => notice('布局仅本次有效，浏览器存储不可用');
+    const unavailable = error => ['SecurityError', 'QuotaExceededError'].includes(error.name);
+    function read() {
+      const storage = window.localStorage;
+      if (!storage) throw new DOMException('Storage unavailable', 'SecurityError');
+      return storage.getItem(key) ?? null;
+    }
+    function load() {
+      if (unsaved.has(key)) {
+        temporary();
+        return unsaved.get(key).state;
+      }
+      try {
+        lastStored = read();
+        notice('');
+        return decode(lastStored);
+      } catch (error) {
+        if (!unavailable(error)) throw error;
+        temporary();
+        return decode(null);
+      }
+    }
+    function conflict() {
+      unsaved.delete(key);
+      const stored = load();
+      notice('布局已在其他窗口更新，请重新操作');
+      reload(stored);
+      return false;
+    }
+    function save(state) {
+      let recovered = false;
+      try {
+        const current = read();
+        const changed = current !== (lastStored ?? null);
+        if (changed) {
+          const stored = decode(current);
+          if (merge) {
+            state = merge(decode(lastStored ?? null), state, stored, lastStored === undefined);
+            if (!state) return conflict();
+          } else if (lastStored === undefined) {
+            // Never replace a layout we could not see when editing. Carry over new presets.
+            let added = false;
+            for (const preset of state.presets || []) {
+              if (savePreset(stored, preset)) added = true;
+            }
+            if (!added) return conflict();
+            state = stored;
+            recovered = true;
+          } else return conflict();
+          if (read() !== current) return conflict();
+        }
+        lastStored = current;
+        const raw = JSON.stringify(state);
+        window.localStorage.setItem(key, raw);
+        lastStored = raw;
+        unsaved.delete(key);
+        notice(recovered ? '已保留其他窗口的布局并合并预设，请重新操作' : '');
+        if (changed) reload(state);
+      } catch (error) {
+        if (!unavailable(error)) throw error;
+        unsaved.set(key, {state, lastStored});
+        temporary();
+        reload(state);
+      }
+      return true;
+    }
+    window.addEventListener('storage', event => {
+      if ((event.key !== key && event.key !== null) || unsaved.has(key)) return;
+      try {
+        if (event.storageArea && event.storageArea !== window.localStorage) return;
+      } catch (error) {
+        if (!unavailable(error)) throw error;
+        temporary();
+        return;
+      }
+      reload(load());
+    }, {signal});
+    return {load, save};
+  }
 
   function resize(row, count, dx, dy, bodyHeight, edge) {
     const left = edge === 'left';
@@ -204,47 +298,13 @@
     const life = new AbortController();
     const {signal} = life;
     let width = 0, count, stride, rows = [], drag, frame;
-    let lastStored = unsaved.get(storageKey)?.lastStored;
-    let state = load();
-    function load() {
-      if (unsaved.has(storageKey)) {
-        notice.textContent = '布局仅本次有效';
-        return unsaved.get(storageKey).state;
-      }
-      try {
-        lastStored = window.localStorage?.getItem(storageKey);
-        return readLayout(lastStored);
-      }
-      catch (error) {
-        if (error.name !== 'SecurityError') throw error;
-        notice.textContent = '布局仅本次有效';
-        return readLayout(null);
-      }
-    }
-    function save() {
-      try {
-        if (!window.localStorage) throw new DOMException('Storage unavailable', 'SecurityError');
-        // A different window can write while an overwrite confirmation is open.
-        if (lastStored !== undefined && window.localStorage.getItem(storageKey) !== lastStored) {
-          unsaved.delete(storageKey);
-          state = load();
-          updatePresets();
-          refresh();
-          notice.textContent = '布局已在其他窗口更新，请重新操作';
-          return false;
-        }
-        const raw = JSON.stringify(state);
-        window.localStorage.setItem(storageKey, raw);
-        lastStored = raw;
-        unsaved.delete(storageKey);
-        notice.textContent = '';
-      } catch (error) {
-        if (error.name !== 'SecurityError' && error.name !== 'QuotaExceededError') throw error;
-        unsaved.set(storageKey, {state, lastStored});
-        notice.textContent = '布局仅本次有效';
-      }
-      return true;
-    }
+    const storage = layoutStore(storageKey, readLayout, text => { notice.textContent = text; }, next => {
+      state = next;
+      updatePresets();
+      refresh();
+    }, {signal});
+    let state = storage.load();
+    const save = () => storage.save(state);
 
     function updatePresets(selected = '') {
       const empty = element('option', '', '切换布局');
@@ -279,15 +339,10 @@
     store.onclick = () => {
       const title = name.value.trim();
       if (!title) { name.value = ''; name.focus(); return; }
-      const entries = state.presets || [];
-      const index = entries.findIndex(entry => entry.name === title);
-      if (index >= 0 && !window.confirm('覆盖布局预设「' + title + '」？')) return;
       const preset = {name:title, ...geometry(state, tiles)};
-      if (width) preset.views[count] = mergeRows(preset.views[count] || [], rows);
-      if (index < 0) entries.push(preset);
-      else entries[index] = preset;
-      state.presets = entries;
-      if (save()) updatePresets(title);
+      // Hidden tiles without saved geometry still occupy their natural slots on reveal.
+      if (width && !preset.hidden.length) preset.views[count] = mergeRows(preset.views[count] || [], rows);
+      if (savePreset(state, preset) && save()) updatePresets(title);
     };
     name.onkeydown = event => {
       if (event.key !== 'Enter' || event.isComposing) return;
@@ -324,6 +379,7 @@
       tile.append(bar, body, footer);
       tiles.set(id, {...item, tile, body, bar, footer, size, option});
       hide.onclick = () => {
+        if (width && !focused) state.views[count] = mergeRows(state.views[count] || [], rows);
         state.hidden.push(id);
         changed();
       };
@@ -344,6 +400,18 @@
         return;
       }
       if (state.hidden.includes(id)) {
+        // Older presets and edits at a different breakpoint may have recorded
+        // only visible rows. Restore omitted slots without moving saved rows.
+        for (const [tracks, saved] of Object.entries(state.views)) {
+          if (!saved.length || saved.some(row => row.id === id)) continue;
+          const known = new Set(saved.map(row => row.id));
+          const size = Number(tracks) === count ? width : {1:360, 6:720, 12:1200}[tracks];
+          const natural = project(items, [], size);
+          for (const [index, row] of natural.entries()) {
+            if (known.has(row.id) || !state.hidden.includes(row.id)) continue;
+            saved.splice(index, 0, {id:row.id, x:row.x ?? 0, w:row.w, height:null});
+          }
+        }
         state.hidden = state.hidden.filter(key => key !== id);
         changed();
         return;
@@ -626,15 +694,6 @@
       name.value = '';
       changed();
     };
-    window.addEventListener('storage', event => {
-      if ((event.key === storageKey || event.key === null) && !unsaved.has(storageKey)) {
-        if (event.storageArea && event.storageArea !== window.localStorage) return;
-        notice.textContent = '';
-        state = load();
-        updatePresets();
-        refresh();
-      }
-    }, {signal});
     // Observe a zero-height ruler so a synchronous content reflow cannot retrigger itself.
     const observer = new ResizeObserver(() => {
       if (host.clientWidth !== width) {
