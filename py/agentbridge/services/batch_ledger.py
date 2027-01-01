@@ -290,7 +290,7 @@ def _check_prepared(prepared, workflow):
     registry.validate_workflow_value(prepared['params'])
 
 
-def _freeze(db, request, url, prepared, preview):
+def _freeze(db, request, url, prepared, drafts, *, preview):
     target = request['target']
     jobs, snapshots = [], batch_snapshot.Snapshots()
     if preview:
@@ -307,7 +307,11 @@ def _freeze(db, request, url, prepared, preview):
             job_id = uuid.uuid4().hex
             if preview:
                 preview_jobs.tag_outputs(result, job_id)
-            graph_hash = snapshots.add(db, job_id, result, registered=prepared is _UNPREPARED)
+            links = drafts.get(item['workflow'], {})
+            referenced = any(links.get(key) or item.get(key) for key in (
+                'project', 'applied', 'materials', 'references', 'selected', 'recipe', 'resource', 'draw'))
+            graph_hash = snapshots.add(db, job_id, result, registered=prepared is _UNPREPARED,
+                                       referenced=referenced and not preview)
             jobs.append((job_id, request['operation_id'], position, item['workflow'], graph_hash))
     _target(target, url)
     return jobs, snapshots
@@ -390,8 +394,8 @@ def _accept(request, prepared, *, preview=False):
             url = _target(target)
             if factory:
                 prepared = prepared(db, url, digest)
-            jobs, snapshots = _freeze(db, request, url, prepared, preview)
             drafts = {} if _gateway.get() else batch_snapshot.capture_draft(request, prepared)
+            jobs, snapshots = _freeze(db, request, url, prepared, drafts, preview=preview)
             with sqlite_util.immediate_tx(db):
                 db.execute('''INSERT INTO batches(operation_id, batch_id, target, url, created, request_hash, request)
                               VALUES(?,?,?,?,?,?,?)''',

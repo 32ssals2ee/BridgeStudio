@@ -97,6 +97,8 @@ function saveUndo(data=draft()){
 function resetDesk(){
   delete draftLinks.draw;
   delete draftLinks.wardrobe;
+  delete draftLinks.character;
+  delete draftLinks.creativePage;
   state.autoTriggers=false;state.componentChanges={};
   renderParams(state.detail);renderLoraMini(state.detail);
 }
@@ -110,6 +112,8 @@ $('#clearDraft').onclick=()=>{
   saveUndo();$('#positive').value='';$('#negative').value='';setEmptyNegative();
   delete draftLinks.draw;
   delete draftLinks.wardrobe;
+  delete draftLinks.character;
+  delete draftLinks.creativePage;
   document.querySelectorAll('#promptParts textarea').forEach(el=>{ if(!el.closest('[hidden]'))el.value=''; });
 };
 $('#resetFields').onclick=()=>{
@@ -162,7 +166,7 @@ async function studio(op,data){
 window.MimiDraft=(()=>{
   'use strict';
   const isMap=value=>value!==null && typeof value==='object' && !Array.isArray(value);
-  const links=['materials','references','selected','draw','wardrobe'];
+  const links=['materials','references','selected','draw','wardrobe','character','creativePage','applied'];
   let previews=new WeakMap();
   let current, loading, writing, timer, status, initialized=false;
   let requested='main', generation=0, blocked, failedInput;
@@ -623,7 +627,7 @@ window.MimiDraft=(()=>{
     if(!original || original.detail!==state.detail || original.revision!==current.revision ||
        original.stamp!==stamp() || writing || state.sending) throw changed();
   }
-  function preparePatch(patch,preview){
+  function preparePatch(patch,preview,source){
     checkPreview(preview);
     if(!isMap(patch) || !Object.keys(patch).length ||
        Object.keys(patch).some(k=>k!=='params' && k!=='loraDrafts' && !links.includes(k))){
@@ -635,16 +639,30 @@ window.MimiDraft=(()=>{
     if(Object.hasOwn(patch,'params')){
       if(!state.detail) throw Error('请先选择工作流');
       restoreParams(local,patch.params,true);
-      if(Object.hasOwn(patch.params,state.detail.prompt_slot))delete local.links.wardrobe;
+      if(!window.WorkReferences && Object.hasOwn(patch.params,state.detail.prompt_slot))delete local.links.wardrobe;
     }
     if(Object.hasOwn(patch,'loraDrafts')) local.loraDrafts=recallLoras(patch.loraDrafts,patch.params??{});
+    const projectKeys=['wardrobe','character','creativePage'];
+    if(projectKeys.some(key=>patch[key]))window.WorkReferences?.clearProject(local.links);
+    const project={};
     for(const key of links){
       if(!Object.hasOwn(patch,key)) continue;
       const value=patch[key];
+      if(key==='applied'){
+        if(!Array.isArray(value)||!value.every(isMap))throw Error('素材来源无效，请重新选择');
+        local.links.applied=structuredClone(value);
+        continue;
+      }
+      if(key==='character'||key==='creativePage'){
+        if(!isMap(value)||!value[key==='character'?'actorId':'page']||!Number.isSafeInteger(value.rev))
+          throw Error('创作工程来源无效，请重新选择');
+        project[key]=structuredClone(value);
+        continue;
+      }
       if(key==='wardrobe'){
         if(!isMap(value)||!isMap(value.look)||!value.actorId||!value.look.setId||!Number.isSafeInteger(value.rev))
           throw Error('角色服装来源无效，请重新选衣');
-        local.links.wardrobe=structuredClone(value);
+        project.wardrobe=structuredClone(value);
         continue;
       }
       if(key==='draw'){
@@ -665,10 +683,12 @@ window.MimiDraft=(()=>{
         return ref;
       });
     }
+    window.WorkReferences?.bind(local.links,patch,source,state.detail?.prompt_slot,before.positive);
+    Object.assign(local.links,project);
     return {before,local};
   }
-  function apply(patch,preview){
-    const {before,local}=preparePatch(patch,preview);
+  function apply(patch,preview,source){
+    const {before,local}=preparePatch(patch,preview,source);
     // 撤销后内容可能完全相同，之前并发取得的预览也必须失效。
     previews=new WeakMap();
     if(state.detail){
@@ -751,7 +771,7 @@ window.MimiDraft=(()=>{
       if(plan){
         const live=result.dry_run ? preview : snapshot();
         const patch=patchFor(plan,target,live.content);
-        apply(patch,live);
+        apply(patch,live,window.WorkReferences?.style(plan));
         if(target) activateLoraField(target,state.detail);
         if(result.undo_id && same) syncedStyle={id:result.undo_id,before:prior,stamp:stamp()};
         $('#validation').hidden=true;
@@ -767,7 +787,8 @@ window.MimiDraft=(()=>{
     return {same,groups,check,finish};
   };
   const groups=typeof loraParams==='function'?{loraGroups:1,loraParams}:{};
-  return Object.freeze({ready,save:()=>save(),snapshot,apply,checkPreview,...groups});
+  const hasSources=()=>!!(draftLinks.applied?.length || draftLinks.wardrobe || draftLinks.character || draftLinks.creativePage);
+  return Object.freeze({ready,save:()=>save(),snapshot,apply,checkPreview,hasSources,...groups});
 })();
 
 async function globalAction(op,question){
@@ -849,7 +870,8 @@ window.beginBridgeEdit=doc=>{
   if(!panel)return null;
   if(!state.detail || state.loading){toast('先在创作台选择工作流');return null;}
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
-  editTicket={...panel,doc,selection,workflow:state.wf,detail:state.detail,nonce,expires:Date.now()+30000};
+  editTicket={...panel,doc,selection,workflow:state.wf,detail:state.detail,nonce,expires:Date.now()+30000,
+    instance:$('#instanceSel')?.value};
   return nonce;
 };
 function receiveEdit(data){
@@ -859,7 +881,7 @@ function receiveEdit(data){
   const panel=activeEditPanel(ticket.doc);
   if(!panel || panel.id!==ticket.id || panel.generation!==ticket.generation ||
      ticket.selection!==selection || ticket.workflow!==state.wf || ticket.detail!==state.detail ||
-     Date.now()>=ticket.expires)return;
+     ticket.instance!==$('#instanceSel')?.value || Date.now()>=ticket.expires)return;
   transferEdit(data,ticket.id);
 }
 // mappedPrompts 校验提示词字段，图库还需核对当前模式实际写入的节点与控件。
@@ -912,6 +934,10 @@ function transferEdit(data,source='gallery'){
   for(const [k,v] of pairs){
     setField(fieldFor(k),v);
   }
+  const params=Object.fromEntries(pairs);
+  if(pos)params[slot]=prompts[slot];
+  if(neg)params[negative]=prompts[negative];
+  window.WorkReferences?.bind(draftLinks,{params},{image:data.resource,recipe:data.recipe},slot);
   switchPage('gen');toast('已填入匹配字段，未提交 · 可撤回');
 }
 // WindowProxy 在导航后可复用；票据同时绑定实际文档、面板代际和工作流选择代际。

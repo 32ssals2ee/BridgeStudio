@@ -2525,7 +2525,9 @@
   el('shelfCopySettings').onclick = () => copy(el('shelfDetailSettings').textContent);
   el('shelfDetailTransfer').onclick = () => {
     if (!current || busy || typeof transferEdit !== 'function') return;
-    const data = draft(current); close(); transferEdit(data);
+    const data = draft(current);
+    if (current.source === 'asset') data.resource = window.WorkReferences?.resource(current);
+    close(); transferEdit(data);
   };
   el('shelfDetailTest').onclick = () => {
     if (!current || busy || el('shelfDetailTest').hidden) return;

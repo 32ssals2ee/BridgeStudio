@@ -59,6 +59,8 @@ function viewProfile(actor) {
   for(const [label,value] of fields) {
     if(value)profile.append(el('div','actorFact',hint(label),el('span','',value)));
   }
+  if(window.parent?.MimiWorks?.related)profile.append(btn('查看关联原图',()=>
+    window.parent.MimiWorks.related({character:{actorId:actor.id}})));
   dialog(actor.title,profile,cardActions(actor));
   loadPortraits(profile,[actor]);
 }
@@ -564,9 +566,10 @@ function useCharacter(actor,selected) {
     const text=checkChoice();
     await flush();
     const selected=choice.loraLinks;
+    const character={actorId:actor.id,rev:S.rev,choice:{...choice}};
     const info=await bridge.request('creative.inspect',{characterLoras:!!selected});
-    const sent=await fillCharacter(info,{text,negative:''},selected,()=>{
-      if(text!==checkChoice() || selected!==choice.loraLinks)throw Error('角色选择已变化，请重新确认');
+    const sent=await fillCharacter(info,{text,negative:'',character},selected,()=>{
+      if(character.rev!==S.rev || text!==checkChoice() || selected!==choice.loraLinks)throw Error('角色选择已变化，请重新确认');
     },'将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？');
     if(sent && preview.isConnected)modal.close();
   }

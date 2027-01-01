@@ -23,7 +23,8 @@ class BatchGatewayTests(unittest.TestCase):
         for pattern in ('plugins/batch/*.py', 'plugins/batch/manifest.json',
                         'py/agentbridge/services/batch*.py', 'py/agentbridge/services/prompt.py',
                         'py/agentbridge/services/preview_jobs.py', 'py/agentbridge/services/preview_files.py',
-                        'py/agentbridge/services/work_index.py', 'py/agentbridge/services/draft.py'):
+                        'py/agentbridge/services/work_index.py', 'py/agentbridge/services/work_references.py',
+                        'py/agentbridge/services/draft.py'):
             for source in ROOT.glob(pattern):
                 target = cls.app / source.relative_to(ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)

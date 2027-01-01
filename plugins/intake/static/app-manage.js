@@ -40,7 +40,8 @@ function assetActions(item, trash, dialog, body) {
     send.onclick = () => {
       const ticket = window.parent.beginBridgeEdit?.(document);
       if (!ticket) return;
-      window.parent.postMessage({...LOGIC.studioMessage(item), ticket}, location.origin);
+      const {scope,resource_id,version} = item;
+      window.parent.postMessage({...LOGIC.studioMessage(item), ticket, resource:{scope,resource_id,version}}, location.origin);
       dialog.close();
     };
     row.append(send);
@@ -158,6 +159,10 @@ async function showAsset(id, trash, scope='') {
     setStatus(feedback, '');
     if (item.scope !== scope) throw new Error('资源索引已切换，请刷新资源列表。');
     assetActions(item, trash, dialog, body);
+    if (!trash && !IS_STANDALONE && window.parent?.MimiWorks?.related && item.resource_id && item.version) {
+      const {resource_id,version} = item;
+      body.append(promptAction('查看关联原图',()=>window.parent.MimiWorks.related({resource:{scope,resource_id,version}})));
+    }
     if (!trash && item.style?.groups?.length && !IS_STANDALONE && window.parent !== window) {
       body.append(workflowStyleButton(item));
     }
