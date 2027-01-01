@@ -221,6 +221,33 @@ class BatchHTTPTests(unittest.TestCase):
         self.assertCode('operation_conflict', capability, 'accept', dict(self.request, revision=4))
         self.assertEqual(self.api.posts, [])
 
+    def test_after_complete_control_over_http_uses_version_and_local_admin_gate(self):
+        request = dict(self.request, after_complete={'notify': True, 'release_model': False})
+        accepted = self.http(BATCHES, request)
+        self.assertEqual(accepted['after_complete'], {
+            'notify': True, 'release_model': False, 'version': 0, 'state': 'pending',
+            'notify_state': 'pending', 'release_state': 'off', 'reason': None,
+            'notified_at': None, 'released_at': None,
+        })
+        control = {
+            'operation_id': 'op1', 'action': 'after_complete',
+            'after_complete_version': 0, 'notify': False, 'release_model': True,
+        }
+        updated = self.http(CONTROL, control)
+        self.assertEqual(updated['after_complete']['version'], 1)
+        self.assertEqual(updated['after_complete']['notify_state'], 'off')
+        self.assertEqual(updated['after_complete']['release_state'], 'pending')
+        self.http(CONTROL, control, status=409, error='version_conflict')
+        self.assertEqual(self.http(DETAIL)['after_complete'], updated['after_complete'])
+
+        self.host.peer = LAN
+        self.http(CONTROL, dict(control, after_complete_version=1),
+                  status=403, error='forbidden')
+        self.host.peer = LOCAL
+        self.http(CONTROL, dict(control, after_complete_version=1),
+                  origin=False, status=403, error='forbidden')
+        self.assertEqual(self.http(DETAIL)['after_complete']['version'], 1)
+
     def test_raw_graph_rejected_without_creating_batch(self):
         graph = {'1': {'class_type': 'Draw', 'inputs': {'seed': 72, 'text': 'sample'}}}
         item_graph = deepcopy(self.request)

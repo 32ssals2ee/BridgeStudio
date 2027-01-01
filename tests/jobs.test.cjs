@@ -146,6 +146,12 @@ function batchFixture(operation_id,overrides={}){
   return {...batch,...overrides};
 }
 
+function completionFixture(overrides={}){
+  return {notify:true,release_model:true,version:1,state:'pending',
+    notify_state:'pending',release_state:'pending',reason:null,notified_at:null,
+    released_at:null,...overrides};
+}
+
 function batchRow(h,operation_id){
   const row=h.section().all().find(el=>el.tag==='article'&&el.textContent.includes(operation_id));
   assert.ok(row,'missing batch row '+operation_id);
@@ -909,7 +915,8 @@ test('batch planning mounts before jobs and provides a native plan dialog with e
   const schedule=html.indexOf('/static/batch-schedule.js');
   const jobs=html.indexOf('/static/jobs.js');
   assert.ok(schedule>=0&&jobs>schedule,'batch-schedule.js must load before jobs.js');
-  for(const id of ['batchPlan','batchPlanDialog','batchPriority','batchStart','batchPlanSubmit']){
+  for(const id of ['batchPlan','batchPlanDialog','batchPriority','batchStart','batchPlanSubmit',
+    'batchAfterFields','batchNotify','batchReleaseModel']){
     assert.notEqual(html.indexOf(`id="${id}"`),-1,id);
   }
   const dialog=html.match(/<dialog\b[^>]*id="batchPlanDialog"[^>]*>|<dialog\b[^>]*>[^<]*[^]*?id="batchPlanDialog"/);
@@ -1170,6 +1177,198 @@ test('cached pages without batch-schedule keep the legacy request and tolerate n
   assert.equal(row.buttons('取消批次').length,1);
   assert.equal(row.buttons('插队').length,0);
   assert.equal(row.buttons('定时开始').length,0);
+});
+
+test('after-complete plan boxes default off and only enabled choices add one complete object',async()=>{
+  async function plan(values,Notification){
+    const h=planGeneration();
+    h.context.window.Notification=Notification;
+    h.$('#copies').value='1';h.$('#seedPlan').value='fixed';
+    let sent;
+    h.postImpl=async(path,body)=>{sent=structuredClone(body);return plannedReceipt(body);};
+    await h.jobs.restore();
+    h.$('#batchPlan').click();
+    assert.equal(h.$('#batchNotify').checked,false);
+    assert.equal(h.$('#batchReleaseModel').checked,false);
+    assert.equal(h.$('#batchAfterFields').hidden,false);
+    h.$('#batchNotify').checked=values.notify;
+    h.$('#batchReleaseModel').checked=values.release;
+    await h.$('#batchPlanSubmit').click();
+    for(let i=0;i<4;i++)await flush();
+    return sent;
+  }
+
+  const off=await plan({notify:false,release:false});
+  assert.equal(Object.hasOwn(off,'after_complete'),false);
+  assert.deepEqual(Object.keys(off).sort(),
+    ['draft_id','items','operation_id','priority','revision','target']);
+
+  let permission=0;
+  function Notification(){}
+  Notification.permission='default';
+  Notification.requestPermission=()=>{permission++;return Promise.reject(Error('denied'));};
+  const notifyOnly=await plan({notify:true,release:false},Notification);
+  assert.deepEqual(notifyOnly.after_complete,{notify:true,release_model:false});
+  assert.equal(permission,1);
+
+  const releaseOnly=await plan({notify:false,release:true});
+  assert.deepEqual(releaseOnly.after_complete,{notify:false,release_model:true});
+});
+
+test('task center edits completion with exact version, rejects mismatched receipt, keeps row and retries',async()=>{
+  const h=planGeneration();
+  let reads=0,attempt=0;
+  let current=batchFixture('op-finish-edit',{
+    status:'submitted',queue_position:null,
+    items:[{job_id:'op-finish-edit-0',status:'submitted',prompt_id:'p1',cancel_requested:false}],
+    after_complete:completionFixture({version:2,notify:true,release_model:false,
+      notify_state:'pending',release_state:'off'})
+  });
+  h.apiImpl=async path=>{
+    if(path!=='/api/batches')return {};
+    reads++;return {batches:[structuredClone(current)]};
+  };
+  h.postImpl=async(path,body)=>{
+    assert.equal(path,'/api/batches/control');
+    attempt++;
+    if(attempt===1){
+      return {...structuredClone(current),after_complete:{
+        ...current.after_complete,version:1,notify:body.notify,release_model:body.release_model
+      }};
+    }
+    const after=completionFixture({version:body.after_complete_version+1,
+      notify:body.notify,release_model:body.release_model,
+      notify_state:body.notify?'pending':'off',
+      release_state:body.release_model?'pending':'off'});
+    current={...current,after_complete:after};
+    return structuredClone(current);
+  };
+  await h.jobs.restore();await flush();
+  let row=batchRow(h,'op-finish-edit');
+  assert.equal(row.buttons('完成操作').length,1);
+  row.button('完成操作').click();
+  assert.equal(h.$('#batchPlanDialog').open,true);
+  assert.equal(h.$('#batchNotify').checked,true);
+  assert.equal(h.$('#batchReleaseModel').checked,false);
+  h.$('#batchNotify').checked=false;
+  h.$('#batchReleaseModel').checked=true;
+  await h.$('#batchPlanSubmit').click();
+  for(let i=0;i<4;i++)await flush();
+  assert.deepEqual(h.writes[0],['/api/batches/control',{
+    operation_id:'op-finish-edit',action:'after_complete',
+    after_complete_version:2,notify:false,release_model:true
+  }]);
+  assert.equal(attempt,1);
+  assert.match(h.section().textContent,/完成操作回执与本次操作不匹配|未确认/);
+  assert.equal(batchRow(h,'op-finish-edit').buttons('完成操作').length,1);
+
+  row=batchRow(h,'op-finish-edit');
+  row.button('完成操作').click();
+  h.$('#batchReleaseModel').checked=true;
+  const before=reads;
+  await h.$('#batchPlanSubmit').click();
+  for(let i=0;i<6;i++)await flush();
+  assert.equal(attempt,2);
+  assert.deepEqual(h.writes[1][1],{
+    operation_id:'op-finish-edit',action:'after_complete',
+    after_complete_version:2,notify:true,release_model:true
+  });
+  assert.ok(reads>before);
+  assert.equal(current.after_complete.version,3);
+  assert.doesNotMatch(h.section().textContent,/undefined|NaN/);
+});
+
+test('completion status labels cover pending, sending, done, skipped, blocked and failed reasons',()=>{
+  const h=planGeneration();
+  const describe=values=>h.context.window.MimiBatchSchedule.describeCompletion({
+    after_complete:completionFixture(values)
+  });
+  assert.equal(describe({notify:true,release_model:false,notify_state:'pending',release_state:'off'}),
+    '完成后通知');
+  assert.equal(describe({notify:true,release_model:false,notify_state:'done',release_state:'off'}),
+    '完成通知已触发');
+  assert.equal(describe({notify:false,release_state:'pending',reason:'queue_busy'}),
+    '等待队列空闲后释放模型');
+  assert.equal(describe({notify:false,release_state:'sending'}),
+    '释放请求已发出，待核对');
+  assert.equal(describe({notify:false,release_state:'done'}),'模型已释放');
+  assert.equal(describe({notify:false,release_state:'skipped',reason:'failed'}),
+    '未释放模型（批次含失败任务）');
+  assert.equal(describe({notify:false,release_state:'blocked',reason:'target_changed'}),
+    '释放受阻（原实例不可用）');
+  assert.equal(describe({notify:false,release_state:'blocked',reason:'remote_not_allowed'}),
+    '释放受阻（原实例未获远程访问权限）');
+  assert.equal(describe({notify:false,release_state:'failed',reason:'comfy_http_error'}),
+    '释放失败（实例拒绝了释放请求）');
+});
+
+test('completion notification fires once, persists dedupe across refreshes and tolerates storage or Notification failure',async()=>{
+  const completed=batchFixture('op-notify',{
+    status:'completed',queue_position:null,
+    items:[{job_id:'op-notify-0',status:'completed',prompt_id:'p1',cancel_requested:false}],
+    after_complete:completionFixture({state:'done',notify_state:'done',release_state:'done',
+      notified_at:1700000000000,released_at:1700000001000})
+  });
+  const values=new Map();
+  const storage={getItem:key=>values.has(key)?values.get(key):null,setItem:(key,value)=>values.set(key,value)};
+  const notifications=[];
+  function Notification(title,options){notifications.push({title,options});}
+  Notification.permission='granted';
+
+  const first=planGeneration();
+  first.context.window.localStorage=storage;
+  first.context.window.Notification=Notification;
+  first.apiImpl=async path=>path==='/api/batches'?{batches:[structuredClone(completed)]}:{};
+  await first.jobs.restore();await flush();
+  assert.equal(first.toasts.filter(value=>value.startsWith('批次通知')).length,1);
+  assert.equal(notifications.length,1);
+  assert.equal(notifications[0].title,'MIMI Studio · 批次完成');
+  assert.match(notifications[0].options.body,/批次已完成 · 1 项/);
+  assert.equal(notifications[0].options.tag,'mimi-batch-op-notify');
+  assert.deepEqual(JSON.parse(values.get('mimi.batchCompletionSeen')),['op-notify:1700000000000']);
+  await first.jobs.restore();await flush();
+  assert.equal(first.toasts.filter(value=>value.startsWith('批次通知')).length,1);
+  assert.equal(notifications.length,1);
+
+  const refreshed=planGeneration();
+  refreshed.context.window.localStorage=storage;
+  refreshed.context.window.Notification=Notification;
+  refreshed.apiImpl=async path=>path==='/api/batches'?{batches:[structuredClone(completed)]}:{};
+  await refreshed.jobs.restore();await flush();
+  assert.equal(refreshed.toasts.filter(value=>value.startsWith('批次通知')).length,0);
+  assert.equal(notifications.length,1);
+
+  const denied=planGeneration();
+  denied.apiImpl=async path=>path==='/api/batches'?{batches:[structuredClone(completed)]}:{};
+  await denied.jobs.restore();await flush();
+  assert.equal(denied.toasts.filter(value=>value.startsWith('批次通知')).length,1);
+  await denied.jobs.restore();await flush();
+  assert.equal(denied.toasts.filter(value=>value.startsWith('批次通知')).length,1);
+});
+
+test('hidden page pauses completion polling and visible resume displays the pending notification',async()=>{
+  const h=planGeneration();
+  const completed=batchFixture('op-hidden-finish',{
+    status:'completed',queue_position:null,
+    items:[{job_id:'op-hidden-finish-0',status:'completed',prompt_id:'p1',cancel_requested:false}],
+    after_complete:completionFixture({state:'done',notify_state:'done',release_state:'done',
+      notified_at:1700000000000,released_at:1700000001000})
+  });
+  let reads=0;
+  h.apiImpl=async path=>{
+    if(path!=='/api/batches')return {};
+    reads++;return {batches:[structuredClone(completed)]};
+  };
+  h.visibility(true);
+  h.show();
+  await flush();
+  assert.equal(reads,0);
+  assert.equal(h.timers.size,0);
+  h.visibility(false);
+  for(let i=0;i<8;i++)await flush();
+  assert.equal(reads,1);
+  assert.equal(h.toasts.filter(value=>value.startsWith('批次通知')).length,1);
+  assert.equal([...h.timers.values()].filter(timer=>timer.ms===7000).length,1);
 });
 
 test('narrow layouts keep the plan control and dialog within the viewport',()=>{
