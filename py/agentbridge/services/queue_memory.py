@@ -399,9 +399,15 @@ def _scrub_error(text) -> str:
     return value[:300]
 
 
-def _terminal_from_history(client, pid: str):
+def _terminal_from_history(client, pid: str, *, expected_prompt=None):
     """返回 (found, state, fields)。仅接受明确的终态 status_str；网络错误向上抛。"""
-    hist = client.history(pid)
+    if expected_prompt is None:
+        hist = client.history(pid)
+    else:
+        from . import queue
+        hist, graph = queue._history(client, pid)
+        if graph != expected_prompt or not isinstance(hist.get("prompt"), (list, tuple)):
+            return False, None, None
     if not isinstance(hist, dict) or not hist:
         return False, None, None
     status = hist.get("status")
@@ -429,6 +435,8 @@ def _terminal_from_history(client, pid: str):
         state, detail = client.history_status(hist)
         if state == "cancelled":
             return True, "cancelled", {"error": "任务被中断"}
+        if expected_prompt is not None and state != "error":
+            return False, None, None
         return True, "error", {"error": _scrub_error(detail)}
     return False, None, None
 
@@ -569,12 +577,16 @@ def poll_once(client=None) -> dict:
             except Exception:
                 pass
 
-def _update_record(old_pid: str, fields: dict, remove=()) -> bool:
+def _update_record(old_pid: str, fields: dict, remove=(), *, expected=None) -> bool:
     now = time.time()
     def mutate(tasks):
+        if "prompt_id" in fields and any(task["prompt_id"] == fields["prompt_id"] for task in tasks):
+            return False
         for rec in tasks:
             if rec.get("prompt_id") != old_pid:
                 continue
+            if expected is not None and (rec["status"] != expected["status"] or rec["prompt"] != expected["prompt"]):
+                return False
             rec.update(fields)
             for key in remove:
                 rec.pop(key, None)
@@ -592,12 +604,43 @@ def _update_record(old_pid: str, fields: dict, remove=()) -> bool:
         return False
 
 
-def rerun_unfinished(prompt_id=None) -> dict:
+def _retry_target(instance):
+    from .. import plugins
+    from . import run_api
+
+    if not plugins.is_local_admin_context() or plugins.browser_session_revoked():
+        raise CliError("forbidden", "请从本机管理员面板重试失败任务")
+    target, url = run_api.submission_target()
+    if not instance or instance != target:
+        raise CliError("target_changed", "实例已切换，请刷新任务中心")
+    return url
+
+
+def _check_repair(client, graph):
+    from . import workflow
+
+    classes = {node["class_type"] for node in graph.values() if isinstance(node, dict)
+               and isinstance(node.get("class_type"), str) and node["class_type"]}
+    if not classes or len(classes) > 256:
+        raise CliError("workflow_validation_failed", "无法预检当前图的节点，请在创作台核对工作流")
+    # Repair may have changed a model selector during the normal 60-second metadata TTL.
+    report = workflow.validate_graph(graph, client.object_info_for(sorted(classes), refresh=True))
+    if not report["valid"]:
+        issue = report["errors"][0]
+        field = issue.get("input") or issue.get("field") or ""
+        raise CliError("workflow_validation_failed",
+                       f"预检未通过，请修复节点 #{issue['node']} {issue['class_type']} {field} 后重试")
+
+
+def rerun_unfinished(prompt_id=None, *, retry_target=None) -> dict:
     """把未完成任务按原参数重新提交给 ComfyUI；提交前持久化占位防重复。"""
     if not enabled():
         raise CliError("queue_memory_disabled", "任务记忆功能已关闭")
-    if prompt_id is not None:
+    repair = retry_target is not None
+    if prompt_id is not None or repair:
         require_id(prompt_id)
+    if repair:
+        url = _retry_target(retry_target)
     if not _rerun_lock.acquire(blocking=False):
         raise CliError("busy", "已有重跑任务正在进行，请稍候重试")
     rerun_file = None
@@ -613,12 +656,19 @@ def rerun_unfinished(prompt_id=None) -> dict:
         poll_held = True
         selected = None
         if prompt_id is not None:
-            matches = [t for t in _load_tasks() if t.get("prompt_id") == prompt_id]
+            records = _load_tasks()
+            matches = [t for t in records if t.get("prompt_id") == prompt_id]
             if not matches:
                 raise CliError("not_found", "任务记忆中没有这个任务")
             selected = matches[0]
-        from ..comfy import ComfyClient
-        client = ComfyClient(timeout=10.0)
+        if repair:
+            from .run_api import BatchClient
+            if selected["status"] != "error":
+                raise CliError("version_conflict", "该任务已不处于失败状态，请刷新核对")
+            client = BatchClient(base_url=url)
+        else:
+            from ..comfy import ComfyClient
+            client = ComfyClient(timeout=10.0)
         try:
             try:
                 qd = client.queue()
@@ -633,6 +683,8 @@ def rerun_unfinished(prompt_id=None) -> dict:
                 raise CliError(E_COMFY_DOWN, "ComfyUI 队列响应异常，无法重跑未完成任务",
                                hint="任务记忆已保留，请稍后重试。")
             live, _entries = _queue_live(qd)
+            if repair and len(live) != len(qd["queue_running"]) + len(qd["queue_pending"]):
+                raise CliError("bad_queue", "队列记录不完整，请刷新核对")
             tasks = [selected] if selected is not None else _load_tasks()
             reran = []
             failed = []
@@ -640,20 +692,26 @@ def rerun_unfinished(prompt_id=None) -> dict:
             for task in tasks:
                 old_pid = task["prompt_id"]
                 status = task.get("status")
-                if status not in _UNFINISHED:
+                if not repair and status not in _UNFINISHED:
                     skipped += 1
                     continue
                 if old_pid in live:
-                    _update_record(old_pid, {"status": live[old_pid], "seen_live": True, "missing_polls": 0})
+                    if not repair:
+                        _update_record(old_pid, {"status": live[old_pid], "seen_live": True, "missing_polls": 0})
                     skipped += 1
                     continue
                 try:
-                    found, state, fields = _terminal_from_history(client, old_pid)
+                    found, state, fields = _terminal_from_history(
+                        client, old_pid, expected_prompt=task["prompt"] if repair else None)
                 except Exception:
                     failed.append({"prompt_id": old_pid, "code": "history_failed",
                                    "message": "历史记录读取失败，未提交"})
                     continue
-                if found:
+                if repair and not found:
+                    failed.append({"prompt_id": old_pid, "code": "history_changed",
+                                   "message": "无法核对原失败记录及参数，请检查实例和历史记录"})
+                    continue
+                if found and not (repair and state == "error"):
                     update = dict(fields or {})
                     update["status"] = state
                     update["missing_polls"] = 0
@@ -665,21 +723,32 @@ def rerun_unfinished(prompt_id=None) -> dict:
                     failed.append({"prompt_id": old_pid, "code": "no_prompt",
                                    "message": "没有保存可重跑的提示词"})
                     continue
+                if repair:
+                    _check_repair(client, prompt)
+                    if _retry_target(retry_target) != url:
+                        raise CliError("target_changed", "实例地址已切换，请刷新任务中心")
                 claim = {"at": time.time(), "pid": os.getpid(), "tid": threading.get_ident()}
-                if not _update_record(old_pid, {"status": "rerunning", "rerun_claim": claim}):
+                options = {"expected": task} if repair else {}
+                if not _update_record(old_pid, {"status": "rerunning", "rerun_claim": claim}, **options):
                     failed.append({"prompt_id": old_pid, "code": "claim_failed",
                                    "message": "无法写入重跑占位，未提交"})
                     continue
                 try:
-                    new_pid = client.submit(prompt, remember=False)
+                    if repair:
+                        new_pid = require_id(client.submit(prompt, remember=False, require_receipt=True))
+                        if new_pid in live or any(new_pid == rec["prompt_id"] or new_pid in rec["previous_prompt_ids"]
+                                                  for rec in records):
+                            raise CliError("receipt_unknown", "重试回执与已有任务重复")
+                    else:
+                        new_pid = client.submit(prompt, remember=False)
                 except CliError as exc:
                     code = exc.code or "submit_failed"
-                    rejected = False
-                    if code == "comfy_http_error":
+                    rejected = repair and code == "prompt_rejected"
+                    if not repair and code == "comfy_http_error":
                         match = re.search(r"返回 (\d{3})", exc.message or "")
                         rejected = bool(match and match.group(1).startswith("4"))
                     if rejected:
-                        _update_record(old_pid, {"status": "lost"}, remove=("rerun_claim",))
+                        _update_record(old_pid, {"status": "error" if repair else "lost"}, remove=("rerun_claim",))
                         failed.append({"prompt_id": old_pid, "code": code,
                                        "message": "ComfyUI 拒绝了该任务"})
                         continue

@@ -45,7 +45,9 @@ def _call_in_instance(handler, *args, **kwargs):
     state = api._as_path(os.environ.get("INTAKE_STATE")) or framework_config.state_root(cfg=cfg) / "intake"
     output = framework_config.path("output_dir", cfg=cfg) or Path.cwd() / "output"
     api._HOST_PATHS.set(api.InstancePaths(state, output, cfg["active_instance"]))
-    if state != _prepared_state:
+    readonly = (getattr(handler, 'indexed_lookup', False) and args and isinstance(args[0], dict)
+                and 'indexed_only' in args[0])
+    if not readonly and state != _prepared_state:
         with libraries._CROSS_LOCK:
             if state != _prepared_state:
                 _prepare_state(state)

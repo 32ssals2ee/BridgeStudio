@@ -265,6 +265,19 @@ def _page_params(p):
 def get(query, *, records=False):
     from .api import truthy
     p = _params(query)
+    if 'indexed_only' in p:
+        from . import api, catalog, asset_previews
+        if p.pop('indexed_only') != '1':
+            raise CliError('bad_param', '只读索引模式无效。')
+        state = api.state_dir()
+        settings = asset_previews._settings(state)
+        database = paths(state, settings)['asset_index']
+        scope = index_scope(database)
+        if p.get('scope', scope) != scope:
+            raise CliError('not_found', '资源索引已切换，请重新搜索。')
+        result = catalog.quick_search(database, _page_params(p), scope)
+        asset_previews._check_instance()
+        return result
     if _CATALOG_PARAMS.intersection(p):
         _page_params(p)
         return list_items(p)
@@ -539,12 +552,17 @@ def _style_advice(query, body):
 
 def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     from . import recipes
+
+    def list_assets(query):
+        return get(query, records=True)
+
+    list_assets.indexed_lookup = True
     ctx.register_route('GET', '/api/intake/recipes', local_route(recipes.get))
     ctx.register_route('POST', '/api/intake/recipes', local_route(recipes.post))
     ctx.register_route('POST', '/api/intake/style-advice', local_route(_style_advice))
     ctx.register_route('GET', '/api/intake/locate', local_route(lambda q: locate(q, ctx)))
     ctx.register_route('GET', '/api/intake/assets/scope', local_route(_local_scope))
-    ctx.register_route('GET', '/api/intake/assets', local_route(lambda query: get(query, records=True)))
+    ctx.register_route('GET', '/api/intake/assets', local_route(list_assets))
     ctx.register_route('GET', '/api/intake/assets/preview', local_route(preview))
     ctx.register_route('GET', '/api/intake/assets/original', local_route(original))
     ctx.register_route('GET', '/api/intake/assets/facets', local_route(lambda: open_index().facets()))
