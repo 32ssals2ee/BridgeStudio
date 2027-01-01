@@ -79,16 +79,23 @@ def _fav_file() -> Path:
     return config.state_dir() / "fav.json"
 
 
-def load_fav() -> set[str]:
-    f = _fav_file()
+def load_fav(*, file=None) -> set[str]:
+    f = file or _fav_file()
     try:
-        return {str(x) for x in json.loads(f.read_text(encoding="utf-8"))}
-    except (OSError, TypeError, ValueError, RecursionError):
+        items = json.loads(f.read_text(encoding="utf-8"))
+        if file is not None and not isinstance(items, list):
+            raise ValueError('invalid favorites')
+        return {str(x) for x in items}
+    except FileNotFoundError:
+        return set()
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
+        if file is not None:
+            raise CliError('gallery_io', '无法核对已有收藏，请检查收藏文件') from exc
         return set()
 
 
-def save_fav(items: set[str]) -> None:
-    f = _fav_file()
+def save_fav(items: set[str], *, file=None) -> None:
+    f = file or _fav_file()
     f.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{f.stem}-", suffix=".tmp", dir=str(f.parent))
     tmp = Path(tmp_name)
@@ -184,13 +191,13 @@ def _scan(root: Path, limit: int, offset: int = 0, grep: str | None = None, fav_
     return [_item(p, root, fav, st, base_url) for p, st in page]
 
 
-def _resolve(raw: str) -> Path:
+def _resolve(raw: str, *, root=None) -> Path:
     """只接受输出目录内的图片；越界抛 path_denied。
 
     这里**不要求输出目录已存在** —— 目录不存在时任何相对路径都不可能落在里面，
     仍然应该报 path_denied，而不是"目录不存在"。
     """
-    root = config.output_dir()
+    root = root or config.output_dir()
     target = pathsafe.resolve_within(root, raw)
     if target is None:
         raise CliError(
@@ -235,14 +242,21 @@ def run_info(args) -> int:
 _favorites_lock = threading.Lock()
 
 
-def set_favorite(raw, enabled):
-    path = _resolve(raw)
+def set_favorite(raw, enabled, *, target=None, scope=None):
+    cfg = config.load()
+    root = config.path('output_dir', cfg=cfg) or Path.cwd() / 'output'
+    if target is not None or scope is not None:
+        from . import work_index
+        if cfg['active_instance'] != target or not scope or work_index.output_scope(root) != scope:
+            raise CliError('target_changed', '请核对原实例及输出位置')
+    path = _resolve(raw, root=root)
     if not path.is_file() or path.suffix.lower() not in MEDIA_EXT:
         raise CliError('bad_param', '请选择输出目录内的媒体文件')
     with _favorites_lock:
-        items = load_fav()
+        file = config.state_dir(cfg=cfg) / 'fav.json'
+        items = load_fav(file=file)
         (items.add if enabled else items.discard)(str(path))
-        save_fav(items)
+        save_fav(items, file=file)
     return {'fav': enabled, 'path': str(path)}
 
 

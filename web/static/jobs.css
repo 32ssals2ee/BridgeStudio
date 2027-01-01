@@ -67,6 +67,17 @@
 #tab-queue .batch-item code { min-width:0; flex:1 1 230px; user-select:text; }
 #tab-queue .generation-batches .job-notice button { margin:4px; }
 #tab-queue .batch-row select { width:auto; max-width:100%; }
+#automation summary { cursor:pointer; padding:6px 0; font-weight:600; }
+#automation .row, #automation li { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:8px 0; }
+#automation select, #automation input { width:auto; max-width:100%; min-width:0; }
+#automation #savedFlows, #automation li span { flex:1 1 180px; }
+#automation li button { padding:4px 8px; }
+#automation ol { padding:0; }
+#automation [hidden], #automation[hidden], #flowNotice:empty { display:none; }
+#automation #flowNotice { color:var(--warn); }
+#automation fieldset { min-width:0; border:1px solid var(--line); margin:8px 0; border-radius:var(--r); }
+#automation fieldset button { margin:4px; }
+#flowRuns { max-height:42vh; overflow:auto; }
 #batchPlanDialog {
   width:min(410px,92vw); max-height:88dvh; overflow:auto; padding:20px;
   border:1px solid var(--line); border-radius:var(--r); background:var(--panel);

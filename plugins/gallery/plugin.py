@@ -27,7 +27,7 @@ def _favorite(p):
     enabled, file = p.get('enabled'), p.get('file')
     if type(enabled) is not bool or not isinstance(file, str) or not file or Path(file).anchor:
         raise CliError('bad_param', '需提供相对文件名和收藏开关')
-    return {'favorite': svc.set_favorite(file, enabled)['fav']}
+    return {'favorite': svc.set_favorite(file, enabled, target=p.get('target'), scope=p.get('output_scope'))['fav']}
 
 
 def setup(ctx):
