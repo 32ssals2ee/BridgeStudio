@@ -240,6 +240,19 @@
       return {input, label, id:lib.id};
     });
     box.replaceChildren(...checks.map(c => c.label));
+    const mode = control('select', 'LoRA 提取方式');
+    if (Object.keys(item.loraDrafts || {}).length) {
+      mode.add(new Option('按本次执行提取', 'execution'));
+      mode.add(new Option('另存可编辑配方', 'editable'));
+      const hint = taskElement('div', 'hint');
+      mode.onchange = () => {
+        hint.textContent = mode.value === 'editable'
+          ? '保留可核对的 LoRA 分组顺序、整组和逐行开关、双权重与版本。无法核对的组仅保存执行值，入库后会列出。提示词和参数沿用本次执行。'
+          : '按生成时生效的开关保存。整组停用时，组内各行均保存为停用。';
+      };
+      mode.onchange();
+      box.append(line('LoRA 提取方式', mode), hint);
+    }
     const include = taskElement('input');
     include.type = 'checkbox';
     if (images.options.length) {
@@ -251,6 +264,7 @@
       const targets = checks.filter(c => c.input.checked).map(c => c.id);
       if (!targets.length) throw Error('请勾选目标库');
       const data = {action:'extract', job_id:item.job_id, scope, targets, confirm:true};
+      if (mode.value === 'editable') data.group_mode = 'editable';
       if (include.checked) {
         checkTarget(item);
         data.output_index = Number(images.value);
@@ -260,6 +274,7 @@
       if (!result?.resource_id || !result.version || result.scope !== scope) throw Error('入库回执不完整，请刷新核对');
       const preview = include.checked && !result.preview_ready ? ' · 预览暂不可用' : '';
       box.textContent = (result.duplicate ? '库中已有' : '已入库') + ' · ' + result.resource_id + ' · ' + result.version + preview;
+      for (const warning of result.warnings || []) box.append(taskElement('div', 'work-warning', warning));
       message('');
     }));
     message('');

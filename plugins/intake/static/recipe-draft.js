@@ -149,6 +149,8 @@ window.RecipeDraft = (() => {
       const suggested = exact?.key || (draft.groups.length === 1 ? draft.groups[0].key : '');
       const canSuggest = draft.form ? draft.groups.length === 1 : certain;
       select.value = canSuggest ? suggested : '';
+      // 保留空管理器的顺序和开关，只有主动选定目标时才清空现有栈。
+      if (optional && !loras.length) select.selectedIndex = select.children.length - 1;
       label.append(select);
       box.append(label);
       return select;
@@ -172,7 +174,8 @@ window.RecipeDraft = (() => {
         if (grouped) {
           if (typeof group.active === 'boolean') update.active = group.active;
           if (known(group.stage)) update.stage = group.stage;
-          if (known(version)) update.version = version;
+          if (known(group.version)) update.version = group.version;
+          else if (known(version)) update.version = version;
           if (!['legacy','conflict'].includes(data.archive_status)) update.order = orders?.[index] ?? index;
         }
         result[key] = update;
@@ -362,8 +365,11 @@ window.RecipeDraft = (() => {
   function archiveGroups(dialog, fields, draft, item, optional = false) {
     const groups = [], orders = [];
     item.groups.forEach((group,index) => {
-      if (!group.loras.length && group.active === false) throw Error('停用组缺少成员，请保留原档并单独载入其他组');
-      if (!group.loras.length) return;
+      const canMapEmpty = optional && draft.loraGroups === 1 && typeof group.active === 'boolean';
+      if (!group.loras.length && !canMapEmpty) {
+        if (group.active === false) throw Error('停用组缺少成员，请保留原档并单独载入其他组');
+        return;
+      }
       orders.push(item.sourceIndex ?? index);
       groups.push({...group, loras:group.loras.map(row => ({...row,active:row.active !== false,
         clip_weight:row.clip_weight ?? row.model_weight}))});

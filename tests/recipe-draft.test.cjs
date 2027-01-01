@@ -374,6 +374,53 @@ test('manual preview needs explicit mapping, preserves group state and permits a
     {name:'Ink',strength:.777001,clipStrength:0,active:false}]}});
 });
 
+test('reopening an editable work copy preserves group versions and re-enables only the original MOSS rows',async()=>{
+  const rows = Array.from({length:16},(_,i)=>({...member('same',i/16),clip_weight:-i/32,active:i%3!==1,version:'v'+i}));
+  const groups = [{...group('k2',...rows),active:true,version:'edited-2'},
+    {...group('moss',...rows),active:false,version:'archive-1'}];
+  const source = manualRecipe(groups);
+  delete source.snapshot.style_words;
+  delete source.source.image;
+  source.images = [];
+  const h = page(source);
+  h.host.MimiDraft.loraGroups = 1;
+  h.host.activateLoraField = stub;
+  await h.click('应用画风');
+  await h.click('确认应用');
+  const {moss,k2} = h.writes[0].loraDrafts;
+  const stack = rows.map(row=>({name:row.name,strength:row.model_weight,clipStrength:row.clip_weight,
+    active:row.active,version:row.version}));
+  assert.deepEqual(k2,{stack,active:true,stage:'k2',version:'edited-2',order:0});
+  assert.deepEqual(moss,{stack,active:false,stage:'moss',version:'archive-1',order:1});
+  assert.equal(h.writes[0].selected.version,source.version);
+  const original = structuredClone(k2);
+  assert.equal(h.host.loraParams(moss).filter(row=>row.active).length,0);
+  moss.active = true;
+  assert.equal(h.host.loraParams(moss).filter(row=>row.active).length,11);
+  assert.deepEqual(k2,original);
+  assert.equal(h.host.loraParams(k2).filter(row=>row.active).length,11);
+});
+
+test('empty managers retain their position and clear a stack only after explicit mapping',async()=>{
+  for (const clear of [false,true]) {
+    const source = manualRecipe([{...group('moss'),active:false,version:'empty'},group('k2',member('B'))]);
+    const h = page(source,{image});
+    h.host.MimiDraft.loraGroups = 1;
+    h.host.activateLoraField = stub;
+    await h.click('应用画风');
+    const select = h.root.all().find(el=>el.tag==='select');
+    assert.equal(select.children[select.selectedIndex].textContent,'跳过此组');
+    if (clear) {
+      select.selectedIndex = 1;
+      select.value = 'moss';
+    } else select.value = '';
+    await h.click('确认应用');
+    const groups = h.writes[0].loraDrafts;
+    assert.deepEqual(groups.moss,clear ? {stage:'moss',active:false,version:'empty',order:0,stack:[]} : undefined);
+    assert.equal(groups.k2.order,1);
+  }
+});
+
 test('removed manual sources or stale example links never reach the workbench',async()=>{
   for (const removed of ['sources','link']) {
     const source=manualRecipe(), options={image};

@@ -70,7 +70,7 @@ function harness(storage = new Map()) {
       if (body.action === 'list') return {items:h.records, next_cursor:body.cursor ? null : h.next};
       if (body.action === 'detail') return h.detail(body.job_id);
       if (body.action === 'restore') return {workflow:'art',patch:h.patch};
-      if (body.action === 'extract') return {resource_id:'stored',scope:'s',version:'v',preview_ready:true};
+      if (body.action === 'extract') return {resource_id:'stored',scope:'s',version:'v',preview_ready:true,...h.receipt};
       throw Error('Unexpected action');
     },
     async api(path){
@@ -253,6 +253,7 @@ test('only chosen enabled libraries receive content, and the image is explicitly
   await h.open();
   assert.ok(!h.box.textContent.includes('在图库查看'));
   await h.click('提取入库');
+  assert.equal(h.box.field('LoRA 提取方式'),undefined);
   await h.click('确认入库');
   assert.equal(h.calls.length,2);
   const checks = h.box.querySelectorAll('input').filter(input => input.type === 'checkbox');
@@ -261,6 +262,30 @@ test('only chosen enabled libraries receive content, and the image is explicitly
   await h.click('确认入库');
   assert.deepEqual(h.calls[2],{action:'extract',job_id:'first',scope:'s',targets:['text'],confirm:true,output_index:1});
   assert.ok(h.box.textContent.includes('已入库 · stored · v'));
+});
+
+test('work extraction defaults to actual switches and reports editable group fallback alongside the receipt', async () => {
+  for (const editable of [false,true]) {
+    const h = harness();
+    h.detail = () => ({...record,loraDrafts:{ink:{stack:[]},k2:{stack:[]}}});
+    await h.open();
+    await h.click('提取入库');
+    const mode = h.box.field('LoRA 提取方式');
+    assert.equal(mode.value,'execution');
+    assert.match(h.box.textContent,/各行均保存为停用/);
+    if (editable) {
+      mode.value = 'editable';
+      mode.onchange();
+      assert.match(h.box.textContent,/整组和逐行开关/);
+      h.receipt = {duplicate:true,warnings:['ink 缺少对应草稿修订，仅保存 LoRA 执行值']};
+    }
+    h.box.querySelectorAll('input').find(input=>input.type==='checkbox').checked = true;
+    await h.click('确认入库');
+    const request = {action:'extract',job_id:'first',scope:'s',targets:['style'],confirm:true};
+    if (editable) request.group_mode = 'editable';
+    assert.deepEqual(h.calls.at(-1),request);
+    if (editable) assert.match(h.box.textContent,/库中已有 · stored · v.*ink 缺少对应草稿修订，仅保存 LoRA 执行值/);
+  }
 });
 
 test('multiple matching rows require explicit selection; list, parent, child and output navigation use their own IDs', async () => {

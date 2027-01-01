@@ -260,24 +260,24 @@ def _current_groups(work, fields):
     return _group_targets(current, variant)
 
 
-def _restore_groups(work):
+def _checked_groups(work):
+    """Yield the restore projection and any reason it cannot serve as an editable copy."""
     if not work['loraDrafts']:
-        return {}
+        return
     saved = work['draft'].get('loraDrafts', {})
     recipe = work_index.reference(work['draft'].get('selected'), 'recipe')
     fields = work['spec']['fields']
     original = _group_targets(fields)
     current = _current_groups(work, fields)
-    restored = {}
     for key, actual in work['loraDrafts'].items():
         if original[key] is None:
-            work['warnings'].append(f'{key} 的 LoRA 原始映射不明确，已跳过该组')
+            yield key, None, 'LoRA 原始映射不明确'
             continue
         port, label = original[key]
         # Older prepared graphs can have named fields supplied only by their adapter.
         adapter_only = work['mode'] == 'graph' and key not in current and key not in saved and label is None
         if not adapter_only and current.get(key) != original[key]:
-            work['warnings'].append(f'{key} 的 LoRA 映射已变化或无法确认，已跳过该组')
+            yield key, None, 'LoRA 映射已变化或无法确认'
             continue
         group = saved.get(key)
         if group is None:
@@ -289,13 +289,23 @@ def _restore_groups(work):
         else:
             editable = _editable_group(group, actual['stack'])
             if editable is not None:
-                restored[key] = editable
-                if 'active' not in group:
-                    work['warnings'].append(f'{key} 缺少 LoRA 整组开关记录，请核对各行状态')
+                yield key, editable, ''
                 continue
             reason = '草稿记录不完整或与执行栈不符'
-        work['warnings'].append(f'{key} {reason}，仅回填 LoRA 执行栈')
-        restored[key] = actual
+        yield key, actual, reason
+
+
+def _restore_groups(work):
+    restored = {}
+    for key, group, reason in _checked_groups(work):
+        if group is None:
+            work['warnings'].append(f'{key} 的 {reason}，已跳过该组')
+            continue
+        if reason:
+            work['warnings'].append(f'{key} {reason}，仅回填 LoRA 执行栈')
+        elif 'active' not in group:
+            work['warnings'].append(f'{key} 缺少 LoRA 整组开关记录，请核对各行状态')
+        restored[key] = group
     return restored
 
 
@@ -334,7 +344,7 @@ def execute(body):
     require(action in ('detail', 'restore', 'extract'), '请选择作品操作')
     work = read_work(body.get('job_id'))
     if action == 'extract':
-        result = work_assets.extract(work, body)
+        result = work_assets.extract(work, body, _checked_groups(work))
         with batch_ledger._ledger() as db, sqlite_util.immediate_tx(db):
             work_index.link(db, work['job_id'], 'extracted', result)
         return result

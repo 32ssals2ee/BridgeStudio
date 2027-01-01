@@ -115,6 +115,7 @@ class ContributionTests(unittest.TestCase):
             contribute(disabled)
         archived = resources.save_workflow_style({}, disabled)
         self.assertEqual(resources.source({'id': archived['id']})['style']['groups'], groups[:1])
+        self.assertTrue(contribute(dict(disabled, editable_groups=True))['duplicate'])
         with self.assertRaises(CliError):
             resources.save_workflow_style({}, dict(body, groups=[dict(loras=[])]))
 
@@ -457,6 +458,8 @@ class ContributionTests(unittest.TestCase):
     def test_validation_before_write(self):
         for change in [dict(targets=[]), dict(targets=['p', 'off']), dict(targets=['missing']),
                        dict(path='x'), dict(keep_original=1), dict(has_metadata=True),
+                       dict(editable_groups=1), dict(editable_groups=True, groups=[]),
+                       dict(editable_groups=True, keep_original=True, groups=[dict(loras=[])]),
                        dict(tags=[' ']), dict(tags=['x' * 81]), dict(positive='', negative=''),
                        dict(positive='x' * 1_000_001), dict(sampler={'seed': 1.5}),
                        dict(sampler={'cfg': float('inf')}), dict(size=[2, False]), dict(image_b64='!'),
