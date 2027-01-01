@@ -8,11 +8,14 @@ from . import vision, skill_library
 
 
 def setup(ctx):
+    from agentbridge.services import preview_files
+    from .previews import Previews
     store = Store(ctx.state_dir('creative_studio'))
     ai = Assistant(store)
     jobs = Jobs(store)
     ctx.register_retire(ai.retire)
     ctx.register_static('/plugin/creative_studio', 'static')
+    ctx.register_route('GET', '/api/creative_studio/preview-file', preview_files.file)
     ctx.register_panel(dict(id='creative_studio', title='创作中心', icon='✎', order=12))
 
     def register(name, fn):
@@ -44,6 +47,7 @@ def setup(ctx):
 
     for name, fn in {
         'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
+        'previews':Previews(store).execute,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,

@@ -22,7 +22,7 @@ function portrait(actor,large=false) {
   } else if(actor.oc && actor.wardrobe?.preset) {
     const preset=actor.wardrobe.preset;
     import('./wardrobe.js').then(({resolveLook,previewNode})=>{
-      if(!frame.isConnected)return;
+      if(!frame.isConnected || frame.querySelector('img[data-work-ref]'))return;
       const {images}=resolveLook(actor,preset,S.doc.expressions);
       const selected=images.find(item=>item.id===preset.previewId) || images[0];
       if(!selected)return;
@@ -44,12 +44,32 @@ function cardActions(actor) {
 
 function viewProfile(actor) {
   const profile=el('div','actorProfile',portrait(actor,true));
+  if(actor.oc)profile.append(btn('补图与预览管理',async()=>{
+    const jobs=await import('./preview-jobs.js');
+    return jobs.openActors([actor],null,()=>{
+      if(profile.isConnected)viewProfile(actor);
+      if(S.characterView)drawCharacterBoard();
+    });
+  }));
   const fields=[['角色类型',actor.oc?'原创角色（OC）':'普通角色'],['分类',actor.category],['标签',actor.tags?.join('、')],
     ['别名',actor.alias],['所属作品',actor.ip],['简介',actor.info],['固定特征',actor.traits],['LoRA',actor.lora]];
   for(const [label,value] of fields) {
     if(value)profile.append(el('div','actorFact',hint(label),el('span','',value)));
   }
   dialog(actor.title,profile,cardActions(actor));
+  loadPortraits(profile,[actor]);
+}
+
+function loadPortraits(root,actors) {
+  if(!window.BridgeSDK?.api || !actors.some(item=>item.oc))return;
+  const entries=[...root.querySelectorAll('.actorPortrait')].slice(-actors.length).flatMap((frame,i)=>{
+    const actor=actors[i];
+    return actor?.oc ? [{target:{kind:'character',actorId:actor.id},root:frame,title:actor.title,
+      manual:!!actor.image || !!actor.wardrobe?.preset?.previewId}] : [];
+  });
+  import('./preview-jobs.js').then(jobs=>jobs.fillCovers(entries)).catch(error=>{
+    if(root.isConnected)root.title='自动预览读取失败 · '+error.message;
+  });
 }
 
 function mountBoard(root,doc,page) {
@@ -68,6 +88,14 @@ function mountBoard(root,doc,page) {
   create.prepend(glyph('plus'));
   const header=el('div','actorHeader',el('h1','','角色库'),count,
     undo && (!undo.page || undo.page===page)?btn('撤销'+undo.label,()=>undoAction(doc,undo)):null,
+    btn('批量补图',async()=>{
+      const jobs=await import('./preview-jobs.js');
+      return jobs.openActors(matches,null,()=>{
+        const visible=matches.slice(0,offset);
+        [...grid.querySelectorAll('.actorPortrait')].forEach((frame,i)=>frame.replaceWith(portrait(visible[i])));
+        if(visible.length)loadPortraits(grid,visible);
+      });
+    }),
     btn('版本记录',revisions),create);
   const query=field('','搜索角色名、别名、作品或标签',filter,'search');
   const categories=[...new Set(actors.map(actor=>actor.category).filter(Boolean))];
@@ -124,6 +152,7 @@ function mountBoard(root,doc,page) {
       open.append(portrait(actor),info,meta);
       grid.append(el('article','actorCard',open,cardActions(actor)));
     }
+    if(batch.length)loadPortraits(grid,batch);
     offset+=batch.length;
     more.replaceChildren();
     if(offset<matches.length)more.append(btn('加载更多角色',appendCards));

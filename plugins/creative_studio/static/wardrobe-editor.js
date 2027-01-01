@@ -50,6 +50,14 @@ export function openWardrobe(root,{doc,page,actor,target,initial,current,save,in
       if(root.isConnected)modal.close();
     });
     add('设为默认展示',()=>save(item,{...closet,preset:look},'设置默认展示',look));
+    if(item.oc && outfit)add('补图与预览管理',async()=>{
+      const jobs=await import('./preview-jobs.js');
+      current();
+      return jobs.openActors([item],{target:jobs.wardrobeTarget(item,look),
+        title:[item.title,outfit.title,style?.title,view?.title].filter(Boolean).join(' · ')},()=>{
+          if(root.isConnected)browse(item,look);
+        });
+    });
     if(closet.preset)add('清除默认',()=>{
       const updated = {...closet};
       delete updated.preset;

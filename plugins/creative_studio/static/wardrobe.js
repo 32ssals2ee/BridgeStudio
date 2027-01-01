@@ -48,7 +48,11 @@ export function previewNode(item,label) {
   image.loading = 'lazy';
   image.alt = label;
   image.onerror = ()=>image.replaceWith(node('span','hint','预览缺失 · '+label));
-  if(item.ref) {
+  if(item.workRef) {
+    const {work_id,role,sha256}=item.workRef;
+    image.dataset.workRef=JSON.stringify({work_id,role,sha256});
+    image.src='/api/creative_studio/preview-file?'+new URLSearchParams({work_id,role,sha256});
+  } else if(item.ref) {
     const {scope,resource_id,version} = item.ref;
     const preview = '/api/intake/assets/preview?'+new URLSearchParams({scope,resource_id,version});
     // These are the index service's two existing read variants. The project only stores the source reference.
@@ -175,6 +179,7 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
   function drawCatalog() {
     const choices = candidates();
     catalog.replaceChildren();
+    const covers=[];
     for(const set of choices.slice(0,limit)) {
       const preset=actor.wardrobe?.preset;
       const cover=preset?.setId===set.id && resolveLook(actor,preset,expressions).images;
@@ -185,7 +190,13 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
       const metadata=[set.category,...(set.tags||[]),set.styles?.length && set.styles.length+' 个变种'].filter(Boolean);
       if(metadata.length)card.append(node('small','hint',metadata.join(' · ')));
       catalog.append(card);
+      const selection={setId:set.id};
+      if(look.scope==='shared')selection.scope='shared';
+      if(actor.oc)covers.push({root:card,insert:true,title:set.title,manual:!!image,
+        target:{kind:'wardrobe',actorId:actor.id,look:selection}});
     }
+    if(covers.length && globalThis.BridgeSDK?.api)import('./preview-jobs.js')
+      .then(jobs=>jobs.fillCovers(covers)).catch(error=>{if(catalog.isConnected)note.textContent=error.message;});
     more.replaceChildren();
     if(choices.length>limit)more.append(button('加载更多',()=>{limit+=24;drawCatalog();}));
     note.textContent = choices.length?'':sets.length?'没有匹配的服装。':'这张角色卡还没有套装。';
@@ -223,8 +234,10 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
           drawDetail();
         }));
       }
+      const caption=[outfit.title,style?.title,view?.title].filter(Boolean).join(' · ');
+      const stage=node('div','lookStage');
       if(chosen) {
-        const stage=node('div','lookStage',previewNode(chosen,[outfit.title,style?.title,view?.title].filter(Boolean).join(' · ')));
+        stage.append(previewNode(chosen,caption));
         if(images.length>1) {
           const strip=node('div','lookStrip');
           images.forEach((image,index)=>strip.append(tile('预览 '+(index+1),image,image===chosen,()=>{
@@ -233,7 +246,15 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
           })));
           stage.append(strip);
         }
-        detail.append(stage);
+      }
+      if(chosen || actor.oc)detail.append(stage);
+      if(actor.oc && globalThis.BridgeSDK?.api) {
+        const currentActor=actor, selected={...look};
+        import('./preview-jobs.js').then(jobs=>{
+          if(!stage.isConnected)return;
+          return jobs.fillCovers([{root:stage,title:caption,insert:true,large:true,manual:!!chosen,
+            target:jobs.wardrobeTarget(currentActor,selected)}]);
+        }).catch(error=>{if(stage.isConnected)note.textContent=error.message;});
       }
       const choices=node('div','lookOptions');
       function option(key,label,items,base) {
