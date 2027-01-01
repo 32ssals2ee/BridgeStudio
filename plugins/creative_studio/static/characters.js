@@ -37,7 +37,8 @@ function portrait(actor,large=false) {
 
 function cardActions(actor) {
   const actions=row(btn('编辑',()=>editCharacter(actor),'','编辑 · '+actor.title),
-    actor.oc?btn('服装',()=>openCloset(actor),'','服装 · '+actor.title):null,
+    actor.oc?btn('服装',()=>openCloset(actor),'','服装 · '+actor.title):
+      btn('公共搭配',()=>openCloset(actor),'','公共搭配 · '+actor.title),
     btn('用于创作',()=>useCharacter(actor),'primary','用于创作 · '+actor.title));
   actions.classList.add('actorActions');
   return actions;
@@ -70,7 +71,7 @@ function mountBoard(root,doc,page) {
   create.prepend(glyph('plus'));
   const header=el('div','actorHeader',el('h1','','角色库'),count,
     undo && (!undo.page || undo.page===page)?btn('撤销'+undo.label,()=>undoAction(doc,undo)):null,
-    btn('版本记录',revisions),create);
+    btn('公共服装库',()=>openCloset(actors[0],null,null,'public')),btn('版本记录',revisions),create);
   const query=field('','搜索角色名、别名、作品或标签',filter,'search');
   const categories=[...new Set(actors.map(actor=>actor.category).filter(Boolean))];
   const tags=[...new Set(actors.flatMap(actor=>actor.tags || []))];
@@ -144,6 +145,7 @@ export function mountCharacters(root,fullPage=false) {
   const available = undo && (!undo.page || undo.page === page);
   root.replaceChildren(
     row(query,btn('＋',()=>editCharacter(),'','新建角色')),
+    btn('公共服装库',()=>openCloset(doc.characters[0],null,null,'public'),'line'),
     ...(category ? [category] : []),
     ...(available ? [btn('撤销'+undo.label,()=>undoAction(doc,undo))] : []),
     actors,
@@ -538,52 +540,61 @@ function useCharacter(actor,selected) {
     },'将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？');
     if(sent && preview.isConnected)modal.close();
   }
-  const actions = row(actor.oc?btn('服装',()=>openCloset(actor,target)):null,
+  const actions = row(btn(actor.oc?'服装':'公共搭配',()=>openCloset(actor,target)),
     target?btn('更新本页角色',()=>apply(true),'primary'):null,
     btn(target?'另插一段':'插入本页',()=>apply(false),target?'':'primary'),
     btn('送创作台',sendCharacter),btn('加入系列设定',addNotes),btn('编辑',()=>editCharacter(actor)));
   const details = [picture.src && picture,summary && hint(summary),choose,
-    previous.look && hint('此段已穿戴服装。点「服装」调整搭配，更新下方文字组合会卸下该套装。'),inputs,status,
+    previous.look && hint('此段已穿戴服装。点「'+(actor.oc?'服装':'公共搭配')+'」调整搭配，更新下方文字组合会卸下该套装。'),inputs,status,
     hint('本页提示词'),preview,links?.length && check('带入关联 LoRA',true,includeLinks),
     links?.length && el('pre','',linkedModels(actor)),actor.lora && hint('LoRA 备注 · '+actor.lora),actions];
   dialog(actor.title,...details.filter(Boolean));
 }
 
-async function openCloset(actor,target,initial) {
+async function openCloset(actor,target,initial,tab) {
   const {doc,p:page,s:series} = S;
-  const previous = doc.characters, expressions = doc.expressions;
+  const previous = doc.characters, expressions = doc.expressions, library = doc.sharedWardrobe;
   const root = div(hint('正在打开衣柜…'));
-  dialog('服装',root);
-  modal.addEventListener('close',()=>{
+  dialog('选衣与搭配',root);
+  function release() {
     if(!modal.open && root.isConnected)root.remove();
-  },{once:true});
+  }
+  modal.addEventListener('close',release,{once:true});
   let editor;
   try {editor = await import('./wardrobe-editor.js');}
   catch(error) {
-    if(root.isConnected && modal.open)root.replaceChildren(hint(error.message),btn('重试',()=>openCloset(actor,target,initial)));
+    if(root.isConnected && modal.open)root.replaceChildren(hint(error.message),btn('重试',()=>openCloset(actor,target,initial,tab)));
     return;
   }
   if(!root.isConnected || !modal.open)return;
   function current() {
     if(doc!==S.doc || page!==S.p || series!==S.s || doc.characters!==previous || expressions!==doc.expressions ||
-       !modal.open || !root.isConnected || !previous.includes(actor))throw Error('页面或角色库已变化，请重新选衣');
+       doc.sharedWardrobe!==library || !modal.open || !root.isConnected || (actor && !previous.includes(actor)))
+      throw Error('页面或角色库已变化，请重新选衣');
     if(conflict)throw Error('请先解决工程版本冲突');
   }
   current();
-  async function save(original,wardrobe,label,selection) {
+  async function save(original,wardrobe,label,selection,scope='oc') {
     current();
-    const index = previous.indexOf(original);
-    if(index<0 || !original.oc)throw Error('请选择当前工程的原创角色');
-    const items = [...previous];
-    const saved = {...original,wardrobe};
-    items[index] = saved;
-    await saveProjectList(doc,'characters',previous,items,label);
-    undoByProject.set(doc,{label,restore:()=>saveProjectList(doc,'characters',items,previous,'撤销'+label)});
+    const shared = scope==='public';
+    const key = shared?'sharedWardrobe':'characters';
+    const before = doc[key];
+    let items = wardrobe, saved = original.id ? original : undefined;
+    if(!shared) {
+      const index = previous.indexOf(original);
+      if(index<0 || (scope==='oc' && !original.oc))throw Error('请选择当前工程的角色');
+      items = [...previous];
+      saved = {...original,[scope==='oc'?'wardrobe':'sharedWardrobe']:wardrobe};
+      items[index] = saved;
+    }
+    await saveProjectList(doc,key,before,items,label);
+    undoByProject.set(doc,{label,restore:()=>saveProjectList(doc,key,items,before,'撤销'+label)});
     render();
     if(root.isConnected && modal.open && S.p===page && S.doc===doc) {
-      await openCloset(saved,target,selection);
+      modal.removeEventListener('close',release);
+      await openCloset(saved,target,selection,scope==='link'?'public':scope);
       notify('已保存 · '+label);
     }
   }
-  editor.openWardrobe(root,{doc,page,actor,target,initial,current,save,insertSection,tagsOf});
+  editor.openWardrobe(root,{doc,page,actor,target,initial,tab,current,save,insertSection,tagsOf});
 }
