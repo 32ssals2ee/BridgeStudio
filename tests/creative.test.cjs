@@ -542,6 +542,21 @@ for(const lost of [0,1,2])test('reopening after losing receipt '+lost+' keeps th
   assert.equal(new Set(sent.concat(reopened.payloads.slice(-3)).map(item=>item.id)).size,6);
 });
 
+test('plan panel names the bound instance and keeps unbound legacy plans read only',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  const item=(id,status)=>({id,page:h.S.p.id,title:id,status});
+  h.plan={id:'legacy',workflow:'moss',mode:'写词',rev:h.S.rev,instance:null,older:null,
+    items:[item('sent','queued'),item('waiting','unsent')]};
+  await h.ctx.jobsView();
+  assert.match(h.text(h.get('body')),/旧计划缺少原实例和工作流版本/);
+  assert.match(h.text(h.get('body')),/waiting · 未发/);
+  assert.equal(resumeButton(h),undefined);
+  h.plan={...h.plan,id:'bound',instance:'local'};
+  await h.ctx.jobsView();
+  assert.match(h.text(h.get('body')),/· 实例 local/);
+  assert.ok(resumeButton(h));
+});
+
 test('an unknown claim blocks continuation and an old revision directs the user to history',async()=>{
   const h=await studioHarness({runAvailable:true});
   h.S.s.pages.push(m.duplicate(h.S.p));
