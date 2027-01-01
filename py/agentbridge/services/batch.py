@@ -33,8 +33,8 @@ def accept(request: dict) -> dict:
     return result
 
 
-def accept_prepared(request: dict, prepared: dict | Callable) -> dict:
-    result = batch_ledger.accept_prepared(request, prepared)
+def accept_prepared(request: dict, prepared: dict | Callable, *, on_accept=None) -> dict:
+    result = batch_ledger.accept_prepared(request, prepared, on_accept=on_accept)
     batch_worker.wake()
     return result
 

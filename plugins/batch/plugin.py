@@ -5,6 +5,15 @@ from agentbridge.services import batch as svc
 
 def setup(ctx):
     ctx.register_command(svc.register)
+
+    def flow(query, body):
+        from agentbridge.services import batch_flow
+        return batch_flow.execute(body)
+
+    flow.local_browser_only = True
+    flow.recheck_admin = True
+    flow.no_store = True
+    ctx.register_route('POST', '/api/batch/flow', flow)
     add = ctx.register_capability
 
     add("batch.list", lambda p=None: {

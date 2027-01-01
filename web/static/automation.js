@@ -1,0 +1,202 @@
+// Loaded next to jobs.js. Only the visible task center drives refresh.
+window.MimiAutomation = (() => {
+  'use strict';
+  const labels = {generate:'生成 · 当前工作流', idle:'等待队列空闲', prompt:'提示词池 · 随机抽词',
+    tags:'词频插件 · 检查词数', favorite:'图库 · 收藏上一步图片'};
+  const states = {ready:'待执行', waiting:'等待批次', failed:'失败', skipped:'已跳过',
+    completed:'已完成', cancelled:'已停止'};
+  const reasons = {target_changed:'请切回原实例并核对地址', queue_busy:'等待队列空闲',
+    capability_not_found:'请启用对应插件', capability_failed:'插件调用失败',
+    image_missing:'没有正式图片', stale_preview:'工作流已变化，请重新加入生成步骤',
+    receipt_unknown:'回执待核对', submitted:'已投递', running:'运行中', accepted:'待派发',
+    paused:'已暂停', workflow_validation_failed:'工作流预检未通过'};
+  const panel = $('#automation'), saved = $('#savedFlows'), kind = $('#flowKind');
+  const target = () => $('#instanceSel')?.value;
+  const admin = () => window.agentBridgePanels?.localAdmin?.() && !window.BridgeSDK?.isAuthLost?.();
+  const call = body => post('/api/batch/flow',body);
+  const message = value => { $('#flowNotice').textContent = value; };
+  const choice = (value,text) => new Option(text,value);
+  const receiptKey = 'mimi.pendingFlow';
+  let flows = [], steps = [], bound, busy = false, reading, last = '', draftId;
+  const selected = () => flows.find(flow=>flow.flow_id === saved.value);
+
+  function title(step){
+    if(step.kind === 'generate') return '生成 · ' + step.workflow;
+    if(step.kind === 'prompt') return '抽词 · ' + step.pool;
+    if(step.kind === 'tags') return '至少 ' + step.minimum + ' 个不同词条';
+    return labels[step.kind];
+  }
+  function summary(){
+    const flow = selected();
+    for(const id of ['runFlow','copyFlow','removeFlow']) $('#'+id).disabled = !flow;
+    $('#flowSummary').textContent = flow ? flow.steps.map(title).join(' → ') : '从下方组合并保存第一个流程。';
+  }
+  function edit(){
+    draftId = undefined;
+    if(!steps.length) bound = undefined;
+    $('#flowSteps').replaceChildren(...steps.map((step,i)=>{
+      const row = taskElement('li','');
+      row.append(taskElement('span','',(i+1) + '. ' + title(step)));
+      if(i) row.append(taskButton('上移','',()=>{
+        steps.splice(i-1,0,...steps.splice(i,1));
+        edit();
+      }));
+      row.append(taskButton('移除','',()=>{ steps.splice(i,1); edit(); }));
+      return row;
+    }));
+  }
+  function showRun(run){
+    const row = taskElement('article','batch-row');
+    const info = [run.name,run.target,states[run.state],
+      Math.min(run.position+1,run.total) + '/' + run.total,labels[run.kind],reasons[run.reason] || run.reason];
+    row.append(taskElement('strong','',info.filter(Boolean).join(' · ')));
+    const details = taskElement('details','');
+    details.append(taskElement('summary','batch-info','运行记录 · ' + run.run_id.slice(0,8)));
+    for(const item of run.history){
+      details.append(taskElement('p','batch-info',[labels[item.kind],item.result,item.operation_id].filter(Boolean).join(' · ')));
+    }
+    if(run.operation_id) details.append(taskElement('code','batch-info',run.operation_id));
+    row.append(details);
+    const control = action=>send({action,run_id:run.run_id,version:run.version});
+    if(run.state === 'failed') row.append(taskButton('重试当前步骤','',()=>control('retry')));
+    if(['failed','ready','waiting'].includes(run.state)){
+      row.append(taskButton('停止流程','danger',()=>control('cancel')));
+    }
+    return row;
+  }
+  async function refresh(){
+    panel.hidden = !admin();
+    if(panel.hidden || !panel.open || busy || reading) return;
+    const request = reading = call({action:'list'});
+    try{
+      const data = await request;
+      if(!admin() || reading !== request) return;
+      const pending = JSON.parse(localStorage.getItem(receiptKey) || 'null');
+      if(pending){
+        const receipt = await call({action:'lookup',run_id:pending.run_id});
+        if(!admin() || reading !== request) return;
+        if(receipt.flow_id === pending.flow_id){
+          localStorage.removeItem(receiptKey);
+          message('已核对运行记录 · ' + pending.run_id);
+        }else{
+          message('运行待核对 · ' + pending.run_id);
+          if(data.flows.some(flow=>flow.flow_id === pending.flow_id)){
+            $('#flowNotice').append(taskButton('按原编号重试','',()=>send(pending,()=>localStorage.removeItem(receiptKey))));
+          }
+          $('#flowNotice').append(taskButton('结束核对','',()=>{
+            localStorage.removeItem(receiptKey);
+            message('已结束核对');
+          }));
+        }
+      }
+      const key = JSON.stringify(data);
+      if(key === last) return;
+      const previous = saved.value;
+      flows = data.flows;
+      saved.replaceChildren(...flows.map(flow=>choice(flow.flow_id,flow.name+' · '+flow.target)));
+      if(flows.some(flow=>flow.flow_id === previous)) saved.value = previous;
+      summary();
+      $('#flowRuns').replaceChildren(...data.runs.map(showRun));
+      last = key;
+    }catch(error){if(reading === request) message(error.message);}
+    finally{if(reading === request) reading = null;}
+  }
+  async function send(body,done){
+    if(busy || !admin()) return;
+    busy = true;
+    reading = null;
+    panel.inert = true;
+    message('');
+    try{
+      const result = await call(body);
+      if(!result?.accepted) throw Error('未确认操作，请刷新流程记录');
+      done?.();
+      last = '';
+    }catch(error){
+      if(body.action === 'run' && error.status >= 400 && error.status < 500) localStorage.removeItem(receiptKey);
+      message(error.message);
+    }
+    finally{
+      panel.inert = false;
+      busy = false;
+      await refresh();
+    }
+  }
+  function run(){
+    if(busy) return;
+    const flow = selected();
+    if(!flow || flow.target !== target()) return message('请切回流程绑定的实例');
+    try{
+      if(localStorage.getItem(receiptKey)) return refresh();
+      const request = {action:'run',flow_id:flow.flow_id,run_id:crypto.randomUUID()};
+      localStorage.setItem(receiptKey,JSON.stringify(request));
+      send(request,()=>localStorage.removeItem(receiptKey));
+    }catch(error){message('无法保存运行编号 · ' + error.message);}
+  }
+  async function options(){
+    $('#flowThreshold').hidden = kind.value !== 'tags';
+    const pool = $('#flowPool');
+    pool.hidden = kind.value !== 'prompt';
+    if(!pool.hidden){
+      pool.replaceChildren();
+      try{
+        const result = await call({action:'pools'});
+        pool.replaceChildren(...result.pools.filter(p=>p.count).map(p=>choice(p.id,p.label || p.id)));
+        if(!pool.value) message('请先在提示词插件添加词池');
+      }catch(error){message('提示词插件 · ' + error.message);}
+    }
+  }
+  function add(){
+    try{
+      message('');
+      if(!target() || (bound && bound !== target())) throw Error('请核对当前实例');
+      const step = {kind:kind.value};
+      if(step.kind === 'generate'){
+        if(!state.detail || state.loading) throw Error('请先在出图页选好工作流');
+        step.workflow = state.wf;
+        step.params = structuredClone(collectParams(false));
+      }
+      if(step.kind === 'prompt'){
+        step.pool = $('#flowPool').value;
+        if(!step.pool) throw Error('请选择提示词池');
+      }
+      if(step.kind === 'tags') step.minimum = Number($('#flowMinimum').value);
+      bound = target();
+      steps.push(step);
+      edit();
+    }catch(error){message(error.message);}
+  }
+  function save(){
+    const name = $('#flowName').value.trim();
+    if(!name || !steps.length || target() !== bound) return message('请填写名称、加入步骤并核对实例');
+    draftId ??= crypto.randomUUID();
+    const entries = steps.map(s=>s.source ? {source:s.source,position:s.position} : s);
+    send({action:'save',flow_id:draftId,name,target:bound,steps:entries},()=>{
+      saved.selectedIndex = -1;
+      $('#flowName').value = '';
+      steps = [];
+      edit();
+    });
+  }
+  function copy(){
+    const flow = selected();
+    if(!flow || flow.target !== target() || (bound && bound !== target())) return message('请先切回原实例');
+    bound = flow.target;
+    steps.push(...flow.steps.map((step,position)=>({...step,source:flow.flow_id,position})));
+    edit();
+    $('#flowEditor').open = true;
+  }
+  panel.ontoggle = refresh;
+  saved.onchange = summary;
+  kind.replaceChildren(...Object.entries(labels).map(([id,name])=>choice(id,name)));
+  kind.onchange = options;
+  $('#flowName').oninput = ()=>{ draftId = undefined; };
+  $('#addStep').onclick = add;
+  $('#saveFlow').onclick = save;
+  $('#copyFlow').onclick = copy;
+  $('#runFlow').onclick = event=>{ if(event.detail < 2) run(); };
+  $('#removeFlow').onclick = ()=>{
+    if(selected() && confirm('移除已保存流程？已有运行记录会保留。')) send({action:'archive',flow_id:saved.value});
+  };
+  return {refresh};
+})();

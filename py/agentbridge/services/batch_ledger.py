@@ -110,6 +110,8 @@ def _schema(db):
     work_index.schema(db)
     batch_schedule.schema(db)
     batch_completion.schema(db)
+    from . import batch_flow
+    batch_flow.schema(db)
     db.execute('PRAGMA user_version=3')
 
 
@@ -146,7 +148,7 @@ def _ledger(capability=None):
     try:
         path = config.global_state_dir('batches') / 'ledger.sqlite3'
         with closing(sqlite_util.connect(path)) as db:
-            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule-completion', _schema)
+            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule-completion-flow', _schema)
             db.row_factory = sqlite3.Row
             yield db
     except (sqlite3.Error, OSError) as exc:
@@ -324,12 +326,13 @@ def accept(request: dict) -> dict:
     return _accept(request, _UNPREPARED)
 
 
-def accept_prepared(request: dict, prepared: dict | Callable[[sqlite3.Connection, str, str], dict]) -> dict:
+def accept_prepared(request: dict, prepared: dict | Callable[[sqlite3.Connection, str, str], dict],
+                    *, on_accept=None) -> dict:
     """受信适配器传预检结果或锁内工厂 (db, url, digest)。幂等键只取原始输入。"""
-    return _accept(request, prepared)
+    return _accept(request, prepared, on_accept=on_accept)
 
 
-def _accept(request, prepared, *, preview=False):
+def _accept(request, prepared, *, preview=False, on_accept=None):
     with _ledger('batch.accept' if prepared is _UNPREPARED and not preview else None) as db:
         if not isinstance(request, dict):
             raise CliError(E_BAD_PARAM, '批次必须是 JSON 对象')
@@ -398,6 +401,8 @@ def _accept(request, prepared, *, preview=False):
                 db.executemany('''INSERT INTO jobs(job_id, operation_id, position, workflow, graph_hash)
                                   VALUES(?,?,?,?,?)''', jobs)
                 snapshots.write(db, request, drafts)
+                if on_accept:
+                    on_accept(db, operation_id, url)
                 if factory:
                     db.execute('DELETE FROM relay_uploads WHERE operation_id=?', (operation_id,))
             return _summary(db, operation_id)
@@ -444,20 +449,25 @@ def resume(operation_id: str) -> dict:
     return _set_paused(operation_id, False)
 
 
+def request_cancel(db, operation_id, job_id=None):
+    """与调用方的停止标记在同一写事务提交。"""
+    _batch(db, operation_id)
+    if job_id is None:
+        db.execute('UPDATE batches SET cancel_requested=1, paused=0 WHERE operation_id=?', (operation_id,))
+    elif not db.execute('SELECT 1 FROM jobs WHERE operation_id=? AND job_id=?',
+                        (operation_id, _identifier(job_id))).fetchone():
+        raise CliError('not_found', '找不到对应子任务')
+    db.execute('''UPDATE jobs SET cancel_requested=1,
+                  status=CASE WHEN status='accepted' THEN 'cancelled' ELSE status END
+                  WHERE operation_id=? AND (? IS NULL OR job_id=?)
+                  AND status NOT IN ('completed','failed','cancelled')''', (operation_id, job_id, job_id))
+
+
 def cancel(operation_id: str, *, job_id: str | None = None, defer: bool = False) -> dict:
     """未发项立即取消。defer 时仅登记上游取消请求，交由后台核对。"""
     with _ledger() as db:
         with sqlite_util.immediate_tx(db):
-            _batch(db, operation_id)
-            if job_id is None:
-                db.execute('UPDATE batches SET cancel_requested=1, paused=0 WHERE operation_id=?', (operation_id,))
-            elif not db.execute('SELECT 1 FROM jobs WHERE operation_id=? AND job_id=?',
-                                (operation_id, _identifier(job_id))).fetchone():
-                raise CliError('not_found', '找不到对应子任务')
-            db.execute('''UPDATE jobs SET cancel_requested=1,
-                          status=CASE WHEN status='accepted' THEN 'cancelled' ELSE status END
-                          WHERE operation_id=? AND (? IS NULL OR job_id=?)
-                          AND status NOT IN ('completed','failed','cancelled')''', (operation_id, job_id, job_id))
+            request_cancel(db, operation_id, job_id)
             if defer:
                 return _summary(db, operation_id)
         return _process(db, operation_id, check=True, limit=0)
@@ -757,7 +767,7 @@ def reconcile(operation_id: str) -> dict:
         return _process(db, operation_id, check=True, limit=0)
 
 
-def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list[dict]:
+def recover(*, stopping=lambda: False, on_error=None, on_originals=None, on_flows=None) -> list[dict]:
     """先核对在途项，再按等待顺序派发。每次发送前在认领事务里复核。"""
     with _ledger() as db:
         ranks = None
@@ -781,4 +791,8 @@ def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list
                 on_originals()
         if not stopping():
             batch_completion.collect(db, stopping=stopping, on_error=on_error)
+        if on_flows and not stopping():
+            from . import batch_flow
+            if batch_flow.pending(db):
+                on_flows()
         return results

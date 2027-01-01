@@ -305,6 +305,31 @@ try{
     <section id="tab-queue">
       <div class="workstrip"><h2>任务中心</h2><button id="refreshQueue">刷新</button><button id="rerunUnfinished" disabled>重跑未完成</button><button id="clearQueue" class="danger" disabled>清空等待队列</button><button id="drawerClose" type="button" hidden aria-label="收起任务抽屉" title="收起任务抽屉"><svg class="ico" aria-hidden="true"><use href="#st-chevron-down"/></svg></button></div>
       <div id="queueNotice" class="hint" role="status" hidden></div>
+      <details class="card generation-batches" id="automation" hidden>
+        <summary>自动化流程</summary>
+        <div id="flowNotice" class="job-notice" role="status"></div>
+        <div id="flowRuns"></div>
+        <div class="row">
+          <select id="savedFlows" aria-label="已保存流程"></select>
+          <button type="button" id="runFlow" class="primary">运行流程</button>
+          <button type="button" id="copyFlow">复用步骤</button>
+          <button type="button" id="removeFlow">移除流程</button>
+        </div>
+        <p id="flowSummary" class="hint"></p>
+        <details id="flowEditor">
+          <summary>组合新流程</summary>
+          <label>流程名称 <input id="flowName" maxlength="80"></label>
+          <ol id="flowSteps"></ol>
+          <div class="row">
+            <select id="flowKind" aria-label="选择步骤"></select>
+            <select id="flowPool" aria-label="提示词池" hidden></select>
+            <label id="flowThreshold" hidden>至少 <input id="flowMinimum" type="number" min="1" max="1000" value="1"> 个不同词条</label>
+            <button type="button" id="addStep">加入步骤</button>
+            <button type="button" id="saveFlow" class="primary">保存流程</button>
+          </div>
+          <p class="hint">生成步骤记录出图页当前工作流和单张参数。抽词结果会填入后续工作流的正向提示词。条件未达标时跳过余下步骤。</p>
+        </details>
+      </details>
       <div class="card"><h2>正在运行与等待中</h2><div id="liveJobs"></div></div>
       <div class="card"><h2>最近 20 条执行记录</h2><div id="pastJobs"></div></div>
       <div class="card" id="queueRerolls" hidden>
@@ -1166,6 +1191,7 @@ try{
 <script src="/static/workflow.js" defer></script>
 <script src="/static/batch-schedule.js" defer></script>
 <script src="/static/jobs.js" defer></script>
+<script src="/static/automation.js" defer></script>
 <script src="/static/gallery.js" defer></script>
 <script src="/static/media-shelf.js" defer></script>
 <script src="/static/shelf-drag.js" defer></script>
