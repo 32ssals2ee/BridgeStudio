@@ -269,7 +269,11 @@ class Jobs:
             if plan:
                 job['plan'] = plan
             if character is not None:
-                job['character_target'] = {key: character[key] for key in ('scope', 'target')}
+                # 重试可以跨工程修订。只用本次页稿的关联清单复核原实例，避免读取当前角色档案。
+                names = dict.fromkeys(link['name'].replace(chr(92), '/') for section in page['sections']
+                                      for link in section.get('characterUse', {}).get('loraLinks', []))
+                job['character_target'] = dict(scope=character['scope'], target=character['target'],
+                                               instance=binding[0][0], names=list(names))
                 job['character_template'] = binding[1]
             con.execute("INSERT INTO jobs VALUES(?,?,?,?)", (token,page['id'],job['stamp'],encode(job)))
         return self._send(job, binding, retry)

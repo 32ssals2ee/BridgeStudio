@@ -342,14 +342,26 @@ async function resumePlan(id,button){
     const info=await bridge.request('creative.inspect',{});
     if(info.workflow!==plan.workflow)throw Error('请先切回工作流 '+plan.workflow);
     if(!info.online)throw Error('ComfyUI 离线，请稍后续提');
-    await submitPlan(plan);
+    await submitPlan(plan,true);
   }catch(e){button.disabled=false;notify(e.message+'，请先核对出图记录');}
 }
-async function submitPlan(plan){
+const pageLinks=page=>page.sections.flatMap(section=>section.characterUse?.loraLinks || []);
+async function submitPlan(plan,resuming=false){
   const {rev,workflow,mode}=plan;
   const pending=plan.items.filter(item=>item.status==='unsent');
   const series=S.doc.series.find(s=>s.pages.some(p=>p.id===plan.items[0].page));
   const pages=new Map(series?.pages.map(page=>[page.id,page]));
+  if(resuming){
+    const groups=[];
+    for(const {page} of pending){
+      if(!pages.has(page))throw Error('原页面不存在，请核对工程版本');
+      groups.push(pageLinks(pages.get(page)));
+    }
+    if(groups.some(links=>links.length)){
+      const {recheck,uniqueNames}=await import('./character-loras.js');
+      await recheck({instance:plan.instance,rev,names:uniqueNames(groups)});
+    }
+  }
   for(const [i,item] of pending.entries()){
     if(dirty||saving||S.rev!==rev)throw Error('工程已变化，已停止提交');
     const page=pages.get(item.page);
@@ -393,7 +405,7 @@ async function send(generating){
   const pg=S.p,s=S.s,mode=S.mode;
   const chosen=generating?s.pages.filter(p=>S.selection.has(p.id)):[];
   const pages=chosen.length?chosen:[pg];
-  const groups=pages.map(p=>p.sections.flatMap(section=>section.characterUse?.loraLinks || []));
+  const groups=pages.map(pageLinks);
   const characterLoras=groups.some(links=>links.length);
   const info=await bridge.request('creative.inspect',characterLoras?{characterLoras}:{});
   function current(){
@@ -495,6 +507,12 @@ async function jobsView(offset=0,previous=[]){
       const retry=btn('重试本页',async()=>{
         if(!confirm('确认使用原参数再次提交？'))return;
         await confirmedSubmission(retry,async()=>{
+          if(j.character_target?.names?.length){
+            try{
+              const {recheck}=await import('./character-loras.js');
+              await recheck(j.character_target);
+            }catch(error){retry.disabled=false;throw error;}
+          }
           await submitPage({id:M.id(),retry:j.id,confirm:true});await jobsView();
         });
       });

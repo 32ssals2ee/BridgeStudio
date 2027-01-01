@@ -149,8 +149,12 @@ async function compatibility(model,names) {
   return '底模 '+model+' 的架构信息不足。';
 }
 
+export function uniqueNames(groups) {
+  return [...new Set(groups.flat().map(item=>path(item.name)))];
+}
+
 export async function review(target,groups,rev) {
-  const names=[...new Set(groups.flat().map(item=>path(item.name)))];
+  const names=uniqueNames(groups);
   if(!names.length)return;
   if(!target?.key)throw Error('请先在创作台选择已启用且可调模型和 CLIP 双权重的 LoRA 组');
   if(names.length>1000)throw Error('一次最多核对 1000 个不同的 LoRA，请分批选择页面');
