@@ -943,6 +943,106 @@ test('unified assets narrow capped archives and send only the selected library e
   assert.equal(h.sent[0].positive,expected);
 });
 
+test('creative extractor search sends case-insensitive mode on each page',async()=>{
+  const h=await assetPanel();
+  h.intercept=r=>{
+    if(r.name!=='entries'||!r.q)return null;
+    return r.cursor==='80'
+      ?{items:[{id:'b',library_id:'lib-b',library_name:'乙',seq:2,preview:'Second Case'}],total:2,next_cursor:null}
+      :{items:[{id:'a',library_id:'lib-a',library_name:'甲',seq:1,preview:'First Case'}],total:2,next_cursor:'80'};
+  };
+  await h.search('cAsE');
+  let request=h.requests.at(-1);
+  assert.deepEqual([request.q,request.ignore_case,request.limit],['cAsE','1','80']);
+  assert.deepEqual(h.entries().map(n=>n.title),['First Case']);
+  await h.find('加载更多抽取器条目').onclick();
+  request=h.requests.at(-1);
+  assert.deepEqual([request.q,request.cursor,request.ignore_case],['cAsE','80','1']);
+  assert.deepEqual(h.entries().map(n=>n.title),['First Case','Second Case']);
+  const entryRequests=h.requests.filter(x=>x.name==='entries').length;
+  await h.select('提示词预设');
+  await h.search('PROMPT 本地');
+  assert.deepEqual(h.entries().map(n=>n.title),['prompt 本地']);
+  assert.equal(h.requests.filter(x=>x.name==='entries').length,entryRequests);
+});
+
+test('late extractor details never replace another dialog or reopen after it closes',async()=>{
+  const h=await assetPanel();
+  const pending=[];
+  h.intercept=r=>r.name==='entry'?new Promise(resolve=>pending.push({r,resolve})):null;
+  let detail=h.find('marker-001').onclick();
+  await new Promise(setImmediate);
+  h.ctx.dialog('其他弹窗',h.ctx.el('p','','保留这个窗口'));
+  pending.shift().resolve({library_id:'a+b',id:'1',text:'迟到正文 A'});
+  await detail;
+  assert.equal(h.get('caption').textContent,'其他弹窗');
+  assert.match(h.text(h.get('body')),/保留这个窗口/);
+  assert.doesNotMatch(h.text(h.get('body')),/迟到正文 A/);
+  assert.equal(h.get('modal').open,true);
+  h.get('modal').close();
+  detail=h.find('marker-002').onclick();
+  await new Promise(setImmediate);
+  h.ctx.dialog('短暂弹窗',h.ctx.el('p','','关闭'));
+  h.get('modal').close();
+  pending.shift().resolve({library_id:'a+b',id:'2',text:'迟到正文 B'});
+  await detail;
+  assert.equal(h.get('modal').open,false);
+  assert.doesNotMatch(h.text(h.get('body')),/迟到正文 B/);
+  detail=h.find('marker-005').onclick();
+  await new Promise(setImmediate);
+  pending.shift().resolve({library_id:'a+b',id:'5',text:'正常详情 E'});
+  await detail;
+  assert.equal(h.get('modal').open,true);
+  assert.match(h.text(h.get('body')),/正常详情 E/);
+  h.get('modal').close();
+  const earlier=h.find('marker-003').onclick();
+  const later=h.find('marker-004').onclick();
+  await new Promise(setImmediate);
+  assert.equal(pending.length,2);
+  pending[1].resolve({library_id:'a+b',id:'4',text:'稍后点击'});
+  await later;
+  pending[0].resolve({library_id:'a+b',id:'3',text:'更早点击'});
+  await earlier;
+  assert.equal(h.get('modal').open,true);
+  assert.match(h.text(h.get('body')),/稍后点击/);
+  assert.doesNotMatch(h.text(h.get('body')),/更早点击/);
+});
+
+test('aborted workflow detail stops before requesting the live draft or opening its picker',async()=>{
+  const h=await studioHarness({}, {available:()=>false,cursor:()=>null,take:()=>null,list:()=>[],send:()=>{}});
+  const api=h.ctx.BridgeSDK.api;
+  let finishCatalog;
+  h.ctx.BridgeSDK.api=async(path,...args)=>{
+    if(path==='/api/workflows')return new Promise(resolve=>finishCatalog=resolve);
+    return api(path,...args);
+  };
+  const first=new AbortController();
+  const pending=h.ctx.workflowPicker(null,first.signal);
+  first.abort();
+  finishCatalog({workflows:[{id:'wf',name:'工作流'}]});
+  await pending;
+  assert.ok(!h.get('modal').open);
+  let finishCurrent,catalogCalls=0;
+  h.ctx.BridgeSDK.api=async path=>{
+    assert.equal(path,'/api/workflows');
+    catalogCalls++;
+    return {workflows:[{id:'wf',name:'工作流'}]};
+  };
+  h.ctx.BridgeSDK.BridgeChannel.prototype.request=async action=>{
+    assert.equal(action,'creative.current');
+    return new Promise(resolve=>finishCurrent=resolve);
+  };
+  const second=new AbortController();
+  const late=h.ctx.workflowPicker(null,second.signal);
+  await new Promise(setImmediate);
+  assert.equal(typeof finishCurrent,'function');
+  second.abort();
+  finishCurrent({workflow:'wf'});
+  await late;
+  assert.equal(catalogCalls,1);
+  assert.ok(!h.get('modal').open);
+});
+
 test('material paging binds the search to its scope and rejects a different recipe revision or archive',async()=>{
   const {ctx}=await studioHarness();loadStudioLibrary(ctx);
   const calls=[];
@@ -1491,4 +1591,392 @@ test('workflow chat locks changes while binding and drops a closed turn before i
   state.current={version:'2'};
   finishPoll();await second.result;
   assert.equal(last('textarea').value,'new chat');
+});
+
+const characterNodes=node=>[node,...(node.children||[]).filter(child=>typeof child!=='string').flatMap(characterNodes)];
+const characterText=node=>typeof node==='string'?node:node.textContent??(node.children||[]).map(characterText).join(' ');
+const characterPlain=value=>JSON.parse(JSON.stringify(value));
+const characterFind=(root,predicate)=>characterNodes(root).find(predicate);
+const characterButton=(root,label)=>characterFind(root,node=>node.tag==='button'&&characterText(node).trim()===label);
+const characterTitled=(root,title)=>characterFind(root,node=>node.title===title);
+
+async function characterHarness(seed={}){
+  const fs=require('node:fs'),vm=require('node:vm');
+  const h=await studioHarness(seed.doc?{doc:structuredClone(seed.doc)}:{}),{ctx,S,get}=h;
+  Object.assign(ctx,{URLSearchParams,AbortController,AbortSignal});
+  ctx.document.createElementNS=(_,tag)=>ctx.document.createElement(tag);
+  const characters=fs.readFileSync(require.resolve('../plugins/creative_studio/static/characters.js'),'utf8');
+  const charactersModule=await import('data:text/javascript;base64,'+Buffer.from(characters).toString('base64'));
+  assert.equal(typeof charactersModule.mountCharacters,'function');
+  const html=fs.readFileSync(require.resolve('../plugins/creative_studio/static/index.html'),'utf8');
+  assert.doesNotMatch(html,/characters\.js/);
+  const library=fs.readFileSync(require.resolve('../plugins/creative_studio/static/library.js'),'utf8');
+  assert.match(library,/await import\('\.\/characters\.js'\)/);
+  vm.runInContext(characters.replace(/^export\s+function mountCharacters/m,'function mountCharacters'),ctx);
+  h.loads=0;h.loaderError=null;
+  ctx.__loadCharacters=async()=>{
+    h.loads++;
+    if(h.loaderError){const error=h.loaderError;h.loaderError=null;throw error;}
+    return {mountCharacters:ctx.mountCharacters};
+  };
+  vm.runInContext(library.replace("await import('./characters.js')",'await __loadCharacters()'),ctx);
+  h.saves=[];h.failNextSave=false;h.toasts=[];h.confirms=[];
+  const original=ctx.BridgeSDK.api;
+  ctx.BridgeSDK.api=async(path,options)=>{
+    if(!path.endsWith('/save'))return original(path,options);
+    const payload=JSON.parse(options.body);
+    h.saves.push(payload);
+    await Promise.resolve();
+    if(h.failNextSave){h.failNextSave=false;throw Error('save failed');}
+    return {rev:payload.rev+1};
+  };
+  ctx.confirm=message=>{h.confirms.push(message);return true;};
+  S.doc.characters??=[];S.doc.skills??=[];
+  if(seed.characters)S.doc.characters=structuredClone(seed.characters);
+  if(seed.expressions)S.doc.expressions=structuredClone(seed.expressions);
+  const tick=()=>new Promise(setImmediate);
+  const lib=()=>get('library'),body=()=>get('body'),modal=()=>get('modal');
+  const inputs=()=>characterNodes(body()).filter(node=>node.tag==='input'||node.tag==='textarea');
+  const selects=()=>characterNodes(body()).filter(node=>node.tag==='select');
+  const field=placeholder=>characterFind(body(),node=>node.placeholder===placeholder);
+  const alert=()=>get('dialogAlert').textContent||'';
+  const toast=()=>get('toast').textContent;
+  const visible=label=>characterButton(lib(),label);
+  const titled=title=>characterTitled(lib(),title);
+  const inModal=label=>characterButton(body(),label);
+  S.tool='角色';
+  await ctx.library();
+  await tick();
+  return Object.assign(h,{ctx,S,get,tick,lib,body,modal,inputs,selects,field,alert,toast,visible,titled,inModal});
+}
+
+test('character module loads on demand and expression edits cover overwrite, cancel, delete and undo',async()=>{
+  const h=await characterHarness({characters:[{id:'old',title:'旧角色',traits:'银发',clothes:['旧衣']}]});
+  assert.equal(h.loads,1);
+  assert.equal(Object.hasOwn(h.S.doc,'expressions'),false);
+  h.titled('旧角色').onclick();
+  assert.equal(h.get('caption').textContent,'旧角色');
+  assert.equal(h.selects().length,1);
+  h.modal().close();
+  const saveCount=label=>h.saves.filter(item=>item.label===label).length;
+
+  h.visible('新建表情').onclick();
+  let [name,text]=h.inputs();
+  name.value='';text.value='gentle smile';
+  await h.inModal('保存').onclick();
+  assert.match(h.alert(),/请填写表情名称/);
+  assert.equal(Object.hasOwn(h.S.doc,'expressions'),false);
+
+  name.value='微笑';text.value='gentle smile';
+  const firstSave=h.inModal('保存');
+  await Promise.all([firstSave.onclick(),firstSave.onclick()]);
+  await h.tick();
+  assert.equal(h.S.doc.expressions.length,1);
+  assert.deepEqual(characterPlain(h.S.doc.expressions[0]),{id:h.S.doc.expressions[0].id,title:'微笑',text:'gentle smile'});
+  assert.equal(saveCount('新增表情'),1);
+  assert.equal(h.modal().open,false);
+  const faceId=h.S.doc.expressions[0].id;
+
+  h.visible('新建表情').onclick();
+  [name,text]=h.inputs();
+  name.value=' 微笑 ';text.value='new smile';
+  h.ctx.confirm=message=>{h.confirms.push(message);return false;};
+  await h.inModal('保存').onclick();
+  assert.equal(h.S.doc.expressions.length,1);
+  assert.equal(h.S.doc.expressions[0].text,'gentle smile');
+  assert.equal(h.modal().open,true);
+  assert.equal(saveCount('更新表情'),0);
+  h.ctx.confirm=message=>{h.confirms.push(message);return true;};
+  await h.inModal('保存').onclick();
+  await h.tick();
+  assert.equal(h.S.doc.expressions.length,1);
+  assert.equal(h.S.doc.expressions[0].id,faceId);
+  assert.equal(h.S.doc.expressions[0].text,'new smile');
+  assert.equal(saveCount('更新表情'),1);
+  assert.match(h.confirms.at(-1),/覆盖已有表情/);
+
+  await h.visible('撤销更新表情').onclick();
+  await h.tick();
+  assert.equal(h.S.doc.expressions[0].text,'gentle smile');
+  assert.equal(saveCount('撤销更新表情'),1);
+
+  h.titled('编辑表情微笑').onclick();
+  [name,text]=h.inputs();
+  name.value='不要保存';text.value='discard';
+  h.get('close').onclick();
+  assert.equal(h.modal().open,false);
+  assert.deepEqual(characterPlain(h.S.doc.expressions[0]),{id:faceId,title:'微笑',text:'gentle smile'});
+
+  h.ctx.confirm=message=>{h.confirms.push(message);return false;};
+  h.titled('编辑表情微笑').onclick();
+  await h.inModal('删除').onclick();
+  assert.equal(h.S.doc.expressions.length,1);
+  assert.equal(h.modal().open,true);
+  h.ctx.confirm=()=>true;
+  await h.inModal('删除').onclick();
+  await h.tick();
+  assert.deepEqual(characterPlain(h.S.doc.expressions),[]);
+  await h.visible('撤销删除表情').onclick();
+  await h.tick();
+  assert.deepEqual(characterPlain(h.S.doc.expressions),[{id:faceId,title:'微笑',text:'gentle smile'}]);
+});
+
+test('character variants are editable, preserve fixed traits and apply only selected choices',async()=>{
+  const actor={id:'hero',title:'岚',ip:'雾城',traits:'银色长发，绿瞳',clothes:['校服','斗篷'],lora:'',
+    variants:{hair:['短发','双马尾'],age:['少女','成年'],accessories:['眼镜'],other:['持剑']}};
+  const face={id:'smile',title:'微笑',text:'gentle smile'};
+  const h=await characterHarness({characters:[actor],expressions:[face]});
+
+  h.titled('编辑岚').onclick();
+  let hair=h.field('发型，每行一项');
+  assert.equal(hair.value,'短发\n双马尾');
+  hair.value='短发\n\n双马尾\n短发';
+  h.get('close').onclick();
+  assert.deepEqual(characterPlain(h.S.doc.characters[0].variants.hair),['短发','双马尾']);
+
+  h.titled('编辑岚').onclick();
+  h.field('发型，每行一项').value='短发\n\n双马尾\n短发';
+  h.field('装饰，每行一项').value='眼镜\n围巾\n眼镜';
+  h.failNextSave=true;
+  await h.inModal('保存').onclick();
+  assert.deepEqual(characterPlain(h.S.doc.characters[0].variants.hair),['短发','双马尾']);
+  assert.equal(h.modal().open,true);
+  assert.equal(h.inModal('保存').disabled,false);
+  h.saves.pop();
+  await h.inModal('保存').onclick();
+  await h.tick();
+  assert.equal(h.modal().open,false);
+  assert.equal(h.S.doc.characters[0].traits,'银色长发，绿瞳');
+  assert.deepEqual(characterPlain(h.S.doc.characters[0].clothes),['校服','斗篷']);
+  assert.deepEqual(characterPlain(h.S.doc.characters[0].variants),{hair:['短发','双马尾'],age:['少女','成年'],
+    accessories:['眼镜','围巾'],other:['持剑']});
+
+  h.titled('岚').onclick();
+  let picks=h.selects();
+  assert.equal(picks.length,6);
+  picks[0].value='双马尾';await picks[0].onchange();
+  picks[1].value='少女';await picks[1].onchange();
+  picks[3].value='持剑';await picks[3].onchange();
+  picks[4].value='斗篷';await picks[4].onchange();
+  picks[5].value='smile';await picks[5].onchange();
+  assert.equal(characterFind(h.body(),node=>node.tag==='pre').textContent,
+    '岚, 银色长发，绿瞳, 双马尾, 少女, 持剑, 斗篷, gentle smile');
+  h.modal().close();
+  assert.equal(h.S.p.sections.length,3);
+
+  h.titled('岚').onclick();
+  assert.deepEqual(characterPlain(h.selects().map(node=>node.value)),['','','','','','']);
+  picks=h.selects();
+  for(const [index,value] of [[0,'双马尾'],[1,'少女'],[3,'持剑'],[4,'斗篷'],[5,'smile']]){
+    picks[index].value=value;await picks[index].onchange();
+  }
+  const insert=h.inModal('插入本页');
+  await Promise.all([insert.onclick(),insert.onclick()]);
+  await h.tick();
+  assert.equal(h.S.p.sections.length,4);
+  const section=h.S.p.sections.at(-1);
+  assert.equal(section.title,'角色 · 岚');
+  assert.equal(section.text,'岚, 银色长发，绿瞳, 双马尾, 少女, 持剑, 斗篷, gentle smile');
+  assert.deepEqual(characterPlain(section.characterUse),{id:'hero',hair:'双马尾',age:'少女',other:'持剑',clothes:'斗篷',expressionId:'smile'});
+  assert.equal(Object.hasOwn(section.characterUse,'accessories'),false);
+  assert.equal(Object.hasOwn(section,'expressionId'),false);
+  assert.match(require('../plugins/creative_studio/static/model.js').positive(h.S.s,h.S.p),/双马尾.*gentle smile/);
+
+  await h.visible('撤销插入角色').onclick();
+  await h.tick();
+  assert.equal(h.S.p.sections.length,3);
+
+  h.titled('岚').onclick();
+  picks=h.selects();
+  for(const [index,value] of [[0,'双马尾'],[1,'少女'],[3,'持剑'],[4,'斗篷'],[5,'smile']]){
+    picks[index].value=value;await picks[index].onchange();
+  }
+  await h.inModal('插入本页').onclick();
+  await h.tick();
+  const inserted=h.S.p.sections.at(-1),id=inserted.id;
+  h.titled('岚').onclick();
+  assert.equal(h.inModal('更新本页角色')!=null,true);
+  h.selects()[0].value='短发';
+  await h.selects()[0].onchange();
+  await h.inModal('更新本页角色').onclick();
+  await h.tick();
+  assert.equal(h.S.p.sections.length,4);
+  assert.equal(h.S.p.sections.at(-1).id,id);
+  assert.match(h.S.p.sections.at(-1).text,/银色长发，绿瞳, 短发/);
+  assert.equal(h.S.p.sections.at(-1).characterUse.hair,'短发');
+});
+
+test('character use reports missing sources safely and refuses to overwrite locked sections',async()=>{
+  const actor={id:'hero',title:'岚',traits:'银发',clothes:['斗篷'],
+    variants:{hair:['短发'],accessories:['眼镜']}};
+  const face={id:'smile',title:'微笑',text:'gentle smile'};
+  const h=await characterHarness({characters:[actor],expressions:[face]});
+  h.titled('岚').onclick();
+  let picks=h.selects();
+  for(const [index,value] of [[0,'短发'],[1,'眼镜'],[2,'斗篷'],[3,'smile']]){
+    picks[index].value=value;await picks[index].onchange();
+  }
+  await h.inModal('插入本页').onclick();
+  await h.tick();
+  const target=h.S.p.sections.at(-1);
+  assert.deepEqual(characterPlain(target.characterUse),{id:'hero',hair:'短发',accessories:'眼镜',clothes:'斗篷',expressionId:'smile'});
+
+  h.S.doc.characters[0].variants.hair=['双马尾'];
+  delete h.S.doc.expressions;
+  await h.ctx.library();
+  assert.match(characterText(h.lib()),/本页引用的角色或表情已移除/);
+  h.titled('岚').onclick();
+  assert.ok(h.selects().some(node=>node.value==='短发'));
+  assert.ok(h.selects().some(node=>node.value==='smile'));
+  assert.ok(characterNodes(h.body()).some(node=>node.className==='hint'&&/发型.*已移除/.test(node.textContent)));
+  assert.ok(characterNodes(h.body()).some(node=>node.className==='hint'&&/表情.*已移除/.test(node.textContent)));
+  const before=JSON.stringify(target);
+  await h.inModal('更新本页角色').onclick();
+  assert.equal(JSON.stringify(target),before);
+  assert.match(h.alert(),/已移除/);
+
+  const missingHair=h.selects().find(node=>node.value==='短发');
+  missingHair.value='双马尾';await missingHair.onchange();
+  const missingFace=h.selects().find(node=>node.value==='smile');
+  missingFace.value='';await missingFace.onchange();
+  await h.inModal('更新本页角色').onclick();
+  await h.tick();
+  assert.deepEqual(characterPlain(h.S.p.sections.at(-1).characterUse),{id:'hero',hair:'双马尾',accessories:'眼镜',clothes:'斗篷'});
+  assert.equal(Object.hasOwn(h.S.p.sections.at(-1).characterUse,'expressionId'),false);
+
+  h.S.p.sections.at(-1).locked=true;
+  h.titled('岚').onclick();
+  picks=h.selects();
+  picks[0].value='双马尾';await picks[0].onchange();
+  const lockedText=h.S.p.sections.at(-1).text;
+  await h.inModal('更新本页角色').onclick();
+  assert.equal(h.S.p.sections.at(-1).text,lockedText);
+  assert.equal(h.S.p.sections.at(-1).locked,true);
+
+  h.S.doc.characters=[];
+  await h.ctx.library();
+  assert.match(characterText(h.lib()),/本页引用的角色或表情已移除/);
+  assert.equal(h.S.p.sections.at(-1).text,lockedText);
+});
+
+test('expression one-click sections are independent, replaceable and scoped to the page',async()=>{
+  const h=await characterHarness({expressions:[
+    {id:'smile',title:'微笑',text:'gentle smile'},
+    {id:'cry',title:'哭泣',text:'tears'}]});
+  h.titled('应用表情 · 微笑').onclick();
+  await h.tick();
+  let section=h.S.p.sections.at(-1);
+  assert.equal(h.S.p.sections.length,4);
+  assert.equal(section.expressionId,'smile');
+  assert.equal(section.title,'表情 · 微笑');
+  assert.equal(section.text,'gentle smile');
+  assert.equal(Object.hasOwn(section,'characterUse'),false);
+  assert.match(require('../plugins/creative_studio/static/model.js').positive(h.S.s,h.S.p),/gentle smile/);
+  assert.match(h.titled('应用表情 · 微笑').className,/active/);
+  const sectionId=section.id;
+  h.titled('应用表情 · 哭泣').onclick();
+  await h.tick();
+  section=h.S.p.sections.at(-1);
+  assert.equal(h.S.p.sections.length,4);
+  assert.equal(section.id,sectionId);
+  assert.equal(section.expressionId,'cry');
+  assert.equal(section.title,'表情 · 哭泣');
+  assert.equal(section.text,'tears');
+
+  section.title='自定义表情段';section.translation='old';
+  await h.ctx.library();
+  h.titled('应用表情 · 微笑').onclick();
+  await h.tick();
+  section=h.S.p.sections.at(-1);
+  assert.equal(section.title,'自定义表情段');
+  assert.equal(section.expressionId,'smile');
+  assert.equal(Object.hasOwn(section,'translation'),false);
+
+  section.text='manual edit';
+  await h.ctx.library();
+  h.ctx.confirm=message=>{h.confirms.push(message);return false;};
+  h.titled('应用表情 · 哭泣').onclick();
+  assert.equal(section.text,'manual edit');
+  assert.equal(section.expressionId,'smile');
+  h.ctx.confirm=()=>true;
+  h.titled('应用表情 · 哭泣').onclick();
+  await h.tick();
+  section=h.S.p.sections.at(-1);
+  assert.equal(section.text,'tears');
+  assert.equal(section.expressionId,'cry');
+  assert.match(h.confirms.at(-1),/确认用当前选择覆盖/);
+
+  section.locked=true;
+  const locked=JSON.stringify(section);
+  await h.titled('应用表情 · 微笑').onclick();
+  assert.equal(JSON.stringify(section),locked);
+  section.locked=false;
+
+  const second=require('../plugins/creative_studio/static/model.js').page('第二页');
+  h.S.s.pages.push(second);
+  const stale=h.titled('应用表情 · 微笑');
+  h.ctx.go(h.S.s,second);
+  await h.tick();
+  await stale.onclick();
+  assert.equal(second.sections.length,3);
+  await h.ctx.library();
+  h.titled('应用表情 · 微笑').onclick();
+  await h.tick();
+  assert.equal(second.sections.length,4);
+  assert.equal(second.sections.at(-1).expressionId,'smile');
+  assert.equal(h.S.s.pages[0].sections.at(-1).expressionId,'cry');
+
+  delete h.S.doc.expressions;
+  await h.ctx.library();
+  assert.match(characterText(h.lib()),/本页引用的角色或表情已移除/);
+  assert.equal(h.S.s.pages[0].sections.at(-1).text,'tears');
+  assert.equal(second.sections.at(-1).text,'gentle smile');
+});
+
+test('creative prompt import carries section identities and rejects overflow atomically',()=>{
+  const model=require('../plugins/creative_studio/static/model.js');
+  const s=model.series('x'),page=s.pages[0],doc={series:[s]};
+  model.importPrompts(doc,s,page,[{position:1,title:'角色 · 甲',text:'甲, 短发',
+    characterUse:{id:'c1',hair:'短发',expressionId:'e1'}}],false);
+  model.importPrompts(doc,s,page,[{position:2,title:'表情 · 笑',text:'smile',expressionId:'e1'}],false);
+  assert.deepEqual(characterPlain(page.sections.at(-2).characterUse),{id:'c1',hair:'短发',expressionId:'e1'});
+  assert.equal(Object.hasOwn(page.sections.at(-2),'expressionId'),false);
+  assert.equal(page.sections.at(-1).expressionId,'e1');
+  assert.equal(Object.hasOwn(page.sections.at(-1),'characterUse'),false);
+  assert.match(model.positive(s,page),/甲, 短发/);
+
+  const count=page.sections.length,bytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+  doc.extra='x'.repeat(8*1024*1024-bytes(doc)-20);
+  assert.throws(()=>model.importPrompts(doc,s,page,[{position:3,title:'超限',text:'x'.repeat(256)}],false),/8 MiB/);
+  assert.equal(page.sections.length,count);
+});
+
+test('reopened studio restores expression and character markers without losing page text',async()=>{
+  const actor={id:'hero',title:'岚',traits:'银发',clothes:['斗篷'],variants:{hair:['短发']}};
+  const face={id:'smile',title:'微笑',text:'gentle smile'};
+  const h=await characterHarness({characters:[actor],expressions:[face]});
+  h.titled('应用表情 · 微笑').onclick();
+  await h.tick();
+  h.titled('岚').onclick();
+  h.selects()[0].value='短发';
+  await h.selects()[0].onchange();
+  await h.inModal('插入本页').onclick();
+  await h.tick();
+  await h.ctx.flush();
+  const saved=characterPlain(h.S.doc);
+  assert.equal(saved.series[0].pages[0].sections.at(-1).characterUse.hair,'短发');
+
+  const reopened=await characterHarness({doc:saved});
+  const page=reopened.S.p;
+  assert.equal(page.sections.at(-1).characterUse.id,'hero');
+  assert.equal(page.sections.at(-2).expressionId,'smile');
+  assert.match(require('../plugins/creative_studio/static/model.js').positive(reopened.S.s,page),
+    /gentle smile\n岚, 银发, 短发/);
+  assert.match(reopened.titled('应用表情 · 微笑').className,/active/);
+  reopened.titled('岚').onclick();
+  assert.ok(reopened.inModal('更新本页角色'));
+  assert.equal(reopened.selects()[0].value,'短发');
+  reopened.modal().close();
+  reopened.titled('编辑岚').onclick();
+  assert.equal(reopened.field('发型，每行一项').value,'短发');
 });

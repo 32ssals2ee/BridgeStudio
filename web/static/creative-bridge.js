@@ -1,7 +1,7 @@
 /* Same-origin request channel for the active workshop only. */
 (function(){
   'use strict';
-  let ticket='', snapshot='', generation=-1, stackPreview;
+  let ticket='', snapshot='', generation=-1, stackPreview, outfitPreview;
   function transferredTrigger(trigger){
     const words=list=>Array.isArray(list)&&list.length<=128&&list.every(word=>
       typeof word==='string'&&word.trim()&&word.length<=256&&!/[,，\r\n\0]/.test(word));
@@ -34,6 +34,56 @@
        control.closest('[data-fkey][hidden]'))return null;
     return {control,target:[key,node,port]};
   }
+  function applyOutfit(preview,source,positive,negative){
+    const draft=window.MimiDraft;
+    draft.checkPreview(preview);
+    const target=negativeField(state.detail,currentVariant(state.detail));
+    if(negative && !target)throw Error('当前模式没有唯一可写的反向提示词字段，请核对工作流');
+    const last=preview.content.wardrobe;
+    const restore=target && last?.negative && last.negative===target.control.value && last.slot===target.target[0];
+    const before=restore?last.before:target?.control.value;
+    const params=mappedPrompts({positive,negative:negative || (restore?before:undefined)});
+    const wardrobe={...source};
+    if(negative)Object.assign(wardrobe,{negative,before,slot:target.target[0]});
+    draft.apply({params,wardrobe},preview);
+    toast('已回填角色服装，可撤回');
+  }
+  const wardrobeOpen=document.getElementById('wardrobeOpen');
+  if(wardrobeOpen)wardrobeOpen.onclick=async()=>{
+    const bus=window.agentBridgePanels;
+    if(wardrobeOpen.disabled || wardrobeOpen.hidden || !bus?.localAdmin?.())return;
+    wardrobeOpen.disabled=true;
+    const turn=bus.generation(), instance=document.getElementById('instanceSel')?.value;
+    const current=()=>bus.localAdmin() && !wardrobeOpen.hidden && turn===bus.generation() &&
+      !state.sending && !state.loading && instance===document.getElementById('instanceSel')?.value;
+    const popup=document.createElement('dialog');
+    try{
+      if(!current() || !state.detail?.prompt_slot)throw Error('请先选择带有正向输入的工作流');
+      const preview=window.MimiDraft.snapshot();
+      const [module,data]=await Promise.all([import('/plugin/creative_studio/wardrobe.js'),post('/api/creative_studio/wardrobe')]);
+      if(!current())throw Error('工作流或面板已变化，请重新选衣');
+      const saved=preview.content.wardrobe;
+      popup.className='plugin-detail-dialog';
+      popup.setAttribute('aria-label','角色服装');
+      const close=document.createElement('button'), root=document.createElement('div');
+      close.type='button';close.textContent='关闭';close.onclick=()=>popup.close();
+      popup.append(close,root);
+      popup.onclose=()=>popup.remove();
+      module.mountWardrobe(root,{...data,actorId:saved?.actorId,initial:saved?.look,
+        actions:({actor,look,positive,negative})=>[{
+          title:'穿戴到当前草稿',primary:true,async run(){
+            if(!confirm('写入 '+state.wf+' 的本次草稿？将替换正向正文和本次提供的反向词。'))return;
+            await post('/api/creative_studio/wardrobe',{rev:data.rev});
+            if(!popup.open || !current())throw Error('工作流或面板已变化，请重新选衣');
+            applyOutfit(preview,{actorId:actor.id,rev:data.rev,look},positive,negative);
+            popup.close();
+          }
+        }]});
+      document.body.append(popup);
+      popup.showModal();
+    }catch(error){popup.remove();toast(error.message);}
+    finally{wardrobeOpen.disabled=false;}
+  };
   // A replaced workflow document needs a snapshot. A parked one still owns its live draft.
   const drafts=new Map();
   let transfer=null, cursor=null;
@@ -140,6 +190,7 @@
       if(m.action==='creative.inspect'){
         const stack=state.loraStack?checkedLoraStack(state.loraStack):null;
         stackPreview=m.editStack ? window.MimiDraft.snapshot() : null;
+        outfitPreview=m.wardrobe ? {draft:window.MimiDraft.snapshot(),instance:document.getElementById('instanceSel')?.value} : null;
         stack?.forEach((row,i)=>{
           const {version}=state.loraStack[i];
           if(version)row.version=version;
@@ -201,10 +252,23 @@
       }
       ticket='';stackPreview=null;
       if(typeof m.text!=='string'||typeof m.negative!=='string') throw Error('提示词格式无效');
+      if(m.wardrobe){
+        const preview=outfitPreview, turn=generation;
+        outfitPreview=null;
+        if(!preview || !Number.isSafeInteger(m.wardrobe.rev))throw Error('请重新确认服装来源');
+        await post('/api/creative_studio/wardrobe',{rev:m.wardrobe.rev});
+        if(turn!==bus.generation() || active(frame.contentDocument)!=='creative_studio' ||
+           preview.instance!==document.getElementById('instanceSel')?.value)
+          throw Error('工作流或面板已变化，请重新选衣');
+        applyOutfit(preview.draft,m.wardrobe,m.text,m.negative);
+        reply({ok:true});bus.openTab('gen');return;
+      }
+      outfitPreview=null;
       const replace=m.negative.trim()!=='';
       if(replace&&!negative)throw Error('当前模式没有唯一可写的反向提示词字段，请核对工作流');
       const prompts=mappedPrompts({positive:m.text,negative:replace?m.negative:undefined});
       saveUndo();
+      if(typeof draftLinks!=='undefined')delete draftLinks.wardrobe;
       document.getElementById('positive').value=prompts[slot];
       if(replace){
         setField(negative.control,prompts[negativeTarget[0]]);

@@ -7,7 +7,7 @@ function workflowPage(){
   const params={};
   if(layout||S.p.width)params.width=layout?.width??S.p.width;
   if(layout||S.p.height)params.height=layout?.height??S.p.height;
-  return {title:S.p.title,positive:layout?M.positive(S.s,S.p):output(),negative:S.p.negative,layout,params};
+  return {title:S.p.title,positive:layout?M.positive(S.s,S.p):output(),negative:M.negative(S.p),layout,params};
 }
 
 async function workflowDestination(data,verify){

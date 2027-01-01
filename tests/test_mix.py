@@ -136,6 +136,44 @@ class MixTests(unittest.TestCase):
             bodies = [self.call('extractor/v1/entry', library=lib, id=row['id'])['text'] for row in rows]
             self.assertEqual(bodies, ['paper\n舟', r'\n', 'plain', '"quoted" text'])
 
+    def test_entries_optional_ignore_case_stays_page_stable_and_default_exact(self):
+        result = self.call(
+            'extractor/v1/import',
+            dict(
+                filename='case.ndjson',
+                text='MiXeD nEeDlE first\nNEEDLE second\nunmatched row',
+                apply=True,
+            ),
+        )
+        library = result['library_id']
+        exact = self.call('extractor/v1/entries', library=library, q='needle', limit=1)
+        explicit_exact = self.call(
+            'extractor/v1/entries', library=library, q='needle', limit=1, ignore_case=0
+        )
+        self.assertEqual((exact['total'], exact['items']), (0, []))
+        self.assertEqual((explicit_exact['total'], explicit_exact['items']), (0, []))
+        first = self.call(
+            'extractor/v1/entries',
+            library=library,
+            q='needle',
+            limit=1,
+            ignore_case=1,
+        )
+        second = self.call(
+            'extractor/v1/entries',
+            library=library,
+            q='needle',
+            cursor=first['next_cursor'],
+            limit=1,
+            ignore_case=1,
+        )
+        self.assertEqual((first['total'], first['next_cursor']), (2, 1))
+        self.assertEqual((second['total'], second['next_cursor']), (2, None))
+        self.assertNotEqual(first['items'][0]['id'], second['items'][0]['id'])
+        row = first['items'][0]
+        detail = self.call('extractor/v1/entry', library=row['library_id'], id=row['id'])
+        self.assertRegex(detail['text'], r'(?i)needle')
+
     def test_mixed_index_and_preview_drift(self):
         batch = self.preview()
         self.assertTrue(all(job['scope'] == 'a' * 24 for job in batch['jobs']))

@@ -96,6 +96,7 @@ function saveUndo(data=draft()){
 }
 function resetDesk(){
   delete draftLinks.draw;
+  delete draftLinks.wardrobe;
   state.autoTriggers=false;state.componentChanges={};
   renderParams(state.detail);renderLoraMini(state.detail);
 }
@@ -108,6 +109,7 @@ $('#clearDraft').onclick=()=>{
   if(!state.detail)return;
   saveUndo();$('#positive').value='';$('#negative').value='';setEmptyNegative();
   delete draftLinks.draw;
+  delete draftLinks.wardrobe;
   document.querySelectorAll('#promptParts textarea').forEach(el=>{ if(!el.closest('[hidden]'))el.value=''; });
 };
 $('#resetFields').onclick=()=>{
@@ -160,7 +162,7 @@ async function studio(op,data){
 window.MimiDraft=(()=>{
   'use strict';
   const isMap=value=>value!==null && typeof value==='object' && !Array.isArray(value);
-  const links=['materials','references','selected','draw'];
+  const links=['materials','references','selected','draw','wardrobe'];
   let previews=new WeakMap();
   let current, loading, writing, timer, status, initialized=false;
   let requested='main', generation=0, blocked, failedInput;
@@ -617,11 +619,18 @@ window.MimiDraft=(()=>{
     if(Object.hasOwn(patch,'params')){
       if(!state.detail) throw Error('请先选择工作流');
       restoreParams(local,patch.params,true);
+      if(Object.hasOwn(patch.params,state.detail.prompt_slot))delete local.links.wardrobe;
     }
     if(Object.hasOwn(patch,'loraDrafts')) local.loraDrafts=recallLoras(patch.loraDrafts,patch.params??{});
     for(const key of links){
       if(!Object.hasOwn(patch,key)) continue;
       const value=patch[key];
+      if(key==='wardrobe'){
+        if(!isMap(value)||!isMap(value.look)||!value.actorId||!value.look.setId||!Number.isSafeInteger(value.rev))
+          throw Error('角色服装来源无效，请重新选衣');
+        local.links.wardrobe=structuredClone(value);
+        continue;
+      }
       if(key==='draw'){
         if(value===null) delete local.links.draw;
         else local.links.draw=singleDraw(value);

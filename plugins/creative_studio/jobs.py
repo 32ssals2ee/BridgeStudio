@@ -8,7 +8,7 @@ from agentbridge import MAX_PROMPT_CHARS, config, plugins, registry
 from agentbridge.comfy import ComfyClient
 from agentbridge.output import CliError
 from agentbridge.services import batch_snapshot, run_api
-from .workspace import encode, ident, require, text, find_page, positive
+from .workspace import encode, ident, require, text, find_page, positive, page_negative
 
 
 def negative_target(spec, variant):
@@ -215,7 +215,7 @@ class Jobs:
             target = negative_target(spec, variant)
             if p.get('negative_target') is not None:
                 require(p['negative_target'] == target, '反向提示词映射已变化，请重新预览')
-            negative = page.get('negative', '')
+            negative = page_negative(page)
             if binding or negative.strip():
                 graph = registry.load_graph(spec, params)
             if binding:
