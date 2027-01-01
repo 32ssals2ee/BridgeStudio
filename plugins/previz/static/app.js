@@ -980,6 +980,7 @@
     $('toggleSidebarBtn').addEventListener('click', () => $('inspectorSidebar').classList.toggle('open'));
     $('topMossResSelect').addEventListener('change', (e) => syncMossRes(e.target.value));
     $('mossResSelect').addEventListener('change', (e) => syncMossRes(e.target.value));
+    $('compositionBtn').addEventListener('click', openComposition);
     $('openMossBtn').addEventListener('click', () => { $('exportModal').hidden = false; switchExportTab('moss'); });
     $('openExportBtn').addEventListener('click', () => { $('exportModal').hidden = false; switchExportTab('image'); });
     // tabs
@@ -1190,6 +1191,7 @@
 
   function onKeyDown(e) {
     if (e.defaultPrevented || e.target?.closest?.('#shelfLightbox')) return;
+    if ($('compositionPanel')?.open) return;
     const s = engine.state;
     if (e.key === 'Escape') {
       if (activeGizmoAxis && draggingObj && dragStartObjPos) { Object.assign(draggingObj, dragStartObjPos); activeGizmoAxis = null; engine.ui.activeGizmoAxis = null; draggingObj = null; pointerDown = false; syncSceneObjectUI(); render(); }
@@ -1876,6 +1878,8 @@
       window.BridgeSDK.onUnauthorized(() => {
         role = { admin: false, localAdmin: false, viewer: true };
         disableWorkflow?.();
+        $('compositionPanel')?.close();
+        $('compositionBtn').disabled = true;
         applyRole();
         notice('会话已过期或登录失效：写操作已禁用，请重新登录。');
       });
@@ -1920,6 +1924,57 @@
     const scene = { layout, camera: renderer.buildAiCameraPrompt() };
     if (output) scene.output = output;
     return { scene, renderer, options: { ...options, width, height }, rendering: new Set() };
+  }
+
+  function openComposition() {
+    if ($('compositionPanel')) return;
+    const panel = h('dialog', 'composition-panel');
+    panel.id = 'compositionPanel';
+    panel.setAttribute('aria-label', '构成观察');
+    const bar = h('div', 'composition-bar');
+    const back = h('button', 'btn', '← 返回三维');
+    const info = h('span', '', '正在读取预演快照…');
+    const view = document.createElement('iframe');
+    view.title = '平面构成与成图对照';
+    const fail = () => {
+      if (!panel.open) return;
+      clearTimeout(timer);
+      view.remove();
+      info.textContent = '构成观察加载失败，请返回三维后重试。';
+    };
+    const timer = setTimeout(fail, 12000);
+    back.onclick = () => panel.close();
+    panel.onclose = () => {
+      clearTimeout(timer);
+      panel.remove();
+    };
+    bar.append(back, info);
+    panel.append(bar);
+    document.body.append(panel);
+    panel.showModal();
+    view.addEventListener('load', () => {
+      if (!panel.open || !view.isConnected) return;
+      clearTimeout(timer);
+      try {
+        const { scene, renderer, options } = freezeWorkflowScene('layout');
+        const image = exportCanvas(renderer, { ...options, transparent: false, renderMode: 'standard', bboxOverlay: false });
+        const { width, height, items } = scene.layout;
+        // A thin object at the right/bottom edge can collapse after snap16 + clamp.
+        const boxes = items.filter(({ bbox: [x, y, r, b] }) => x < r && y < b)
+          .map(({ sourceId, name, label, bbox }) => ({ sourceId, name, type: label, bbox }));
+        view.contentWindow.show({ image, layout: { width, height, items: boxes } });
+        view.contentDocument.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+          event.preventDefault();
+          panel.close();
+        });
+        const skipped = items.length - boxes.length;
+        const warning = skipped ? ` · 已跳过 ${skipped} 个无面积编译框` : '';
+        info.textContent = `构成观察 · ${width} × ${height} · MOSS 画幅快照${warning} · 返回即清除试色和对照，不写回工程`;
+      } catch { fail(); }
+    }, { once: true });
+    view.src = './composition/index.html';
+    panel.append(view);
   }
 
   async function workflowPng({ renderer, options }, mode) {
@@ -2030,6 +2085,8 @@
       const m=ev.data;
       if(ev.source!==window.parent || ev.origin!==location.origin || m?.ticket!==ticket) return;
       if(m.type==='scene.load' && !restoring) {
+        // The creative parent reuses this iframe across pages; never carry a proof across scenes.
+        $('compositionPanel')?.close();
         push(true);restoring=true;
         try{
           const project=m.project ? (await api('/api/previz/v1/validate',{

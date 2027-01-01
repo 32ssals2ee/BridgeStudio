@@ -64,32 +64,92 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
   let nextId = 0;
   const location = { origin: 'http://localhost', search };
   const listeners = {};
-  function element() {
+  const created = [];
+  function element(tag = 'div') {
     const events = {};
-    return {
-      ...fakeCanvas(), style: {}, dataset: {}, value: '', children: [], isConnected: true,
-      classList: { add() {}, remove() {}, toggle() {} },
+    const classes = new Set();
+    const node = {
+      ...fakeCanvas(), tag, id: '', className: '', title: '', src: '', textContent: '',
+      style: {setProperty() {}}, dataset: {}, value: '', children: [], disabled: false,
+      hidden: false, checked: false, isConnected: true, removed: false, open: false, attributes: {},
+      classList: {
+        add(...names) { names.forEach(name => classes.add(name)); },
+        remove(...names) { names.forEach(name => classes.delete(name)); },
+        toggle(name, force) {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name); else classes.delete(name);
+          return on;
+        },
+        contains(name) { return classes.has(name); },
+      },
       get firstChild() { return this.children[0] || null; },
-      appendChild(child) { this.children.push(child); this.lastChild = child; child.parentNode = this; return child; },
+      get lastChild() { return this.children[this.children.length - 1] || null; },
+      get firstElementChild() {
+        return this.children.find(child => child && typeof child === 'object') || null;
+      },
+      get lastElementChild() {
+        return [...this.children].reverse().find(child => child && typeof child === 'object') || null;
+      },
+      appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
       append(...children) { for (const child of children) this.appendChild(child); },
-      removeChild(child) { const index = this.children.indexOf(child); if (index >= 0) this.children.splice(index, 1); },
-      setAttribute() {}, querySelectorAll: () => [],
+      removeChild(child) {
+        const index = this.children.indexOf(child);
+        if (index >= 0) this.children.splice(index, 1);
+        if (child) child.parentNode = null;
+      },
+      replaceChildren(...children) { this.children = []; this.append(...children); },
+      remove() {
+        const parent = this.parentNode;
+        if (parent) parent.removeChild(this);
+        const disconnect = value => {
+          if (!value || typeof value !== 'object') return;
+          value.isConnected = false;
+          for (const child of value.children || []) disconnect(child);
+        };
+        disconnect(this);
+        this.removed = true;
+      },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.onclose?.(); },
+      setAttribute(name, value) { this.attributes[name] = String(value); },
+      getAttribute(name) { return this.attributes[name] ?? null; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      querySelectorAll: () => [],
+      scrollIntoView() {},
+      focus() {},
       getBoundingClientRect: () => size,
       addEventListener(name, listener) { (events[name] ??= []).push(listener); },
-      fire(name, event) { for (const listener of events[name] || []) listener(event); },
-      click() { this.fire('click'); },
+      fire(name, event = {}) {
+        const detail = {target: this, currentTarget: this, preventDefault() { this.defaultPrevented = true; }, ...event};
+        for (const listener of events[name] || []) listener(detail);
+      },
+      click(event = {}) {
+        const detail = {target: this, currentTarget: this, preventDefault() { this.defaultPrevented = true; }, ...event};
+        if (typeof this.onclick === 'function') this.onclick(detail);
+        this.fire('click', detail);
+      },
       toBlob(callback) { encoders.push(callback); }
     };
+    return node;
   }
   const nodes = {};
   for (const [tag, id] of read('static/index.html').matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g)) {
-    nodes[id] = { ...element(), hidden: tag.includes(' hidden'), checked: tag.includes(' checked') };
+    nodes[id] = Object.assign(element(tag.slice(0, tag.indexOf(' ')) || 'div'), {
+      id, hidden: tag.includes(' hidden'), checked: tag.includes(' checked'),
+    });
   }
   nodes.exportResSelect.value = '1920x1080';
   nodes.exportModeSelect.value = 'depth';
   nodes.mainCanvas.parentElement = nodes.viewportContainer;
+  const body = element('body');
   const document = {
-    hidden, readyState: 'loading', body: element(), createElement: element, getElementById: id => nodes[id],
+    hidden, readyState: 'loading', body,
+    createElement: tag => {
+      const node = element(tag);
+      created.push(node);
+      return node;
+    },
+    getElementById: id => nodes[id] || created.find(node => node.id === id && !node.removed) || null,
     head: {appendChild(script) {
       scripts.push(script.src);
       if (script.src === 'projections.js') window.PrevizProjections = require(path.join(PLUGIN,'static/projections.js'));
@@ -155,14 +215,141 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
     cancelAnimationFrame(id) { frames.delete(id); }, setTimeout() {}, clearTimeout() {}
   });
   await listeners.DOMContentLoaded[0]();
+  const key = fields => {
+    const event = {
+      defaultPrevented: false, isComposing: false, target: null,
+      preventDefault() { this.defaultPrevented = true; },
+      ...fields,
+    };
+    for (const fn of listeners.keydown || []) fn(event);
+    return event;
+  };
   const send = (data, source = window.parent, origin = location.origin) => {
     const event = { source, origin, data: { type: 'mimi.previz', version: 1, ...data } };
     for (const fn of listeners.message || []) fn(event);
   };
   const dispatch = (event,detail) => Promise.all(listeners[event].map(fn => fn({detail})));
   const policy = visible => dispatch('mimi:performance',{visible,mode:'priority',deferModelLoads:true,preview:false});
-  return { window, nodes, messages, renders, send, encoders, viewerCalls, expire: () => listeners.unauthorized[0](),
-    document, scripts, requests, policy, dispatch, tick, frames, intervals, size };
+  return { window, nodes, created, messages, renders, send, encoders, viewerCalls,
+    expire: () => listeners.unauthorized[0](), key, document, scripts, requests, policy, dispatch,
+    tick, frames, intervals, size };
+}
+
+function compositionView() {
+  const ids = new Map(), created = [], calls = [], objectUrls = [], revoked = [], images = [];
+  let urlId = 0, sourcePixels = [], sourceError = null, canvasCount = 0;
+  const node = (tag = 'div') => {
+    const classes = new Set(), attributes = {}, events = {};
+    return {
+      tag, id: '', className: '', title: '', textContent: '',
+      style: {setProperty(name, value) { this[name] = value; }},
+      dataset: {}, children: [], parentNode: null, isConnected: true, hidden: false,
+      disabled: false, checked: false, value: '', valueAsNumber: 0, files: [],
+      classList: {
+        toggle(name, force) { if (force) classes.add(name); else classes.delete(name); },
+        contains(name) { return classes.has(name); },
+      },
+      get firstElementChild() { return this.children[0] || null; },
+      get lastElementChild() { return this.children.at(-1) || null; },
+      append(...children) {
+        for (const child of children) { this.children.push(child); child.parentNode = this; }
+      },
+      replaceChildren(...children) {
+        this.children = [];
+        this.append(...children);
+      },
+      setAttribute(name, value) { attributes[name] = String(value); },
+      getAttribute(name) { return attributes[name] ?? null; },
+      removeAttribute(name) { delete attributes[name]; },
+      addEventListener(name, listener) { (events[name] ??= []).push(listener); },
+      fire(name, event) { for (const listener of events[name] || []) listener(event); },
+      scrollIntoView() {},
+      click(event = {}) { return this.onclick?.(event); },
+    };
+  };
+  const canvas = tag => {
+    const item = node(tag);
+    const context = {
+      fillStyle: '', strokeStyle: '', lineWidth: 1,
+      save() { calls.push({kind:item.kind, op:'save'}); },
+      restore() { calls.push({kind:item.kind, op:'restore'}); },
+      beginPath() { calls.push({kind:item.kind, op:'beginPath'}); },
+      rect(x, y, w, h) { calls.push({kind:item.kind, op:'rect', x, y, w, h}); },
+      clip() { calls.push({kind:item.kind, op:'clip'}); },
+      fillRect(x, y, w, h) {
+        calls.push({kind:item.kind, op:'fillRect', x, y, w, h, color:this.fillStyle});
+      },
+      strokeRect(x, y, w, h) {
+        calls.push({kind:item.kind, op:'strokeRect', x, y, w, h,
+          color:this.strokeStyle, width:this.lineWidth});
+      },
+      drawImage(...args) { calls.push({kind:item.kind, op:'drawImage', args}); },
+      putImageData(data, x, y) { calls.push({kind:item.kind, op:'putImageData', data, x, y}); },
+      getImageData() {
+        if (sourceError) throw sourceError;
+        return {width:item.width, height:item.height,
+          data:new Uint8ClampedArray(sourcePixels)};
+      },
+    };
+    item.getContext = () => context;
+    item.getBoundingClientRect = () => ({left:0, top:0, width:item.width, height:item.height});
+    return item;
+  };
+  const main = canvas('canvas');
+  main.id = 'canvas'; main.kind = 'main';
+  ids.set('canvas', main);
+  const numeric = (id, initial) => {
+    const item = node('input'); item.id = id; item._number = initial;
+    Object.defineProperty(item, 'valueAsNumber', {
+      get: () => item.value === '' ? item._number : Number(item.value),
+      set: value => { item.value = String(value); item._number = value; },
+    });
+    ids.set(id, item); return item;
+  };
+  const threshold = numeric('threshold', 128);
+  const split = numeric('split', 50);
+  const modes = ['blocks', 'original', 'gray', 'binary'].map(mode => {
+    const button = node('button'); button.dataset.mode = mode; return button;
+  });
+  for (const id of ['status', 'levels', 'boxes', 'layers', 'count', 'hide', 'tint',
+    'name', 'detail', 'reset', 'compare', 'pick', 'file', 'remove', 'value', 'size']) {
+    if (!ids.has(id)) ids.set(id, node('div'));
+  }
+  ids.get('split').value = '50';
+  const document = {
+    getElementById: id => ids.get(id) || null,
+    createElement(tag) {
+      const item = tag === 'canvas' ? canvas(tag) : node(tag);
+      if (tag === 'canvas') item.kind = ++canvasCount === 1 ? 'source' : 'copy';
+      created.push(item);
+      return item;
+    },
+    querySelectorAll: selector => selector === '[data-mode]' ? modes : [],
+  };
+  function ImageMock() {
+    const image = {naturalWidth:0, naturalHeight:0, src:'', removeAttribute() { this.src = ''; }};
+    image.decode = () => new Promise((resolve, reject) => {
+      image.resolve = resolve; image.reject = reject;
+    });
+    images.push(image);
+    return image;
+  }
+  const URL = {
+    createObjectURL(file) { const url = 'blob:composition-' + (++urlId); objectUrls.push({url, file}); return url; },
+    revokeObjectURL(url) { revoked.push(url); },
+  };
+  const window = {};
+  const source = read('static/composition/view.js').replace('export function show', 'function show');
+  require('node:vm').runInNewContext(source, {
+    document, window, URL, Image: ImageMock, console, Uint8ClampedArray, Math, Number, String, Array, Object,
+  });
+  return {
+    show: window.show, main, ids, modes, created, calls, objectUrls, revoked, images,
+    setPixels(pixels) { sourcePixels = pixels; },
+    failPixelReads(error) { sourceError = error; },
+    clearCalls() { calls.length = 0; },
+    layerRows() { return ids.get('layers').children; },
+  };
 }
 
 test('a hidden panel starts once and redraws only for edits, visible morphs or resume', async () => {
@@ -175,12 +362,15 @@ test('a hidden panel starts once and redraws only for edits, visible morphs or r
   await Promise.all([p.policy(true),p.policy(true)]);
   assert.deepEqual(p.scripts, ['projections.js','engine.js']);
   assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog']);
+  assert.ok(p.nodes.compositionBtn);
+  assert.equal(p.nodes.compositionBtn.disabled, false);
+  assert.equal(p.created.some(node => node.tag === 'iframe'), false);
   const {engine} = p.window.Previz;
   const state = engine.state;
   p.tick();
   assert.equal(p.frames.size,0);
   assert.equal(p.renders.length,1);
-  assert.equal(p.nodes.poseLibGrid.lastChild,undefined);
+  assert.equal(p.nodes.poseLibGrid.lastChild,null);
   p.nodes.openPoseLibBarBtn.click();
   assert.ok(p.nodes.poseLibGrid.lastChild);
   p.nodes.closePoseLibBtn.click();
@@ -222,8 +412,310 @@ test('a hidden panel starts once and redraws only for edits, visible morphs or r
   p.tick();
   assert.equal(p.frames.size,0);
   assert.equal(p.window.Previz.engine,engine);
-  assert.equal(p.requests.length,2);
+  // Built-in composition needs no plugin lookup or extra request on visibility resumes.
+  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog']);
 });
+
+test('built-in composition opens on demand, renders one frozen MOSS snapshot and returns cleanly with Escape', async () => {
+  const p = await previzPage();
+  const {window, nodes, requests, created, renders} = p;
+  const engine = window.Previz.engine;
+  nodes.mode3DBtn.click();
+  assert.equal(engine.state.canvasMode, '3d');
+  const human = engine.state.sceneObjects.find(item => item.type === 'human');
+  assert.ok(human);
+  engine.state.selectedObjectId = human.id;
+  engine.state.selectedObjectIds = [human.id];
+  nodes.mirrorPoseChk.checked = true;
+  nodes.mirrorPoseChk.fire('change', {target:nodes.mirrorPoseChk});
+  nodes.pLLegPitch.value = '22';
+  nodes.pLLegPitch.fire('input', {target:nodes.pLLegPitch});
+  assert.equal(human.joints.lLegPitch, 22);
+  assert.equal(human.joints.rLegPitch, 22, 'fine pose edits keep the existing mirror behaviour');
+  engine.state.layout2dBoxes.push(
+    {id:'layout_title', kind:'text_title', layer:'front', label:'标题', text:'Synthetic title',
+      nx1:.1, ny1:.12, nx2:.58, ny2:.24},
+    {id:'layout_collapsed', kind:'negative_space', layer:'behind', label:'边界退化框', text:'',
+      nx1:.999, ny1:.2, nx2:1, ny2:.3},
+  );
+  engine.state.mossRes = '1024x1536';
+  engine.state.cropRatio = 'moss';
+  const before = JSON.stringify(engine.serializeProject('构图'));
+  const undo = [engine.state.sceneUndoStack.length, engine.state.sceneRedoStack.length];
+  const messageCount = p.messages.length;
+
+  assert.equal(nodes.compositionBtn.disabled, false);
+  assert.equal(created.filter(node => node.tag === 'iframe').length, 0);
+  assert.deepEqual(requests, ['/api/me','/api/previz/v1/catalog']);
+
+  nodes.compositionBtn.click();
+  const panel = p.document.getElementById('compositionPanel');
+  const frames = created.filter(node => node.tag === 'iframe');
+  assert.equal(panel.open, true);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].src, './composition/index.html');
+  assert.equal(frames[0].parentNode, panel);
+  assert.equal(panel.children[0].children[0].textContent, '← 返回三维');
+  nodes.compositionBtn.click();
+  assert.equal(created.filter(node => node.tag === 'iframe').length, 1, 'composition panel is a singleton');
+
+  const frame = frames[0], shown = [], frameKeys = [];
+  frame.contentWindow = {show(data) { shown.push(data); }};
+  frame.contentDocument = {
+    addEventListener(name, fn) { frameKeys.push({name, fn}); },
+  };
+  frame.fire('load');
+  assert.equal(shown.length, 1);
+  const snapshot = shown[0];
+  assert.deepEqual([snapshot.image.width, snapshot.image.height, snapshot.layout.width, snapshot.layout.height],
+    [1024, 1536, 1024, 1536]);
+  assert.ok(renders.at(-1).isExport && renders.at(-1).renderMode === 'standard');
+  assert.ok(snapshot.layout.items.some(item => item.sourceId === 'layout_title'
+    && item.type === 'text' && item.name === '标题'));
+  assert.ok(snapshot.layout.items.some(item => item.type === 'character'), '3D editing survives in the compiled snapshot');
+  assert.ok(snapshot.layout.items.every(item => item.bbox[0] < item.bbox[2] && item.bbox[1] < item.bbox[3]));
+  assert.equal(snapshot.layout.items.some(item => item.sourceId === 'layout_collapsed'), false);
+  const info = panel.children[0].children[1].textContent;
+  assert.match(info, /构成观察 · 1024 × 1536 · MOSS 画幅快照/);
+  assert.match(info, /已跳过 1 个无面积编译框/);
+  assert.match(info, /返回即清除试色和对照，不写回工程/);
+  assert.equal(JSON.stringify(engine.serializeProject('构图')), before);
+  assert.deepEqual([engine.state.sceneUndoStack.length, engine.state.sceneRedoStack.length], undo);
+  assert.equal(p.messages.length, messageCount);
+  assert.deepEqual(requests, ['/api/me','/api/previz/v1/catalog']);
+
+  const parentKey = key => p.key({key, code:key});
+  parentKey('ArrowLeft'); parentKey('ArrowRight'); parentKey('b'); parentKey('Escape');
+  assert.equal(engine.state.tool, 'select');
+  assert.equal(panel.open, true);
+  assert.equal(frameKeys.length, 1);
+  assert.equal(frameKeys[0].name, 'keydown');
+
+  const frameKey = fields => {
+    const event = {key:'', code:'', defaultPrevented:false, isComposing:false,
+      preventDefault() { this.defaultPrevented = true; }, ...fields};
+    frameKeys[0].fn(event);
+    return event;
+  };
+  const arrows = [frameKey({key:'ArrowLeft', code:'ArrowLeft'}), frameKey({key:'ArrowRight', code:'ArrowRight'}),
+    frameKey({key:'ArrowUp', code:'ArrowUp'}), frameKey({key:'ArrowDown', code:'ArrowDown'})];
+  assert.ok(arrows.every(event => !event.defaultPrevented));
+  assert.equal(panel.open, true);
+  const composing = frameKey({key:'Escape', isComposing:true});
+  assert.equal(composing.defaultPrevented, false);
+  assert.equal(panel.open, true);
+  const alreadyHandled = frameKey({key:'Escape', defaultPrevented:true});
+  assert.equal(alreadyHandled.defaultPrevented, true);
+  assert.equal(panel.open, true);
+  const escape = frameKey({key:'Escape'});
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(panel.open, false);
+  assert.equal(frame.isConnected, false);
+  assert.equal(p.document.getElementById('compositionPanel'), null);
+
+  parentKey('ArrowLeft'); parentKey('ArrowRight');
+  assert.equal(engine.state.tool, 'select');
+  parentKey('b');
+  assert.equal(engine.state.tool, 'brush');
+  assert.equal(engine.state.canvasMode, '3d');
+  assert.equal(human.joints.lLegPitch, 22);
+  assert.equal(human.joints.rLegPitch, 22);
+
+  nodes.pvProjectModal.hidden = false;
+  p.key({key:'Escape', target:{closest:selector => selector === '#shelfLightbox' ? {} : null}});
+  assert.equal(nodes.pvProjectModal.hidden, false, 'viewer-owned focus never dismisses an unrelated modal');
+  p.key({key:'Escape', defaultPrevented:true});
+  assert.equal(nodes.pvProjectModal.hidden, false, 'already handled keys are left to the focused control');
+  p.key({key:'Escape'});
+  assert.equal(nodes.pvProjectModal.hidden, true);
+
+  nodes.compositionBtn.click();
+  const failedPanel = p.document.getElementById('compositionPanel');
+  const failedFrame = p.created.filter(node => node.tag === 'iframe').at(-1);
+  failedFrame.contentWindow = {show() { throw Error('synthetic load failure'); }};
+  failedFrame.contentDocument = {addEventListener() {}};
+  failedFrame.fire('load');
+  assert.match(failedPanel.children[0].children[1].textContent, /加载失败，请返回三维后重试/);
+  assert.equal(failedFrame.isConnected, false);
+  assert.equal(failedPanel.open, true);
+  failedPanel.children[0].children[0].click();
+  assert.equal(p.document.getElementById('compositionPanel'), null);
+});
+
+test('composition view keeps blocks, tonal modes, boxes and local proof isolated', async () => {
+  const h = compositionView();
+  const {ids, modes, calls} = h;
+  const layout = {
+    width:4096, height:2048,
+    items:[
+      {name:'背景', type:'object', bbox:[0,0,3000,1800]},
+      {name:'前景', type:'text', bbox:[1800,800,4096,2048]},
+    ],
+  };
+  const frozen = JSON.stringify(layout), image = {width:4096, height:2048};
+  h.show({image, layout});
+  assert.equal(JSON.stringify(layout), frozen, 'observation never edits the frozen layout');
+  assert.equal(image.width, 4096);
+  assert.deepEqual([h.main.width, h.main.height], [2048, 1024]);
+  assert.equal(h.main.style.aspectRatio, '4096 / 2048');
+  assert.equal(ids.get('size').textContent, '4096 × 2048 px');
+  assert.equal(ids.get('count').textContent, '2 / 2');
+  assert.equal(ids.get('levels').hidden, true);
+  assert.deepEqual(ids.get('layers').children.map(row => row.children[1].textContent), ['前景','背景']);
+
+  h.clearCalls();
+  ids.get('tint').value = '#010203'; ids.get('tint').oninput();
+  assert.equal(ids.get('tint').value, '#010203');
+  assert.ok(calls.some(call => call.kind === 'main' && call.op === 'fillRect' && call.color === '#010203'));
+  assert.equal(ids.get('layers').children[0].children[0].style.backgroundColor, '#010203');
+  ids.get('hide').checked = true; ids.get('hide').onchange();
+  assert.equal(ids.get('count').textContent, '1 / 2');
+  h.clearCalls(); ids.get('boxes').checked = true; ids.get('boxes').onchange();
+  assert.equal(calls.filter(call => call.kind === 'main' && call.op === 'strokeRect').length, 2,
+    'hidden selected layer is not outlined');
+  assert.ok(calls.some(call => call.kind === 'main' && call.color === '#c4f3ff'));
+  ids.get('reset').onclick();
+  assert.equal(ids.get('count').textContent, '2 / 2');
+  assert.equal(ids.get('hide').checked, false);
+  assert.equal(ids.get('layers').children[0].children[0].style.backgroundColor, '#e7ad78');
+
+  ids.get('layers').children[0].onclick();
+  assert.equal(ids.get('name').textContent, '#2 · 前景');
+  h.clearCalls();
+  h.main.onclick({clientX:1250, clientY:650, altKey:true});
+  assert.equal(ids.get('name').textContent, '#1 · 背景', 'Alt cycles through overlapping visible boxes');
+  h.main.onclick({clientX:100, clientY:100, altKey:false});
+  assert.equal(ids.get('name').textContent, '#1 · 背景');
+
+  const originalButton = modes.find(button => button.dataset.mode === 'original');
+  originalButton.onclick();
+  assert.equal(ids.get('levels').hidden, true);
+  assert.ok(calls.some(call => call.kind === 'main' && call.op === 'drawImage'));
+  ids.get('hide').checked = true; ids.get('hide').onchange();
+  ids.get('layers').children[0].onclick();
+  assert.equal(ids.get('name').textContent, '#2 · 前景');
+  assert.equal(ids.get('hide').checked, false);
+  h.main.onclick({clientX:10, clientY:10});
+  assert.equal(ids.get('name').textContent, '#2 · 前景', 'hidden boxes are not hit targets');
+
+  ids.get('levels').hidden = true;
+  const grayButton = modes.find(button => button.dataset.mode === 'gray');
+  const binaryButton = modes.find(button => button.dataset.mode === 'binary');
+  h.show({image:{width:2, height:2}, layout:{width:2, height:2, items:[]}});
+  assert.equal(h.main.width, 2); assert.equal(h.main.height, 2);
+  const pixels = [10,20,30,255, 212,255,255,255, 0,0,0,255, 255,255,255,255];
+  h.setPixels(pixels);
+  h.clearCalls(); grayButton.onclick();
+  assert.equal(ids.get('levels').hidden, true);
+  const grayscale = calls.find(call => call.op === 'putImageData').data.data;
+  const luma = value => Math.floor((2126 * value[0] + 7152 * value[1] + 722 * value[2]) / 10000);
+  assert.deepEqual(Array.from([0,1,2,3].map(i => grayscale[i * 4])),
+    [luma(pixels), luma(pixels.slice(4)), luma(pixels.slice(8)), luma(pixels.slice(12))]);
+  assert.ok([0,1,2,3].every(i => grayscale[i * 4] === grayscale[i * 4 + 1] && grayscale[i * 4] === grayscale[i * 4 + 2]));
+
+  ids.get('levels').hidden = true;
+  h.clearCalls(); binaryButton.onclick();
+  assert.equal(ids.get('levels').hidden, false);
+  ids.get('threshold').value = '200'; ids.get('threshold').valueAsNumber = 200;
+  ids.get('threshold').oninput();
+  const binary = calls.filter(call => call.op === 'putImageData').at(-1).data.data;
+  assert.deepEqual([0,4,8,12].map(i => binary[i]), [0,255,0,255]);
+  ids.get('threshold').value = '5'; ids.get('threshold').valueAsNumber = 5;
+  ids.get('threshold').oninput();
+  const bright = calls.filter(call => call.op === 'putImageData').at(-1).data.data;
+  assert.deepEqual([0,4,8,12].map(i => bright[i]), [255,255,0,255]);
+
+  h.failPixelReads(Object.assign(new Error('blocked'), {name:'SecurityError'}));
+  h.show({image:{width:2, height:2}, layout:{width:2, height:2, items:[]}});
+  h.clearCalls(); grayButton.onclick();
+  assert.equal(ids.get('status').classList.contains('error'), true);
+  assert.match(ids.get('status').textContent, /不允许读取/);
+  assert.equal(ids.get('levels').hidden, true, 'failed tonal conversion leaves the prior mode active');
+  assert.equal(grayButton.getAttribute('aria-pressed'), 'false');
+  h.failPixelReads(null);
+
+  assert.throws(() => h.show({image:{width:1, height:1}, layout:{width:0, height:1, items:[]}}), /无效/);
+  assert.throws(() => h.show({image:{width:1, height:1}, layout:{width:4, height:4,
+    items:[{name:'bad', bbox:[3,3,2,2]}]}}), /编译框无效/);
+});
+
+test('local proof import validates, disposes and never revives stale or cleared images', async () => {
+  const h = compositionView();
+  const {ids} = h;
+  h.show({image:{width:100, height:50}, layout:{width:100, height:50, items:[]}});
+  const file = {type:'image/png', size:4096};
+  ids.get('file').files = [file];
+  const first = ids.get('file').onchange();
+  assert.equal(ids.get('file').value, '');
+  assert.equal(h.objectUrls.length, 1);
+  assert.equal(h.objectUrls[0].file, file);
+  assert.match(ids.get('status').textContent, /正在读取/);
+  const firstImage = h.images[0];
+  firstImage.naturalWidth = 200; firstImage.naturalHeight = 100;
+  firstImage.resolve();
+  await first;
+  assert.equal(h.revoked[0], h.objectUrls[0].url);
+  assert.equal(ids.get('compare').hidden, false);
+  assert.equal(ids.get('split').value, '50');
+  assert.equal(ids.get('boxes').checked, false);
+  assert.ok(h.calls.some(call => call.kind === 'copy' && call.op === 'drawImage'));
+  h.clearCalls();
+  ids.get('split').value = '25'; ids.get('split').valueAsNumber = 25; ids.get('split').oninput();
+  assert.ok(h.calls.some(call => call.kind === 'main' && call.op === 'clip'));
+  assert.ok(h.calls.some(call => call.kind === 'main' && call.op === 'drawImage'));
+  ids.get('name').textContent = '#1 · 目标';
+  h.main.onclick({clientX:10, clientY:10, altKey:false});
+  assert.equal(ids.get('name').textContent, '#1 · 目标', 'the proof-side hotspot does not select underneath');
+
+  ids.get('file').files = [{type:'image/png', size:10}];
+  const wrong = ids.get('file').onchange();
+  const wrongImage = h.images.at(-1);
+  wrongImage.naturalWidth = 100; wrongImage.naturalHeight = 100;
+  wrongImage.resolve();
+  await wrong;
+  assert.match(ids.get('status').textContent, /比例与画幅不符/);
+  assert.equal(ids.get('compare').hidden, false, 'a rejected aspect ratio preserves the previous proof');
+  assert.equal(h.revoked.length, 2);
+
+  ids.get('file').files = [{type:'image/gif', size:10}];
+  await ids.get('file').onchange();
+  assert.match(ids.get('status').textContent, /PNG、JPEG 或 WebP/);
+  assert.equal(h.objectUrls.length, 2);
+  ids.get('file').files = [{type:'image/png', size:64 * 1024 * 1024 + 1}];
+  await ids.get('file').onchange();
+  assert.match(ids.get('status').textContent, /64 MiB/);
+  assert.equal(h.objectUrls.length, 2);
+
+  ids.get('boxes').checked = true;
+  ids.get('file').files = [{type:'image/webp', size:20}];
+  const stale = ids.get('file').onchange();
+  const staleImage = h.images.at(-1);
+  ids.get('file').files = [{type:'image/jpeg', size:20}];
+  const current = ids.get('file').onchange();
+  const currentImage = h.images.at(-1);
+  staleImage.naturalWidth = 200; staleImage.naturalHeight = 100; staleImage.resolve();
+  await stale;
+  assert.equal(h.revoked.length, 3);
+  assert.equal(ids.get('compare').hidden, false);
+  ids.get('remove').onclick();
+  assert.equal(ids.get('compare').hidden, true);
+  currentImage.naturalWidth = 200; currentImage.naturalHeight = 100; currentImage.resolve();
+  await current;
+  assert.equal(ids.get('compare').hidden, true, 'removing while a new proof decodes cannot restore that proof');
+  assert.equal(h.revoked.length, 4);
+
+  ids.get('boxes').checked = true; ids.get('threshold').value = '17'; ids.get('split').value = '11';
+  h.show({image:{width:100, height:50}, layout:{width:100, height:50, items:[]}});
+  assert.equal(ids.get('boxes').checked, false);
+  assert.equal(ids.get('threshold').value, '128');
+  assert.equal(ids.get('split').value, '50');
+  assert.equal(ids.get('compare').hidden, true);
+  assert.equal(modesPressed(h), 'original', 'a layout with no compiled boxes falls back to the original image');
+});
+
+function modesPressed(h) {
+  return h.modes.find(button => button.getAttribute('aria-pressed') === 'true').dataset.mode;
+}
 
 test('standalone visibility and page cache resume retain the scene and engine API invalidation', async () => {
   const p = await previzPage({embedded:false});
@@ -276,11 +768,38 @@ test('catalog retry reuses scripts and does not duplicate bindings when an in-fl
   assert.equal(p.window.Previz.engine.state.sceneObjects.length,before+1);
 });
 
+test('only an authenticated creative page change dismisses the previous composition proof', async () => {
+  const ticket = 'c'.repeat(32);
+  const p = await previzPage({search:'?creative='+ticket});
+  p.send({type:'scene.load', ticket, page:'one'});
+  p.nodes.compositionBtn.click();
+  const panel = p.document.getElementById('compositionPanel');
+  assert.equal(panel.open, true);
+  p.send({type:'scene.load', ticket:'wrong', page:'two'});
+  p.send({type:'scene.load', ticket, page:'two'}, p.window.top);
+  assert.equal(panel.open, true);
+  assert.equal(p.document.getElementById('compositionPanel'), panel);
+  p.send({type:'scene.load', ticket, page:'two'});
+  assert.equal(panel.open, false);
+  assert.equal(p.document.getElementById('compositionPanel'), null);
+  assert.equal(p.messages.at(-1).type, 'scene.loaded');
+  assert.equal(p.messages.at(-1).page, 'two');
+});
+
 test('creative autosave flushes dirty state on hide and only runs once after resume', async () => {
   const ticket = 'b'.repeat(32);
   const p = await previzPage({search:'?creative='+ticket});
   p.send({type:'scene.load',ticket,page:'one'});
   assert.equal(p.intervals.size,1);
+  const messagesBeforeComposition = p.messages.length;
+  p.nodes.compositionBtn.click();
+  const panel = p.document.getElementById('compositionPanel');
+  const frame = p.created.filter(node => node.tag === 'iframe').at(-1);
+  frame.contentWindow = {show() {}};
+  frame.contentDocument = {addEventListener() {}};
+  frame.fire('load');
+  panel.children[0].children[0].click();
+  assert.equal(p.messages.length, messagesBeforeComposition, 'read-only composition does not dirty or save the workflow draft');
   p.window.Previz.engine.state.yaw += 15;
   await p.policy(false);
   assert.equal(p.intervals.size,0);
