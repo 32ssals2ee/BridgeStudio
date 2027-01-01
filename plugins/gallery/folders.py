@@ -80,9 +80,6 @@ CREATE TABLE IF NOT EXISTS gallery_history(
   version TEXT, size INTEGER, mtime INTEGER, kind TEXT,
   PRIMARY KEY(storage,scope,relative,generation)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS gallery_history_generation ON gallery_history(storage,generation);
-CREATE VIEW IF NOT EXISTS gallery_current AS
-  SELECT v.snapshot_id,m.scope,m.relative,m.version,m.size,m.mtime,m.kind
-    FROM gallery_versions v JOIN media_index m ON m.snapshot_id=v.storage;
 CREATE VIEW IF NOT EXISTS gallery_files AS
   SELECT v.snapshot_id,m.scope,m.relative,m.version,m.size,m.mtime,m.kind
     FROM gallery_versions v JOIN media_index m ON m.snapshot_id=v.storage
