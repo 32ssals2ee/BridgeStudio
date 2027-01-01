@@ -328,8 +328,34 @@ function openViewer(url,name){
         grid.append(card);
       }
     }
+    function reconcile(page, position, reindex) {
+      // A streaming first page may reorder a small number of already-mounted
+      // cards. Retain their actual nodes, in-flight requests and object URLs.
+      const indices = new Map(page.map((item, i) => [item, i]));
+      const keep = [];
+      for (const [i, card] of mounted) {
+        const next = indices.get(items[i]);
+        if (next === undefined) remove(i);
+        else keep.push([next, card, items[i]]);
+      }
+      if (!page.length) return clear();
+      mounted.clear();
+      keep.sort((a, b) => a[0] - b[0]);
+      let next = after.parentNode ? after : null;
+      for (let i = keep.length - 1; i >= 0; i--) {
+        const [index, card, item] = keep[i];
+        mounted.set(index, card);
+        reindex(item, index);
+        if (card.nextSibling !== next) grid.insertBefore(card, next);
+        next = card;
+      }
+      items = page.slice();
+      restore = position;
+      atEnd = atStart = false;
+      render(scroller.scrollTop);
+    }
     return {
-      clear, append, reflow,
+      clear, append, reflow, reconcile,
       set(page, position = 0) {
         clear();
         if (typeof position === 'number') top = position;
@@ -347,6 +373,22 @@ function openViewer(url,name){
 
   // Avoid starting requests for cards that cross the window during a fling.
   const pending = new WeakMap();
+  const queued = new Set();
+  let fetching = 0, scheduled = false;
+  function schedule() {
+    if (scheduled || !queued.size) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      const jobs = [...queued.values()].sort((a, b) => a.index - b.index);
+      for (const job of jobs) {
+        if (fetching >= job.slots) break;
+        queued.delete(job);
+        fetching++;
+        job.start().finally(() => { fetching--; schedule(); });
+      }
+    }, 0);
+  }
   let reading = 0;
   ShelfGrid.reading = () => reading > 0;
   function beginPreview(signal) {
@@ -365,6 +407,7 @@ function openViewer(url,name){
     const request = pending.get(img);
     if (request) {
       clearTimeout(request.timer);
+      queued.delete(request);
       request.controller.abort();
       if (request.src) URL.revokeObjectURL(request.src);
       pending.delete(img);
@@ -377,20 +420,26 @@ function openViewer(url,name){
     if (!response.ok) throw Error('图片不可用');
     return response.blob();
   }
-  ShelfGrid.image = (img, url, immediate = false) => {
+  ShelfGrid.image = (img, url, immediate = false, queue = null) => {
     if (pending.has(img)) ShelfGrid.release(img);
     if (!win.fetch || /^(blob|data):/i.test(url)) { img.src = url; return; }
     const controller = new AbortController();
     const request = {controller, finish:beginPreview(controller.signal)};
     pending.set(img, request);
-    request.timer = setTimeout(async () => {
+    const start = async () => {
       try {
         const blob = await imageBlob(url, controller.signal);
         if (!controller.signal.aborted && !request.full) img.src = request.src = URL.createObjectURL(blob);
       } catch (_) {
         if (!controller.signal.aborted && !request.full) img.onerror?.();
       } finally { request.finish(); }
-    }, immediate ? 0 : 45);
+    };
+    request.timer = setTimeout(() => {
+      if (!queue) return start();
+      Object.assign(request, queue, {start});
+      queued.add(request);
+      schedule();
+    }, immediate || queue?.first ? 0 : 45);
   };
   // Keep a usable preview on screen if a referenced original has gone offline.
   ShelfGrid.original = async (img, url) => {
@@ -407,6 +456,7 @@ function openViewer(url,name){
       await photo.decode();
       if (signal.aborted) return false;
       request.full = true;
+      queued.delete(request);
       clearTimeout(request.timer);
       request.finish();
       if (request.src) URL.revokeObjectURL(request.src);

@@ -1,5 +1,18 @@
+function excerpt(text) {
+  if (!text) return '（空）';
+  if (text.length > 80) return text.slice(0, 80) + '…';
+  return text.trim() ? text : '（仅空白）';
+}
+
+function savedPrompt(item, name) {
+  const value = item.manual?.[name] ?? item[name];
+  if (item.manual?.[name] != null || item.manual_fields?.includes(name)) return '手动 ' + excerpt(value);
+  if (item.metadata_pending) return '待解析';
+  return '自动 ' + excerpt(value);
+}
+
 // Only explicit field overrides leave this dialog. Closing it cancels the edit.
-export function choosePrompts({items, sourceName, errorFor}) {
+export function choosePrompts({items, sourceName, errorFor, retry}) {
   const make = (tag, text) => {
     const element = document.createElement(tag);
     if (text) element.textContent = text;
@@ -13,13 +26,20 @@ export function choosePrompts({items, sourceName, errorFor}) {
   dialog.setAttribute('aria-labelledby', heading.id);
   const preview = make('details');
   const list = make('ul');
-  for (const item of items) {
+  const entries = items.map(item => {
     const note = errorFor(item);
     const location = sourceName(item.scope) + ' / ' + item.relative;
-    list.append(make('li', note ? location + ' · ' + note : location));
+    const entry = make('li', note ? location + ' · ' + note : location);
+    list.append(entry);
+    return entry;
+  });
+  preview.append(make('summary', '预览已选的 ' + items.length + ' 项作品'), list);
+  form.append(heading, make('p', '勾选后留空会清空该字段。未勾选的字段保留原值或继续沿用自动值。'));
+  if (retry) {
+    const names = Object.keys(retry).map(name => name === 'positive' ? '正向词' : '负向词');
+    form.append(make('p', '已填入上次失败的' + names.join('、') + '，请重新勾选要重试的字段。'));
+    preview.open = true;
   }
-  preview.append(make('summary', '查看已选的 ' + items.length + ' 项作品'), list);
-  form.append(heading, preview, make('p', '勾选后留空会清空该字段。未勾选的字段保留原值或继续沿用自动值。'));
   const fields = [];
   const apply = make('button');
   apply.type = 'submit';
@@ -41,26 +61,38 @@ export function choosePrompts({items, sourceName, errorFor}) {
     input.name = name;
     input.rows = 3;
     input.disabled = true;
+    input.value = retry?.[name] ?? '';
     input.setAttribute('aria-label', label);
     input.placeholder = '勾选后留空表示清空' + label;
+    const lines = entries.map((entry, i) => {
+      const line = make('div');
+      entry.append(line);
+      return {line, before:label + ' · ' + savedPrompt(items[i], name)};
+    });
+    function previewField() {
+      const after = input.value ? '覆盖为 ' + excerpt(input.value) : '清空';
+      const change = check.checked ? ' → ' + after : ' · 保留';
+      for (const {line, before} of lines) line.textContent = before + change;
+      update();
+    }
     check.onchange = () => {
       input.disabled = !check.checked;
       if (check.checked) input.focus();
-      update();
+      previewField();
     };
-    input.oninput = update;
+    input.oninput = previewField;
     fields.push({name, label, check, input});
     form.append(line, input);
+    previewField();
   }
   const footer = make('footer');
   const cancel = make('button', '取消');
   cancel.type = 'button';
   cancel.onclick = () => dialog.close();
   footer.append(cancel, apply);
-  form.append(footer);
+  form.append(preview, footer);
   dialog.append(form);
   document.body.append(dialog);
-  update();
   return new Promise(resolve => {
     let values;
     form.onsubmit = event => {

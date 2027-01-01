@@ -366,6 +366,126 @@ class Rebuild(unittest.TestCase):
         with self.plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError):
             self.call('intake/prompts/cards', {})
 
+    def test_prompt_fragments_save_search_persist_and_remain_isolated(self):
+        from agentbridge.output import CliError
+
+        scope = self.call('intake/assets/scope')['scope']
+        rows = [
+            ('光影', '  RIM Light 暖橙侧光\n保留换行  '),
+            ('服装', '银白外套，肩部细链'),
+            ('表情', '微微皱眉、冷笑'),
+            ('构图', '三分法构图，前景留白'),
+        ]
+        saved = []
+        for category, text in rows:
+            result = self.call('intake/prompts/fragments/save',
+                               dict(scope=scope, category=category, text=text))
+            self.assertTrue(result['created'])
+            self.assertEqual(result['item']['category'], category)
+            self.assertEqual(result['item']['text'], text)
+            self.assertTrue(result['item']['id'])
+            saved.append(result)
+        duplicate = self.call('intake/prompts/fragments/save',
+                              dict(scope=scope, category='光影', text=rows[0][1]))
+        self.assertFalse(duplicate['created'])
+        self.assertEqual(duplicate['item'], saved[0]['item'])
+
+        page = self.call('intake/prompts/fragments', dict(scope=scope))
+        self.assertEqual(page['scope'], scope)
+        self.assertEqual(page['total'], len(rows))
+        self.assertEqual({item['id'] for item in page['items']},
+                         {row['item']['id'] for row in saved})
+        light = self.call('intake/prompts/fragments',
+                          dict(scope=scope, category='光影'))
+        self.assertEqual([item['text'] for item in light['items']], [rows[0][1]])
+        self.assertEqual(light['total'], 1)
+        lower = self.call('intake/prompts/fragments', dict(scope=scope, q='rim light'))
+        self.assertEqual([item['id'] for item in lower['items']], [saved[0]['item']['id']])
+        combined = self.call('intake/prompts/fragments',
+                             dict(scope=scope, category='表情', q='冷笑'))
+        self.assertEqual([item['text'] for item in combined['items']], [rows[2][1]])
+        none = self.call('intake/prompts/fragments', dict(scope=scope, q='不存在的片段'))
+        self.assertEqual((none['total'], none['items']), (0, []))
+
+        first = self.call('intake/prompts/fragments', dict(scope=scope, limit=2))
+        second = self.call('intake/prompts/fragments',
+                           dict(scope=scope, offset=2, limit=2))
+        self.assertEqual((first['total'], second['total']), (4, 4))
+        ids = [item['id'] for item in first['items'] + second['items']]
+        self.assertEqual(sorted(ids), sorted(row['item']['id'] for row in saved))
+
+        self.plugins.discover(refresh=True)
+        self.routes = {(m, p): h for m, p, h in self.plugins.all_routes()}
+        reopened = self.call('intake/prompts/fragments', dict(scope=scope, category='构图'))
+        self.assertEqual([item['text'] for item in reopened['items']], [rows[3][1]])
+
+        self.assertEqual(self.call('intake/prompts/cards', {})['total'], 0)
+        card = self.call('intake/prompts/save',
+                         dict(scope=scope, targets=['default-prompts'], positive='完整提示词整卡'))
+        self.assertTrue(card['id'])
+        self.assertEqual(self.call('intake/prompts/cards', {})['total'], 1)
+        self.assertEqual(self.call('intake/prompts/cards', {'q': 'RIM Light'})['total'], 0)
+        self.assertEqual(self.call('intake/prompts/fragments',
+                                   dict(scope=scope, q='完整提示词整卡'))['total'], 0)
+
+        with self.plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError):
+            self.call('intake/prompts/fragments/save',
+                      dict(scope=scope, category='光影', text='只读不可写'))
+        with self.plugins.request_context('viewer', '127.0.0.1'), self.assertRaises(CliError):
+            self.call('intake/prompts/fragments', dict(scope=scope))
+
+    def test_prompt_fragments_validate_inputs_and_boundaries(self):
+        from agentbridge.output import CliError
+
+        scope = self.call('intake/assets/scope')['scope']
+        good = dict(scope=scope, category='光影', text='边缘光')
+        for payload in (
+            dict(category='光影', text='缺少范围'),
+            dict(good, scope=''),
+            dict(good, scope='other-scope'),
+            dict(good, category=''),
+            dict(good, category='画风'),
+            dict(good, text=''),
+            dict(good, text=' \r\n\t '),
+            dict(good, text='前\0后'),
+            dict(good, text='字' * 4097),
+            dict(good, text=12),
+        ):
+            with self.subTest(payload=payload), self.assertRaises(CliError):
+                self.call('intake/prompts/fragments/save', payload)
+        self.assertEqual(self.call('intake/prompts/fragments', dict(scope=scope))['total'], 0)
+
+        maximum = '字' * 4096
+        result = self.call('intake/prompts/fragments/save',
+                           dict(scope=scope, category='构图', text=maximum))
+        self.assertTrue(result['created'])
+        self.assertEqual(result['item']['text'], maximum)
+        self.assertEqual(self.call('intake/prompts/fragments', dict(scope=scope, q='%'))['total'], 0)
+        self.assertEqual(self.call('intake/prompts/fragments', dict(scope=scope, q='_'))['total'], 0)
+        for query in (
+            dict(scope=scope, category='画风'),
+            dict(scope=scope, offset=-1),
+            dict(scope=scope, limit=0),
+            dict(scope=scope, limit=49),
+        ):
+            with self.subTest(query=query), self.assertRaises(CliError):
+                self.call('intake/prompts/fragments', query)
+
+    def test_prompt_fragments_concurrent_save_is_idempotent(self):
+        scope = self.call('intake/assets/scope')['scope']
+        payload = dict(scope=scope, category='服装', text='并发保存只产生一条')
+
+        def save(_):
+            with self.plugins.request_context('admin', '127.0.0.1'):
+                return self.call('intake/prompts/fragments/save', payload)
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(save, range(12)))
+        self.assertEqual(sum(bool(result['created']) for result in results), 1)
+        self.assertEqual(len({result['item']['id'] for result in results}), 1)
+        page = self.call('intake/prompts/fragments', dict(scope=scope, category='服装'))
+        self.assertEqual((page['total'], len(page['items'])), (1, 1))
+
     def test_ephemeral_scan_and_direct_import(self):
         body = {'data_b64': base64.b64encode(picture(7)).decode(), 'temporary': True}
         before = set(self.state.rglob('*'))

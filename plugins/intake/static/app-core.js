@@ -280,6 +280,10 @@ function targetLabel(target) {
 }
 
 function toast(message, kind) {
+  if (byId('prompt-fragments-dialog')?.open) {
+    setStatus(byId('pf-status'), message, kind);
+    return;
+  }
   if (byId('prompt-reader')?.open) {
     setStatus(byId('prompt-reader-status'), message, kind);
     return;
@@ -381,7 +385,8 @@ function legacyCopy(text) {
     area.style.top = '-1000px';
     area.style.left = '-1000px';
     area.style.opacity = '0';
-    (byId('asset-info').open ? byId('asset-info') : document.body).appendChild(area);
+    const modal = byId('prompt-fragments-dialog') || byId('asset-info');
+    (modal.open ? modal : document.body).appendChild(area);
     area.select();
     area.setSelectionRange(0, area.value.length);
     var ok = document.execCommand('copy');

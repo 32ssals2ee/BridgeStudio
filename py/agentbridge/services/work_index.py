@@ -31,6 +31,63 @@ def output_scope(root=None):
     return hashlib.sha256(root.encode('utf-8', 'replace')).hexdigest()[:24]
 
 
+_IMAGE_PATH = "ltrim(json_extract(o.value,'$.subfolder') || '/' || json_extract(o.value,'$.filename'), '/')"
+_OUTPUT_IMAGE = "json_extract(o.value,'$.type')='output' AND json_extract(o.value,'$.kind')='image'"
+
+
+def recent_images(db, scope):
+    """Recent receipts are discovery hints only. The gallery must resolve each file anew."""
+    return [row[0] for row in db.execute(f'''
+        WITH recent AS (SELECT operation_id FROM batches ORDER BY created DESC LIMIT 8),
+        receipts AS (SELECT j.job_id, j.status, j.outputs FROM recent b CROSS JOIN jobs j USING(operation_id)
+                     LIMIT 256)
+        SELECT {_IMAGE_PATH} FROM receipts j
+        CROSS JOIN work_records r USING(job_id), json_each(j.outputs) o
+        WHERE r.output_scope=? AND j.status='completed' AND {_OUTPUT_IMAGE}
+        LIMIT 48''', (scope,))]
+
+
+def _index_images(db):
+    # Install on first use. Older hosts can still complete jobs in the same ledger.
+    exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_images'"
+    if db.execute(exists).fetchone():
+        return
+    with sqlite_util.immediate_tx(db):
+        if db.execute(exists).fetchone():
+            return
+        db.execute('''CREATE TABLE work_images (
+            relative TEXT NOT NULL, job_id TEXT NOT NULL,
+            PRIMARY KEY(relative, job_id)) WITHOUT ROWID''')
+        db.execute(f'''INSERT OR IGNORE INTO work_images
+            SELECT {_IMAGE_PATH}, j.job_id FROM jobs j, json_each(j.outputs) o
+            WHERE j.status='completed' AND j.outputs IS NOT NULL AND {_OUTPUT_IMAGE}''')
+        for name, event in (('created', 'INSERT'), ('completed', 'UPDATE OF outputs, status')):
+            db.execute(f'''CREATE TRIGGER work_images_{name} AFTER {event} ON jobs
+                WHEN NEW.status='completed' AND NEW.outputs IS NOT NULL BEGIN
+                    INSERT OR IGNORE INTO work_images SELECT {_IMAGE_PATH}, NEW.job_id
+                    FROM json_each(NEW.outputs) o WHERE {_OUTPUT_IMAGE};
+                END''')
+        for name, event in (('removed', 'DELETE'), ('replaced', 'UPDATE OF outputs, status')):
+            db.execute(f'''CREATE TRIGGER work_images_{name} BEFORE {event} ON jobs
+                WHEN OLD.status='completed' AND OLD.outputs IS NOT NULL BEGIN
+                    DELETE FROM work_images WHERE job_id=OLD.job_id AND relative IN
+                    (SELECT {_IMAGE_PATH} FROM json_each(OLD.outputs) o WHERE {_OUTPUT_IMAGE});
+                END''')
+
+
+def image_batches(db, scope, relatives):
+    """Probe only the page's paths, omitting paths reused across batches."""
+    _index_images(db)
+    rows = db.execute('''
+        SELECT i.relative, min(b.batch_id) FROM work_images i
+        CROSS JOIN work_records r USING(job_id) CROSS JOIN jobs j USING(job_id)
+        CROSS JOIN batches b USING(operation_id)
+        WHERE i.relative IN (SELECT value FROM json_each(?)) AND r.output_scope=? AND j.status='completed'
+        GROUP BY i.relative HAVING min(b.batch_id)=max(b.batch_id)
+        ''', (json.dumps(relatives, ensure_ascii=False), scope))
+    return dict(rows)
+
+
 def reference(value, kind='resource'):
     keys = ('scope', kind + '_id', 'version')
     if isinstance(value, dict) and all(isinstance(value.get(k), str) and value[k].strip() for k in keys):
