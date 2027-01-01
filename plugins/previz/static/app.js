@@ -1944,7 +1944,10 @@
     };
     const timer = setTimeout(fail, 12000);
     back.onclick = () => panel.close();
-    panel.onclose = () => { clearTimeout(timer); panel.remove(); };
+    panel.onclose = () => {
+      clearTimeout(timer);
+      panel.remove();
+    };
     bar.append(back, info);
     panel.append(bar);
     document.body.append(panel);
@@ -1960,6 +1963,11 @@
         const boxes = items.filter(({ bbox: [x, y, r, b] }) => x < r && y < b)
           .map(({ sourceId, name, label, bbox }) => ({ sourceId, name, type: label, bbox }));
         view.contentWindow.show({ image, layout: { width, height, items: boxes } });
+        view.contentDocument.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+          event.preventDefault();
+          panel.close();
+        });
         const skipped = items.length - boxes.length;
         const warning = skipped ? ` · 已跳过 ${skipped} 个无面积编译框` : '';
         info.textContent = `构成观察 · ${width} × ${height} · MOSS 画幅快照${warning} · 返回即清除试色和对照，不写回工程`;
