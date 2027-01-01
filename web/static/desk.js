@@ -1,5 +1,6 @@
 // 切页、撤回与主创作草稿共用编辑快照。单个工作流的可选存档由 studio-edits.js 管理。
 const drafts = new Map(), undoEdits = new Map();
+let draftLocks = [], editControl, historyRevision=0;
 let draftLinks = {}, scheduleDraft = () => {};
 let workflowFingerprint, incomingFingerprint, draftSelection;
 const draftFields=()=>[...document.querySelectorAll('#params [data-k]'),...document.querySelectorAll('#promptParts [data-k]')];
@@ -15,6 +16,7 @@ function draft(){
   return {positive:$('#positive').value, negative:$('#negative').value, emptyNegative:state.emptyNegative,
     fields:controls.map(el=>[el.dataset.k, el.type==='checkbox'?el.checked:el.value]),
     fixed:controls.filter(el=>el.dataset.fixed==='1').map(el=>el.dataset.k),
+    fillLocks:[...draftLocks],
     sampler:[...document.querySelectorAll('#params .samplerTabs button')].findIndex(el=>el.getAttribute?.('aria-pressed')==='true'),
     copies:$('#copies').value,seedPlan:$('#seedPlan').value,links:structuredClone(draftLinks),
     target:state.loraTarget, stack:state.loraDirty ? structuredClone(state.loraStack) : null,
@@ -87,12 +89,65 @@ function restoreDraft(id){
   incomingFingerprint=null;
   if(drafts.has(id)) applyDraft(drafts.get(id));
   else if(drafts.size) draftLinks={};
-  $('#undoDraft').disabled=!undoEdits.has(id);
+  restoreLocks(drafts.get(id)?.fillLocks);
+  showHistory();
   scheduleDraft();
 }
-function saveUndo(data=draft()){
-  undoEdits.set(state.wf,data);$('#undoDraft').disabled=false;
+function restoreLocks(value){
+  draftLocks=Array.isArray(value) ? [...new Set(value.filter(key=>typeof key==='string'))] : [];
+  const button=$('#draftLocks');
+  if(button) button.textContent=draftLocks.length?'回填锁 · '+draftLocks.length:'回填锁';
+}
+function showHistory(){
+  editControl=null;
+  const history=undoEdits.get(state.wf);
+  $('#undoDraft').disabled=!history?.past.length;
+  const redo=$('#redoDraft');
+  if(redo) redo.disabled=!history?.future.length;
+}
+// Only serialized draft data lives here. Limit both edit depth and total retained text across workflows.
+function rememberEdit(history,stack,data){
+  const entry=JSON.stringify(data);
+  if(stack.at(-1)!==entry) stack.push(entry);
+  if(stack.length>40) stack.shift();
+  undoEdits.delete(state.wf);
+  undoEdits.set(state.wf,history);
+  let chars=0;
+  for(const saved of undoEdits.values()){
+    for(const text of [...saved.past,...saved.future]) chars+=text.length;
+  }
+  while(chars>4*1024*1024 || undoEdits.size>8){
+    const [id,oldest]=undoEdits.entries().next().value;
+    const list=oldest.past.length?oldest.past:oldest.future;
+    if(list.length) chars-=list.shift().length;
+    if(!oldest.past.length && !oldest.future.length) undoEdits.delete(id);
+  }
+  showHistory();
+}
+function saveUndo(data,control){
+  if(control && control===editControl) return;
+  const history=undoEdits.get(state.wf) || {past:[],future:[]};
+  history.future.length=0;
+  rememberEdit(history,history.past,data??draft());
+  editControl=control;
   scheduleDraft();
+}
+function moveEdit(redo){
+  if(!state.detail || state.loading || state.sending) return;
+  const history=undoEdits.get(state.wf);
+  const stack=redo?history?.future:history?.past;
+  if(!stack?.length) return;
+  const current=draft(), encoded=JSON.stringify(current);
+  while(stack.at(-1)===encoded) stack.pop();
+  if(!stack.length){
+    if(!history.past.length && !history.future.length) undoEdits.delete(state.wf);
+    return showHistory();
+  }
+  const previous=JSON.parse(stack.pop());
+  rememberEdit(history,redo?history.past:history.future,current);
+  historyRevision++;
+  applyDraft(previous);
+  $('#validation').hidden=true;
 }
 function resetDesk(){
   delete draftLinks.draw;
@@ -102,11 +157,9 @@ function resetDesk(){
   state.autoTriggers=false;state.componentChanges={};
   renderParams(state.detail);renderLoraMini(state.detail);
 }
-$('#undoDraft').disabled=true;
-$('#undoDraft').onclick=()=>{
-  const old=undoEdits.get(state.wf); if(!old)return;
-  renderLoraMini(state.detail);applyDraft(old);undoEdits.delete(state.wf);$('#undoDraft').disabled=true;
-};
+showHistory();
+$('#undoDraft').onclick=()=>moveEdit(false);
+if($('#redoDraft')) $('#redoDraft').onclick=()=>moveEdit(true);
 $('#clearDraft').onclick=()=>{
   if(!state.detail)return;
   saveUndo();$('#positive').value='';$('#negative').value='';setEmptyNegative();
@@ -118,8 +171,9 @@ $('#clearDraft').onclick=()=>{
 };
 $('#resetFields').onclick=()=>{
   if(!state.detail)return;
-  saveUndo();
-  const {positive,negative,emptyNegative}=undoEdits.get(state.wf);
+  const before=draft();
+  saveUndo(before);
+  const {positive,negative,emptyNegative}=before;
   state.componentChanges={};
   const parts=new Map([...document.querySelectorAll('#promptParts [data-k]')].map(el=>[el.dataset.k,el.value]));
   renderParams(state.detail);renderLoraMini(state.detail);
@@ -132,6 +186,7 @@ function randomSeed(){return String(crypto.getRandomValues(new Uint32Array(1))[0
 $('#dimensions').onclick=e=>{
   const button=e.target.closest('button');if(!button)return;
   const w=fieldFor('width'), h=fieldFor('height');if(!w||!h)return;
+  saveUndo();
   const area=(Number(w.value)*Number(h.value))||1024**2;
   if(button.id==='swapSize'){[w.value,h.value]=[h.value,w.value];return;}
   const [a,b]=button.dataset.ratio.split(':').map(Number);
@@ -248,7 +303,7 @@ window.MimiDraft=(()=>{
     if(blocked) throw blocked;
     if(!current || loading && loading!==turn || state.loading) throw Error('创作草稿尚未就绪，请稍后重试');
   }
-  function stamp(){return JSON.stringify([generation,selection,state.wf,draft()]);}
+  function stamp(){return JSON.stringify([generation,selection,historyRevision,state.wf,draft()]);}
   function changed(){return Error('创作草稿有变化，请核对后重试');}
   function imageKeys(){return new Set((state.detail?.fields||[]).filter(f=>f.type==='image').map(f=>f.key));}
   function checkReference(images,key,value){
@@ -262,6 +317,8 @@ window.MimiDraft=(()=>{
     // 撤回和工作流切换可移除关联，不能从上一份快照重新带回已清除的选择。
     for(const key of links) delete base[key];
     const local=draft();
+    if(local.fillLocks.length) base.fillLocks=local.fillLocks;
+    else delete base.fillLocks;
     if(!wf || !state.detail){
       if(base.workflow) throw Error('工作流已不可用，已保留原草稿');
       return {...base,positive:local.positive,negative:local.negative,
@@ -372,12 +429,14 @@ window.MimiDraft=(()=>{
     }catch(error){
       if(previous && previous!==state.wf) await selectWorkflow(previous,turn);
       if(reset && state.detail) applyDraft(before);
+      restoreLocks(before.fillLocks);
       if(reset && !state.detail) restoreContent({...before,...before.links});
       throw error;
     }
     if(reset){
-      drafts.clear();undoEdits.clear();$('#undoDraft').disabled=true;
+      drafts.clear();undoEdits.clear();showHistory();
     }
+    restoreLocks(data.content.fillLocks);
     // 同一工作流也可能换了草稿，作废旧窗口票据及仍在途的参考图、实验回填。
     selection++;
     current=data;
@@ -436,7 +495,13 @@ window.MimiDraft=(()=>{
   }
   // Hidden tabs have no editor or timers. Only their labels and open state live in the browser.
   const tabKey='mimi.creation.tabs.v1';
+  const activeTabKey=tabKey+'.active';
   let tabs, switchingTab=false;
+  function lastOpenTab(){
+    if(!window.localStorage) return 'main';
+    const id=localStorage.getItem(activeTabKey);
+    return id && readTabs().get(id)?.open ? id : 'main';
+  }
   function readTabs(){
     const items=new Map([['main',{name:'主草稿',open:true}]]);
     const rows=JSON.parse(localStorage.getItem(tabKey) || '[]');
@@ -470,6 +535,7 @@ window.MimiDraft=(()=>{
         rememberTab(id,{...tabs.get(id),open:true});
       }
       await ready(id);
+      localStorage.setItem(activeTabKey,id);
       if(closeId) rememberTab(closeId,{...tabs.get(closeId),open:false});
     }catch(error){
       toast('标签页操作未完成 · '+error.message);
@@ -510,8 +576,16 @@ window.MimiDraft=(()=>{
     }
     bar.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
-  async function ready(id='main'){
+  async function ready(id){
     requireAdmin();
+    const resume=id===undefined && !initialized;
+    if(id===undefined){
+      id=current?.draft_id || 'main';
+      if(!initialized){
+        try{id=lastOpenTab();}
+        catch(error){toast('上次标签不可用 · '+error.message);}
+      }
+    }
     if(!initialized){
       initialized=true;
       if(window.TestCenter?.open){
@@ -533,7 +607,14 @@ window.MimiDraft=(()=>{
     if(!loading && current?.draft_id===id){checkActive();return identity();}
     // 主面板的“重试”可重新读取首次失败的请求；本页有新输入时保留给用户选择。
     if(blocked && (current || failedInput!==stamp())) throw blocked;
-    return load(id);
+    try{return await load(id);}
+    catch(error){
+      if(resume && !current && id!=='main' && blocked===error && failedInput===stamp()){
+        toast('未能恢复上次标签，已保留原稿 · '+error.message);
+        return load('main');
+      }
+      throw error;
+    }
   }
 
   async function write(request,keepalive){
@@ -717,6 +798,7 @@ window.MimiDraft=(()=>{
     }
     const before=draft();
     // 只替换指定组，其他行仍由 StudioEdits 按对象身份跟踪触发词。
+    window.DraftTools?.checkLocks(patch);
     const local={...before,links:{...before.links},loraDrafts:{}};
     if(Object.hasOwn(patch,'params')){
       if(!state.detail) throw Error('请先选择工作流');
@@ -845,10 +927,11 @@ window.MimiDraft=(()=>{
             }
           }
           applyDraft(original);
+          restoreLocks(prior.fillLocks);
           if(revert){
             undoEdits.delete(workflow);
-            $('#undoDraft').disabled=true;
-          }else if(oldUndo) saveUndo(oldUndo);
+          }else if(oldUndo) undoEdits.set(workflow,oldUndo);
+          showHistory();
         }
         checkPanel();
       }
@@ -1012,15 +1095,20 @@ function transferEdit(data,source='gallery'){
   }
   const pos=slot&&typeof prompts[slot]==='string';
   const neg=negField&&!negField.hidden&&typeof prompts[negative]==='string';
+  const params=Object.fromEntries(pairs);
+  if(pos)params[slot]=prompts[slot];
+  if(neg)params[negative]=prompts[negative];
+  if(source==='gallery' && window.DraftTools){
+    return window.DraftTools.fromImage(data,params);
+  }
   if(!pos&&!neg&&!pairs.length)return toast('与当前工作流没有匹配字段');
+  try{window.DraftTools?.checkLocks({params});}
+  catch(error){return toast(error.message);}
   saveUndo();if(pos)$('#positive').value=prompts[slot];
   if(neg){setField(negField,prompts[negative]);setEmptyNegative(prompts[negative]===''?negative:undefined);}
   for(const [k,v] of pairs){
     setField(fieldFor(k),v);
   }
-  const params=Object.fromEntries(pairs);
-  if(pos)params[slot]=prompts[slot];
-  if(neg)params[negative]=prompts[negative];
   window.WorkReferences?.bind(draftLinks,{params},{image:data.resource,recipe:data.recipe},slot);
   switchPage('gen');toast('已填入匹配字段，未提交 · 可撤回');
 }
@@ -1065,6 +1153,7 @@ function receiveLora(source,data){
     return reject('LoRA 消息格式无效');
   let stack;
   try{
+    window.DraftTools?.checkLocks({loraDrafts:{[field.key]:true}});
     const incoming=checkedLoraStack(data.items,true);
     stack=data.mode==='append' ? state.loraStack.concat(incoming) : incoming;
     checkedLoraStack(stack);

@@ -243,10 +243,14 @@ function makeParamField(f, d){
     wrap.innerHTML=label+`<textarea data-k="${esc(f.key)}">${esc(val)}</textarea>`;
   }else if(f.type==='seed'){
     wrap.className='wide';
-    wrap.innerHTML=label+`<div class="seedRow"><input type="text" inputmode="numeric" data-seed data-k="${esc(f.key)}" value="${esc(val)}"><button title="换一个种子" aria-label="换一个种子">⤨</button></div>`;
+    wrap.innerHTML=label+`<div class="seedRow"><input type="text" inputmode="numeric" data-seed data-k="${esc(f.key)}" value="${esc(val)}"><button type="button" title="只换此处种子，可撤销" aria-label="${esc(f.label||f.key)} · 换种变体">换种变体</button></div>`;
     const seed=wrap.querySelector('input');
     wrap.querySelector('button').onclick=()=>{
+      if(state.loading || state.sending || seed.dataset.fixed==='1') return toast('请先解除种子固定，或等待当前操作结束');
+      if(window.DraftTools?.locked(f.key)) return toast('此组回填已锁定，请先解锁');
+      saveUndo();
       seed.value=randomSeed();seed.dispatchEvent(new Event('input',{bubbles:true}));
+      if($('#seedPlan').value==='random') toast('已换种 · 生成时仍按随机策略取种');
     };
     if(d.fields.filter(x=>x.type==='seed'&&!x.hidden).length>1){
       const lock=document.createElement('button');
@@ -254,6 +258,7 @@ function makeParamField(f, d){
       lock.title='固定此种子，批量时忽略随机和递增策略。重新加载工作流后重置';
       lock.setAttribute('aria-pressed','false');
       lock.onclick=()=>{
+        saveUndo();
         const fixed=seed.dataset.fixed!=='1';
         seed.dataset.fixed=fixed?'1':'0';
         lock.textContent=fixed?'已固定':'随策略';
@@ -787,25 +792,31 @@ function renderLoraEditor(){
     el.querySelectorAll?.('button[data-move]').forEach(button => button.onclick=()=>{
       const j=i+Number(button.dataset.move);
       if (j<0 || j>=st.length) return;
+      saveUndo();
       [st[i],st[j]]=[st[j],st[i]];
       state.loraDirty=true; renderLoraEditor();
     });
     el.querySelector('[data-role=active]').onchange = e => {
+      saveUndo();
       state.loraStack[i].active = e.target.checked; state.loraDirty = true; renderLoraEditor();
     };
     // oninput：边输边记，不等失焦（失焦在手机上经常不触发）
     for(const role of ['strength','clipStrength']){
       const number=el.querySelector(`[data-role=${role}]`);
       const slider=el.querySelector(`[data-slide=${role}]`);
-      if(slider) slider.oninput=()=>{number.value=slider.value;number.oninput({target:number});};
-      number.oninput = e => {
-        const value=e.target.value;
+      const changeWeight = control => {
+        saveUndo(undefined,control);
+        const value=control.value;
+        if(control===slider) number.value=value;
         state.loraStack[i][role]=value==='' ? null : Number(value);
-        if(slider && value!=='') slider.value=value;
+        if(slider && control!==slider && value!=='') slider.value=value;
         state.loraDirty=true;
       };
+      if(slider) slider.oninput=()=>changeWeight(slider);
+      number.oninput=event=>changeWeight(event.target);
     }
     el.querySelector('[data-role=del]').onclick = () => {
+      saveUndo();
       state.loraStack.splice(i,1); state.loraDirty = true; renderLoraEditor();
     };
   });
@@ -822,7 +833,10 @@ function renderLoraEditor(){
       }
       state.loraStack=op==='restore'?parseLoraDefault(field):[];
       renderLoraSelector(state.detail);
-    }else for(const item of st) item.active=op==='enable';
+    }else{
+      saveUndo();
+      for(const item of st) item.active=op==='enable';
+    }
     state.loraDirty=op!=='restore';renderLoraEditor();
   };
   syncActiveLoraDraft();
@@ -894,6 +908,7 @@ async function searchLoraToAdd(offset=0){
       b.onclick = () => {
         if(!state.loraActiveKey || state.loading || seq!==loraAddSearchSeq) return;
         if((state.loraStack||[]).length>=128) return toast('每组最多 128 条 LoRA');
+        saveUndo();
         state.loraStack = state.loraStack || [];
         const row={name:b.dataset.name, strength:0.7, clipStrength:0.7, active:true};
         const matches=items.filter(x=>loraSearchName(x)===row.name);

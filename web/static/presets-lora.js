@@ -283,6 +283,7 @@ async function loadPresets(kind, wf){
         ? (typeof state !== 'undefined' && !!currentWf(kind))
         : !!wf;
       applyBtn.disabled = !items.length || !hasWf;
+      if(kind==='prompt' && $('#promptPresetReview')) $('#promptPresetReview').disabled=applyBtn.disabled;
     }
     if(kind==='lora') $('#loraPresetDel').disabled = !items.length;
     if(kind==='prompt') attachPromptTools(items);
@@ -291,6 +292,7 @@ async function loadPresets(kind, wf){
     $(sel).innerHTML = '<option value="">（加载失败）</option>';
     const applyBtn = $(applySel);
     if(applyBtn) applyBtn.disabled = true;
+    if(kind==='prompt' && $('#promptPresetReview')) $('#promptPresetReview').disabled=true;
     if(kind==='lora') $('#loraPresetDel').disabled = true;
     if(kind==='prompt' && $('#promptNotes')) $('#promptNotes').replaceChildren();
   }
@@ -352,6 +354,8 @@ async function applyPreset(kind){
   if(!name) return toast('没有可用的预设');
   const wf = currentWf(kind);
   if(!wf) return toast('先选工作流');
+  if(kind==='prompt' && window.DraftTools?.hasLocks()) return toast('已有回填锁，请用「预览并填入」或先解锁');
+  const check=kind==='prompt' && window.DraftTools?.guard();
   const r = await writePreset({type:kind, action:'apply', name, workflow:wf});
   if(!r) return;
   let warning = '';
@@ -361,6 +365,8 @@ async function applyPreset(kind){
       try{ await refreshWfDetail(); }catch(e){ /* 已应用；详情刷新失败不阻断 */ }
     }
   }else if(r.preset && state.wf === wf){
+    if(check && !check()) return toast('默认值已写入，当前草稿有变化，请重新预览');
+    if(typeof saveUndo==='function') saveUndo();
     $('#positive').value = r.preset.positive || '';
     $('#negative').value = r.preset.negative || '';
     globalThis.setEmptyNegative?.();
