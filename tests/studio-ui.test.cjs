@@ -642,3 +642,189 @@ test('plugin authorization, load, mount and cleanup faults are isolated and sani
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+function statusPage() {
+  const page = browser();
+  let admin = true, authLost = false;
+  page.window.agentBridgePanels = {localAdmin: () => admin};
+  page.window.BridgeSDK = {isAuthLost: () => authLost};
+  const selector = page.document.getElementById('instanceSel');
+  selector.id = 'instanceSel';
+  selector.value = 'local';
+  const lights = [];
+  page.document.querySelectorAll = query =>
+    query === '.sui-light[data-plugin-light]' ? lights : [];
+  const status = page.window.StudioUI.pluginStatus;
+  return {
+    page, status, lights, selector,
+    setAdmin(value) { admin = value; },
+    setAuthLost(value) { authLost = value; },
+    create(id, options) {
+      const light = status.create(id, options);
+      lights.push(light);
+      return light;
+    }
+  };
+}
+
+test('plugin status lights map lifecycle, readiness, faults and compact geometry to text and tone', () => {
+  const h = statusPage(), cases = [
+    ['ready', {lifecycle:'running',worker:{active:0}}, '已加载', 'ready'],
+    ['ready-loaded', {lifecycle:'loaded'}, '已加载', 'ready'],
+    ['active', {lifecycle:'running',worker:{active:2}}, '运行中', 'active'],
+    ['active-loaded', {lifecycle:'loaded',worker:{active:1}}, '运行中', 'active'],
+    ['stopping', {lifecycle:'stopping'}, '停止中', 'wait'],
+    ['removed', {status:'removed'}, '已卸载', 'off'],
+    ['close-failed', {close_failed:true}, '停止失败', 'error'],
+    ['fallback', {fallback:true}, '旧版运行中（重载失败）', 'error'],
+    ['quarantined', {fault:true}, '已隔离', 'error'],
+    ['worker-disabled', {worker:{disabled:true}}, '已隔离', 'error'],
+    ['reason-worker', {reason:'worker'}, '已隔离', 'error'],
+    ['incompatible', {compatible:false}, '不兼容', 'error'],
+    ['reason-version', {reason:'version'}, '不兼容', 'error'],
+    ['rejected', {reason:'manifest'}, '包被拒', 'error'],
+    ['blocked', {reason:'dependency'}, '依赖阻塞', 'wait'],
+    ['waiting', {reason:'service'}, '等待服务', 'wait'],
+    ['off-lifecycle', {lifecycle:'disabled'}, '已禁用', 'off'],
+    ['off-enabled', {enabled:false}, '已禁用', 'off'],
+    ['faulted', {status:'error'}, '故障', 'error'],
+    ['not-loaded', {loaded:false}, '故障', 'error'],
+    ['unknown', {}, '状态未知', 'off']
+  ];
+  h.status.sync(cases.map(([id, item]) => ({id, ...item})));
+  for (const [id, , label, tone] of cases) {
+    const light = h.create(id);
+    assert.equal(light.textContent, label, id);
+    assert.equal(light.title, label, id);
+    assert.equal(light['aria-label'], label, id);
+    assert.equal(light.role, 'status', id);
+    assert.equal(light.dataset.tone, tone, id);
+    assert.equal(light.className, 'sui-light', id);
+  }
+  const compact = h.create('ready', {compact:true});
+  assert.equal(compact.className, 'sui-light sui-light-compact');
+  assert.equal(compact.dataset.pluginLight, 'ready');
+  assert.equal(compact.textContent, '已加载');
+  // Invalid catalog identifiers are ignored rather than becoming map keys.
+  h.status.sync([{id:'__proto__', lifecycle:'loaded'}, {id:'bad id', lifecycle:'loaded'}, null]);
+  assert.equal(h.create('__proto__').textContent, '状态未知');
+  assert.match(read('studio-ui.js'), /function pluginLights\(\)/);
+  const section = read('studio-ui.js').split('function pluginLights()')[1];
+  assert.doesNotMatch(section, /setInterval|setTimeout|fetch\(|await api|\/api\/tasks|platform-ui/);
+});
+
+test('plugin status aggregates active task rows, honors cancellation, progress bounds and the 32-row window', () => {
+  const h = statusPage(), catalog = [
+    {id:'run', lifecycle:'loaded'}, {id:'wait', lifecycle:'running'},
+    {id:'bad', lifecycle:'loaded'}, {id:'dark', lifecycle:'disabled'}
+  ];
+  h.status.sync(catalog);
+  const run = h.create('run'), wait = h.create('wait');
+  const bad = h.create('bad'), dark = h.create('dark'), absent = h.create('missing');
+  const ticket = h.status.ticket();
+  assert.deepEqual({...ticket}, {epoch:1, instance:'local'});
+  h.status.tasks([
+    {plugin:'run', status:'running', progress:37.6, cancel_requested:false},
+    {plugin:'wait', status:'queued', progress:null, cancel_requested:false},
+    {plugin:'dark', status:'running', progress:50, cancel_requested:false},
+    {plugin:'run', status:'running', progress:99, cancel_requested:false},
+    {plugin:'bad', status:'done', progress:50, cancel_requested:false},
+    {plugin:'bad', status:'running', progress:-1, cancel_requested:false},
+    null, {plugin:'__proto__', status:'running', progress:10}
+  ], ticket, 'local');
+  assert.equal(run.textContent, '运行中 38% ×2');
+  assert.equal(run.title, '运行中 38% ×2');
+  assert.equal(run.dataset.tone, 'active');
+  assert.equal(wait.textContent, '排队中');
+  assert.equal(wait.dataset.tone, 'wait');
+  assert.equal(bad.textContent, '运行中');
+  assert.equal(bad.dataset.tone, 'active');
+  assert.equal(dark.textContent, '已禁用');
+  assert.equal(absent.textContent, '状态未知');
+
+  // Cancel-requested work stays visible as cancelling and rounds display only.
+  h.status.tasks([{plugin:'run', status:'running', progress:55.5, cancel_requested:true}],
+    ticket, 'local');
+  assert.equal(run.textContent, '取消中 56%');
+  assert.equal(run.dataset.tone, 'wait');
+  h.status.tasks('not-an-array', ticket, 'local');
+  assert.equal(run.textContent, '已加载');
+  assert.equal(wait.textContent, '已加载');
+
+  const tick = h.status.ticket();
+  h.status.tasks(Array.from({length:33}, (_, index) => ({
+    plugin:'wait', status:'running', progress:10, cancel_requested:false, index
+  })), tick, 'local');
+  assert.equal(wait.textContent, '运行中 10% ×32');
+  assert.equal(run.textContent, '已加载');
+});
+
+test('plugin task tickets reject stale epochs and clear on instance, visibility, authorization or instance loss', () => {
+  const h = statusPage(), catalog = [{id:'run', lifecycle:'loaded'}];
+  const light = h.create('run');
+  const running = [{plugin:'run', status:'running', progress:10, cancel_requested:false}];
+  const reset = rows => {
+    h.status.sync(catalog);
+    const ticket = h.status.ticket();
+    if (rows) h.status.tasks(rows, ticket, 'local');
+    return ticket;
+  };
+  let ticket = reset(running);
+  assert.equal(light.textContent, '运行中 10%');
+  // A catalog poll increments the epoch, but does not itself wipe a still-valid task.
+  h.status.sync(catalog);
+  const newer = h.status.ticket();
+  assert.ok(newer.epoch > ticket.epoch);
+  h.status.tasks([{plugin:'run', status:'running', progress:88, cancel_requested:false}], ticket, 'local');
+  assert.equal(light.textContent, '运行中 10%');
+
+  ticket = h.status.ticket();
+  h.status.tasks(running, ticket, 'other');
+  assert.equal(light.textContent, '已加载');
+  assert.ok(h.status.ticket().epoch > ticket.epoch);
+
+  ticket = reset(running);
+  h.selector.value = 'remote';
+  h.page.document.dispatchEvent({type:'change', target:h.selector});
+  assert.equal(light.textContent, '已加载');
+  assert.ok(h.status.ticket().epoch > ticket.epoch);
+  h.selector.value = 'local';
+
+  ticket = reset(running);
+  h.page.document.hidden = true;
+  h.status.tasks([], ticket, 'local');
+  assert.equal(light.textContent, '已加载');
+  h.page.document.hidden = false;
+
+  ticket = reset(running);
+  h.page.document.hidden = true;
+  h.page.document.dispatchEvent({type:'visibilitychange'});
+  assert.equal(light.textContent, '已加载');
+  assert.ok(h.status.ticket().epoch > ticket.epoch);
+  h.page.document.hidden = false;
+
+  ticket = reset(running);
+  h.setAuthLost(true);
+  h.status.tasks([], ticket, 'local');
+  assert.equal(light.textContent, '已加载');
+  h.setAuthLost(false);
+
+  ticket = reset(running);
+  h.setAdmin(false);
+  h.status.tasks([], ticket, 'local');
+  assert.equal(light.textContent, '已加载');
+  h.setAdmin(true);
+  h.status.sync(catalog);
+  h.setAdmin(false);
+  h.status.sync(catalog);
+  assert.equal(light.textContent, '已加载');
+  h.setAdmin(true);
+
+  ticket = reset(running);
+  h.page.window.dispatchEvent({type:'bridge:unauthorized'});
+  assert.equal(light.textContent, '状态未知');
+  assert.equal(light.dataset.tone, 'off');
+  h.status.tasks(running, ticket, 'local');
+  assert.equal(light.textContent, '状态未知');
+  assert.equal(h.status.ticket().epoch > ticket.epoch, true);
+});

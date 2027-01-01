@@ -1,3 +1,19 @@
+.sui-light {
+  display:inline-flex; align-items:center; gap:6px; flex:none; color:var(--fg);
+  font:500 12px/1.45 var(--ui-font); font-variant-numeric:tabular-nums; white-space:nowrap;
+  --lamp:var(--lamp-off,var(--dim));
+}
+.sui-light::before {
+  content:''; flex:none; width:8px; height:8px; border-radius:50%; background:var(--lamp);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--lamp) 18%,transparent);
+}
+.sui-light[data-tone=ready] {--lamp:var(--lamp-ready,var(--ok))}
+.sui-light[data-tone=active] {--lamp:var(--lamp-active,var(--accent))}
+.sui-light[data-tone=wait] {--lamp:var(--lamp-wait,var(--warn))}
+.sui-light[data-tone=error] {--lamp:var(--lamp-error,var(--err))}
+.sui-light-compact {font-size:0; gap:0; padding:3px}
+.plugin-manage-main .sui-light {padding:3px 8px; background:var(--panel2); border-radius:var(--r-sm)}
+
 /* Scoped to the settings dialog, including when opened above a plugin preview. */
 .studio-ui-settings {
   width:min(444px,96vw); max-width:none; max-height:min(900px,94dvh); padding:0;

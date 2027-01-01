@@ -5,6 +5,7 @@ const palette = ['#465d74','#e7ad78','#598f91','#c87060','#abbf88','#806b8c','#e
 const modes = [...document.querySelectorAll('[data-mode]')];
 let layers = [], selected = -1, mode = 'blocks', width = 0, height = 0;
 let proof = null, pending = null, tone = null;
+let returnedFromPicker;
 
 function status(text, error = false) {
   $('status').textContent = text;
@@ -131,7 +132,7 @@ function clearProof() {
   status('只读快照 · 编译框非最终入模框');
 }
 
-export function show({image, layout}) {
+export function show({image, layout, returnedFromPicker: onReturn}) {
   const {width:w, height:h, items} = layout;
   if (![w,h].every(v => Number.isSafeInteger(v) && v > 0) || !image?.width || !image.height || !Array.isArray(items))
     throw new Error('预演快照或画幅无效');
@@ -155,6 +156,7 @@ export function show({image, layout}) {
   const c = source.getContext('2d');
   c.fillStyle = 'white'; c.fillRect(0,0,source.width,source.height);
   c.drawImage(image,0,0,source.width,source.height);
+  returnedFromPicker = onReturn;
   width = w; height = h; layers = next; selected = layers.length - 1;
   canvas.width = source.width; canvas.height = source.height;
   canvas.style.aspectRatio = `${w} / ${h}`;
@@ -189,10 +191,14 @@ canvas.onclick = event => {
   if (hits.length) select(hits[event.altKey ? (hits.indexOf(selected) + 1) % hits.length : 0]);
 };
 $('pick').onclick = () => $('file').click();
-$('file').oncancel = () => $('pick').focus({preventScroll:true});
+function restorePickerFocus() {
+  if (returnedFromPicker) returnedFromPicker();
+  else $('pick').focus({preventScroll:true});
+}
+$('file').oncancel = restorePickerFocus;
 $('remove').onclick = () => { clearProof(); paint(); };
 $('file').onchange = async () => {
-  $('pick').focus({preventScroll:true});
+  restorePickerFocus();
   const file = $('file').files[0]; $('file').value = '';
   if (!file || !width) return;
   pending?.removeAttribute('src'); pending = null;

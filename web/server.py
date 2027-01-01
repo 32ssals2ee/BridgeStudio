@@ -912,6 +912,9 @@ def api_status(q):
         d["workflows"] = []
         d["invalid_workflows"] = [{"file": "?", "error": str(exc) if getattr(_req, "role", None) == "admin"
                                    else "工作流描述加载失败（详情仅管理员可见）"}]
+    if plugins.is_local_admin_context():
+        owners = {ctx.plugin_id: ctx for ctx in plugins.discover()}
+        d['plugin_tasks'] = tasks.plugin_activity(cfg_now, owners)
     return ok(d)
 
 
