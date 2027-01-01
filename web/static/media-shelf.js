@@ -240,6 +240,11 @@
     if (url && video && !large && visibility) out.dataset.src = url;
     else if (!video && preview) {
       if (large) originals.set(out, {url});
+      else if (graded) {
+        // Keep the card's background and accessible button label until decode succeeds.
+        out.style.opacity = '0';
+        out.onload = () => { out.style.opacity = ''; };
+      }
       const queue = graded ? {
         get slots() { return thumbnailMedium === 'ssd' && indexLimit(true) > 4 ? 4 : 2; },
         index:index ?? 0, first:!!filling && index < limit, position,

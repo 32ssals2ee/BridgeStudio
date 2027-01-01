@@ -546,6 +546,24 @@ function openViewer(url,name){
       else img.onerror?.();
     } finally { request.finish(); }
   }
+  function finishJob(job, blob) {
+    if (jobs.get(job.url) === job) jobs.delete(job.url);
+    queued.delete(job);
+    for (const request of job.consumers) {
+      request.job = null;
+      deliver(request, blob);
+    }
+  }
+  function retryVisible(job) {
+    if (job.retried || ![...job.consumers].some(request => priority(request) < 3)) return false;
+    // Keep the shared subscription, but release the disk slot while backing off.
+    job.retried = true;
+    job.retryTimer = setTimeout(() => {
+      queued.add(job);
+      schedule();
+    }, 180);
+    return true;
+  }
   async function fetchGroup(group, cached) {
     const controller = new AbortController();
     const {signal} = controller;
@@ -554,7 +572,7 @@ function openViewer(url,name){
       job.batch = {group, controller};
     }
     fetching++;
-    let blobs = [];
+    let blobs = [], transient = false;
     try {
       if (cached) {
         const items = group.map(job => job.first.queue.ref);
@@ -564,6 +582,7 @@ function openViewer(url,name){
         blobs = cached.map((blob, i) => result.readable[i] === true ? blob : null);
       } else blobs = [await imageBlob(group[0].url, signal)];
     } catch (error) {
+      transient = !signal.aborted && !cached && (error.name === 'TypeError' || error.transient);
       // A failed authorization check must never fall back to the cached image.
       if (!signal.aborted && error.status === 404 && cached) {
         for (const job of group) {
@@ -575,12 +594,8 @@ function openViewer(url,name){
       fetching--;
       group.forEach((job, i) => {
         job.batch = null;
-        if (queued.has(job)) return;
-        if (jobs.get(job.url) === job) jobs.delete(job.url);
-        for (const request of job.consumers) {
-          request.job = null;
-          deliver(request, blobs[i]);
-        }
+        if (queued.has(job) || (transient && retryVisible(job))) return;
+        finishJob(job, blobs[i]);
       });
       schedule();
     }
@@ -595,6 +610,10 @@ function openViewer(url,name){
       ready.sort((a, b) => order(a.first, b.first));
       for (const job of ready) {
         if (!queued.has(job)) continue;
+        if (job.retried && priority(job.first) === 3) {
+          finishJob(job, null);
+          continue;
+        }
         const queue = job.first.queue;
         if (fetching >= queue.slots) break;
         const cache = queue.ref ? queue.position?.previews : null;
@@ -623,6 +642,7 @@ function openViewer(url,name){
     request.job = null;
     job.consumers.delete(request);
     if (job.consumers.size) return;
+    clearTimeout(job.retryTimer);
     jobs.delete(job.url);
     queued.delete(job);
     if (job.batch?.group.every(item => !item.consumers.size)) job.batch.controller.abort();
@@ -654,8 +674,18 @@ function openViewer(url,name){
   };
   async function imageBlob(url, signal) {
     const response = await win.fetch(url, {signal, mode:'same-origin', redirect:'error'});
-    if (!response.ok) throw Error('图片不可用');
-    return response.blob();
+    if (!response.ok) {
+      const error = Error('图片不可用');
+      error.transient = response.status === 408 || response.status >= 500;
+      if (response.status === 400) {
+        const body = await response.json().catch(() => null);
+        error.transient = ['io_error', 'storage_error'].includes(body?.error?.code);
+      }
+      throw error;
+    }
+    const blob = await response.blob();
+    if (blob.size === 0) throw Object.assign(Error('图片为空'), {transient:true});
+    return blob;
   }
   ShelfGrid.image = (img, url, immediate = false, queue = null) => {
     if (pending.has(img)) ShelfGrid.release(img);
