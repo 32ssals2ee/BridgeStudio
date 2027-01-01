@@ -1,6 +1,7 @@
 """Read Windows directory generations in batches for comparison with an existing index."""
 import ctypes
 from ctypes import wintypes
+import os
 import struct
 
 
@@ -15,6 +16,96 @@ _close = _kernel.CloseHandle
 _close.argtypes = (wintypes.HANDLE,)
 # FILE_ID_EXTD_DIR_INFO: next offset, write time, size, attributes, name bytes, 128-bit file ID.
 _RECORD = struct.Struct('<I20xq8xq8xII8x16s')
+
+
+class _Overlapped(ctypes.Structure):
+    _fields_ = [('internal', ctypes.c_size_t), ('high', ctypes.c_size_t),
+                ('offset', wintypes.DWORD), ('offset_high', wintypes.DWORD), ('event', wintypes.HANDLE)]
+
+
+_operation = ctypes.POINTER(_Overlapped)
+_notify = _kernel.ReadDirectoryChangesW
+_notify.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.BOOL,
+                    wintypes.DWORD, wintypes.LPDWORD, _operation, wintypes.LPVOID)
+_result = _kernel.GetOverlappedResult
+_result.argtypes = (wintypes.HANDLE, _operation, wintypes.LPDWORD, wintypes.BOOL)
+_cancel = _kernel.CancelIoEx
+_cancel.argtypes = (wintypes.HANDLE, _operation)
+_NOTIFY_RECORD = struct.Struct('<III')
+
+
+def _changed_directories(data):
+    offset = 0
+    while offset + _NOTIFY_RECORD.size <= len(data):
+        step, action, length = _NOTIFY_RECORD.unpack_from(data, offset)
+        start = offset + _NOTIFY_RECORD.size
+        if not length or length % 2 or start + length > len(data) or action not in (1, 2, 3, 4, 5):
+            break
+        name = data[start:start + length].decode('utf-16-le', 'surrogatepass')
+        yield name.replace(os.sep, '/').rpartition('/')[0]
+        if not step:
+            return
+        if step < _NOTIFY_RECORD.size + length:
+            break
+        offset += step
+    raise OSError('目录变化记录不完整')
+
+
+class DirectoryChanges:
+    """One recursive request per source. No descendant handles that would pin its parent."""
+    def __init__(self, root):
+        self.buffer = ctypes.create_string_buffer(32768)
+        self.pending = None
+        # FILE_LIST_DIRECTORY, share read/write/delete, OPEN_EXISTING,
+        # FILE_FLAG_BACKUP_SEMANTICS | OPEN_REPARSE_POINT | OVERLAPPED.
+        self.handle = _open(str(root), 1, 7, None, 3, 0x42200000, None)
+        if self.handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            self._arm()
+        except BaseException:
+            self.close()
+            raise
+
+    def _arm(self):
+        # With a single outstanding operation the file handle itself is the event.
+        op = _Overlapped()
+        flags = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x100
+        if not _notify(self.handle, self.buffer, len(self.buffer), True, flags, None, ctypes.byref(op), None):
+            error = ctypes.get_last_error()
+            if error != 997:  # ERROR_IO_PENDING
+                raise ctypes.WinError(error)
+        self.pending = op
+
+    def changed(self):
+        dirty = set()
+        size = wintypes.DWORD()
+        for _ in range(8):
+            if not _result(self.handle, ctypes.byref(self.pending), ctypes.byref(size), False):
+                error = ctypes.get_last_error()
+                if error == 996:  # ERROR_IO_INCOMPLETE
+                    return dirty
+                raise ctypes.WinError(error)
+            self.pending = None
+            if not 0 < size.value <= len(self.buffer):
+                raise OSError('目录变化通知溢出')
+            data = self.buffer[:size.value]
+            self._arm()
+            dirty.update(_changed_directories(data))
+        raise OSError('目录变化过于频繁')
+
+    def close(self):
+        if self.handle is None:
+            return
+        if self.pending is not None:
+            # CancelIoEx only requests cancellation. Keep the buffer and OVERLAPPED
+            # alive until Windows acknowledges cancellation or normal completion.
+            op = ctypes.byref(self.pending)
+            _cancel(self.handle, op)
+            _result(self.handle, op, ctypes.byref(wintypes.DWORD()), True)
+            self.pending = None
+        _close(self.handle)
+        self.handle = None
 
 
 def seek_penalty(root):
