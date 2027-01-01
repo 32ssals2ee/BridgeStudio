@@ -603,6 +603,7 @@ function writeGenField(entry, {value,enabled,target}) {
 
 function resetGenUndo() {
   genState.undoStyle = null;
+  clear(byId('gen-style-advice'));
   byId('gen-undo-style').hidden = true;
 }
 
@@ -666,10 +667,12 @@ function beginGenArchive(item) {
     }
     for (const {entry,after} of changes) writeGenField(entry,after);
     genState.undoStyle = changes;
+    clear(byId('gen-style-advice'));
     byId('gen-undo-style').hidden = false;
     setStatus(genStatus, '画风已载入 · ' + styleLabel(item) + ' → ' + changes.map(c => c.entry.key).join(' / '), 'ok');
   }
   return {form:true, workflow:detail.id, prompt, negative, groups, fields:visible.map(entry => entry.field),
+    advice:byId('gen-style-advice'), model:detail.model_slot,
     params:collectGenParams(), fixed, loraGroups:1, current, applyArchive,
     reportError:message => setStatus(genStatus,message,'err'),
     cancel:() => setStatus(genStatus,'已取消本次画风载入。','warn')};

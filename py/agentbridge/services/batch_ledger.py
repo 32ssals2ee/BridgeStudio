@@ -85,14 +85,53 @@ def _schema(db):
         CREATE TABLE IF NOT EXISTS blocks (
             operation_id TEXT PRIMARY KEY, code TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS original_pending (
+            instance TEXT NOT NULL, job_id TEXT NOT NULL, output_index INTEGER NOT NULL,
+            sha256 TEXT, bytes INTEGER, error TEXT, PRIMARY KEY(job_id, output_index)
+        );
+        CREATE INDEX IF NOT EXISTS original_queue ON original_pending(instance, error);
+        CREATE INDEX IF NOT EXISTS original_ready ON original_pending(error) WHERE error IS NULL;
+        CREATE TABLE IF NOT EXISTS original_settings (
+            instance TEXT PRIMARY KEY, locations TEXT NOT NULL, revision TEXT NOT NULL, migration TEXT
+        );
+        CREATE TABLE IF NOT EXISTS originals (
+            instance TEXT NOT NULL, work_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, output_index INTEGER NOT NULL,
+            library TEXT NOT NULL, root TEXT NOT NULL, root_id TEXT NOT NULL,
+            sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, suffix TEXT NOT NULL,
+            UNIQUE(job_id, output_index)
+        );
+        CREATE INDEX IF NOT EXISTS original_inventory ON originals(instance, library, root);
         CREATE INDEX IF NOT EXISTS batch_created ON batches(created);
         CREATE INDEX IF NOT EXISTS receipts ON jobs(prompt_id) WHERE prompt_id IS NOT NULL;
         CREATE INDEX IF NOT EXISTS unfinished ON jobs(operation_id)
             WHERE status NOT IN ('completed','cancelled','failed');
     """)
+    _original_sources(db)
     work_index.schema(db)
     batch_schedule.schema(db)
     db.execute('PRAGMA user_version=3')
+
+
+def _original_sources(db):
+    # Index unresolved output coordinates once, including receipts written by older hosts.
+    # A new completion and its coordinate become visible together, even during an archive read.
+    with sqlite_util.immediate_tx(db):
+        db.execute('''CREATE VIEW IF NOT EXISTS original_candidates AS
+            SELECT j.job_id, item.key AS output_index, lower(rtrim(b.url, '/')) AS server,
+                   lower(coalesce(json_extract(item.value,'$.subfolder'),'') || '/' ||
+                         json_extract(item.value,'$.filename')) AS relative
+            FROM jobs j JOIN batches b USING(operation_id), json_each(j.outputs) item
+            WHERE j.status='completed' AND json_extract(item.value,'$.kind')='image'
+              AND json_extract(item.value,'$.type')='output' AND json_extract(b.request,'$.purpose') IS NOT 'preview'
+              AND NOT EXISTS (SELECT 1 FROM originals o WHERE o.job_id=j.job_id AND o.output_index=item.key)''')
+        db.execute('CREATE TABLE IF NOT EXISTS original_sources AS SELECT * FROM original_candidates')
+        db.execute('CREATE INDEX IF NOT EXISTS original_path ON original_sources(server,relative)')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS original_item ON original_sources(job_id,output_index)')
+        for name, event in (('original_insert', 'INSERT'), ('original_update', 'UPDATE OF status')):
+            db.execute(f'''CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON jobs
+                WHEN NEW.status='completed' AND NEW.outputs IS NOT NULL BEGIN
+                    INSERT OR IGNORE INTO original_sources SELECT * FROM original_candidates WHERE job_id=NEW.job_id;
+                END''')
 
 
 @contextmanager
@@ -429,9 +468,14 @@ def _record(db, batch, job, status, pid=None, *, code=None, outputs=None):
                                (pid, batch['url'], job['job_id'])).fetchone()
             if other:
                 status, pid, code, outputs = 'receipt_unknown', None, 'duplicate_receipt', None
-        db.execute('''UPDATE jobs SET status=?, prompt_id=?, code=?, outputs=?
-                      WHERE job_id=? AND status NOT IN ('cancelled','failed','completed')''',
-                   (status, pid, code, json.dumps(outputs) if outputs else None, job['job_id']))
+        changed = db.execute('''UPDATE jobs SET status=?, prompt_id=?, code=?, outputs=?
+                                 WHERE job_id=? AND status NOT IN ('cancelled','failed','completed')''',
+                             (status, pid, code, json.dumps(outputs) if outputs else None, job['job_id']))
+        if changed.rowcount and status == 'completed' and outputs:
+            # Commit the intent with the receipt. No file or network I/O under the ledger lock.
+            db.execute('''INSERT INTO original_pending(instance,job_id,output_index)
+                          SELECT ?, job_id, output_index FROM original_sources WHERE job_id=?''',
+                       (batch['target'], job['job_id']))
 
 
 def _dispatch(db, batch, client, limit, stopping):
@@ -691,7 +735,7 @@ def reconcile(operation_id: str) -> dict:
         return _process(db, operation_id, check=True, limit=0)
 
 
-def recover(*, stopping=lambda: False, on_error=None) -> list[dict]:
+def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list[dict]:
     """先核对在途项，再按等待顺序派发。每次发送前在认领事务里复核。"""
     with _ledger() as db:
         ranks = None
@@ -710,4 +754,7 @@ def recover(*, stopping=lambda: False, on_error=None) -> list[dict]:
                 if on_error is None:
                     raise
                 on_error('recover', exc)
+        if on_originals and not stopping():
+            if db.execute('SELECT 1 FROM original_pending WHERE error IS NULL LIMIT 1').fetchone():
+                on_originals()
         return results

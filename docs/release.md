@@ -109,6 +109,23 @@ if ($LASTEXITCODE) { throw '安装器验收失败' }
 - **旧便携转换**：只能对手选、明确确认且清单命中锁定官方摘要的备份副本执行。转换后核对程序清单，并确认 `config.json`、`.state`、其他实例、显式 `data_dir`、独立安装或显式卸载的可选插件状态及同目录个人文件保留。取消确认、非官方便携包、损坏清单、重叠目录和本地修改冲突都须停止且不覆盖原文件。
 - **维护路径**：检查升级或修复、占用与中断重试、失败回滚、卸载和重装，以及两套登记各自的卸载入口。自动回归全通过后，再在干净的 Windows 账户实际检查标题为「MIMI Studio 安装程序」的界面、高 DPI、开始菜单、应用列表和卸载入口；私有注册表回归不能代替这项实机检查。不要在真实资料或已登记安装上做实验。
 
+## 构建 QQ 可选包
+
+在构建主程序的同一开发副本中分别打包。源码包、便携包和安装器只带 QQ 使用说明及文件摘要。两份 ZIP 和 `QQ-SHA256SUMS` 单独交付。解包后的完整回归通过 `--optional-dir` 核验同版收据和摘要，再在临时副本中还原测试输入。
+
+```powershell
+$qqPackages = Join-Path $out 'optional-qq'
+New-Item -ItemType Directory -Path $qqPackages -ErrorAction Stop | Out-Null
+$qqSums = foreach ($pluginId in 'qqcollect','qqinbox') {
+    $zip = Join-Path $qqPackages "BridgeStudio-v0.33.1-$pluginId.zip"
+    & $py -I -B -X utf8 tools/plugin_package.py build --plugin $pluginId --out $zip | Out-Host
+    if ($LASTEXITCODE) { throw "构建失败 $pluginId" }
+    $digest = Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop
+    $digest.Hash.ToLowerInvariant() + ' *' + (Split-Path -Leaf $zip)
+}
+$qqSums | Set-Content -LiteralPath (Join-Path $qqPackages 'QQ-SHA256SUMS') -Encoding ascii -ErrorAction Stop
+```
+
 ## 在两个新解包目录验收
 
 先独立核对交付归档和可信来源。把两个已验证的 ZIP 解压到不同空目录。以下命令使用上节的变量，临时目录与便携根分离。三个 `BRIDGE_DESKTOP_` 变量必须一起提供；不用它们时应是 standard，提供完整条件时应显示 windows-full。只在当前测试窗口设置这些变量，完成后关闭这个窗口。
@@ -132,12 +149,12 @@ $rebuilt = Join-Path $unpack 'rebuilt-source.zip'
 & $py -I -B -X utf8 (Join-Path $src 'tools\source_release.py') --out $rebuilt
 if ($LASTEXITCODE) { throw '源码重建失败' }
 if ((Get-FileHash $rebuilt).Hash -ne (Get-FileHash $sourceZip).Hash) { throw '源码重建摘要不一致' }
-& $py -I -B -X utf8 (Join-Path $src 'tests\run_release.py')
+& $py -I -B -X utf8 (Join-Path $src 'tests\run_release.py') --optional-dir $qqPackages
 if ($LASTEXITCODE) { throw '解包源码回归失败' }
 $env:BRIDGE_DESKTOP_SDK = $sdk
 $env:BRIDGE_DESKTOP_RUNTIME = Join-Path $portable 'runtime'
 $env:BRIDGE_DESKTOP_TEST_ROOT = $desktopTests
-& (Join-Path $portable 'runtime\python.exe') -I -B -X utf8 (Join-Path $portable 'tests\run_release.py')
+& (Join-Path $portable 'runtime\python.exe') -I -B -X utf8 (Join-Path $portable 'tests\run_release.py') --optional-dir $qqPackages
 if ($LASTEXITCODE) { throw 'windows-full 测试失败' }
 & $py -I -B -X utf8 (Join-Path $portable 'tests\maintenance_smoke.py') $portable $scratch
 if ($LASTEXITCODE) { throw '维护夹具失败' }

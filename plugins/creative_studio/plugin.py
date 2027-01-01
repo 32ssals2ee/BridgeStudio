@@ -42,8 +42,16 @@ def setup(ctx):
                      for row in plugins.panels())
         return dict(store.state(p), previzAvailable=previz, **availability())
 
+    def character_loras(p):
+        from .character_loras import catalog
+        result = catalog(p)
+        if 'rev' in p:
+            store.wardrobe({'rev': p['rev']})
+        return result
+
     for name, fn in {
         'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
+        'character-loras':character_loras,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,

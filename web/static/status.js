@@ -148,7 +148,8 @@ function renderStat(d){
 const pollMon = {busy:false, timer:0, fail:0, queued:false, visible:!document.hidden};
 function monitorVisible(){
   const policy = window.MimiPerformance?.snapshot();
-  return !document.hidden && (!policy || (policy.visible && policy.route === 'gen'));
+  const focus = $('#composerGrid').dataset.wbFocus;
+  return (!focus || focus === 'monitorCard') && !document.hidden && (!policy || (policy.visible && policy.route === 'gen'));
 }
 function showMonitorImages(){
   const policy = window.MimiPerformance?.snapshot();
@@ -164,15 +165,19 @@ window.addEventListener('mimi:performance',({detail})=>{
     refreshStatus();
   }
   if(!detail.preview || detail.mode === 'priority') $('#monitor .mon-imgs')?.replaceChildren();
+  syncMonitorVisibility();
+});
+function syncMonitorVisibility(){
   const visible = monitorVisible();
   if(visible && !pollMon.visible && pollMon.queued && !authStopped) refreshMonitor();
   pollMon.visible = visible;
   if(!visible){
     clearTimeout(pollMon.timer);
     pollMon.active = false;
-    $('#monitorCard').style.display = 'none';
+    // Keep an active monitor selectable while its detail polling is suspended.
+    if(!pollMon.queued || !$('#composerGrid').dataset.wbFocus) $('#monitorCard').style.display = 'none';
   }
-});
+}
 function scheduleMonitor(delay){
   clearTimeout(pollMon.timer);
   if(monitorVisible()) pollMon.timer = setTimeout(refreshMonitor, delay);

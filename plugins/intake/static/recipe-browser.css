@@ -74,6 +74,12 @@
 .recipe-actions .dedupe-pre { width: 100%; }
 .recipe-warn { color: var(--warn); }
 .recipe-hit { color: var(--accent); }
+.style-advice { margin-block: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.style-advice > strong { display: block; margin-bottom: 4px; }
+.style-advice > details { margin: 4px 0; }
+.style-advice > details > summary { cursor: pointer; font-weight: 600; }
+.style-advice ul { margin: 2px 0 8px; padding-left: 1.4em; max-height: 12em; overflow: auto; }
+.style-advice li + li { margin-top: 4px; }
 #recipe-detail {
   padding: 14px;
   border: 1px solid var(--line);

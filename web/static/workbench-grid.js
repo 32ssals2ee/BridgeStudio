@@ -130,7 +130,101 @@
     module.exports = {readLayout, mergeRows, project, pack, relocate, columns, resize, resizedRows};
     return;
   }
-  window.WorkbenchGrid = {mount};
+  window.WorkbenchGrid = {mount, layoutStore, savePreset};
+
+  function savePreset(state, preset) {
+    const entries = state.presets || [];
+    const index = entries.findIndex(entry => entry.name === preset.name);
+    if (index >= 0 && !window.confirm('覆盖布局预设「' + preset.name + '」？')) return false;
+    if (index < 0) entries.push(preset);
+    else entries[index] = preset;
+    state.presets = entries;
+    return true;
+  }
+
+  // Both the grid and scene preferences keep an in-memory draft during storage failures.
+  // undefined means we never saw the original record. null means the key was absent.
+  function layoutStore(key, decode, notice, reload, {signal, merge} = {}) {
+    let lastStored = unsaved.get(key)?.lastStored;
+    const temporary = () => notice('布局仅本次有效，浏览器存储不可用');
+    const unavailable = error => ['SecurityError', 'QuotaExceededError'].includes(error.name);
+    function read() {
+      const storage = window.localStorage;
+      if (!storage) throw new DOMException('Storage unavailable', 'SecurityError');
+      return storage.getItem(key) ?? null;
+    }
+    function load() {
+      if (unsaved.has(key)) {
+        temporary();
+        return unsaved.get(key).state;
+      }
+      try {
+        lastStored = read();
+        notice('');
+        return decode(lastStored);
+      } catch (error) {
+        if (!unavailable(error)) throw error;
+        temporary();
+        return decode(null);
+      }
+    }
+    function conflict() {
+      unsaved.delete(key);
+      const stored = load();
+      notice('布局已在其他窗口更新，请重新操作');
+      reload(stored);
+      return false;
+    }
+    function save(state) {
+      let recovered = false;
+      try {
+        const current = read();
+        const changed = current !== (lastStored ?? null);
+        if (changed) {
+          const stored = decode(current);
+          if (merge) {
+            state = merge(decode(lastStored ?? null), state, stored, lastStored === undefined);
+            if (!state) return conflict();
+          } else if (lastStored === undefined) {
+            // Never replace a layout we could not see when editing. Carry over new presets.
+            let added = false;
+            for (const preset of state.presets || []) {
+              if (savePreset(stored, preset)) added = true;
+            }
+            if (!added) return conflict();
+            state = stored;
+            recovered = true;
+          } else return conflict();
+          if (read() !== current) return conflict();
+        }
+        lastStored = current;
+        const raw = JSON.stringify(state);
+        window.localStorage.setItem(key, raw);
+        lastStored = raw;
+        unsaved.delete(key);
+        notice(recovered ? '已保留其他窗口的布局并合并预设，请重新操作' : '');
+        if (changed) reload(state);
+      } catch (error) {
+        if (!unavailable(error)) throw error;
+        unsaved.set(key, {state, lastStored});
+        temporary();
+        reload(state);
+      }
+      return true;
+    }
+    window.addEventListener('storage', event => {
+      if ((event.key !== key && event.key !== null) || unsaved.has(key)) return;
+      try {
+        if (event.storageArea && event.storageArea !== window.localStorage) return;
+      } catch (error) {
+        if (!unavailable(error)) throw error;
+        temporary();
+        return;
+      }
+      reload(load());
+    }, {signal});
+    return {load, save};
+  }
 
   function resize(row, count, dx, dy, bodyHeight, edge) {
     const left = edge === 'left';
@@ -167,11 +261,21 @@
   function mount(host, {key, toolbar, items}) {
     const previous = mounted.get(host);
     let editing = previous?.key === key && previous.editing;
+    let focused = previous?.key === key ? previous.focused : '';
     previous?.destroy();
     const storageKey = 'bridge.workbench.v1/' + key;
     const tiles = new Map();
     const toggle = button('wb-edit', '', '调整布局');
-    const help = window.BridgeHelp.button('点「调整布局」后，拖动模块标题移动位置，拖动左下角或右下角调整宽高，双击手柄恢复自动高度。' +
+    const focusPicker = element('select', 'wb-focus');
+    focusPicker.setAttribute('aria-label', '专注模式');
+    focusPicker.title = '选择一个模块临时铺满工作台';
+    const prompt = element('option', '', '专注模式');
+    prompt.value = '';
+    prompt.disabled = true;
+    focusPicker.append(prompt);
+    const exitFocus = button('wb-exit-focus', '退出专注', '退出专注');
+    const help = window.BridgeHelp.button('在「专注模式」里选择一个模块，临时隐藏其他模块。点「退出专注」恢复原布局。' +
+      '点「调整布局」后，拖动模块标题移动位置，拖动左下角或右下角调整宽高，双击手柄恢复自动高度。' +
       '也可聚焦手柄后按方向键调整。按 Esc 取消本次拖动。点工具栏中的模块名称可恢复隐藏项。' +
       '输入名称另存当前工作流在各屏宽下的布局。选取预设即可切换，修改后再次另存才会更新预设。重置布局会保留预设。', '布局调整');
     const reset = button('wb-reset', '重置布局', '恢复所有屏幕尺寸的默认布局，并显示隐藏的模块');
@@ -194,47 +298,13 @@
     const life = new AbortController();
     const {signal} = life;
     let width = 0, count, stride, rows = [], drag, frame;
-    let lastStored = unsaved.get(storageKey)?.lastStored;
-    let state = load();
-    function load() {
-      if (unsaved.has(storageKey)) {
-        notice.textContent = '布局仅本次有效';
-        return unsaved.get(storageKey).state;
-      }
-      try {
-        lastStored = window.localStorage?.getItem(storageKey);
-        return readLayout(lastStored);
-      }
-      catch (error) {
-        if (error.name !== 'SecurityError') throw error;
-        notice.textContent = '布局仅本次有效';
-        return readLayout(null);
-      }
-    }
-    function save() {
-      try {
-        if (!window.localStorage) throw new DOMException('Storage unavailable', 'SecurityError');
-        // A different window can write while an overwrite confirmation is open.
-        if (lastStored !== undefined && window.localStorage.getItem(storageKey) !== lastStored) {
-          unsaved.delete(storageKey);
-          state = load();
-          updatePresets();
-          refresh();
-          notice.textContent = '布局已在其他窗口更新，请重新操作';
-          return false;
-        }
-        const raw = JSON.stringify(state);
-        window.localStorage.setItem(storageKey, raw);
-        lastStored = raw;
-        unsaved.delete(storageKey);
-        notice.textContent = '';
-      } catch (error) {
-        if (error.name !== 'SecurityError' && error.name !== 'QuotaExceededError') throw error;
-        unsaved.set(storageKey, {state, lastStored});
-        notice.textContent = '布局仅本次有效';
-      }
-      return true;
-    }
+    const storage = layoutStore(storageKey, readLayout, text => { notice.textContent = text; }, next => {
+      state = next;
+      updatePresets();
+      refresh();
+    }, {signal});
+    let state = storage.load();
+    const save = () => storage.save(state);
 
     function updatePresets(selected = '') {
       const empty = element('option', '', '切换布局');
@@ -269,15 +339,10 @@
     store.onclick = () => {
       const title = name.value.trim();
       if (!title) { name.value = ''; name.focus(); return; }
-      const entries = state.presets || [];
-      const index = entries.findIndex(entry => entry.name === title);
-      if (index >= 0 && !window.confirm('覆盖布局预设「' + title + '」？')) return;
       const preset = {name:title, ...geometry(state, tiles)};
-      if (width) preset.views[count] = mergeRows(preset.views[count] || [], rows);
-      if (index < 0) entries.push(preset);
-      else entries[index] = preset;
-      state.presets = entries;
-      if (save()) updatePresets(title);
+      // Hidden tiles without saved geometry still occupy their natural slots on reveal.
+      if (width && !preset.hidden.length) preset.views[count] = mergeRows(preset.views[count] || [], rows);
+      if (savePreset(state, preset) && save()) updatePresets(title);
     };
     name.onkeydown = event => {
       if (event.key !== 'Enter' || event.isComposing) return;
@@ -294,6 +359,9 @@
 
     function makeTile(item) {
       const {id, label, node} = item;
+      const option = element('option', '', label);
+      option.value = id;
+      focusPicker.append(option);
       const tile = element('div', 'wb-tile');
       tile.dataset.wbId = id;
       const bar = element('div', 'wb-bar');
@@ -309,8 +377,9 @@
       body.append(node);
       footer.append(left, size, right);
       tile.append(bar, body, footer);
-      tiles.set(id, {...item, tile, body, bar, footer, size});
+      tiles.set(id, {...item, tile, body, bar, footer, size, option});
       hide.onclick = () => {
+        if (width && !focused) state.views[count] = mergeRows(state.views[count] || [], rows);
         state.hidden.push(id);
         changed();
       };
@@ -324,7 +393,25 @@
 
     function reveal(id) {
       if (!tiles.has(id) || signal.aborted) return;
+      // Shortcuts and validation can target a card hidden in the saved layout.
+      if (focused) {
+        focused = id;
+        refresh();
+        return;
+      }
       if (state.hidden.includes(id)) {
+        // Older presets and edits at a different breakpoint may have recorded
+        // only visible rows. Restore omitted slots without moving saved rows.
+        for (const [tracks, saved] of Object.entries(state.views)) {
+          if (!saved.length || saved.some(row => row.id === id)) continue;
+          const known = new Set(saved.map(row => row.id));
+          const size = Number(tracks) === count ? width : {1:360, 6:720, 12:1200}[tracks];
+          const natural = project(items, [], size);
+          for (const [index, row] of natural.entries()) {
+            if (known.has(row.id) || !state.hidden.includes(row.id)) continue;
+            saved.splice(index, 0, {id:row.id, x:row.x ?? 0, w:row.w, height:null});
+          }
+        }
         state.hidden = state.hidden.filter(key => key !== id);
         changed();
         return;
@@ -335,14 +422,28 @@
     function controls() {
       const chips = [];
       const visible = [];
+      let available = false;
       for (const item of tiles.values()) {
-        const {id, label, tile, node} = item;
-        item.inactive = node.hidden || node.style.display === 'none';
-        const hidden = state.hidden.includes(id);
+        item.inactive = item.node.hidden || item.node.style.display === 'none';
+        item.option.hidden = item.option.disabled = item.inactive;
+        if (!item.inactive) available = true;
+      }
+      if (!tiles.has(focused) || tiles.get(focused).inactive) focused = '';
+      focusPicker.disabled = !available;
+      focusPicker.hidden = editing;
+      focusPicker.value = focused;
+      toggle.hidden = Boolean(focused);
+      exitFocus.hidden = !focused;
+      host.classList.toggle('wb-focused', Boolean(focused));
+      if (host.dataset.wbFocus !== focused) host.dataset.wbFocus = focused;
+      for (const item of tiles.values()) {
+        const {id, label, tile} = item;
+        const hidden = focused ? id !== focused : state.hidden.includes(id);
         // Workflow fields use closest('[hidden]') to decide which values to submit.
         tile.classList.toggle('wb-hidden', hidden || item.inactive);
         if (item.inactive) continue;
         if (!hidden) { visible.push(item); continue; }
+        if (focused) continue;
         const chip = button('wb-chip', label, '恢复' + label);
         chip.onclick = () => {
           reveal(id);
@@ -401,7 +502,8 @@
       count = columns(width);
       stride = (width + GAP) / count;
       host.style.setProperty('--wb-step', stride + 'px');
-      rows = project(visible, state.views[count] || [], width);
+      // The temporary projection never enters the per-breakpoint geometry or presets.
+      rows = focused ? [{id:focused, x:0, w:count, height:null}] : project(visible, state.views[count] || [], width);
       paint(rows);
     }
 
@@ -559,7 +661,8 @@
       host.replaceChildren();
       host.style.height = '';
       host.style.removeProperty('--wb-step');
-      host.classList.remove('wb-grid', 'wb-editing');
+      host.classList.remove('wb-grid', 'wb-editing', 'wb-focused');
+      delete host.dataset.wbFocus;
       toolbar.replaceChildren();
       toolbar.classList.remove('wb-tools');
       mounted.delete(host);
@@ -567,9 +670,23 @@
 
     host.classList.add('wb-grid');
     toolbar.classList.add('wb-tools');
-    toolbar.replaceChildren(toggle, help, reset, presets, shelf, notice);
+    toolbar.replaceChildren(toggle, help, reset, presets, focusPicker, exitFocus, shelf, notice);
     updatePresets();
     host.replaceChildren(...items.map(makeTile), preview, ruler);
+    // Layout-only actions must not schedule the editor's delegated draft saves.
+    for (const type of ['click', 'input', 'change']) {
+      focusPicker.addEventListener(type, event => event.stopPropagation());
+    }
+    exitFocus.addEventListener('click', event => event.stopPropagation());
+    focusPicker.onchange = () => {
+      focused = focusPicker.value;
+      refresh();
+    };
+    exitFocus.onclick = () => {
+      focused = '';
+      refresh();
+      focusPicker.focus();
+    };
     toggle.onclick = () => { editing = !editing; refresh(); };
     reset.onclick = () => {
       state.hidden = [];
@@ -577,15 +694,6 @@
       name.value = '';
       changed();
     };
-    window.addEventListener('storage', event => {
-      if ((event.key === storageKey || event.key === null) && !unsaved.has(storageKey)) {
-        if (event.storageArea && event.storageArea !== window.localStorage) return;
-        notice.textContent = '';
-        state = load();
-        updatePresets();
-        refresh();
-      }
-    }, {signal});
     // Observe a zero-height ruler so a synchronous content reflow cannot retrigger itself.
     const observer = new ResizeObserver(() => {
       if (host.clientWidth !== width) {
@@ -605,7 +713,7 @@
       observer.observe(node, {box: 'border-box'});
       visibility.observe(node, {attributes: true, attributeFilter: ['hidden', 'style', 'open']});
     }
-    mounted.set(host, {key, get editing() { return editing; }, destroy});
+    mounted.set(host, {key, get editing() { return editing; }, get focused() { return focused; }, destroy});
     refresh();
     return {destroy, reveal, refresh};
   }
