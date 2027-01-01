@@ -11,6 +11,7 @@
 .copilot-panel > * { min-width:0; max-width:100%; }
 .copilot-panel .copilot-row, .copilot-panel .row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .copilot-panel .copilot-row strong, .copilot-panel .grow { margin-right:auto; }
+.copilot-panel .grow { min-width:0; overflow-wrap:anywhere; }
 .copilot-panel .copilot-row select { flex:1; min-width:120px; }
 .copilot-panel select, .copilot-panel input[type=text] { width:100%; max-width:100%; }
 .copilot-panel summary { cursor:pointer; color:var(--accent); }

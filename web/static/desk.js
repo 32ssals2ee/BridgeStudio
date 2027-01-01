@@ -696,7 +696,9 @@ window.MimiDraft=(()=>{
     }else{
       draftLinks=local.links;scheduleDraft();
     }
-    return snapshot();
+    const result=snapshot();
+    if(source?.recipe?.title) window.StudioCopilot?.style(source.recipe.title);
+    return result;
   }
   // 参数配方的预览只属于发起操作的同源面板、实例和创作稿。
   let syncedStyle;
