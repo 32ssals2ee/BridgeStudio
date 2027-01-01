@@ -16,6 +16,7 @@ from . import batch_ledger, original_files
 
 MAX_EVENTS = 8
 SETTLE_SECONDS = 2.0
+INVALID_RETRY_SECONDS = 30.0
 _SUFFIXES = frozenset({'.png', '.jpg', '.jpeg', '.webp'})
 _SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 
@@ -131,6 +132,8 @@ def _image_digest(path, name, size):
         raw = stream.read(size + 1)
     if len(raw) != size:
         raise CliError('version_conflict', '图片在读取期间已变化。')
+    if name.lower().endswith('.webp') and int.from_bytes(raw[4:8], 'little') + 8 != size:
+        raise CliError('bad_param', 'WebP 图片长度与声明不符。')
     return original_files.inspect_image(raw, name)
 
 
@@ -305,12 +308,15 @@ def scan(db, *, instance, watch_id, root, enable=None):
                 elif entry['key'] in failed:
                     db.execute('UPDATE automation_file_states SET observed_at=? '
                                'WHERE instance=? AND watch_id=? AND relative_key=?',
-                               (now, instance, watch_id, entry['key']))
+                               (now + INVALID_RETRY_SECONDS - SETTLE_SECONDS, instance, watch_id, entry['key']))
             if chosen and fresh is not None and fresh['cursor'] == cursor:
                 db.execute('UPDATE automation_file_watches SET cursor=? '
                            'WHERE instance=? AND watch_id=?',
                            (chosen[-1]['key'], instance, watch_id))
-    return {'events': _ready(db, instance, watch_id)}
+    events = _ready(db, instance, watch_id)
+    for event in events:
+        event['root_signature'] = root_signature
+    return {'events': events}
 
 
 def acknowledge(db, event_ids):
@@ -331,7 +337,9 @@ def _check_event(instance, root, event):
     """在读取前复核事件与原输入目录、文件身份的绑定。"""
     if not isinstance(event, dict) or event.get('instance') != instance:
         raise CliError('version_conflict', '文件事件不属于当前计算实例')
-    safe_root, _, input_dir = _validated_root(instance, root)
+    safe_root, root_info, input_dir = _validated_root(instance, root)
+    if 'root_signature' in event and event['root_signature'] != f'{root_info.st_dev}\0{root_info.st_ino}':
+        raise CliError('version_conflict', '监听目录已变化，请重新创建监听')
     name = event.get('relative_path')
     if (not isinstance(name, str) or not _allowed(name) or Path(name).name != name
             or '/' in name or '\\' in name or '\x00' in name):
@@ -348,6 +356,11 @@ def _check_event(instance, root, event):
     if (not 0 < size <= original_files.MAX_BYTES or not isinstance(digest, str)
             or not _SHA256.fullmatch(digest)):
         raise CliError(E_BAD_PARAM, '文件事件内容无效')
+    original_files._directory(input_dir)
+    destination = input_dir / ('mimi-flow-' + digest + path.suffix.lower())
+    if destination.exists():
+        original_files.verify(destination, digest, size)
+        return None, destination
     safe_path = pathsafe.resolve_within(safe_root, path)
     if safe_path is None or not _same(safe_path, path):
         raise CliError('path_denied', '文件事件路径无效')
@@ -363,17 +376,14 @@ def _check_event(instance, root, event):
         raise CliError('version_conflict', '文件事件已变化，请重新等待写入稳定')
     if not _within(input_dir, path):
         raise CliError('version_conflict', '图片事件已变化，请重新等待写入稳定')
-    return input_dir
+    return path, destination
 
 
 def freeze(instance, root, event):
     """Give queued jobs immutable content even if the watched name gets overwritten."""
-    base = _check_event(instance, root, event)
-    source = Path(event['absolute_path'])
-    original_files._directory(base)
-    digest = event['sha256']
-    # LoadImage on older ComfyUI instances advertises files directly under input only.
-    destination = base / ('mimi-flow-' + digest + source.suffix.lower())
-    raw = original_files.verify(source, digest, event['size'], read=True)
-    original_files.publish(io.BytesIO(raw), destination, digest, len(raw), event['event_id'])
+    source, destination = _check_event(instance, root, event)
+    if source is not None:
+        digest = event['sha256']
+        raw = original_files.verify(source, digest, event['size'], read=True)
+        original_files.publish(io.BytesIO(raw), destination, digest, len(raw), event['event_id'])
     return destination.name

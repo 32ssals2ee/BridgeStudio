@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from .. import config, pathsafe
+from ..filelock import FileLock
 from ..output import CliError, E_NOT_FOUND, E_PATH_DENIED, emit_ok
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -252,8 +253,8 @@ def set_favorite(raw, enabled, *, target=None, scope=None):
     path = _resolve(raw, root=root)
     if not path.is_file() or path.suffix.lower() not in MEDIA_EXT:
         raise CliError('bad_param', '请选择输出目录内的媒体文件')
-    with _favorites_lock:
-        file = config.state_dir(cfg=cfg) / 'fav.json'
+    file = config.state_dir(cfg=cfg) / 'fav.json'
+    with _favorites_lock, FileLock(file.with_suffix('.json.lock'), required=True):
         items = load_fav(file=file)
         (items.add if enabled else items.discard)(str(path))
         save_fav(items, file=file)

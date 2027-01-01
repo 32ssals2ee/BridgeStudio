@@ -2,7 +2,8 @@
 window.MimiAutomation = (() => {
   'use strict';
   const labels = {generate:'生成 · 当前工作流', idle:'等待队列空闲', prompt:'提示词池 · 随机抽词',
-    tags:'词频插件 wordstats · 检查词数', upscale:'放大 2 倍 · PNG', organize:'按流程整理副本', favorite:'图库 · 收藏上一步图片'};
+    images:'检查正式图片数', tags:'检查词数 · 需启用 wordstats', upscale:'放大 2 倍 · PNG',
+    organize:'按流程整理副本', favorite:'图库 · 收藏上一步图片'};
   const states = {ready:'待执行', waiting:'等待批次', failed:'失败', skipped:'已跳过',
     completed:'已完成', cancelled:'已停止', confirm:'缺少模型 · 等待确认'};
   const reasons = {target_changed:'请切回原实例并核对地址', queue_busy:'等待队列空闲',
@@ -11,6 +12,7 @@ window.MimiAutomation = (() => {
     receipt_unknown:'回执待核对', submitted:'已投递', running:'运行中', accepted:'待派发',
     not_local:'需要本机实例', too_large:'请检查图片大小和像素上限', version_conflict:'原文件、目录或资源清单已变化',
     path_denied:'请核对文件夹位置和权限', too_many_files:'监听目录最多支持一万张图片',
+    flow_backlog:'已有 8 项待处理，完成或停止后自动继续监听',
     bad_param:'请核对流程参数和模型清单', comfy_down:'无法连接原实例',
     paused:'已暂停', workflow_validation_failed:'工作流预检未通过'};
   const panel = $('#automation'), saved = $('#savedFlows'), kind = $('#flowKind');
@@ -27,6 +29,7 @@ window.MimiAutomation = (() => {
     if(step.kind === 'generate') return '生成 · ' + step.workflow + (step.file_slot ? ' · 监听 → ' + step.file_slot : '');
     if(step.kind === 'prompt') return '抽词 · ' + step.pool;
     if(step.kind === 'tags') return '至少 ' + step.minimum + ' 个不同词条';
+    if(step.kind === 'images') return '至少 ' + step.minimum + ' 张正式图片';
     return labels[step.kind];
   }
   function summary(){
@@ -91,8 +94,10 @@ window.MimiAutomation = (() => {
     row.append(taskElement('strong','',info.filter(Boolean).join(' · ')));
     const details = taskElement('details','');
     details.append(taskElement('summary','batch-info','运行记录 · ' + run.run_id.slice(0,8)));
-    for(const item of run.history){
-      details.append(taskElement('p','batch-info',[labels[item.kind],item.result,item.operation_id].filter(Boolean).join(' · ')));
+    for(const item of [...run.history,run]){
+      if(item !== run){
+        details.append(taskElement('p','batch-info',[labels[item.kind],item.result,item.operation_id].filter(Boolean).join(' · ')));
+      }
       for(const change of item.replacements || []){
         details.append(taskElement('p','batch-info',change.slot + ' · ' + change.original + ' → ' + change.selected));
       }
@@ -107,6 +112,40 @@ window.MimiAutomation = (() => {
     }
     return row;
   }
+  function pendingRun(){
+    const raw = localStorage.getItem(receiptKey);
+    if(!raw) return null;
+    let value;
+    try{ value = JSON.parse(raw); }catch{}
+    if(value?.action !== 'run' || typeof value.flow_id !== 'string' || !value.flow_id ||
+       typeof value.run_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(value.run_id)){
+      localStorage.removeItem(receiptKey);
+      throw Error('本机运行编号损坏，请先核对已接管的运行记录');
+    }
+    return {action:'run',flow_id:value.flow_id,run_id:value.run_id};
+  }
+  function clearReceipt(id){
+    if(pendingRun()?.run_id === id) localStorage.removeItem(receiptKey);
+  }
+  async function recoverReceipt(data,request){
+    const pending = pendingRun();
+    if(!pending) return;
+    const id = pending.run_id;
+    const receipt = await call({action:'lookup',run_id:id});
+    if(!admin() || reading !== request || pendingRun()?.run_id !== id) return;
+    if(receipt.flow_id === pending.flow_id){
+      clearReceipt(id);
+      return message('已核对运行记录 · ' + id);
+    }
+    message('运行待核对 · ' + id);
+    if(data.flows.some(flow=>flow.flow_id === pending.flow_id)){
+      $('#flowNotice').append(taskButton('按原编号重试','',()=>send(pending,()=>clearReceipt(id))));
+    }
+    $('#flowNotice').append(taskButton('结束核对','',()=>{
+      clearReceipt(id);
+      message('已结束核对');
+    }));
+  }
   async function refresh(){
     panel.hidden = !admin();
     if(panel.hidden || !panel.open || busy || reading) return;
@@ -115,46 +154,31 @@ window.MimiAutomation = (() => {
     try{
       const data = await request;
       if(!admin() || reading !== request) return;
-      const pending = JSON.parse(localStorage.getItem(receiptKey) || 'null');
-      if(pending){
-        const receipt = await call({action:'lookup',run_id:pending.run_id});
-        if(!admin() || reading !== request) return;
-        if(receipt.flow_id === pending.flow_id){
-          localStorage.removeItem(receiptKey);
-          message('已核对运行记录 · ' + pending.run_id);
-        }else{
-          message('运行待核对 · ' + pending.run_id);
-          if(data.flows.some(flow=>flow.flow_id === pending.flow_id)){
-            $('#flowNotice').append(taskButton('按原编号重试','',()=>send(pending,()=>localStorage.removeItem(receiptKey))));
-          }
-          $('#flowNotice').append(taskButton('结束核对','',()=>{
-            localStorage.removeItem(receiptKey);
-            message('已结束核对');
-          }));
-        }
-      }
       const key = JSON.stringify(data);
-      if(key === last) return;
-      const previous = saved.value;
-      flows = data.flows;
-      saved.replaceChildren(...flows.map(flow=>choice(flow.flow_id,flow.name+' · '+flow.target)));
-      if(flows.some(flow=>flow.flow_id === previous)) saved.value = previous;
-      summary();
-      const container = $('#flowRuns');
-      const existing = new Map([...container.children].map(node=>[node.dataset.key,node]));
-      const nodes = data.runs.map(run=>{
-        const key = JSON.stringify([run.run_id,run.version,run.reason]);
-        if(existing.has(key)) return existing.get(key);
-        const node = showRun(run);
-        node.dataset.key = key;
-        return node;
-      });
-      if(nodes.length !== container.children.length || nodes.some((node,i)=>node !== container.children[i])){
-        container.replaceChildren(...nodes);
-      }
-      last = key;
+      if(key !== last) render(data,key);
+      await recoverReceipt(data,request);
     }catch(error){if(reading === request) message(error.message);}
     finally{if(reading === request) reading = null;}
+  }
+  function render(data,key){
+    const previous = saved.value;
+    flows = data.flows;
+    saved.replaceChildren(...flows.map(flow=>choice(flow.flow_id,flow.name+' · '+flow.target)));
+    if(flows.some(flow=>flow.flow_id === previous)) saved.value = previous;
+    summary();
+    const container = $('#flowRuns');
+    const existing = new Map([...container.children].map(node=>[node.dataset.key,node]));
+    const nodes = data.runs.map(run=>{
+      const rowKey = JSON.stringify([run.run_id,run.version,run.reason]);
+      if(existing.has(rowKey)) return existing.get(rowKey);
+      const node = showRun(run);
+      node.dataset.key = rowKey;
+      return node;
+    });
+    if(nodes.length !== container.children.length || nodes.some((node,i)=>node !== container.children[i])){
+      container.replaceChildren(...nodes);
+    }
+    last = key;
   }
   async function send(body,done){
     if(busy || !admin()) return;
@@ -168,7 +192,7 @@ window.MimiAutomation = (() => {
       done?.();
       last = '';
     }catch(error){
-      if(body.action === 'run' && error.status >= 400 && error.status < 500) localStorage.removeItem(receiptKey);
+      if(body.action === 'run' && error.status >= 400 && error.status < 500) clearReceipt(body.run_id);
       message(error.message);
     }
     finally{
@@ -182,25 +206,27 @@ window.MimiAutomation = (() => {
     const flow = selected();
     if(!flow || flow.target !== target()) return message('请切回流程绑定的实例');
     try{
-      if(localStorage.getItem(receiptKey)) return refresh();
+      if(pendingRun()) return refresh();
       const request = {action:'run',flow_id:flow.flow_id,run_id:crypto.randomUUID()};
       localStorage.setItem(receiptKey,JSON.stringify(request));
-      send(request,()=>localStorage.removeItem(receiptKey));
+      send(request,()=>clearReceipt(request.run_id));
     }catch(error){message('无法保存运行编号 · ' + error.message);}
   }
   function imageOptions(){
     const slot = $('#flowImageSlot');
+    const variant = currentVariant(state.detail);
     const fields = (state.detail?.fields || []).filter(f=>f.type === 'image' && !f.hidden &&
-      fieldVisibleInVariant(f,currentVariant(state.detail)));
+      fieldVisibleInVariant(f,variant));
     slot.hidden = kind.value !== 'generate' || !fields.length;
-    const key = JSON.stringify([target(),state.wf,fields.map(f=>f.key)]);
+    const key = JSON.stringify([target(),state.wf,variant,fields.map(f=>f.key)]);
     if(key === slot.dataset.key) return;
     slot.dataset.key = key;
     slot.replaceChildren(choice('','使用出图页图片'),...fields.map(f=>choice(f.key,'文件触发 → ' + (f.label || f.key))));
   }
   async function options(){
     imageOptions();
-    $('#flowThreshold').hidden = kind.value !== 'tags';
+    $('#flowThreshold').hidden = !['tags','images'].includes(kind.value);
+    $('#flowUnit').textContent = kind.value === 'images' ? '张正式图片' : '个不同词条';
     const pool = $('#flowPool');
     pool.hidden = kind.value !== 'prompt';
     if(!pool.hidden){
@@ -219,6 +245,9 @@ window.MimiAutomation = (() => {
       const step = {kind:kind.value};
       if(step.kind === 'generate'){
         if(!state.detail || state.loading) throw Error('请先在出图页选好工作流');
+        const previous = $('#flowImageSlot').value;
+        imageOptions();
+        if(previous !== $('#flowImageSlot').value) throw Error('工作流已切换，请重新选择图片槽');
         step.workflow = state.wf;
         const slot = $('#flowImageSlot').value;
         if(slot) step.file_slot = slot;
@@ -228,7 +257,7 @@ window.MimiAutomation = (() => {
         step.pool = $('#flowPool').value;
         if(!step.pool) throw Error('请选择提示词池');
       }
-      if(step.kind === 'tags') step.minimum = Number($('#flowMinimum').value);
+      if(['tags','images'].includes(step.kind)) step.minimum = Number($('#flowMinimum').value);
       bound = target();
       steps.push(step);
       edit();
