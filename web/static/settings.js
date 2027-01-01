@@ -516,6 +516,7 @@ $('#feOpenToolflow').onclick = () => {
   const buttons = sections.map(([label, ids], index) => {
     const button = document.createElement('button');
     button.type = 'button'; button.textContent = label;
+    if (ids.includes('pluginManageCard')) button.id = 'pluginSettingsGroup';
     button.onclick = () => {
       buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === index)));
       for (const [,group] of sections) for (const id of group) {

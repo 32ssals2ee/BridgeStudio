@@ -252,7 +252,7 @@
   }
 
   function safePanel(raw) {
-    if (!raw || typeof raw !== 'object') return null;
+    if (!raw || typeof raw !== 'object' || raw.hidden === true) return null;
     var id = text(raw.id, 40);
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) return null;
     var rawUrl = text(raw.url, 200);
@@ -708,8 +708,9 @@
     var wasReady = state.ready;
     var prevId = state.id;
     const lostAdmin = state.localAdmin && result.localAdmin !== true;
-    state.panels = result.panels || [];
     state.localAdmin = result.localAdmin === true;
+    state.panels = (result.panels || []).filter(panel =>
+      state.localAdmin || !['training', 'qqcollect', 'qqinbox'].includes(panel.id));
     const enabled = new Set(state.panels.map(panel => panel.url));
     for (const [url, frame] of parked) {
       if (!state.localAdmin || !enabled.has(url)) {
