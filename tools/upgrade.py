@@ -147,16 +147,19 @@ def _unchanged_bundle(target, folder, files):
 
 
 def _former_bundles(target, old_manifest, new_manifest, preserved):
-    """只迁出与旧发行清单完全相符、现已独立发行的原装目录。"""
+    """只归档与旧发行清单完全相符、已移出核心发行的原装目录。"""
     if not new_manifest or not old_manifest or old_manifest.get('profile') != 'source':
         return {}
     policy = _source_policy()
     if policy['INVENTORY'] not in new_manifest['files']:
         return {}
     known = policy['source_names']()
+    # The API 1 tutorial previously included a nested worker sample.
+    known.update('plugins/hello/' + name for name in (
+        'README.md', 'manifest.json', 'plugin.py', 'wordstats/manifest.json', 'wordstats/plugin.py'))
     old = old_manifest['files']
     bundles = {}
-    for pid in policy['OPTIONAL']:
+    for pid in (*policy['OPTIONAL'], 'hello'):
         folder = 'plugins/' + pid
         files = {name: digest for name, digest in old.items() if name.startswith(folder + '/')}
         if (pid in preserved or folder + '/manifest.json' not in files

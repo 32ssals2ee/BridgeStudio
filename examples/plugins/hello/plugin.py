@@ -1,6 +1,6 @@
 """示例插件：演示四类扩展点（CLI 命令 / Web 路由 / 静态资源 / 钩子 + KV 存储）。
 
-删掉这个目录，`hello` 命令和 `/api/hello` 就消失，框架其它部分不受影响。
+仅供阅读旧版 API 1 同进程接口，外部插件请使用 API 2。
 """
 
 from __future__ import annotations

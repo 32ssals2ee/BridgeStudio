@@ -1,0 +1,9 @@
+{
+  "id": "hello",
+  "name": "Hello 示例插件",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "旧版 API 1 参考源码，演示 CLI 命令、Web 路由、静态资源和持久化存储。",
+  "author": "agent-bridge",
+  "entry": "plugin.py"
+}

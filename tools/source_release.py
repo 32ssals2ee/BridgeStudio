@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello image intake lora lora_hub meta models preset prompt '
+PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery image intake lora lora_hub meta models preset prompt '
            'creative_studio previz queue run setup status studio style tag_library toolflow web workflow '
            'console webui node_manager model_hub env_manager').split()
 GROUPS = {
@@ -43,8 +43,6 @@ GROUPS = {
     'plugins/civitai_hub/static': 'index.html app.css app.js',
     'plugins/setup': 'web_api.py',
     'plugins/status': 'launcher.py metrics.py',
-    'plugins/hello': 'README.md',
-    'plugins/hello/wordstats': 'manifest.json plugin.py',
     'plugins/webui/static': 'index.html app.css app.js',
     'plugins/node_manager/static': 'index.html app.css app.js',
     'plugins/model_hub/static': 'index.html app.css app.js',
