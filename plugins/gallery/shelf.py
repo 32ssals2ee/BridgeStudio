@@ -979,12 +979,12 @@ def _image_tone(path, version):
     return counts.most_common(1)[0][0] if counts else 'none'
 
 
-def _make_webp(path, version, edge):
+def _make_webp(path, version, edge, check):
     from PIL import WebPImagePlugin  # noqa: F401
     out = io.BytesIO()
     try:
         with _small_image(path, version, edge) as image:
-            _check_thumbnail_request()
+            check()
             image.save(out, format='WEBP', quality=82)
     except (OSError, ValueError):
         raise CliError('image_missing', '无法生成这张图片的缩略图。') from None
@@ -1091,19 +1091,23 @@ def thumbnail(q):
     edge = preview_cache.edge(q['size']) if 'size' in q else 420
     home = folders._home()
     require(Path(keys[1]).suffix.lower() in gallery.IMG_EXT)
+    cache = _previews(home, check=_check_thumbnail_request)
+    key = (*keys, edge)
+
+    def check():
+        cache.check_needed(key)
 
     def create():
         path = folders.resolve(*keys)
-        _check_thumbnail_request()
-        blob = _make_webp(path, keys[2], edge)
-        _check_thumbnail_request()
+        check()
+        blob = _make_webp(path, keys[2], edge, check)
+        check()
         folders._file(path, keys[2])
         if folders._home() != home:
             raise CliError('stale_root', '目录已切换。')
         return blob
 
-    cache = _previews(home, check=_check_thumbnail_request)
-    blob = cache.fetch((*keys, edge), create)
+    blob = cache.fetch(key, create)
     # Recheck even a hit after any wait for concurrent decoders or cleanup.
     _check_thumbnail_request()
     _readable(folders.resolve(*keys), keys[2])

@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import threading
 import time
+from concurrent.futures import Future, wait
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -15,7 +16,8 @@ from agentbridge.output import CliError
 
 BUDGET_BYTES = 256 * 1024 * 1024
 DECODERS = threading.BoundedSemaphore(2)
-_LOCKS = tuple(threading.Lock() for _ in range(64))
+_PENDING_LOCK = threading.Lock()
+_PENDING = {}
 _TOUCH_LOCK = threading.Lock()
 _TOUCHES = {}
 
@@ -69,6 +71,12 @@ def _total(db):
     return db.execute('SELECT bytes FROM preview_total').fetchone()[0]
 
 
+class _PreviewRead:
+    def __init__(self):
+        self.result = Future()
+        self.waiters = 0
+
+
 class PreviewCache:
     def __init__(self, path: Path, rebuildable, *, category=None, check=None):
         self.path = path
@@ -77,18 +85,18 @@ class PreviewCache:
         self.check = check
 
     @contextmanager
-    def _acquire(self, lock):
+    def _decoder(self, check):
         if not self.check:
-            with lock:
+            with DECODERS:
                 yield
             return
-        while not lock.acquire(timeout=0.05):
-            self.check()
+        while not DECODERS.acquire(timeout=0.05):
+            check()
         try:
-            self.check()
+            check()
             yield
         finally:
-            lock.release()
+            DECODERS.release()
 
     def _budget(self):
         if self.category is None:
@@ -167,7 +175,7 @@ class PreviewCache:
                     if updated.rowcount:
                         return db.execute('SELECT data FROM preview_data WHERE id=?', row).fetchone()[0]
 
-    def _trim(self, db, needed):
+    def _trim(self, db, needed, check=None):
         # Limit automatic probes per miss. If no room can be made, decline the
         # insertion rather than discarding an offline copy. Manual cleanup scans all.
         self._protect_touches(db, automatic=needed is not None)
@@ -184,8 +192,8 @@ class PreviewCache:
             protected = []
             released = 0
             for used, ident, scope, item, version, size in rows:
-                if self.check:
-                    self.check()
+                if check:
+                    check()
                 if self.rebuildable(scope, item, version):
                     victims.append((ident, used))
                     released += size
@@ -196,8 +204,8 @@ class PreviewCache:
             # Source I/O is outside the write transaction. A concurrent access
             # invalidates the candidate, even if another writer reused its rowid.
             with sqlite_util.immediate_tx(db):
-                if self.check:
-                    self.check()
+                if check:
+                    check()
                 if self.category == 'gallery':
                     self._flush_touches(db)
                 before = _total(db)
@@ -208,34 +216,90 @@ class PreviewCache:
                 return removed
             cursor = rows[-1][:2]
 
+    def check_needed(self, key):
+        if not self.check:
+            return
+        identity = (self.path, self.category, key)
+        with _PENDING_LOCK:
+            read = _PENDING.get(identity)
+            if read and read.waiters:
+                return
+        try:
+            self.check()
+        except CliError as error:
+            if error.code != 'unauthorized':
+                raise
+            # A new subscriber may have arrived during the socket probe. Only
+            # retire an orphan. Subsequent requests can start a fresh read.
+            with _PENDING_LOCK:
+                if read and read.waiters:
+                    return
+                if read and _PENDING.get(identity) is read:
+                    del _PENDING[identity]
+            raise
+
     def fetch(self, key, create):
-        with self._acquire(_LOCKS[hash((self.path, key)) % len(_LOCKS)]):
-            hit = self.get(key)
-            if hit is not None:
-                return hit
-            with self._acquire(DECODERS):
-                blob = create()
-            if self.check:
-                self.check()
-            budget = self._budget()
-            if len(blob) > budget:
-                return blob
-            with self._database() as db:
-                needed = _total(db) + len(blob) - budget
-                if needed > 0:
-                    self._trim(db, needed)
-                with sqlite_util.immediate_tx(db):
-                    if self.check:
+        # Only overlapping callers share bytes, including when storage is off.
+        # Each request checks its own socket/session and source before returning.
+        identity = (self.path, self.category, key)
+        with _PENDING_LOCK:
+            read = _PENDING.get(identity)
+            owner = read is None
+            if owner:
+                _PENDING[identity] = read = _PreviewRead()
+            else:
+                read.waiters += 1
+        if owner:
+            try:
+                blob = self._fetch(key, create, lambda: self.check_needed(key))
+            except BaseException as error:
+                read.result.set_exception(error)
+                raise
+            else:
+                read.result.set_result(blob)
+            finally:
+                with _PENDING_LOCK:
+                    if _PENDING.get(identity) is read:
+                        del _PENDING[identity]
+        else:
+            try:
+                if self.check:
+                    while not wait([read.result], timeout=0.05).done:
                         self.check()
-                    if self.category == 'gallery':
-                        self._flush_touches(db)
-                    # Source checks during eviction may outlive a budget change.
-                    if _total(db) + len(blob) <= self._budget():
-                        entry = db.execute('''INSERT INTO preview_entries(scope,item,version,edge,used_ns,bytes)
-                            VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING''', (*key, time.time_ns(), len(blob)))
-                        if entry.rowcount:
-                            db.execute('INSERT INTO preview_data VALUES(?,?)', (entry.lastrowid, blob))
+                blob = read.result.result()
+            finally:
+                with _PENDING_LOCK:
+                    read.waiters -= 1
+        if self.check:
+            self.check()
+        return blob
+
+    def _fetch(self, key, create, check):
+        check()
+        hit = self.get(key)
+        if hit is not None:
+            return hit
+        with self._decoder(check):
+            blob = create()
+        check()
+        budget = self._budget()
+        if len(blob) > budget:
             return blob
+        with self._database() as db:
+            needed = _total(db) + len(blob) - budget
+            if needed > 0:
+                self._trim(db, needed, check)
+            with sqlite_util.immediate_tx(db):
+                check()
+                if self.category == 'gallery':
+                    self._flush_touches(db)
+                # Source checks during eviction may outlive a budget change.
+                if _total(db) + len(blob) <= self._budget():
+                    entry = db.execute('''INSERT INTO preview_entries(scope,item,version,edge,used_ns,bytes)
+                        VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING''', (*key, time.time_ns(), len(blob)))
+                    if entry.rowcount:
+                        db.execute('INSERT INTO preview_data VALUES(?,?)', (entry.lastrowid, blob))
+        return blob
 
     def usage(self):
         entries = size = disk = 0

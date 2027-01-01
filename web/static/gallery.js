@@ -462,7 +462,8 @@ function openViewer(url,name){
       resume() {
         if (!suspended) return;
         suspended = false;
-        append([]);
+        if (win.getComputedStyle) render(top);
+        else for (let i = 0; i < items.length; i++) grid.append(mount(i));
       },
       set(page, position = 0) {
         clear();
@@ -540,7 +541,7 @@ function openViewer(url,name){
     if (request.controller.signal.aborted || request.full) return;
     const {img, url, queue} = request;
     try {
-      if (queue?.ref) queue.position?.previews.put(url, blob);
+      if (queue?.ref) queue.position?.previews?.put(url, blob);
       if (blob) img.src = request.src = URL.createObjectURL(blob);
       else img.onerror?.();
     } finally { request.finish(); }
@@ -614,6 +615,7 @@ function openViewer(url,name){
       }
     }, 0);
   }
+  win.addEventListener?.('shelf:ready', schedule);
   function detach(request) {
     clearTimeout(request.timer);
     const {job} = request;
