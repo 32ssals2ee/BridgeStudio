@@ -835,9 +835,28 @@ function receiveEdit(data){
   if(!panel || panel.id!==ticket.id || panel.generation!==ticket.generation ||
      ticket.selection!==selection || ticket.workflow!==state.wf || ticket.detail!==state.detail ||
      Date.now()>=ticket.expires)return;
-  transferEdit(data,ticket.id==='extractor');
+  transferEdit(data,ticket.id);
 }
-function transferEdit(data,fromCenter=false){
+// mappedPrompts 校验提示词字段，图库还需核对当前模式实际写入的节点与控件。
+function galleryNegativeWritable(detail,key,control){
+  if(!control||control.hidden||control.disabled||control.dataset.fixed==='1'||
+     control.closest?.('[data-fkey][hidden]'))return false;
+  const fields=detail.fields.filter(f=>f.key===key);
+  if(fields.length!==1)return false;
+  const variant=currentVariant(detail);
+  const target=f=>{
+    const branch=variant&&f.targets?.[variant];
+    return [String(branch?.node||f.node||''),branch?.input||f.input];
+  };
+  const [node,input]=target(fields[0]);
+  if(!node||!input)return false;
+  return !detail.fields.some(other=>{
+    if(other===fields[0]||other.virtual||!fieldVisibleInVariant(other,variant))return false;
+    const [otherNode,otherInput]=target(other);
+    return node===otherNode&&input===otherInput;
+  });
+}
+function transferEdit(data,source='gallery'){
   if(!state.detail||state.loading)return toast('先在创作台选择工作流');
   const fields=data.settings||{};
   const allowed=['width','height','steps','seed','cfg','sampler_name','scheduler','denoise'];
@@ -847,11 +866,19 @@ function transferEdit(data,fromCenter=false){
     return el && (!el.options || [...el.options].some(o=>o.value===String(v)));
   });
   const slot=state.detail.prompt_slot;
-  const negative=fromCenter&&state.detail.negative_slot||'negative';
+  const negative=source==='intake'?'negative':state.detail.negative_slot||'negative';
   let prompts;
-  try{prompts=fromCenter?mappedPrompts(data):{[slot]:data.positive||undefined,negative:data.negative||undefined};}
-  catch(e){return toast(e.message);}
+  try{
+    if(source==='gallery'){
+      // 图库留空沿用当前草稿，测试中心可显式清空反向词。
+      prompts=mappedPrompts({positive:data.positive||undefined,negative:data.negative?.trim()?data.negative:undefined});
+    }else if(source==='extractor')prompts=mappedPrompts(data);
+    else prompts={[slot]:data.positive||undefined,negative:data.negative||undefined};
+  }catch(e){return toast(e.message);}
   const negField=negative==='negative'?$('#negative'):fieldFor(negative);
+  if(source==='gallery'&&typeof prompts[negative]==='string'&&!galleryNegativeWritable(state.detail,negative,negField)){
+    return toast('当前模式没有唯一可写的反向提示词字段，请核对工作流');
+  }
   const pos=slot&&typeof prompts[slot]==='string';
   const neg=negField&&!negField.hidden&&typeof prompts[negative]==='string';
   if(!pos&&!neg&&!pairs.length)return toast('与当前工作流没有匹配字段');
