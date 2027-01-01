@@ -533,23 +533,36 @@ def _check_snapshot(db, home, snapshot_id, scope, sources=None):
     return row['revision']
 
 
+class SnapshotExpired(CliError):
+    """An automatically chosen cursor expired while a page was being read."""
+
+
 @contextmanager
 def shelf_index(snapshot_id, scope, *, min_ttl=0, quick=False):
     # Shelf reads join the cache with this catalog. Check the same revision and
     # source identities on both sides of the read, including an empty result.
     with _store() as (db, home):
         sources = _snapshot_sources(db, home, scope)
-        if not snapshot_id:
+        automatic = not snapshot_id
+        if automatic:
+            revision = _revision(db)
             snapshot_id = _latest(db, home, scope, sources, quick=quick) or _build_snapshot(db, home, scope, sources)
-        _check_snapshot(db, home, snapshot_id, scope, sources)
-        if min_ttl:
-            expires, = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?',
-                                  (snapshot_id,)).fetchone()
-            if expires < time.time_ns() + min_ttl * 1_000_000_000:
+        try:
+            _check_snapshot(db, home, snapshot_id, scope, sources)
+            if min_ttl and not _live_snapshot(db, snapshot_id, min_ttl):
                 snapshot_id = _build_snapshot(db, home, scope, sources)
-        yield snapshot_id, home / 'folders.sqlite3', sources
-        _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
-        _check_snapshot(db, home, snapshot_id, scope)
+            yield snapshot_id, home / 'folders.sqlite3', sources
+            _check(home == config.state_dir('gallery'), 'stale', '图库状态目录已变化，请重新加载')
+            _check_snapshot(db, home, snapshot_id, scope)
+        except CliError as exc:
+            if not automatic or exc.code != 'stale':
+                raise
+            # Expiry can also surface during metadata work, or another request
+            # may already have dropped the expired row. Never cross a source change.
+            if (home != config.state_dir('gallery') or _revision(db) != revision
+                    or _snapshot_sources(db, home, scope) != sources or _live_snapshot(db, snapshot_id)):
+                raise
+            raise SnapshotExpired('stale', '图库快照已过期，请重新加载') from exc
 
 
 @contextmanager
@@ -617,6 +630,11 @@ def _windows_signature(selected, progress=None):
     return _snapshot_tree_signature(fingerprints)
 
 
+def _live_snapshot(db, snapshot_id, min_ttl=0):
+    row = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?', (snapshot_id,)).fetchone()
+    return snapshot_id if row and row[0] > time.time_ns() + min_ttl * 1_000_000_000 else None
+
+
 def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
     now = time.time_ns()
     _drop_expired(db, now)
@@ -629,11 +647,17 @@ def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
     sources = sources or _snapshot_sources(db, home)
     if row['signature'] != _snapshot_signature(home, scope, sources):
         return None
+    # Validation may take longer than the remaining TTL. Check the live row
+    # after either traversal, including concurrent cleanup by other requests.
+    def validated():
+        _check(row['revision'] == _revision(db), 'stale', '图库已变化，请重新加载')
+        return _live_snapshot(db, row['snapshot_id'])
+
     selected = [_lookup(sources.values(), scope)] if scope else sources.values()
     if quick and os.name == 'nt':
         try:
             if row['tree_signature'] == _windows_signature(selected, progress=progress):
-                return row['snapshot_id']
+                return validated()
             if progress:
                 return None  # The streaming caller will do the exact pass while staging rows.
         except OSError as exc:
@@ -651,7 +675,7 @@ def _latest(db, home, scope, sources=None, *, quick=False, progress=None):
     except FileNotFoundError:
         return None
     if row['tree_signature'] == _snapshot_tree_signature(fingerprints):
-        return row['snapshot_id']
+        return validated()
     return None
 
 

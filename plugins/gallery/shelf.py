@@ -632,6 +632,15 @@ def _readable_page(page, sources, quick, replacements=None):
 
 
 def listing(q, *, streaming=False, verify_hint=False):
+    try:
+        return _list_page(q, streaming=streaming, verify_hint=verify_hint)
+    except folders.SnapshotExpired:
+        # Reopen the catalog once. Parsing on the first attempt may already
+        # have committed, so the retry must not consume a second index budget.
+        return _list_page(dict(q, index_batch='0'), streaming=streaming, verify_hint=verify_hint)
+
+
+def _list_page(q, *, streaming, verify_hint):
     from agentbridge.services import storage
     batch = min(number(q.get('index_batch', '64'), 0, 64), storage.budgets()['index_batch'])
     scope = q.get('scope', '')
@@ -740,7 +749,8 @@ def listing(q, *, streaming=False, verify_hint=False):
             page, count, pending = _read_page(db, candidates, args, star, marks, family, meta_only)
             stamp = db.execute('SELECT output_signature FROM catalog.gallery_snapshots WHERE snapshot_id=?',
                                (snapshot_id,)).fetchone()
-            require(stamp, '图库快照已过期，请刷新。')
+            if not stamp:
+                raise CliError('stale', '图库快照已过期，请刷新。')
         next_offset = offset + len(page)
         replacements = [] if supplied_snapshot and not streaming and not image_pool else None
         page = _readable_page(page, sources, quick or verify_hint, replacements)
@@ -749,7 +759,7 @@ def listing(q, *, streaming=False, verify_hint=False):
     if page is None:
         if verify_hint:
             raise CliError('stale', '文件已变化，请刷新图库。')
-        return listing(dict(q, refresh='1', index_batch='0'))
+        return _list_page(dict(q, refresh='1', index_batch='0'), streaming=streaming, verify_hint=False)
     _resolve_workflows(auto for _, _, auto, _ in page)
     items = [_decorate(row, sources[row['scope']].default, fav, marks, auto, manual)
              for row, fav, auto, manual in page]
