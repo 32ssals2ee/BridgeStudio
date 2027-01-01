@@ -46,9 +46,10 @@ def normalize(steps):
         if kind == 'prompt':
             step = dict(kind=kind, pool=batch_ledger._identifier(step.get('pool')))
             prompt = True
-        elif kind == 'tags':
+        elif kind in ('tags', 'images'):
             minimum = step.get('minimum')
-            require(prompt and type(minimum) is int and 1 <= minimum <= 1000, '词频条件需要先抽词，数量为 1 至 1000')
+            require(prompt if kind == 'tags' else generated, '词频条件需要先抽词，图片条件需要先生成')
+            require(type(minimum) is int and 1 <= minimum <= 1000, '条件数量为 1 至 1000')
             step = dict(kind=kind, minimum=minimum)
         elif kind == 'generate':
             step = _generation(step, prompt)
@@ -65,9 +66,9 @@ def normalize(steps):
     return result
 
 
-def _current(db, run, stopping):
-    if stopping() or not db.execute("""SELECT 1 FROM flow_runs WHERE run_id=? AND version=? AND state='ready'""",
-                                    (run['run_id'], run['version'])).fetchone():
+def check_current(db, run, stopping):
+    query = "SELECT 1 FROM flow_runs WHERE run_id=? AND version=? AND state='ready'"
+    if stopping() or not db.execute(query, (run['run_id'], run['version'])).fetchone():
         raise CliError('version_conflict', '流程已停止')
     batch_ledger._target(run['target'], run['url'])
 
@@ -121,7 +122,7 @@ def _generate(db, run, step, data, token, stopping):
         if proposal:
             raw = batch_snapshot.encode(prepared).decode()
             with sqlite_util.immediate_tx(db):
-                _current(db, run, stopping)
+                check_current(db, run, stopping)
                 db.execute('INSERT INTO flow_proposals(run_id,proposal,prepared) VALUES(?,?,?)',
                            (run['run_id'], batch_snapshot.encode(proposal).decode(), raw))
                 batch_flow.update(db, run, 'confirm')
@@ -138,12 +139,12 @@ def _generate(db, run, step, data, token, stopping):
     def accepted(connection, operation, url):
         if url != run['url']:
             raise CliError('target_changed', '执行实例已变更')
-        _current(connection, run, stopping)
+        check_current(connection, run, stopping)
         if pending:
             connection.execute('DELETE FROM flow_proposals WHERE run_id=?', (run['run_id'],))
         batch_flow.update(connection, run, 'waiting', operation=operation, data=data)
 
-    _current(db, run, stopping)
+    check_current(db, run, stopping)
     batch.accept_prepared(request, prepared, on_accept=accepted)
     if db.execute('SELECT 1 FROM flow_runs WHERE run_id=? AND version=?',
                   (run['run_id'], run['version'])).fetchone():
@@ -172,19 +173,24 @@ def perform(db, run, step, data, stopping):
         require(isinstance(caption, str) and caption.strip(), '提示词插件没有返回有效正文')
         data['caption'] = caption
         return step['pool']
-    if kind == 'tags':
-        result = plugins.call_capability('wordstats.count', {'text': data['caption']}, plugin='wordstats')['result']
-        count = result.get('unique')
-        require(type(count) is int, '词频插件返回格式无效')
+    if kind in ('tags', 'images'):
+        if kind == 'tags':
+            result = plugins.call_capability('wordstats.count', {'text': data['caption']}, plugin='wordstats')['result']
+            count = result.get('unique')
+            require(type(count) is int, '词频插件返回格式无效')
+            label = '去重词数'
+        else:
+            count = len(data['images'])
+            label = '正式图片数'
         if count < step['minimum']:
-            batch_flow.update(db, run, 'skipped', reason=f"去重词数 {count}，未达到 {step['minimum']}")
+            batch_flow.update(db, run, 'skipped', reason=f"{label} {count}，未达到 {step['minimum']}")
             return None
-        return f'{count} 个不同词条'
+        return f'{label} {count}'
     if kind == 'generate':
         return _generate(db, run, step, data, token, stopping)
     if kind in ('favorite', 'upscale', 'organize'):
         from . import batch_post
         # The same filenames survive partial publication, even on an explicit step retry.
         step_id = hashlib.sha256(batch_snapshot.encode([run['run_id'], run['position']])).hexdigest()
-        return batch_post.process(db, run, kind, data, step_id, lambda: _current(db, run, stopping))
+        return batch_post.process(db, run, kind, data, step_id, lambda: check_current(db, run, stopping))
     raise CliError('bad_param', '未知步骤')

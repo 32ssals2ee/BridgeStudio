@@ -26,7 +26,8 @@ def schema(db):
         );
         CREATE INDEX IF NOT EXISTS flow_ready ON flow_runs(updated) WHERE state IN ('ready','waiting');
         CREATE INDEX IF NOT EXISTS flow_recent ON flow_runs(updated);
-        CREATE INDEX IF NOT EXISTS flow_open ON flow_runs(state) WHERE state NOT IN ('completed','cancelled','skipped');
+        CREATE INDEX IF NOT EXISTS flow_outstanding ON flow_runs(flow_id)
+            WHERE state NOT IN ('completed','cancelled','skipped');
         CREATE TABLE IF NOT EXISTS flow_watch (
             flow_id TEXT PRIMARY KEY REFERENCES flows(flow_id), watch_id TEXT UNIQUE NOT NULL,
             root TEXT NOT NULL, reason TEXT, next_scan REAL NOT NULL DEFAULT 0
@@ -72,7 +73,8 @@ def _describe(db):
         data = json.loads(row['data'])
         run = {k: row[k] for k in ('run_id', 'name', 'target', 'position', 'kind', 'state', 'total',
                                   'version', 'operation_id', 'reason')}
-        run.update(history=data.get('history', []), file=data.get('event', {}).get('relative_path'))
+        run.update(history=data.get('history', []), file=data.get('event', {}).get('relative_path'),
+                   replacements=data.get('replacements', []))
         if row['state'] == 'confirm':
             run['proposal'] = json.loads(row['proposal'])
         runs.append(run)
@@ -165,14 +167,23 @@ def _scan(db, stopping, on_error):
         reason = None
         try:
             batch_ledger._target(flow['target'], flow['url'])
-            result = automation_files.scan(db, instance=flow['target'], watch_id=watch_id, root=flow['root'])
-            if result['events'] and not stopping():
+            count = db.execute('''SELECT COUNT(*) FROM flow_runs WHERE flow_id=?
+                                  AND state NOT IN ('completed','cancelled','skipped')''',
+                               (flow['flow_id'],)).fetchone()[0]
+            capacity = automation_files.MAX_EVENTS - count
+            events = []
+            if capacity > 0:
+                result = automation_files.scan(db, instance=flow['target'], watch_id=watch_id, root=flow['root'])
+                events = result['events'][:capacity]
+            else:
+                reason = 'flow_backlog'
+            if events and not stopping():
                 with sqlite_util.immediate_tx(db):
                     if not db.execute('SELECT 1 FROM flow_watch WHERE watch_id=?', (watch_id,)).fetchone():
                         continue
-                    for event in result['events']:
+                    for event in events:
                         start(db, flow, event['event_id'], dict(root=flow['root'], event=event))
-                    automation_files.acknowledge(db, [event['event_id'] for event in result['events']])
+                    automation_files.acknowledge(db, [event['event_id'] for event in events])
         except Exception as exc:
             reason = exc.code if isinstance(exc, CliError) else type(exc).__name__
             if reason != 'target_changed':
@@ -296,7 +307,7 @@ def _step(db, run, stopping):
             return
         result = batch_steps.outputs(child, data)
     else:
-        batch_ledger._target(run['target'], run['url'])
+        batch_steps.check_current(db, run, stopping)
         if not any(p['plugin'] == 'batch' for p in plugins.capability_providers('batch.accept')):
             raise CliError('capability_not_found', '批次插件已停用')
         result = batch_steps.perform(db, run, step, data, stopping)
