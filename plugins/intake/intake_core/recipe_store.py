@@ -36,7 +36,7 @@ _INDEX = (
         model TEXT NOT NULL, style_words TEXT NOT NULL, artist TEXT NOT NULL, derived_from TEXT,
         lora_count INTEGER NOT NULL, source_count INTEGER NOT NULL, pinned INTEGER NOT NULL,
         thumb_url TEXT NOT NULL, search TEXT NOT NULL)''',
-    'CREATE INDEX recipe_family ON recipe_cards(auto_family,seq)',
+    'CREATE INDEX recipe_family_v2 ON recipe_cards(auto_family,seq)',
     '''CREATE TABLE recipe_loras (
         seq INTEGER NOT NULL REFERENCES recipe_cards(seq) ON DELETE CASCADE,
         position INTEGER NOT NULL, name TEXT NOT NULL, model_weight REAL NOT NULL,
@@ -61,9 +61,10 @@ def _project(db, recipe_id):
     snapshot = json.loads(head['snapshot'])
     identity = recipe_model.analyze(snapshot)
     family = identity['family'] or digest(['single', recipe_id])
-    # 旧版把显式组开关当未知字段。已有的独立版本在重建时不可强行合并。
+    # 旧版把显式组开关、组版本当未知字段。已有的独立版本在重建时不可强行合并。
     exact = identity['exact']
-    if exact and 'switches' in identity and db.execute('SELECT 1 FROM recipe_cards WHERE exact=?', (exact,)).fetchone():
+    if exact and ('switches' in identity or 'group_versions' in identity) and db.execute(
+            'SELECT 1 FROM recipe_cards WHERE exact=?', (exact,)).fetchone():
         exact = None
     parent = snapshot.get('derived_from')
     parent_id = parent.get('recipe_id') if isinstance(parent, dict) else None
@@ -187,10 +188,11 @@ def refresh(db, entries, rebuild):
 
 def _status(db):
     tables = db.execute("""SELECT name FROM sqlite_master WHERE name IN
-                        ('recipe_progress','recipe_cards','recipe_loras','recipe_terms','recipe_member_v2')""").fetchall()
+                        ('recipe_progress','recipe_cards','recipe_loras','recipe_terms',
+                         'recipe_member_v2','recipe_family_v2')""").fetchall()
     if not tables:
         return None, False
-    return db.execute('SELECT after_seq FROM recipe_progress').fetchone()[0], len(tables) == 5
+    return db.execute('SELECT after_seq FROM recipe_progress').fetchone()[0], len(tables) == 6
 
 
 @contextmanager

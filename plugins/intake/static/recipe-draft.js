@@ -8,8 +8,9 @@ window.RecipeDraft = (() => {
 
   function manualEntry(recipe) {
     const {source, snapshot} = recipe;
-    return recipe.candidate && source?.type === 'asset' && source.source === 'text' && source.scope === recipe.scope &&
-      known(source.resource_id) && known(source.version) && snapshot?.source === 'text' &&
+    if (!recipe.candidate || source?.source !== 'text' || source.scope !== recipe.scope || snapshot?.source !== 'text') return false;
+    if (source.type === 'manual') return source.editable_groups === true;
+    return source.type === 'asset' && known(source.resource_id) && known(source.version) &&
       (typeof snapshot.style_words === 'string' || snapshot.groups?.length > 0);
   }
 
@@ -17,8 +18,10 @@ window.RecipeDraft = (() => {
     const data = recipe.snapshot;
     if (![recipe.scope, recipe.recipe_id, recipe.version].every(known) || !Array.isArray(data?.groups)) throw Error(missing);
     if (manual) {
+      const source = recipe.source;
       if (!manualEntry(recipe) || !recipe.sources?.some(row => row.recipe_version === recipe.version &&
-        row.resource_id === recipe.source.resource_id && row.version === recipe.source.version)) {
+        row.type === source.type && row.source === 'text' && row.scope === recipe.scope &&
+        (source.type === 'manual' || (row.resource_id === source.resource_id && row.version === source.version)))) {
         throw Error('补录来源已变化，请刷新后重试');
       }
     } else if (recipe.candidate || !known(data.model) || !known(data.model_version) ||
@@ -491,10 +494,12 @@ window.RecipeDraft = (() => {
           const content = mode === 'manual' ? data : {style_words:data.style_words};
           prompts = archivePrompts(form,draft,content,null,true).prompts;
           mapped = archiveGroups(form,fields,draft,{groups:data.groups,archive_version:recipe.version},true);
-          const source = recipe.source.image || recipe.source;
-          picture ||= recipe.images.find(row => row.recipe_version === recipe.version &&
-            row.resource_id === source.resource_id && row.version === source.version);
-          if (recipe.source.image && !picture) throw Error('原例图已变化或解除关联，请核对来源后重试');
+          if (recipe.source.type === 'asset') {
+            const source = recipe.source.image || recipe.source;
+            picture ||= recipe.images.find(row => row.recipe_version === recipe.version &&
+              row.resource_id === source.resource_id && row.version === source.version);
+            if (recipe.source.image && !picture) throw Error('原例图已变化或解除关联，请核对来源后重试');
+          }
         } else {
           params = restoring ? restore(draft, data) : style(draft,data);
           form.append(el('div','recipe-meta',restoring ? '以下字段会替换当前编辑' : '沿用当前角色、场景与种子'));
@@ -548,7 +553,9 @@ window.RecipeDraft = (() => {
     }
     if (manual) {
       if (data.style_words || data.groups?.length) actions.append(button('应用画风',()=>begin('style'),true));
-      if (data.positive || data.negative || data.negative === '') actions.append(button('使用手补内容',()=>begin('manual')));
+      if (recipe.source.type === 'asset' && (data.positive || data.negative || data.negative === '')) {
+        actions.append(button('使用手补内容',()=>begin('manual')));
+      }
       actions.append(el('span','recipe-meta','手动登记 · 可选字段填入当前草稿'));
       return;
     }

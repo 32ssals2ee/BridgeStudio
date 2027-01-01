@@ -398,6 +398,54 @@ class Recipes(unittest.TestCase):
             self.assertEqual(self.detail(head)['snapshot'], original['snapshot'])
             self.assertEqual(resources.source(handle)['style']['groups'], groups)
 
+    def test_versioned_text_variants_require_live_lineage_and_complete_members(self):
+        group = dict(stack()['groups'][0], active=False, version='ink-1')
+        saved = self.caps['asset.contribute'](dict(targets=['default-styles'], editable_groups=True,
+                                                   positive='sample', groups=[group]))
+        parent, = self.page()['items']
+        original = self.detail(parent)['snapshot']
+        changed = dict(group, loras=[dict(group['loras'][0], clip_weight=-.375)])
+        snapshot = dict(original, derived_from=ref(parent), groups=[changed])
+        variant = self.create('edit', snapshot)
+        self.assertTrue(self.detail(variant)['candidate'])
+        self.assertTrue(self.detail(variant)['source']['editable_groups'])
+        again = self.create('next', dict(snapshot, derived_from=variant))
+        self.assertTrue(self.detail(again)['source']['editable_groups'])
+        complete = self.create('complete', dict(snapshot, derived_from=variant, model='base',
+                                                model_version='1', style_words='ink'))
+        self.assertFalse(self.detail(complete)['candidate'])
+        for incomplete in (original, dict(snapshot, groups=[dict(changed, version='?')]),
+                           dict(snapshot, groups=[dict(changed, loras=[dict(changed['loras'][0], version='')])])):
+            item = self.detail(self.create('legacy', incomplete))
+            self.assertTrue(item['candidate'])
+            self.assertNotIn('editable_groups', item['source'])
+        self.post('rebuild')
+        self.assertEqual(self.detail(parent)['snapshot'], original)
+        self.assertEqual(self.detail(variant)['snapshot'], snapshot)
+        self.index.soft_delete(saved['id'])
+        self.assertNotIn('editable_groups', self.detail(again)['source'])
+        self.index.restore(saved['id'])
+        self.assertTrue(self.detail(again)['source']['editable_groups'])
+
+    def test_old_group_version_candidates_reindex_without_merging_separate_records(self):
+        data = stack()
+        data['groups'][0]['version'] = 'ink-1'
+        for n in (1, 2):
+            self.index.import_image(picture(n), style=dict(data, slug=str(n)))
+        identity = recipe_store.recipe_model.analyze(data)
+        with patch.object(recipe_store.recipe_model, 'analyze', return_value=dict(identity, exact=None, family=None)):
+            old = self.page()['items']
+        self.assertEqual(len(old), 2)
+        with self.index._transaction(write=True) as db:
+            db.execute('DROP INDEX recipe_family_v2')
+            db.execute('CREATE INDEX recipe_family ON recipe_cards(auto_family,seq)')
+        current = self.page()['items']
+        self.assertCountEqual(list(map(ref, current)), list(map(ref, old)))
+        self.assertEqual(sum(not row['candidate'] for row in current), 1)
+        for row in old:
+            self.assertFalse(self.detail(row)['candidate'])
+            self.assertEqual(self.detail(row)['snapshot']['groups'], data['groups'])
+
     def test_preexisting_separate_candidates_survive_rebuild(self):
         data = stack()
         data['groups'][0]['active'] = False

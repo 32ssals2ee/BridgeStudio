@@ -325,6 +325,31 @@ def _family(db, scope, key):
 _ITEM = {'image': _image, 'recipe': _recipe, 'family': _family}
 
 
+def _derived_text(db, scope, snapshot):
+    # 另存时来源变成 manual。按确切版本回溯仍在库中的文字登记，不能只信快照里的 source。
+    seen = set()
+    parent = snapshot.get('derived_from')
+    while isinstance(parent, dict) and parent.get('scope') == scope:
+        key, version = parent.get('recipe_id'), parent.get('version')
+        if not isinstance(key, str) or not isinstance(version, str) or (key, version) in seen:
+            return False
+        seen.add((key, version))
+        row = db.execute('''SELECT v.source,v.snapshot FROM recipe_versions v JOIN recipe_sources s
+                            USING(recipe_id,version) WHERE recipe_id=? AND version=? AND live LIMIT 1''',
+                         (key, version)).fetchone()
+        if not row:
+            return False
+        source = json.loads(row['source'])
+        if source.get('source') != 'text':
+            return False
+        if source['type'] == 'asset':
+            return True
+        if source['type'] != 'manual':
+            return False
+        parent = json.loads(row['snapshot']).get('derived_from')
+    return False
+
+
 def _detail(db, scope, view, key, version):
     if view == 'recipe':
         row = db.execute('SELECT * FROM recipe_versions WHERE recipe_id=? AND version=?', (key, version)).fetchone()
@@ -333,6 +358,10 @@ def _detail(db, scope, view, key, version):
         current = db.execute('SELECT version FROM recipe_cards WHERE recipe_id=?', (key,)).fetchone()
         snapshot = json.loads(row['snapshot'])
         info, stack = recipe_model._profile(snapshot)
+        source = dict(json.loads(row['source']), scope=scope)
+        if (info.get('editable_groups') and source['type'] == 'manual' and source.get('source') == 'text'
+                and _derived_text(db, scope, snapshot)):
+            source['editable_groups'] = True
         item = _recipe(db, scope, key) if current else _ref(scope, row)
         versions = db.execute('''SELECT recipe_id,version,title,created_at FROM recipe_versions
                                  WHERE recipe_id=? ORDER BY seq DESC''', (key,))
@@ -341,7 +370,7 @@ def _detail(db, scope, view, key, version):
         sources = db.execute('''SELECT v.source,v.version,v.title,s.thumb_url FROM recipe_sources s
             JOIN recipe_versions v USING(recipe_id,version) WHERE recipe_id=? AND live ORDER BY seq''', (key,))
         return dict(item, version=version, current_version=current[0] if current else None,
-                    title=row['title'], snapshot=snapshot, source=dict(json.loads(row['source']), scope=scope),
+                    title=row['title'], snapshot=snapshot, source=source,
                     model=info['model'], artist=info['artist'], style_words=info['style_words'],
                     lora_count=sum(m['active'] is not False for m in stack), candidate=info['exact'] is None,
                     versions=[dict(_ref(scope, v), title=v['title'], created_at=v['created_at']) for v in versions],
