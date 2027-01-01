@@ -1486,11 +1486,18 @@
     if (!pair?.side || pointer) return;
     const next = pair.panes.findIndex(pane => pane.contains(event.target));
     if (next < 0 || next === pair.index) return;
-    pair.views[pair.index] = {zoom, dx, dy, actual:pair.actual};
     pair.index = next;
     const view = pair.views[next];
     ({zoom,dx,dy} = view);
     pair.actual = view.actual;
+    showZoom(pixelZoom(pair.images[next], pair.panes[next]));
+  }
+  function viewPhotos(image) {
+    return pair && pair.single < 0 && (!pair.side || pair.linked) ? pair.images : [image];
+  }
+  function placePhoto(photo, view, animate) {
+    photo.style.transition = animate ? 'transform var(--motion-fast) var(--ease)' : 'none';
+    photo.style.transform = 'translate(-50%, -50%) translate3d(' + view.dx + 'px,' + view.dy + 'px,0) scale(' + view.zoom + ')';
   }
   function positionPhotos(animate) {
     const image = pair ? pair.images[pair.index] : stageView.firstElementChild;
@@ -1505,11 +1512,18 @@
       dx = clamp(dx, stageView.clientWidth, image.naturalWidth * factor);
       dy = clamp(dy, stageView.clientHeight, image.naturalHeight * factor);
     }
-    for (const photo of pair && !pair.side && pair.single < 0 ? pair.images : [image]) {
-      const factor = pair?.actual ? pixelZoom(photo,photo.parentElement) : zoom;
-      photo.style.transition = animate ? 'transform var(--motion-fast) var(--ease)' : 'none';
-      photo.style.transform = 'translate(-50%, -50%) translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + factor + ')';
+    for (const photo of viewPhotos(image)) {
+      // At 1:1 the two panes share the pan but have distinct native pixel ratios.
+      const view = pair?.side ? pair.views[pair.images.indexOf(photo)] : {};
+      view.zoom = pair?.actual ? pixelZoom(photo, photo.parentElement) : zoom;
+      view.actual = pair?.actual;
+      view.dx = dx;
+      view.dy = dy;
+      placePhoto(photo, view, animate);
     }
+  }
+  function showZoom(ratio) {
+    el('shelfZoomReset').textContent = zoom === 1 && !pair?.actual ? '适应' : Math.round(zoom / ratio * 100) + '%';
   }
   function scale(next, event, actualPixels = false) {
     const img = pair ? pair.images[pair.index] : stageView.firstElementChild;
@@ -1529,13 +1543,12 @@
     }
     zoom = factor;
     positionPhotos(!pointer);
-    el('shelfZoomReset').textContent = zoom === 1 && !pair?.actual ? '适应' : Math.round(zoom / ratio * 100) + '%';
+    showZoom(ratio);
   }
   let actualSize = false;
   function upgradePhotos() {
-    const photos = pair && !pair.side && pair.single < 0 ? pair.images :
-      [pair ? pair.images[pair.index] : stageView.firstElementChild];
-    for (const photo of photos) {
+    const image = pair ? pair.images[pair.index] : stageView.firstElementChild;
+    for (const photo of viewPhotos(image)) {
       if (!originals.has(photo)) continue;
       void originalReady(photo);
     }
@@ -1652,7 +1665,17 @@
     const panes = items.map(() => node('div', 'ms-pane'));
     const images = items.map(item => media(item,true));
     for (const photo of images) photo.onload = () => {
-      if (pair?.images === images && pair.actual) scale(1, null, true);
+      if (pair?.images !== images) return;
+      if (!pair.side) {
+        if (pair.actual) scale(1, null, true);
+        return;
+      }
+      // An original can finish loading after a pan, an unlock or a pane switch.
+      const index = images.indexOf(photo), view = pair.views[index];
+      if (!view.actual) return;
+      view.zoom = pixelZoom(photo, panes[index]);
+      if (index === pair.index) zoom = view.zoom;
+      placePhoto(photo, view, false);
     };
     const line = node('span','ms-wipe'), slider = node('input','ms-slider');
     slider.type = 'range'; slider.step = '0.01'; slider.value = 50;
@@ -1696,6 +1719,13 @@
       follow.textContent = pair.follow ? '锁定位置' : '跟随鼠标';
       follow.setAttribute('aria-pressed',String(pair.follow));
     }
+    const link = button('联动', '联动两侧缩放和平移', () => {
+      pair.linked = !pair.linked;
+      link.setAttribute('aria-pressed', String(pair.linked));
+      if (!pair.linked) return;
+      if (pair.actual || zoom > 1) upgradePhotos();
+      positionPhotos(false);
+    });
     const diff = el('shelfCompareDiff'), toggle = el('shelfDiffToggle');
     toggle.hidden = items.some(i => i.external && !i.scope);
     toggle.onclick = () => {
@@ -1719,6 +1749,9 @@
       const mode = pair.mode;
       const blend = mode === 'blend', wipe = mode === 'wipe';
       pair.side = mode === 'side';
+      if (!pair.side) pair.linked = false;
+      link.hidden = !pair.side;
+      link.setAttribute('aria-pressed', String(pair.linked));
       pair.single = ['a','b'].indexOf(mode);
       pair.index = Math.max(0,pair.single);
       pair.views = panes.map(()=>({zoom:1,dx:0,dy:0,actual:false}));
@@ -1748,7 +1781,7 @@
     }
     el('shelfDetailName').textContent = '双图对比';
     const controls = node('div','ms-line ms-pair-tools');
-    controls.append(...actions,swap,follow,slider,amount);
+    controls.append(...actions,swap,follow,slider,amount,link);
     el('shelfZoom').hidden = false;
     stageView.append(...panes,line,controls);
     box.showModal(); draw(); stageView.focus();

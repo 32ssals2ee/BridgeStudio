@@ -1096,6 +1096,114 @@ test('comparison follows pointer until locked and resets independent panes',()=>
   assert.equal(+stage.children[3].children[8].value,50);
 });
 
+test('side comparison links the active view, pans from either pane, then unlocks without moving', () => {
+  const h = harness(), {$} = h;
+  const rows = [row('a.png'), row('b.png')];
+  h.shelf.compareImages(rows);
+  const stage = $('shelfLightboxStage'), [left,right,,tools] = stage.children;
+  const [wipe,blend,side,flash,a,b,swap,follow] = tools.children;
+  const link = tools.children.find(button => button.textContent === '联动');
+  assert.ok(link?.hidden);
+  side.click();
+  assert.equal(link.hidden, false);
+  assert.equal(link.ariaPressed, 'false');
+  const transform = pane => pane.firstElementChild.style.transform;
+  const wheel = pane => stage.onwheel({target:pane, deltaY:-50, preventDefault(){}});
+  stage.setPointerCapture = () => {};
+  function pan(pane, dx, dy) {
+    pane.closest = () => null;
+    stage.onpointerdown({target:pane, button:0, pointerId:5, clientX:0, clientY:0, preventDefault(){}});
+    stage.onpointermove({pointerId:5, clientX:dx, clientY:dy});
+    stage.onpointerup({pointerId:5});
+  }
+  wheel(right);
+  pan(right, 32, -17);
+  const original = transform(right);
+  assert.notEqual(transform(left), original);
+  link.click();
+  assert.equal(link.ariaPressed, 'true');
+  assert.equal(transform(left), original);
+  pan(left, 4, 20);
+  assert.match(transform(left), /translate3d\(36px,3px/);
+  assert.equal(transform(right), transform(left));
+  wheel(right);
+  assert.equal(transform(right), transform(left));
+  stage.ondblclick({target:left});
+  assert.ok(transform(left).endsWith('translate3d(0px,0px,0) scale(1)'));
+  assert.equal(transform(right), transform(left));
+  $('shelfZoomIn').click();
+  pan(right, 20, 11);
+  const shared = transform(left);
+  link.click();
+  assert.equal(link.ariaPressed, 'false');
+  assert.equal(transform(left), shared);
+  assert.equal(transform(right), shared);
+  pan(left, -20, -11);
+  assert.ok(transform(left).endsWith('translate3d(0px,0px,0) scale(1.25)'));
+  assert.equal(transform(right), shared);
+  link.click();
+  const photo = right.firstElementChild;
+  swap.click();
+  assert.equal(left.firstElementChild, photo);
+  assert.equal(link.ariaPressed, 'true');
+  wheel(left);
+  assert.equal(transform(right), transform(left));
+  h.context.setInterval = fn => {h.flash = fn; return 1;};
+  h.context.clearInterval = () => {h.flash = null;};
+  for (const control of [flash, a, b, blend, wipe]) {
+    control.click();
+    assert.equal(link.hidden, true);
+    if (control === flash) {
+      h.flash();
+      assert.ok(left.hidden && !right.hidden);
+    }
+  }
+  assert.equal(follow.hidden, false);
+  side.click();
+  assert.equal(link.ariaPressed, 'false');
+  link.click();
+  h.shelf.close();
+  h.shelf.compareImages(rows);
+  stage.children[3].children[2].click();
+  assert.equal(stage.children[3].children.find(b => b.textContent === '联动').ariaPressed, 'false');
+});
+
+test('linked 1:1 loads each original and keeps per-image pixel scales through late decodes', async () => {
+  const h = harness(), {$} = h, reads = [];
+  h.context.ShelfGrid.original = async (photo, url) => { reads.push(url); return true; };
+  h.shelf.compareImages(['a.png','b.png'].map(name => row(name, {thumb:'/api/gallery/thumb?file='+name})));
+  const stage = $('shelfLightboxStage'), [left,right,,tools] = stage.children;
+  const link = tools.children.find(b => b.textContent === '联动');
+  tools.children[2].click();
+  const a = left.firstElementChild, b = right.firstElementChild;
+  for (const pane of [left,right]) Object.assign(pane, {clientWidth:400, clientHeight:500});
+  Object.assign(a, {naturalWidth:800, naturalHeight:600});
+  Object.assign(b, {naturalWidth:400, naturalHeight:1500});
+  $('shelfActual').click();
+  assert.equal(reads.length, 1);
+  link.click();
+  await turn();
+  assert.equal(reads.length, 2);
+  assert.ok(a.style.transform.endsWith('scale(2)'));
+  assert.ok(b.style.transform.endsWith('scale(3)'));
+  stage.setPointerCapture = () => {};
+  right.closest = () => null;
+  stage.onpointerdown({target:right, pointerId:3, button:0, clientX:1, clientY:1, preventDefault(){}});
+  stage.onpointermove({pointerId:3, clientX:21, clientY:31});
+  stage.onpointerup({pointerId:3});
+  a.naturalWidth = 1600;
+  a.onload();
+  assert.ok(a.style.transform.endsWith('translate3d(20px,30px,0) scale(4)'));
+  assert.ok(b.style.transform.endsWith('translate3d(20px,30px,0) scale(3)'));
+  link.click();
+  stage.onwheel({target:left, deltaY:-100, preventDefault(){}});
+  assert.ok(a.style.transform.endsWith('scale(' + (4 * Math.exp(.2)) + ')'));
+  assert.ok(b.style.transform.endsWith('scale(3)'));
+  b.naturalHeight = 2000;
+  b.onload();
+  assert.ok(b.style.transform.endsWith('translate3d(20px,30px,0) scale(4)'));
+});
+
 test('selection keeps comparison and the current page in sync, workflow titles are independent of model family', async()=>{
   const h = harness({items:[row('a.png',{workflow_name:'双采样',families:['MOSS','K2']}),row('b.png')]});
   const {$} = h;
