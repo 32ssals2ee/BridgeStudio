@@ -135,7 +135,8 @@ function render(snapshot) {
     const line = row(taskElement('span', '', caption));
     if (!error) line.append(taskElement('span', 'hint', '等待后台归档'));
     else {
-      line.append(taskElement('span', 'hint', '归档失败 · ' + error));
+      const reason = error === 'version_conflict' ? '请核对是否有同名输出或原图内容已变化' : error;
+      line.append(taskElement('span', 'hint', '归档失败 · ' + reason));
       line.append(taskButton('重试归档', '', () => run(async start => {
         start('正在重试归档…');
         await archive(job_id, output_index);

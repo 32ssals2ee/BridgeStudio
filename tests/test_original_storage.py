@@ -56,11 +56,15 @@ class OriginalStorageTests(unittest.TestCase):
         self.storage = importlib.reload(importlib.import_module('agentbridge.services.original_storage'))
         self.original_files = importlib.import_module('agentbridge.services.original_files')
         self.routes, self.downloads, self.serial = None, {}, 0
+        self.view_hook = None
 
-        def view(_client, filename, subfolder='', type_='output', **_kwargs):
-            raw = self.downloads.get((filename, subfolder, type_))
+        def view(client, filename, subfolder='', type_='output', **_kwargs):
+            raw = self.downloads.get((client.base_url, filename, subfolder, type_))
             if raw is None:
                 raise CliError('comfy_not_found', '合成输出不存在')
+            hook = self.view_hook
+            if hook is not None:
+                hook(client.base_url, filename, subfolder, type_)
             return raw, 'image/png'
 
         use(patch.object(ComfyClient, 'view_bytes', new=view))
@@ -113,7 +117,7 @@ class OriginalStorageTests(unittest.TestCase):
             rows.append({'node': str(index + 1), 'kind': kind, 'filename': name, 'subfolder': subfolder, 'type': type_})
             data.append(raw)
             if kind == 'image':
-                self.downloads[(name, subfolder, type_)] = raw
+                self.downloads[(instance['comfy_url'], name, subfolder, type_)] = raw
         request = {'target': target, 'purpose': purpose, 'items': [{'workflow': 'moss', 'params': {}}]}
         operation, prompt_id = 'op-' + job_id, 'p-' + job_id
         initial = 'submitted' if status == 'completed' and record else status
@@ -286,6 +290,139 @@ class OriginalStorageTests(unittest.TestCase):
         self.downloads.clear()
         recovered = self.archive('crash', 0)
         self.assertEqual(self.file(recovered['work_id']), crash['data'][0])
+
+    def test_unverified_same_upstream_path_is_rejected_without_archive(self):
+        root = self.root / 'ambiguous'
+        root.mkdir()
+        self.configure(root)
+        first_bytes = png(6101)
+        second_bytes = png(6202)
+        for prefix, record, folder in (
+            ('legacy', False, 'legacy'),
+            ('pending', True, 'pending'),
+        ):
+            first_job = prefix + '-first'
+            second_job = prefix + '-second'
+            self.job(
+                first_job,
+                [{'filename': 'same.png', 'subfolder': folder, 'data': first_bytes}],
+                status='completed',
+                record=record,
+            )
+            self.job(
+                second_job,
+                [{'filename': 'same.png', 'subfolder': folder, 'data': second_bytes}],
+                status='completed',
+                record=record,
+            )
+            self.assertCode('version_conflict', self.archive, first_job, 0)
+            self.assertCode('version_conflict', self.archive, second_job, 0)
+            self.assertEqual(self.summary()['entries'], 0)
+            self.assertEqual(self.files(root), [])
+        pending = {
+            (item['job_id'], item['output_index'])
+            for item in self.summary()['pending']
+        }
+        self.assertEqual(pending, {('pending-first', 0), ('pending-second', 0)})
+
+    def test_archive_before_same_path_overwrite_keeps_distinct_originals(self):
+        root = self.root / 'archived-first'
+        root.mkdir()
+        self.configure(root)
+        first_bytes = png(7101)
+        second_bytes = png(7202)
+        self.job(
+            'first',
+            [{'filename': 'same.png', 'subfolder': 'shared', 'data': first_bytes}],
+        )
+        first = self.archive('first', 0)
+        self.job(
+            'second',
+            [{'filename': 'same.png', 'subfolder': 'shared', 'data': second_bytes}],
+        )
+        second = self.archive('second', 0)
+        self.assertEqual(
+            (first['sha256'], second['sha256']),
+            (hashlib.sha256(first_bytes).hexdigest(), hashlib.sha256(second_bytes).hexdigest()),
+        )
+        self.assertEqual(
+            (self.file('first:0'), self.file('second:0')),
+            (first_bytes, second_bytes),
+        )
+
+    def test_same_filename_in_other_folder_or_url_is_not_ambiguous(self):
+        root = self.root / 'separate'
+        root.mkdir()
+        self.configure(root)
+        left_bytes = png(7303)
+        right_bytes = png(7404)
+        local_bytes = png(7505)
+        remote_bytes = png(7606)
+        self.job(
+            'left',
+            [{'filename': 'same.png', 'subfolder': 'left', 'data': left_bytes}],
+        )
+        self.job(
+            'right',
+            [{'filename': 'same.png', 'subfolder': 'right', 'data': right_bytes}],
+        )
+        left = self.archive('left', 0)
+        right = self.archive('right', 0)
+        self.assertEqual(
+            (self.file(left['work_id']), self.file(right['work_id'])),
+            (left_bytes, right_bytes),
+        )
+        self.job(
+            'url-local',
+            [{'filename': 'same.png', 'subfolder': 'shared', 'data': local_bytes}],
+        )
+        self.job(
+            'url-other',
+            [{'filename': 'same.png', 'subfolder': 'shared', 'data': remote_bytes}],
+            target='other',
+        )
+        self.call(self.storage.drain, stopping=lambda: False)
+        self.assertEqual(self.summary()['entries'], 3)
+        self.assertEqual(self.file('url-local:0'), local_bytes)
+        self.reload('other')
+        self.assertEqual(self.summary()['entries'], 1)
+        self.assertEqual(self.file('url-other:0'), remote_bytes)
+        self.reload('local')
+
+    def test_download_race_with_new_unverified_completion_is_rejected(self):
+        root = self.root / 'race'
+        root.mkdir()
+        self.configure(root)
+        first_bytes = png(7707)
+        second_bytes = png(7808)
+        self.job(
+            'first',
+            [{'filename': 'same.png', 'subfolder': 'shared', 'data': first_bytes}],
+        )
+        started = threading.Event()
+        release = threading.Event()
+
+        def during_download(base_url, filename, subfolder, type_):
+            if base_url.endswith(':18188') and filename == 'same.png':
+                started.set()
+                self.assertTrue(release.wait(15))
+
+        self.view_hook = during_download
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            archive = pool.submit(self.archive, 'first', 0)
+            self.assertTrue(started.wait(10))
+            self.job(
+                'second',
+                [{'filename': 'same.png', 'subfolder': 'shared', 'data': second_bytes}],
+            )
+            release.set()
+            with self.assertRaises(CliError) as found:
+                archive.result(20)
+        self.assertEqual(found.exception.code, 'version_conflict')
+        self.view_hook = None
+        self.assertCode('version_conflict', self.archive, 'second', 0)
+        self.assertEqual(self.summary()['entries'], 0)
+        self.assertEqual(self.files(root), [])
 
     def test_migration_validation_failure_retry_reopen_and_cancel(self):
         source, target = self.root / 'ms', self.root / 'mt'

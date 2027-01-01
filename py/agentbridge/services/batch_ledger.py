@@ -106,8 +106,31 @@ def _schema(db):
         CREATE INDEX IF NOT EXISTS unfinished ON jobs(operation_id)
             WHERE status NOT IN ('completed','cancelled','failed');
     """)
+    _original_sources(db)
     work_index.schema(db)
     db.execute('PRAGMA user_version=2')
+
+
+def _original_sources(db):
+    # Index unresolved output coordinates once, including receipts written by older hosts.
+    # A new completion and its coordinate become visible together, even during an archive read.
+    with sqlite_util.immediate_tx(db):
+        db.execute('''CREATE VIEW IF NOT EXISTS original_candidates AS
+            SELECT j.job_id, item.key AS output_index, lower(rtrim(b.url, '/')) AS server,
+                   lower(coalesce(json_extract(item.value,'$.subfolder'),'') || '/' ||
+                         json_extract(item.value,'$.filename')) AS relative
+            FROM jobs j JOIN batches b USING(operation_id), json_each(j.outputs) item
+            WHERE j.status='completed' AND json_extract(item.value,'$.kind')='image'
+              AND json_extract(item.value,'$.type')='output' AND json_extract(b.request,'$.purpose') IS NOT 'preview'
+              AND NOT EXISTS (SELECT 1 FROM originals o WHERE o.job_id=j.job_id AND o.output_index=item.key)''')
+        db.execute('CREATE TABLE IF NOT EXISTS original_sources AS SELECT * FROM original_candidates')
+        db.execute('CREATE INDEX IF NOT EXISTS original_path ON original_sources(server,relative)')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS original_item ON original_sources(job_id,output_index)')
+        for name, event in (('original_insert', 'INSERT'), ('original_update', 'UPDATE OF status')):
+            db.execute(f'''CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON jobs
+                WHEN NEW.status='completed' AND NEW.outputs IS NOT NULL BEGIN
+                    INSERT OR IGNORE INTO original_sources SELECT * FROM original_candidates WHERE job_id=NEW.job_id;
+                END''')
 
 
 @contextmanager
@@ -430,11 +453,8 @@ def _record(db, batch, job, status, pid=None, *, code=None, outputs=None):
         if changed.rowcount and status == 'completed' and outputs:
             # Commit the intent with the receipt. No file or network I/O under the ledger lock.
             db.execute('''INSERT INTO original_pending(instance,job_id,output_index)
-                SELECT target, job_id, item.key FROM batches JOIN jobs USING(operation_id),
-                    json_each(jobs.outputs) item
-                WHERE job_id=? AND json_extract(request,'$.purpose') IS NOT 'preview'
-                    AND json_extract(item.value,'$.kind')='image'
-                    AND json_extract(item.value,'$.type')='output' ''', (job['job_id'],))
+                          SELECT ?, job_id, output_index FROM original_sources WHERE job_id=?''',
+                       (batch['target'], job['job_id']))
 
 
 def _dispatch(db, batch, client, limit, stopping):

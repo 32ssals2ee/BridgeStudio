@@ -14,7 +14,7 @@ from .. import comfy_media, config, plugins, sqlite_util
 from ..comfy import ComfyClient
 from ..filelock import FileLock
 from ..output import CliError
-from . import batch_ledger, original_files, storage, work_assets
+from . import batch_ledger, original_files, storage, work_assets, work_index
 from .studio_edits import require
 
 _LIBRARIES = ('character', 'wardrobe', 'style', 'material')
@@ -171,6 +171,28 @@ def _output(db, context, job_id, index):
     return image
 
 
+def _unique_source(db, job_id, index):
+    # A shared filename is not a version. Do not infer ownership from submission order.
+    matches = db.execute('''SELECT r.output_scope FROM original_sources requested
+        JOIN original_sources candidate USING(server,relative)
+        LEFT JOIN work_records r ON r.job_id=requested.job_id
+        WHERE requested.job_id=? AND requested.output_index=? LIMIT 2''', (job_id, index)).fetchall()
+    if len(matches) != 1:
+        raise CliError('version_conflict', '多张待归档作品共用同一输出路径，无法确认原图归属。',
+                       '请核对上游输出，并为后续作品使用独立文件名。')
+    return matches[0]['output_scope']
+
+
+def _check_output_root(context, scope):
+    if scope:
+        instance = next((item for item in config.load()['instances'] if item['id'] == context.instance), None)
+        if not instance:
+            raise CliError('target_changed', '原计算实例已移除。')
+        root = config.path('output_dir', cfg=instance) or Path.cwd() / 'output'
+        if work_index.output_scope(root) != scope:
+            raise CliError('version_conflict', '生成时的输出目录已变化，请先核对原位置。')
+
+
 def _publish(db, context, job_id, index, image, root, identity, suffix):
     pending = db.execute('''SELECT sha256,bytes FROM original_pending
                             WHERE job_id=? AND output_index=? AND sha256 IS NOT NULL''',
@@ -180,13 +202,20 @@ def _publish(db, context, job_id, index, image, root, identity, suffix):
         target = original_files.object_path(root, identity, pending['sha256'], suffix, create=True)
         if target.exists():
             return pending['sha256'], pending['bytes']
+    else:
+        scope = _unique_source(db, job_id, index)
+        _check_output_root(context, scope)
     with ComfyClient(base_url=context.url) as client:
         raw, _ = client.view_bytes(image['filename'], image['subfolder'], max_bytes=original_files.MAX_BYTES)
     digest = original_files.inspect_image(raw, image['filename'])
     _check(context)
+    if not pending:
+        _check_output_root(context, scope)
     # Pin the first complete bytes before writing. Retries must not accept a later generation
     # that reused the same upstream filename.
     with sqlite_util.immediate_tx(db):
+        if not pending:
+            _unique_source(db, job_id, index)
         pinned = db.execute('''INSERT INTO original_pending(instance,job_id,output_index,sha256,bytes)
             VALUES(?,?,?,?,?) ON CONFLICT(job_id,output_index) DO UPDATE SET sha256=excluded.sha256,bytes=excluded.bytes
             WHERE sha256 IS NULL OR sha256=excluded.sha256''', (context.instance, job_id, index, digest, len(raw)))
@@ -223,6 +252,7 @@ def _archive(db, context, job_id, index, libraries):
         db.execute('''INSERT INTO originals VALUES(:instance,:work_id,:job_id,:output_index,:library,
                       :root,:root_id,:sha256,:bytes,:suffix)''', record)
         db.execute('DELETE FROM original_pending WHERE job_id=? AND output_index=?', (job_id, index))
+        db.execute('DELETE FROM original_sources WHERE job_id=? AND output_index=?', (job_id, index))
     return _public(record)
 
 
