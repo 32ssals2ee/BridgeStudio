@@ -1,9 +1,10 @@
 /* Keep section shortcuts above the editable grid at every workspace width. */
 #tab-gen.active {
   container:composer / inline-size;
-  grid-template-areas:"strip" "flow" "jump" "modules";
+  grid-template-areas:"strip" "drafts" "flow" "jump" "modules";
 }
 #tab-gen > .workstrip {grid-area:strip; min-height:38px}
+#tab-gen > #draftTabs {grid-area:drafts; min-width:0}
 #composerGrid {grid-area:modules}
 #composerGrid .card {container-type:inline-size; background:var(--card)}
 #composerTools {max-width:100%}
