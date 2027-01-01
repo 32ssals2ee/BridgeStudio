@@ -766,6 +766,18 @@ async function skillHarness(){
   };
   return h;
 }
+async function costHarness(){
+  const h=await skillHarness(),{ctx,S}=h;
+  ctx.assistant=()=>{};ctx.change=()=>{};
+  S.config={models:[{id:'m1',model:'demo',url:'http://127.0.0.1:1234/v1',
+    effort:'default',template:false,context:8192,keyed:true,input_rate:2,output_rate:8}],
+    memory:'',enabled:false,memory_version:0};
+  S.model='m1';S.lookup=false;S.craft=false;S.fallback=false;S.side=false;S.preset='通用';
+  S.drafts={};S.task=null;S.estimating=false;S.rev=1;
+  S.s.chats=[{id:'chat-cost',title:'对话 1',messages:[]}];
+  S.chat[S.s.id]='chat-cost';
+  return h;
+}
 function loadStudioLibrary(ctx){
   const fs=require('node:fs'),vm=require('node:vm');
   Object.assign(ctx,{URLSearchParams,AbortController,AbortSignal});
@@ -1514,6 +1526,151 @@ test('effort saves are serialized across models and failed writes retain the las
   await ctx.saveEffort('b','low');
   assert.deepEqual(S.config.models.map(m=>m.effort),['default','xhigh']);
   assert.match(notices[0],/未保存/);
+});
+test('assistant traces separate provider, estimated and unknown costs',()=>{
+  const fs=require('node:fs'),vm=require('node:vm'),ctx={};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/creative_studio/static/assistant.js'),'utf8'),ctx);
+  const summary={},pre={},container={hidden:true,querySelector:s=>s==='summary'?summary:pre};
+  ctx.updateTrace(container,{cost:{calls:2,currency:'CNY',provider_cost:0.3,
+    estimated_cost:0.2,unknown_calls:1}});
+  assert.equal(container.hidden,false);
+  assert.match(summary.textContent,/费用/);
+  assert.match(pre.textContent,/供应商实付 CNY 0\.3/);
+  assert.match(pre.textContent,/用量推算 CNY 0\.2/);
+  assert.match(pre.textContent,/费用未知 1 次/);
+  ctx.updateTrace(container,{costError:'费用记录未能保存，请检查本地数据库'});
+  assert.equal(container.hidden,false);
+  assert.match(summary.textContent,/费用/);
+  assert.match(pre.textContent,/费用记录未能保存/);
+});
+test('assistant handles legacy and full cost estimates and exposes fee controls safely',async()=>{
+  const h=await costHarness(),{ctx,S}=h;
+  const walk=root=>[root,...(root?.children||[]).flatMap(x=>typeof x==='object'?walk(x):[])];
+  const noNull=root=>walk(root).forEach(node=>assert.ok(node!=null));
+  const bodyNodes=()=>walk(h.get('body'));
+  const by=(predicate,root=h.get('body'))=>walk(root).find(predicate);
+  const apiOps=[];
+  let estimateResponse={tokens:123,skills:55,cards:3};
+  ctx.BridgeSDK.api=async(path,opts)=>{
+    const op=path.split('/').at(-1);apiOps.push(op);
+    if(op==='estimate')return structuredClone(estimateResponse);
+    throw Error('unexpected call '+op);
+  };
+
+  await ctx.ask('chat','legacy estimate',undefined,undefined,true);
+  noNull(h.get('body'));
+  let dialogText=h.text(h.get('body'));
+  assert.match(dialogText,/首轮文本约 123 token/);
+  assert.doesNotMatch(dialogText,/首轮输入费用|undefined|NaN/);
+  assert.equal(S.task,null);
+
+  const budget={currency:'CNY',budget:20,calls:1,provider_calls:0,estimated_calls:1,
+    unknown_calls:1,provider_cost:0,estimated_cost:0.25,known_cost:0.25,remaining:19.75,
+    over_budget:0,reached:false,warning:'已达或超过预算：已知累计 CNY 0.25，预算 CNY 20',
+    unknown_note:'1 次调用费用未知，未计入累计。',projected_cost:0.252,projected_reached:false,
+    projected_warning:null};
+  const taskCost={currency:'CNY',budget:null,calls:1,provider_calls:0,estimated_calls:1,
+    unknown_calls:0,provider_cost:0,estimated_cost:0.002,known_cost:0.002,remaining:null,
+    over_budget:null,reached:false,warning:null,unknown_note:null,input_tokens:1000,output_tokens:0};
+  estimateResponse={tokens:1000,skills:0,cards:0,cost:{currency:'CNY',input_tokens:1000,
+    input_rate:2,output_rate:8,estimated:0.002,status:'partial',output_unknown:true,
+    unknown:['仅估算首轮输入，输出、图片和后续查询未计入'],budget}};
+  await ctx.ask('chat','full estimate',undefined,undefined,true);
+  noNull(h.get('body'));
+  dialogText=h.text(h.get('body'));
+  assert.match(dialogText,/首轮输入约 CNY 0\.002（1000 token，按 CNY 2\/百万）/);
+  assert.match(dialogText,/费用未知项：仅估算首轮输入，输出、图片和后续查询未计入/);
+  assert.match(dialogText,/累计已知 CNY 0\.25/);
+  assert.match(dialogText,/费用未知 1 次/);
+  assert.match(dialogText,/⚠ 已达或超过预算/);
+  assert.equal(h.get('caption').textContent,'上下文用量 · demo');
+
+  let confirmation='',startPayload=null,polls=0;
+  ctx.confirm=value=>{confirmation=value;return true;};
+  ctx.BridgeSDK.api=async(path,opts)=>{
+    const op=path.split('/').at(-1),payload=JSON.parse(opts.body);apiOps.push(op);
+    if(op==='estimate')return structuredClone(estimateResponse);
+    if(op==='start'){startPayload=payload;return {id:'cost-task'};}
+    if(op==='poll'){
+      polls++;
+      return {status:'done',text:'plain answer',model:'demo',rounds:1,thinking:'',lookups:[],
+        refs:[],note:'',error:'',cost_error:'',calls:[],cost:taskCost,billing:budget};
+    }
+    throw Error('unexpected call '+op);
+  };
+  await ctx.ask('chat','send with cost preview');
+  assert.match(confirmation,/首轮输入约 CNY 0\.002/);
+  assert.match(confirmation,/累计已知 CNY 0\.25/);
+  assert.match(confirmation,/⚠ 已达或超过预算/);
+  assert.doesNotMatch(confirmation,/undefined|NaN/);
+  assert.equal(startPayload.confirm,true);
+  assert.deepEqual(startPayload.models,['m1']);
+  assert.equal(polls,1);
+  assert.match(S.s.chats[0].messages.at(-1).content,/plain answer/);
+  assert.equal(S.task,null);
+
+  const configCalls=[];
+  S.config={models:[{id:'m1',model:'demo',url:'http://127.0.0.1:1234/v1',
+    effort:'default',template:false,context:8192,keyed:true,input_rate:2,output_rate:8}],
+    memory:'',enabled:false,memory_version:0,
+    billing:{currency:'CNY',budget:20,calls:1,provider_cost:0,estimated_cost:0.25,
+      unknown_calls:1,known_cost:0.25,remaining:19.75,over_budget:0,reached:false,
+      warning:'已达或超过预算：已知累计 CNY 0.25，预算 CNY 20',
+      unknown_note:'1 次调用费用未知，未计入累计。',
+      recent:[{model:'demo',turn:1,fallback:false,cost_source:'estimated',usage_source:'provider',
+        estimated_cost:0.25,currency:'CNY',input_tokens:1000,output_tokens:0}]}};
+  ctx.BridgeSDK.api=async(path,opts)=>{
+    const op=path.split('/').at(-1),payload=opts?.body?JSON.parse(opts.body):{};
+    if(op==='configure'){
+      configCalls.push(payload);
+      if(payload.tune){
+        Object.assign(S.config.models.find(item=>item.id===payload.tune),
+          {input_rate:payload.input_rate,output_rate:payload.output_rate});
+      }
+      if(payload.billing)S.config.billing={...S.config.billing,...payload.billing};
+      return structuredClone(S.config);
+    }
+    if(op==='settings')return structuredClone(S.config);
+    throw Error('unexpected call '+op);
+  };
+  await ctx.settingsView();
+  await new Promise(setImmediate);
+  noNull(h.get('body'));
+  let nodes=bodyNodes();
+  const rateButton=()=>bodyNodes().find(node=>node.tag==='button'&&
+    node.title==='设置输入和输出费率（每百万 token）');
+  assert.ok(rateButton());
+  assert.match(h.text(rateButton()),/费率 2 \/ 8 CNY/);
+  assert.ok(nodes.some(node=>node.tag==='p'&&node.className==='budgetWarning'&&
+    /已达或超过预算/.test(h.text(node))));
+  assert.ok(nodes.some(node=>node.tag==='p'&&node.className==='billingUnknown'&&
+    /1 次调用费用未知/.test(h.text(node))));
+  const inputByPlaceholder=text=>bodyNodes().find(node=>node.tag==='input'&&
+    node.placeholder===text);
+  assert.equal(inputByPlaceholder('预算币种（ISO 三位，如 USD、CNY）').value,'CNY');
+  assert.equal(inputByPlaceholder('币种预算（留空不设上限）').value,20);
+
+  ctx.prompt=(()=>{const answers=['3','7'];return ()=>answers.shift();})();
+  await rateButton().onclick();
+  await new Promise(setImmediate);
+  assert.deepEqual(configCalls.at(-1),{tune:'m1',input_rate:3,output_rate:7});
+  noNull(h.get('body'));
+  assert.match(h.text(rateButton()),/费率 3 \/ 7 CNY/);
+
+  inputByPlaceholder('预算币种（ISO 三位，如 USD、CNY）').value='usd';
+  inputByPlaceholder('币种预算（留空不设上限）').value='25.5';
+  const save=bodyNodes().find(node=>node.tag==='button'&&node.title==='保存费用设置');
+  assert.ok(save);
+  await save.onclick();
+  await new Promise(setImmediate);
+  assert.deepEqual(configCalls.at(-1),{billing:{currency:'USD',budget:25.5}});
+  noNull(h.get('body'));
+
+  inputByPlaceholder('币种预算（留空不设上限）').value='';
+  await bodyNodes().find(node=>node.tag==='button'&&node.title==='保存费用设置').onclick();
+  await new Promise(setImmediate);
+  assert.deepEqual(configCalls.at(-1),{billing:{currency:'USD',budget:null}});
+  noNull(h.get('body'));
 });
 
 test('workflow chat locks changes while binding and drops a closed turn before its reply',async()=>{
