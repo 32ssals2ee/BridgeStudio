@@ -86,10 +86,11 @@
   const labels = {
     running:'运行中', loaded:'已加载', disabled:'已禁用', stopping:'停止中', removed:'已卸载',
     faulted:'故障', quarantined:'已隔离', waiting:'等待服务', blocked:'依赖阻塞', rejected:'包被拒',
-    incompatible:'不兼容', fallback:'旧版运行中（重载失败）', close_failed:'停止失败'
+    incompatible:'不兼容', fallback:'旧版运行中（重载失败）', close_failed:'停止失败', unknown:'状态未知'
   };
   function lifecycle(item) {
     if (state.stopping === item || item.lifecycle === 'stopping') return 'stopping';
+    if (window.StudioUI?.pluginStatus) return window.StudioUI.pluginStatus.lifecycle(item);
     if (item.status === 'removed') return 'removed';
     if (item.close_failed) return 'close_failed';
     if (item.fallback) return 'fallback';
@@ -214,6 +215,7 @@
         throw new Error('插件列表返回格式不正确');
       }
       state.catalog = data.catalog;
+      window.StudioUI?.pluginStatus?.sync(state.catalog);
       state.repository = Array.isArray(data.repository) ? data.repository : [];
       state.repositoryError = data.repository_error || '';
       state.localAdmin = data.local_admin === true;
@@ -302,7 +304,10 @@
       body.sha256 = item.sha256;
       body.upgrade = item.update === true;
     }
-    if (action === 'disable' || action === 'uninstall') state.stopping = item;
+    if (action === 'disable' || action === 'uninstall') {
+      state.stopping = item;
+      window.StudioUI?.pluginStatus?.sync(state.catalog.map(row => row === item ? {...row, lifecycle:'stopping'} : row));
+    }
     setBusy(true);
     try {
       var res = await api('/api/plugins/' + action, { method: 'POST', body: JSON.stringify(body) });
@@ -325,6 +330,7 @@
       toast(e && e.message ? e.message : String(e));
       await refreshAfterChange(false);
     } finally {
+      if (state.stopping) window.StudioUI?.pluginStatus?.sync(state.catalog);
       state.stopping = null;
       state.pendingFocus = { itemId: item.id, action: action };
       setBusy(false);
@@ -371,7 +377,12 @@
     if (item.data_archive) appendKV(body, '私有数据归档', 'plugin-data-removed/' + item.data_archive);
     appendKV(body, '兼容性', compatibility(item));
     if (item.previous_version) appendKV(body, '上个版本', item.previous_version);
-    appendKV(body, '状态', statusLabel(item));
+    if (window.StudioUI?.pluginStatus) {
+      const row = node('div', 'kv');
+      row.appendChild(node('span', '', '状态'));
+      row.appendChild(window.StudioUI.pluginStatus.create(item.id));
+      body.appendChild(row);
+    } else appendKV(body, '状态', statusLabel(item));
     if (reasonText(item)) appendKV(body, '原因', reasonText(item));
     appendKV(body, '简介', item.description || item.summary || '（无简介）');
     appendKV(body, '作者', item.author || '—');
@@ -433,7 +444,7 @@
     var info = [item.id, item.version && 'v' + item.version, sourceLabel(item)];
     if (item.compatible != null) info.push(compatibility(item));
     main.appendChild(node('span', 'hint', info.filter(Boolean).join(' · ')));
-    var badge = node('span', 'pm-badge ' + statusClass(item), statusLabel(item));
+    var badge = window.StudioUI?.pluginStatus?.create(item.id) || node('span', 'pm-badge ' + statusClass(item), statusLabel(item));
     main.appendChild(badge);
     row.appendChild(main);
     if (item.summary) row.appendChild(node('div', 'plugin-manage-desc hint', item.summary));

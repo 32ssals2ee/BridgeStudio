@@ -178,6 +178,10 @@ def start(title: str, fn, *, subtitle: str = "", plugin: str = "", cancellable: 
         "updated_at": now,
         "finished_at": None,
     }
+    if plugin and owner is not None:
+        from . import config
+        cfg = config.load()
+        task['_target'] = (cfg.get('active_instance'), cfg.get('comfy_url'))
     handle = TaskHandle(task, threading.Event())
     with _lock:
         active = sum(t["status"] in ("queued", "running") for t in _tasks.values())
@@ -227,6 +231,22 @@ def start(title: str, fn, *, subtitle: str = "", plugin: str = "", cancellable: 
         with _lock:
             finish_locked("failed", error="无法启动后台线程")
     return get(tid) or _public(task)
+
+
+def plugin_activity(cfg, owners):
+    """Only expose active work that still belongs to the published plugin and the selected instance."""
+    target = (cfg.get('active_instance'), cfg.get('comfy_url'))
+    rows = []
+    with _lock:
+        for task in reversed(_tasks.values()):
+            if task['status'] not in ('queued', 'running') or task.get('_target') != target:
+                continue
+            owner = owners.get(task['plugin'])
+            if owner is not None and owner is task.get('_owner'):
+                rows.append({key: task[key] for key in ('plugin', 'status', 'progress', 'cancel_requested')})
+                if len(rows) == MAX_ACTIVE:
+                    break
+    return rows
 
 
 def get(task_id: str) -> dict | None:

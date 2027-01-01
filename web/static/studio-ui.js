@@ -413,5 +413,107 @@
       return () => listeners.delete(callback);
     }
   };
-  window.StudioUI = {viewer, notice:viewer.notice};
+  // A single catalog and task snapshot serve the directory, settings and detail dialog.
+  // Store neither task payloads nor references to menu nodes that may have been rebuilt.
+  function pluginLights() {
+    const labels = {
+      running:'运行中', loaded:'已加载', disabled:'已禁用', stopping:'停止中', removed:'已卸载',
+      faulted:'故障', quarantined:'已隔离', waiting:'等待服务', blocked:'依赖阻塞', rejected:'包被拒',
+      incompatible:'不兼容', fallback:'旧版运行中（重载失败）', close_failed:'停止失败',
+      queued:'排队中', cancelling:'取消中', unknown:'状态未知'
+    };
+    const catalog = new Map(), activity = new Map();
+    const available = phase => phase === 'loaded' || phase === 'running';
+    let epoch = 0;
+
+    function lifecycle(item) {
+      if (item.lifecycle === 'stopping') return 'stopping';
+      if (item.status === 'removed') return 'removed';
+      if (item.close_failed) return 'close_failed';
+      if (item.fallback) return 'fallback';
+      if (item.fault || item.worker?.disabled || item.reason === 'worker') return 'quarantined';
+      if (item.reason === 'version' || item.compatible === false) return 'incompatible';
+      if (item.reason === 'manifest') return 'rejected';
+      if (item.reason === 'dependency') return 'blocked';
+      if (item.reason === 'service') return 'waiting';
+      if (item.lifecycle && !available(item.lifecycle) && Object.hasOwn(labels, item.lifecycle)) return item.lifecycle;
+      if (item.status === 'disabled' || item.enabled === false) return 'disabled';
+      if (item.status === 'error' || item.loaded === false) return 'faulted';
+      if (available(item.lifecycle) || item.status === 'loaded' || item.loaded === true) {
+        return item.worker?.active > 0 ? 'running' : 'loaded';
+      }
+      return 'unknown';
+    }
+
+    function paint(node) {
+      const id = node.dataset.pluginLight;
+      const phase = catalog.get(id) || 'unknown';
+      const task = available(phase) && activity.get(id);
+      const state = task?.status || phase;
+      let text = labels[state];
+      if (Number.isFinite(task?.progress)) text += ' ' + Math.round(task.progress) + '%';
+      if (task?.count > 1) text += ' ×' + task.count;
+      const tone = {running:'active', loaded:'ready', disabled:'off', removed:'off', unknown:'off',
+        waiting:'wait', blocked:'wait', queued:'wait', stopping:'wait', cancelling:'wait'}[state] || 'error';
+      if (node.title === text && node.dataset.tone === tone) return;
+      node.dataset.tone = tone;
+      node.title = node.textContent = text;
+      node.setAttribute('aria-label', text);
+    }
+    function create(id, {compact = false} = {}) {
+      const node = document.createElement('span');
+      node.className = compact ? 'sui-light sui-light-compact' : 'sui-light';
+      node.dataset.pluginLight = id;
+      node.setAttribute('role', 'status');
+      paint(node);
+      return node;
+    }
+    const lights = () => document.querySelectorAll('.sui-light[data-plugin-light]');
+    function repaint() {
+      for (const node of lights()) paint(node);
+    }
+    function sync(items) {
+      epoch++;
+      catalog.clear();
+      for (const item of Array.isArray(items) ? items : []) {
+        if (validId(item?.id)) catalog.set(item.id, lifecycle(item));
+      }
+      for (const id of activity.keys()) if (!available(catalog.get(id))) activity.delete(id);
+      if (!window.agentBridgePanels?.localAdmin?.()) activity.clear();
+      repaint();
+    }
+    function ticket() {
+      return {epoch, instance:document.getElementById('instanceSel')?.value};
+    }
+    function tasks(rows, request, instance) {
+      const current = ticket();
+      if (!request || request.epoch !== epoch) return;
+      if (request.instance !== current.instance) return clear();
+      if (document.hidden || !instance || current.instance !== instance || window.BridgeSDK?.isAuthLost?.() ||
+          !window.agentBridgePanels?.localAdmin?.()) return clear();
+      activity.clear();
+      for (const row of Array.isArray(rows) ? rows.slice(0, 32) : []) {
+        if (!available(catalog.get(row?.plugin)) || !['running','queued'].includes(row.status)) continue;
+        const old = activity.get(row.plugin);
+        const status = row.cancel_requested ? 'cancelling' : row.status;
+        if (old && (old.status === 'running' || status !== 'running')) {
+          old.count++;
+          continue;
+        }
+        const progress = Number.isFinite(row.progress) && row.progress >= 0 && row.progress <= 100 ? row.progress : null;
+        activity.set(row.plugin, {status, progress, count:(old?.count || 0) + 1});
+      }
+      repaint();
+    }
+    function clear() {
+      epoch++;
+      activity.clear();
+      repaint();
+    }
+    window.addEventListener('bridge:unauthorized', () => { catalog.clear(); clear(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clear(); });
+    document.addEventListener('change', event => { if (event.target.id === 'instanceSel') clear(); });
+    return {create, sync, tasks, ticket, refresh:repaint, lifecycle};
+  }
+  window.StudioUI = {viewer, notice:viewer.notice, pluginStatus:pluginLights()};
 })();
