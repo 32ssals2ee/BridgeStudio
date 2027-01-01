@@ -11,9 +11,9 @@
 | POST /api/batches | batch.accept | 请求体为有序接管请求。整批落账后返回摘要并唤醒工作线程。 |
 | GET /api/batches?operation_id=op1 | batch.get | 返回对应批次摘要。能力参数为仅含 operation_id 的对象。 |
 | GET /api/batches | batch.recent | batches 包含最近 20 批和全部未结束批次，去重并按接管时间倒序排列。能力可传 limit，0 至 100，0 只取未结束批次。 |
-| POST /api/batches/control | batch.control | 请求体提供 operation_id 和 action，支持 pause、resume、cancel。仅 cancel 可加 job_id 指定一项。返回本地登记后的摘要。 |
+| POST /api/batches/control | batch.control | 请求体提供 operation_id 和 action，支持 pause、resume、cancel、priority、schedule。priority 另传 priority=front/high/normal/low，schedule 另传带时区的未来 scheduled_at，传 null 清除定时。调度修改携带摘要中的 schedule_version。仅 cancel 可加 job_id 指定一项。返回本地登记后的摘要。 |
 
-摘要包含批次标识、目标实例、paused、finished、状态计数 counts 和有序 items。progress.total 为项数，progress.done 合计 completed、cancelled 与 failed。子任务包含 job_id、状态、取消标记、已确认的 prompt_id 和产物引用。接管时按规范化 JSON 比较原请求，忽略对象键顺序，保留数组顺序、值类型、目标、版本与抽取结果。输入冲突返回 409 operation_conflict。
+摘要包含批次标识、目标实例、paused、finished、状态计数 counts 和有序 items。带调度的批次还返回 priority、scheduled_at、schedule_version 与 queue_position。progress.total 为项数，progress.done 合计 completed、cancelled 与 failed。子任务包含 job_id、状态、取消标记、已确认的 prompt_id 和产物引用。接管时按规范化 JSON 比较原请求，忽略对象键顺序，保留数组顺序、值类型、目标、版本与抽取结果。输入冲突返回 409 operation_conflict。
 
 可信本机 AI 通过[标准流网关](agent-gateway.md)确认后接管，凭操作 ID 查询精简摘要。网关逐次检查当前回环实例和原始地址，后台按同一账本调度。batch.list 继续读取旧 CLI 记录。
 
@@ -38,6 +38,7 @@ with plugins.request_context('admin', '127.0.0.1'):
 - 受信适配器对单项任务固定 run_api.submission_target()，用 run_api.prepare_graph 或 prepare_submission 生成执行图。在同一实例预检、复核目标后调用 batch.accept_prepared(request, prepared)。请求须带 draft_id、revision 和原始单项参数，可附场景快照。重试按原请求取回首次冻结的图与参数。面板与网关只接受由宿主展开的工作流请求。
 - Web 服务启动后由持有 worker.lock 的宿主调用 batch.recover()，接管、恢复和取消时唤醒，并定期检查其他进程的登记。每批先核对再按顺序继续可派发项。网络等待均在写事务外，窗口可以在接管确认后释放。宿主停止时在发送前检查停止信号，在途请求继续登记回执，线程结束时释放所有权。
 - batch.pause(op) 持久暂停后续派发，batch.resume(op) 恢复派发资格。面板控制通过 batch.cancel(op, defer=True) 登记取消，传 job_id 只取消一项。未发项直接进入 cancelled。在途项先记 cancel_requested，后台核实定向取消回执、已移出待执行队列或历史中断后才记 cancelled。若上游先完成，保留实际结果。上游缺少定向取消能力时，运行中任务继续等待终态。
+- 新创作批次可以按 front、high、normal、low 排列，并用带时区的 scheduled_at 延迟到指定绝对时间。等待位次只计算同一实例和地址中已到时、未暂停的待派发批次。调度修改使用 schedule_version 做并发校验，已投递项目不会被撤回或重复发送。
 - 可信宿主托盘可直接调用 batch.tray_summary()、batch.tray_pause()、batch.tray_resume()。后两项批量控制未结束批次。三者返回 active、paused、remaining、receipt_unknown，依次为未结束批次、其中已暂停批次、未结束子任务和待核对回执的数量。
 
 ## 恢复依据

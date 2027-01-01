@@ -140,7 +140,10 @@ function jobButtons(){
   }
 }
 const maxCopies = 20;
-async function generate(){
+function generate(){
+  return generateBatch();
+}
+async function generateBatch(schedule){
   if(!state.detail||state.sending||state.loading||!batchJobs.canSubmit())return;
   let params;
   try{params=collectParams(true);}catch(e){return toast(e.message);}
@@ -163,10 +166,10 @@ async function generate(){
     }
     batch.push(copy);
   }
-  await enqueue(wf,batch);
+  await enqueue(wf,batch,schedule);
 }
-function enqueue(workflow, batch){
-  return batchJobs.submit(workflow, batch);
+function enqueue(workflow, batch, schedule){
+  return batchJobs.submit(workflow,batch,schedule);
 }
 
 const batchJobs = (() => {
@@ -290,6 +293,8 @@ const batchJobs = (() => {
     const done = batch.items.filter(terminal).length;
     const name = batch.items[0].workflow || replay.get(batch.items[0].job_id)?.workflow;
     const parts = [name, batch.batch_id.slice(0,8), batch.target, '已结束 ' + done + '/' + batch.items.length].filter(Boolean);
+    const plan = window.MimiBatchSchedule?.describe(batch);
+    if(plan) parts.push(plan);
     if(batch.paused && counts.has('accepted')) parts.push('已暂停派发');
     if(batch.cancel_requested && active(batch)) parts.push('已请求取消');
     if(batch.blocked) parts.push('派发受阻 · ' + batch.blocked);
@@ -342,6 +347,7 @@ const batchJobs = (() => {
     const buttons = taskElement('div','job-tools');
     if(active(batch) && !batch.cancel_requested){
       if(batch.items.some(item => item.status === 'accepted')){
+        window.MimiBatchSchedule?.controls(batch,buttons,control);
         const action = batch.paused ? 'resume' : 'pause';
         buttons.append(taskButton(batch.paused ? '继续派发' : '暂停派发','',()=>control(batch,action)));
       }
@@ -387,7 +393,9 @@ const batchJobs = (() => {
     recoveryActions(notice);
     notice.hidden = !notice.textContent;
     section.hidden = !batches.size && notice.hidden;
-    const order = Array.from(batches.values(),batchRow);
+    const entries = [...batches.values()];
+    window.MimiBatchSchedule?.order(entries,currentTarget());
+    const order = entries.map(batchRow);
     if(order.length !== rows.children.length || order.some((row,i)=>rows.children[i] !== row)){
       rows.replaceChildren(...order);
     }
@@ -521,6 +529,7 @@ const batchJobs = (() => {
   }
 
   async function restore(){
+    window.MimiBatchSchedule?.bind(localAdmin,generateBatch);
     if(controls.size) await Promise.allSettled(controls.values());
     if(!closing) return readList(true);
     const previous = lastSignal;
@@ -537,28 +546,38 @@ const batchJobs = (() => {
     }
   }
 
-  async function control(batch,action){
+  async function control(batch,action,fields){
     const op = batch.operation_id;
     if(!localAdmin()) return toast('请从本机管理员面板操作批次');
-    if(controls.has(op) || closing || views.get(op)?.key !== JSON.stringify(batch)) return;
+    if(controls.has(op) || closing) return;
+    if(views.get(op)?.key !== JSON.stringify(batch)) return toast('批次已变化，请重新操作');
+    if(fields && currentTarget() !== batch.target) return toast('请先切回实例 ' + batch.target);
     if(action === 'cancel' && !confirm('取消此批次的待派发任务，并请求取消已投递任务？运行中的任务可能仍会完成。')) return;
     reading = null;
-    const request = post('/api/batches/control',{operation_id:op,action});
+    const request = post('/api/batches/control',{operation_id:op,action,...fields});
     controls.set(op,request);
     const view = views.get(op);
     for(const button of view.buttons.children) button.disabled = true;
     try{
       const result = validate(await request,batch);
       if(!localAdmin()) throw Error('面板身份已变化，请重新核对');
+      if(fields && (result.schedule_version !== fields.schedule_version + 1 ||
+         (action === 'priority' ? result.priority !== fields.priority : result.scheduled_at !== fields.scheduled_at))){
+        throw Error('调度回执与本次操作不匹配，请刷新核对');
+      }
       readError = '';
       applyBatch(result);
     }catch(e){
       readError = '批次操作未确认 · ' + e.message;
       render();
       toast(readError,4500);
+      return;
     }finally{
       controls.delete(op);
       for(const button of views.get(op)?.buttons.children||[]) button.disabled = false;
+    }
+    if(Number.isSafeInteger(batch.schedule_version) && !controls.size && !closing && jobPerformance.visible()){
+      await readList().catch(e=>toast('刷新等待顺序失败 · ' + e.message));
     }
   }
 
@@ -590,10 +609,11 @@ const batchJobs = (() => {
     accepted(request,result);
   }
 
-  async function prepare(workflow,batch){
+  async function prepare(workflow,batch,schedule){
     const panels = window.agentBridgePanels;
     if(!panels?.ready?.()) throw Error('面板身份尚未确认');
     if(!panels.localAdmin()){
+      if(schedule) throw Error('请从本机管理员面板安排生成');
       if(batch.length !== 1) throw Error('请从本机管理员面板提交批次');
       const [params] = batch;
       const {prompt_id:id} = await post('/api/run',{workflow,params});
@@ -607,13 +627,15 @@ const batchJobs = (() => {
     const items = structuredClone(batch).map(params=>({workflow,params}));
     const selected = currentTarget();
     $('#go').textContent = '保存草稿…';
+    const binding = window.MimiDraft.hasSources?.() ? {bind_sources:true} : {};
     const saved = await window.MimiDraft.save();
     if(!saved?.draft_id || !Number.isSafeInteger(saved.revision) || saved.revision < 1){
       throw Error('未确认草稿保存结果');
     }
     const target = selected || (await api('/api/instances')).active;
     if(!target) throw Error('请核对当前计算实例');
-    await deliver({operation_id:crypto.randomUUID(),target,draft_id:saved.draft_id,revision:saved.revision,items});
+    const plan = schedule || (window.MimiBatchSchedule && {priority:'normal'});
+    await deliver({operation_id:crypto.randomUUID(),target,draft_id:saved.draft_id,revision:saved.revision,items,...binding,...plan});
   }
 
   async function run(action){
@@ -667,10 +689,10 @@ const batchJobs = (() => {
     return !pending && !closing;
   }
 
-  function submit(workflow,batch){
+  function submit(workflow,batch,schedule){
     if(!canSubmit()) return;
     if(!Array.isArray(batch) || !batch.length || batch.length > maxCopies) return toast('次数范围为 1 至 '+maxCopies);
-    return run(()=>prepare(workflow,batch));
+    return run(()=>prepare(workflow,batch,schedule));
   }
 
   async function checkClose(){

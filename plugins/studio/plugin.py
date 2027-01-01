@@ -76,7 +76,27 @@ def setup(ctx):
         return studio_relay.execute(body)
 
     ctx.register_route('POST', '/api/studio/works', private(works))
+
+    def work_image(query, body):
+        from agentbridge.services import work_originals
+        return work_originals.image_response(query)
+
+    work_image.local_browser_only = True
+    work_image.no_store = True
+    ctx.register_route('GET', '/api/studio/works/image', work_image)
     ctx.register_route('POST', '/api/studio/relay', private(relay))
+
+    def originals(body):
+        from agentbridge.services import original_storage
+        return original_storage.execute(body)
+
+    def original_file(query, body):
+        from agentbridge.services import original_storage
+        return original_storage.file_response(query)
+
+    original_file.local_browser_only = True
+    ctx.register_route('POST', '/api/studio/originals', private(originals))
+    ctx.register_route('GET', '/api/studio/originals/file', original_file)
     for name, (handler, title) in studio.OPERATIONS.items():
         ctx.register_route('POST', '/api/studio/' + name, _route(handler))
         if name not in ('queue', 'cancel'):

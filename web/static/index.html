@@ -37,6 +37,7 @@ try{
 <link rel="stylesheet" href="/static/command-palette.css">
 <link rel="stylesheet" href="/static/platform-extra.css">
 <link rel="stylesheet" href="/static/workbench-grid.css">
+<link rel="stylesheet" href="/static/studio-ui.css">
 <link rel="stylesheet" href="/static/help.css">
 </head>
 <body>
@@ -622,6 +623,16 @@ try{
         </select>
       </div>
 
+      <div class="card settings-away" id="originalStorage">
+        <div class="row">
+          <h2>原图存储 <button type="button" class="fieldHelp" aria-label="原图存储说明" data-help="每张手动作图只归档一次。引用多个库时，按引用顺序优先使用第一个指定了目录的库。已有原图按归档时的归属库迁移。缓存清理会保留原图和正式预览。">?</button></h2>
+          <button type="button" id="originalRefresh">刷新</button>
+        </div>
+        <p class="hint" id="originalUsage"></p>
+        <p role="status" id="originalStatus"></p>
+        <div id="originalOptions"></div>
+      </div>
+
       <div class="card" id="shortcutCard">
         <div class="row"><h2>图库快捷键</h2><button id="shortcutReset" type="button">恢复默认</button></div>
         
@@ -817,6 +828,7 @@ try{
     <div id="genbar">
       <button type="button" id="chainOpen" aria-haspopup="dialog" title="工作流串联" aria-label="工作流串联"><svg class="ico" aria-hidden="true"><use href="#st-workflow"/></svg><span>工作流串联</span></button>
       <div class="runOptions"><label for="copies">次数</label><input id="copies" type="number" value="1" min="1" max="20" aria-label="生成次数"><select id="seedPlan" aria-label="种子策略"><option value="fixed">固定种子</option><option value="random">随机种子</option><option value="step">逐张递增</option></select></div>
+      <button type="button" id="batchPlan" aria-haspopup="dialog" title="设置批次优先级和定时开始" hidden><span>优先 / </span>定时</button>
       <button id="preflight" title="预检" aria-label="预检"><svg class="ico" aria-hidden="true"><use href="#bi-check"/></svg><span>预检</span></button>
       <button class="primary" id="go" disabled title="Ctrl / ⌘ + Enter" aria-keyshortcuts="Control+Enter Meta+Enter">✦ 生成</button>
       <button id="stop" title="中断上游当前正在执行的任务" aria-label="全局中断"><svg class="ico" aria-hidden="true"><use href="#bi-stop"/></svg><span>全局中断</span></button>
@@ -826,6 +838,29 @@ try{
     <button id="contextToggle" type="button" title="上下文" aria-label="上下文" aria-controls="workspaceContext" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#bi-panel"/></svg><span>上下文</span></button>
   </footer>
 </div>
+
+<dialog id="batchPlanDialog" aria-labelledby="batchPlanTitle" aria-describedby="batchPlanHint">
+  <h2 id="batchPlanTitle">安排生成</h2>
+  <label id="batchPriorityField">优先级
+    <select id="batchPriority">
+      <option value="front">插队 · 排在等待队首</option>
+      <option value="high">高优先级</option>
+      <option value="normal" selected>普通优先级</option>
+      <option value="low">低优先级</option>
+    </select>
+  </label>
+  <label>开始时间（本地）
+    <input id="batchStart" type="datetime-local" step="1" aria-describedby="batchZone batchPlanHint">
+  </label>
+  <div id="batchZone"></div>
+  <div id="batchPlanHint" class="hint">留空立即排队。定时任务需保持后台服务运行，退出后会在下次启动时接续。插队只调整待派发部分。</div>
+  <div id="batchPlanError" role="alert"></div>
+  <div class="row">
+    <button type="button" id="batchPlanCancel">取消</button>
+    <button type="button" id="batchClearTime">清除时间</button>
+    <button type="button" id="batchPlanSubmit" class="primary">加入队列</button>
+  </div>
+</dialog>
 
 <div id="setup" class="setup-mask" role="dialog" aria-label="首次设置">
   <div class="setup-box">
@@ -1120,8 +1155,10 @@ try{
 <script src="/static/status.js" defer></script>
 <script src="/static/help.js" defer></script>
 <script src="/static/workbench-grid.js" defer></script>
+<script src="/static/studio-ui.js" defer></script>
 <script src="/static/shelf-keys.js" defer></script>
 <script src="/static/workflow.js" defer></script>
+<script src="/static/batch-schedule.js" defer></script>
 <script src="/static/jobs.js" defer></script>
 <script src="/static/shelf-viewer.js" defer></script>
 <script src="/static/gallery.js" defer></script>
@@ -1234,6 +1271,7 @@ try{
   <div id="componentRows"></div>
   <div class="row"><button id="cancelComponents">取消</button><button id="applyComponents" class="primary">应用</button></div>
 </dialog>
+<script src="/static/work-references.js" defer></script>
 <script src="/static/desk.js" defer></script>
 <script src="/static/studio-chain.js" defer></script>
 <script src="/static/shelf-tools.js" defer></script>

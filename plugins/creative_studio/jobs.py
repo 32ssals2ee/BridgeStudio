@@ -108,6 +108,14 @@ class Jobs:
         # 旧计划直接存参数字典。新计划把预览落点一同冻结，避免混入工作流参数。
         target = p.get('negative_target')
         snapshot = [params, target] if target is not None else params
+        models = p.get('models')
+        if models is not None:
+            snapshot = [params, target, models]
+            require(len(encode(snapshot).encode()) <= 8 * 1024 * 1024, '选页的角色 LoRA 过多，请分批提交')
+        if p.get('applied'):
+            require(isinstance(p['applied'], list))
+            snapshot = dict(snapshot=snapshot, applied=p['applied'])
+            require(len(encode(snapshot).encode()) <= 8 * 1024 * 1024, '素材记录过多，请分批提交')
         items = p.get('items')
         require(isinstance(items, list) and 2 <= len(items) <= 500)
         require(all(isinstance(item, dict) for item in items))
@@ -134,7 +142,12 @@ class Jobs:
             if target is not None:
                 require(target == negative_target(spec, registry.variant_id(spec, params)),
                         '反向提示词映射已变化，请重新预览')
-            template = batch_snapshot.template_digest(spec, params, registry.load_graph(spec, params))
+            graph = registry.load_graph(spec, params)
+            if models is not None:
+                from .character_loras import check_target, check_pages
+                check_target(models, spec, params, graph)
+                check_pages(models, pages)
+            template = batch_snapshot.template_digest(spec, params, graph)
             con.execute('INSERT INTO plans VALUES(?,?,?,?,?,?)',
                         (key, rev, workflow, mode, encode(snapshot), encode(sorted(selected))))
             con.execute('INSERT INTO plan_bindings VALUES(?,?,?,?)',
@@ -165,6 +178,16 @@ class Jobs:
         require(bool(p.get('layout')) == (mode == '区域') and bool(p.get('prompt')) == (mode == '分镜'),
                 '出图模式与计划不匹配')
         snapshot = json.loads(params)
+        if isinstance(snapshot, dict) and isinstance(snapshot.get('applied'), list) and 'snapshot' in snapshot:
+            p = dict(p, applied=snapshot['applied'])
+            snapshot = snapshot['snapshot']
+        if isinstance(snapshot, list) and len(snapshot) == 3:
+            params, target, models = snapshot
+            rows = models['additions'][position]
+            if rows:
+                params[models['target'][0]] = models['stack'] + rows
+            return dict(p, params=params, negative_target=target,
+                        character_target={key: models[key] for key in ('scope', 'target')})
         if isinstance(snapshot, list):
             return dict(p, params=snapshot[0], negative_target=snapshot[1])
         return dict(p, params=snapshot)
@@ -193,9 +216,11 @@ class Jobs:
                 rev, doc = self.store.read(con)
             require(rev == p.get('rev'), '工程已变化，重新确认后再提交', 'conflict')
             binding = plan_target(con, plan) if plan else None
+            models = p.get('models') if not plan and not retry else None
+            character = p.get('character_target') if plan or retry else models
             s, page = find_page(doc, ident(p.get('page')))
             wf = text(p.get('workflow'), 256)
-            if binding:
+            if binding or character is not None:
                 registry.load_all(refresh=True)
             spec = registry.get(wf)
             params = p.get('params')
@@ -216,8 +241,21 @@ class Jobs:
             if p.get('negative_target') is not None:
                 require(p['negative_target'] == target, '反向提示词映射已变化，请重新预览')
             negative = page_negative(page)
-            if binding or negative.strip():
+            if binding or negative.strip() or character is not None:
                 graph = registry.load_graph(spec, params)
+            if character is not None:
+                from .character_loras import check_target, check_pages
+                destination = run_api.submission_target()
+                check_target(character, spec, params, graph)
+                if models is not None:
+                    check_pages(models, [page])
+                    rows = models['additions'][0]
+                    if rows:
+                        require(params.get(models['target'][0]) == models['stack'] + rows,
+                                '角色 LoRA 与预览不符，请重新核对')
+                if not binding:
+                    template = batch_snapshot.template_digest(spec, params, graph)
+                    binding = (destination, p.get('character_template', template))
             if binding:
                 require(batch_snapshot.template_digest(spec, params, graph) == binding[1],
                         '工作流模板或参数映射已变化，请恢复原工作流或重新预览', 'conflict')
@@ -237,14 +275,32 @@ class Jobs:
                        stamp=int(time.time()), status="uncertain", stage="submit", outputs=[])
             if plan:
                 job['plan'] = plan
+            if character is not None:
+                # 重试可以跨工程修订。只用本次页稿的关联清单复核原实例，避免读取当前角色档案。
+                names = dict.fromkeys(link['name'].replace(chr(92), '/') for section in page['sections']
+                                      for link in section.get('characterUse', {}).get('loraLinks', []))
+                job['character_target'] = dict(scope=character['scope'], target=character['target'],
+                                               instance=binding[0][0], names=list(names))
+                job['character_template'] = binding[1]
+            from .work_sources import page_sources
+            project = page_sources(doc, s, page, rev)
+            if project or p.get('applied'):
+                from . import page_ledger
+                if p.get('applied'):
+                    require(isinstance(p['applied'], list) and len(encode(p['applied']).encode()) <= 8 * 1024 * 1024)
+                    job['applied'] = p['applied']
+                page_ledger.bind(job, binding, p if retry else {})
             con.execute("INSERT INTO jobs VALUES(?,?,?,?)", (token,page['id'],job['stamp'],encode(job)))
-        return self._send(job, binding, retry)
+        return self._send(job, binding, retry, project)
 
-    def _send(self, job, binding, retry):
+    def _send(self, job, binding, retry, project):
         payload = dict(workflow=job['workflow'], params=job['params'])
         if binding:
             payload.update(expected_target=binding[0], expected_template=binding[1])
         try:
+            if 'ledger_operation' in job:
+                from . import page_ledger
+                return page_ledger.persist(self, job, page_ledger.submit(job, binding, project))
             reply = plugins.call_capability('run.submit', payload, plugin='run')
         except CliError as exc:
             if binding and exc.code == 'stale_preview':
@@ -277,6 +333,8 @@ class Jobs:
                 job['code'] = 'invalid_receipt'
             else:
                 job.update(prompt_id=pid, status='queued')
+        if 'ledger_operation' in job:
+            return page_ledger.persist(self, job, dict(status=job['status'], code=job['code']))
         with self.store.db() as con:
             self.put(con, job)
         return job
@@ -310,6 +368,9 @@ class Jobs:
             job = json.loads(row[0])
             plan = job_plan(con, job)
             destination = plan_target(con, plan)[0] if plan else None
+        if 'ledger_operation' in job:
+            from . import page_ledger
+            return page_ledger.refresh(self, job)
         pid = job.get('prompt_id')
         require(pid, '回执未知，请在任务中心核对')
         options = {'base_url': destination[1]} if destination else {}

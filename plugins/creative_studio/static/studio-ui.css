@@ -40,6 +40,12 @@ aside{padding:16px 15px;background:var(--paper);border:none!important;scrollbar-
 .characterOptions label,#body>label.characterField{display:grid;gap:4px}
 .characterOptions textarea{min-height:68px}
 .characterOptions select{white-space:nowrap;text-overflow:ellipsis}
+.characterLoras{display:grid;gap:6px;overflow-wrap:anywhere}
+.characterLoras>.stackRows{margin:0}
+.characterLoras label{display:grid;gap:2px}
+.characterLoras .grow{flex:1 1 145px;font-size:13px}
+.characterLoras>.list>.row{padding:5px 0;border-bottom:1px solid var(--line)}
+.characterLoras>:empty{display:none}
 .actorThumb{width:50px;height:50px;object-fit:contain;border-radius:6px;background:var(--soft)}
 #body>.characterOptions:empty{display:none}
 #library .drop.line{padding:14px 6px;justify-content:center;text-align:center;border-color:var(--line);border-style:dashed}

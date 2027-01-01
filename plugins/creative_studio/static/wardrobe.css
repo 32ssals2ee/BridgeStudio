@@ -7,6 +7,15 @@ dialog:has(.wardrobe){width:min(800px,95vw);max-height:92dvh;overflow:auto}
 .wardrobe :is(input,select){width:100%;text-overflow:ellipsis}
 .lookLine{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
 .lookLine label{flex:1 1 130px}
+.lookTab[aria-pressed=true]{background:var(--look-wash);color:var(--accent);border-color:var(--accent)}
+.wardrobe .lookBadge{color:var(--accent);font-weight:600}
+.lookManage{border-top:1px solid var(--line);padding-top:10px}
+.lookManage summary{cursor:pointer;font-weight:600;padding-block:4px}
+.lookManage[open] summary{margin-bottom:8px}
+.lookOption{display:grid;gap:6px;align-content:start}
+.wardrobe .lookToggle{display:flex;align-items:center;gap:6px;cursor:pointer;color:inherit}
+.wardrobe .lookToggle input{width:auto}
+.wardrobe [hidden]{display:none}
 .lookGrid{grid-template-columns:repeat(auto-fill,minmax(min(135px,100%),1fr));max-height:36dvh;overflow:auto;padding:2px}
 .wardrobe .lookTile{display:grid;gap:5px;grid-template-columns:minmax(0,1fr);align-content:start;white-space:normal;text-align:left;padding:8px}
 .wardrobe .lookTile[aria-pressed=true]{background:var(--look-wash);border-color:var(--accent);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}

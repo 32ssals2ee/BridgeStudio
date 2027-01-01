@@ -1137,6 +1137,10 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
     elif not installing and pid not in permissions.CORE_PLUGINS:
         if registry is None:
             registry = _registry_load()
+        if (pid in permissions.OFFICIAL_PANELS and pid not in registry['packages']
+                and (directory.parent.parent / 'MANIFEST.json').exists()):
+            from . import plugin_receipt
+            plugin_receipt.verify_tree(directory, pid, directory.parent.parent)
         if pid in registry['removed'] or pid in registry['packages']:
             from . import plugin_packages
             plugin_packages.verify_official(directory, registry)
@@ -1145,7 +1149,7 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
     if mode == "process" and manifest.get("api") != API_VERSION:
         raise ValueError("execution=process 要求 API 版本 2")
     try:
-        perms = permissions.validate_permissions(manifest.get("permissions"))
+        perms = permissions.validate_permissions(manifest.get("permissions"), pid)
         plugin_contract.validate(manifest, perms)
         for row in manifest.get('draw', ()):
             if 'data' in row:
@@ -1294,8 +1298,12 @@ def _publish_loaded(loaded):
     for ctx in loaded:
         for cap in ctx._capabilities:
             by_name.setdefault(cap["name"], []).append((ctx, cap))
+    previous = _loaded or ()
     _capability_index = (loaded, by_name)
     _loaded = loaded
+    for ctx in loaded:
+        if ctx.plugin_id in permissions.OFFICIAL_PANELS and ctx not in previous:
+            ctx._worker.resume()
 
 
 def _scan(previous, errors):
@@ -1324,7 +1332,8 @@ def _scan(previous, errors):
                 continue
             if (core_only or registry is None) and entry.name not in permissions.CORE_PLUGINS:
                 continue
-            if _PLUGIN_ID.fullmatch(entry.name) and entry.name not in permissions.OFFICIAL_PLUGINS:
+            if _PLUGIN_ID.fullmatch(entry.name) and (entry.name not in permissions.OFFICIAL_PLUGINS
+                                                      or entry.name in permissions.OFFICIAL_PANELS):
                 fault = plugin_logs.read_fault(entry.name)
                 if fault:
                     errors.append(fault)
@@ -1439,7 +1448,7 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
         process = getattr(ctx, "_worker", None)
         if getattr(process, "_children", None):
             _retiring_failed.add(ctx)
-        if external:
+        if external or (started and pid in permissions.OFFICIAL_PANELS):
             if started:
                 if process is not None and not process.closed:
                     _retire_context(ctx)
@@ -1653,7 +1662,7 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         if any(c.plugin_id == plugin_id for c in _retiring_failed):
             raise CliError('worker_close_failed', '旧进程回收未完成，请重试关闭')
         probe = target is not None or old_err.get('kind') == 'worker_disabled'
-        if not probe and plugin_id not in permissions.OFFICIAL_PLUGINS:
+        if not probe and (plugin_id not in permissions.OFFICIAL_PLUGINS or plugin_id in permissions.OFFICIAL_PANELS):
             probe = bool(plugin_logs.read_fault(plugin_id))
         candidate, err = _activate_context(directory, manifest=manifest, publish=target is None, probe=probe)
         if candidate is None:

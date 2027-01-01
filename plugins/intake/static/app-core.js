@@ -424,14 +424,14 @@ function copyButton(label, text, toastLabel, className) {
 }
 
 /* 把一条内容推到 ComfyUI 里选中的 Image Meta Inspector 节点（节点 v3.1 的 /push 路由）。 */
-function studioButton(positive, negative) {
+function studioButton(positive, negative, recipe) {
   const button = el('button', 'btn', '送回创作台');
   button.type = 'button';
   button.hidden = parent === window;
   button.onclick = () => {
     const ticket = parent.beginBridgeEdit?.(document);
     if (!ticket) return;
-    parent.postMessage({type:'bridge.edit', ticket, positive, negative}, location.origin);
+    parent.postMessage({type:'bridge.edit', ticket, positive, negative, ...(recipe && {recipe})}, location.origin);
     button.closest('dialog[open]')?.close();
   };
   return button;

@@ -253,6 +253,8 @@ function editor(){
   root.append(el('strong','sub','反向提示词'),area(pg.negative,'留空时沿用创作台设置',v=>{pg.negative=v;change();}));
   for(const section of pg.sections){
     const use=section.characterUse;
+    if(use?.loraLinks?.length)root.append(hint(section.title+' · 关联 LoRA'),
+      el('pre','',use.loraLinks.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n')));
     if(use?.look && use.negative)root.append(hint(section.title+' · 随装反向'),el('pre','',use.negative));
   }
 }
@@ -340,14 +342,26 @@ async function resumePlan(id,button){
     const info=await bridge.request('creative.inspect',{});
     if(info.workflow!==plan.workflow)throw Error('请先切回工作流 '+plan.workflow);
     if(!info.online)throw Error('ComfyUI 离线，请稍后续提');
-    await submitPlan(plan);
+    await submitPlan(plan,true);
   }catch(e){button.disabled=false;notify(e.message+'，请先核对出图记录');}
 }
-async function submitPlan(plan){
+const pageLinks=page=>page.sections.flatMap(section=>section.characterUse?.loraLinks || []);
+async function submitPlan(plan,resuming=false){
   const {rev,workflow,mode}=plan;
   const pending=plan.items.filter(item=>item.status==='unsent');
   const series=S.doc.series.find(s=>s.pages.some(p=>p.id===plan.items[0].page));
   const pages=new Map(series?.pages.map(page=>[page.id,page]));
+  if(resuming){
+    const groups=[];
+    for(const {page} of pending){
+      if(!pages.has(page))throw Error('原页面不存在，请核对工程版本');
+      groups.push(pageLinks(pages.get(page)));
+    }
+    if(groups.some(links=>links.length)){
+      const {recheck,uniqueNames}=await import('./character-loras.js');
+      await recheck({instance:plan.instance,rev,names:uniqueNames(groups)});
+    }
+  }
   for(const [i,item] of pending.entries()){
     if(dirty||saving||S.rev!==rev)throw Error('工程已变化，已停止提交');
     const page=pages.get(item.page);
@@ -365,28 +379,65 @@ async function submitPlan(plan){
   }
   await jobsView();
 }
+async function fillCharacter(info,payload,links,current,question){
+  const rev=S.rev;
+  const messages=[question];
+  let tools,review;
+  if(links?.length){
+    tools=await import('./character-loras.js');
+    review=await tools.review(info.characterLoras,[links],rev);
+    messages.push(...review.summary,...review.plans[0].messages);
+  }
+  current();
+  if(!confirm(messages.join('\n')))return false;
+  if(review){
+    await tools.recheck(review);
+    current();
+    if(rev!==S.rev || dirty || saving || conflict)throw Error('工程已更新，请重新核对角色');
+    payload.characterLoras={additions:review.plans[0].additions};
+  }
+  await bridge.request('creative.fill',{ticket:info.ticket,...payload});
+  return true;
+}
 async function send(generating){
   await flush();const rev=S.rev;
   if(generating)await checkRun();
-  const info=await bridge.request('creative.inspect',{}),pg=S.p,s=S.s,mode=S.mode;
+  const pg=S.p,s=S.s,mode=S.mode;
+  const chosen=generating?s.pages.filter(p=>S.selection.has(p.id)):[];
+  const pages=chosen.length?chosen:[pg];
+  const groups=pages.map(pageLinks);
+  const characterLoras=groups.some(links=>links.length);
+  const info=await bridge.request('creative.inspect',characterLoras?{characterLoras}:{});
+  function current(){
+    if(pg!==S.p || s!==S.s || mode!==S.mode || S.rev!==rev || dirty || saving || conflict)
+      throw Error('页面或工程已变化，请重新预览');
+  }
+  current();
   const params=structuredClone(info.params),wf=info.workflow;
   if(mode==='区域'&&params.quality_prefix)throw Error('发送布局前请在创作台清空外部质量前缀');
   if(!generating){
     const negative=pageNegative(pg,info);
     const note=negative?'反向提示词 → '+info.negativeTarget[0]:'反向提示词沿用创作台设置';
-    if(confirm('将当前内容写入 '+wf+' 的本次草稿？\n'+note)){
-      await bridge.request('creative.fill',{ticket:info.ticket,text:output(),negative});
-    }
-    return;
+    const linked=s.styleRecipe || pg.sections.some(part=>part.characterUse || part.recipe);
+    const source=linked?{creativePage:{page:pg.id,rev}}:{};
+    return fillCharacter(info,{text:output(),negative,...source},groups[0],current,
+      '将当前内容写入 '+wf+' 的本次草稿？\n'+note);
   }
-  const chosen=s.pages.filter(p=>S.selection.has(p.id));
   if(!info.online)throw Error('ComfyUI 离线，当前可以保存、回填或导出文稿');
-  const pages=chosen.length?chosen:[pg];
-  const plan=pages.map(p=>{
+  let tools,review,models;
+  if(characterLoras){
+    tools=await import('./character-loras.js');
+    review=await tools.review(info.characterLoras,groups,rev);
+    current();
+    models={scope:review.scope,target:info.characterLoras.target,stack:info.characterLoras.stack,
+      additions:review.plans.map(item=>item.additions)};
+  }
+  const plan=pages.map((p,index)=>{
     const {layout,prompt}=pageContent(s,p,mode);
     const value=layout||prompt||M.positive(s,p);
     if(!value.trim())throw Error(p.title+' 没有可用的提示词');
     const args={...params,[info.slot]:value};
+    if(models?.additions[index].length)args[models.target[0]]=[...models.stack,...models.additions[index]];
     if(layout)delete args.__studio_words;
     const negative=pageNegative(p,info);
     if(negative)args[info.negativeTarget[0]]=negative;
@@ -394,19 +445,24 @@ async function send(generating){
       layout,prompt,title:p.title,confirm:true};
   });
   const history=plan.length>1?await api('plan',{pages:plan.map(item=>item.page)}):{};
+  current();
   const repeat=history.plan;
   const commit=btn(repeat?'另画一组':'确认提交 '+plan.length+' 页',()=>confirmedSubmission(commit,async()=>{
     try{
       await flush();if(S.rev!==rev)throw Error('请重新预览');
-      const now=await bridge.request('creative.inspect',{});
+      if(review)await tools.recheck(review);
+      const now=await bridge.request('creative.inspect',characterLoras?{characterLoras}:{});
+      if(review && JSON.stringify(now.characterLoras)!==JSON.stringify(info.characterLoras))throw Error('角色 LoRA 组或实例已切换，请重新预览');
       if(now.workflow!==wf||now.slot!==info.slot||JSON.stringify(now.negativeTarget)!==JSON.stringify(info.negativeTarget)||
+         JSON.stringify(now.applied)!==JSON.stringify(info.applied) ||
          JSON.stringify(now.params)!==JSON.stringify(params))throw Error('创作台已变化，请重新预览');
+      const sources=info.applied?.length?{applied:info.applied}:{};
       if(plan.length>1){
-        const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,
-          negative_target:info.negativeTarget,items:plan.map(({page})=>({id:M.id(),page})),confirm:true});
+        const group=await api('prepare',{id:M.id(),previous:history.latest,workflow:wf,rev,mode,params,...sources,
+          negative_target:info.negativeTarget,items:plan.map(({page})=>({id:M.id(),page})),models,confirm:true});
         return await submitPlan(group);
       }
-      const result=await submitPage({...plan[0],id:M.id()});
+      const result=await submitPage({...plan[0],id:M.id(),models,...sources});
       await jobsView();
       if(result.code==='capability_not_found')notify('出图插件 run 不可用，已停止提交。');
     }catch(e){
@@ -416,11 +472,13 @@ async function send(generating){
   }),repeat?'':'primary');
   dialog('出图确认 · '+wf,...(repeat?[planPanel(repeat)]:[]),
     hint(repeat?'另画一组会重新提交以下全部页面。':'按页序提交，使用下列参数。真实节点和模型尚未验证。'),
+    ...(review?[el('pre','',review.summary.join('\n'))]:[]),
     ...plan.map((x,i)=>{
       const field=x.negative_target?.[0];
       const source=M.negative(pages[i]).trim()?'本页':'沿用创作台设置';
       const note=field?' · 反向提示词 → '+field+'（'+source+'）':'';
-      return el('pre','',x.title+note+'\n'+JSON.stringify(x.params,null,2));
+      const remarks=review?.plans[i].messages || [];
+      return el('pre','',[x.title+note,...remarks,JSON.stringify(x.params,null,2)].join('\n'));
     }),commit);
 }
 const jobReasons=new Map([
@@ -448,11 +506,17 @@ async function jobsView(offset=0,previous=[]){
       Number.isFinite(j.last_checked_at)?hint('最近核对 '+new Date(j.last_checked_at*1000).toLocaleString()):null,
       el('pre','',JSON.stringify(j.params,null,2)));
     if(j.status==='uncertain')line.append(btn('打开任务中心',()=>bridge.request('creative.jobs',{})));
-    if(j.prompt_id)line.append(hint(j.prompt_id),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset,previous);}));
+    if(j.prompt_id||j.ledger_operation)line.append(hint(j.prompt_id||j.ledger_operation),btn('更新结果',async()=>{await api('refresh',{id:j.id});await jobsView(offset,previous);}));
     if(!j.retry_id&&['failed','error'].includes(j.status)){
       const retry=btn('重试本页',async()=>{
         if(!confirm('确认使用原参数再次提交？'))return;
         await confirmedSubmission(retry,async()=>{
+          if(j.character_target?.names?.length){
+            try{
+              const {recheck}=await import('./character-loras.js');
+              await recheck(j.character_target);
+            }catch(error){retry.disabled=false;throw error;}
+          }
           await submitPage({id:M.id(),retry:j.id,confirm:true});await jobsView();
         });
       });

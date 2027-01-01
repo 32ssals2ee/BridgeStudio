@@ -57,9 +57,13 @@ window.RecipeDraft = (() => {
     return [prompt, words].filter(Boolean).join(', ');
   }
 
-  function modelField(draft) {
-    const models = draft.fields.filter(f => draft.model ? f.key === draft.model :
+  function modelFields(draft) {
+    return draft.fields.filter(f => f.key === draft.model ||
       ['ckpt_name','checkpoint_name','unet_name','diffusion_model','model_name'].includes(f.input));
+  }
+
+  function modelField(draft) {
+    const models = draft.model ? draft.fields.filter(f => f.key === draft.model) : modelFields(draft);
     if (models.length > 1) throw Error('当前工作流有多个底模，请先明确主模型映射');
     return models[0]?.key;
   }
@@ -158,11 +162,12 @@ window.RecipeDraft = (() => {
       box.append(label);
       return select;
     });
-    return () => {
+    const skipped = select => optional && select.selectedIndex === select.children.length - 1;
+    function read() {
       if (!selects.length) return {};
       const result = {};
       selects.forEach((select, index) => {
-        if (optional && select.selectedIndex === select.children.length - 1) return;
+        if (skipped(select)) return;
         const key = select.value;
         if (!draft.groups.some(group => group.key === key) || Object.hasOwn(result, key)) {
           throw Error('请为每组 LoRA 选择不同的目标组');
@@ -185,7 +190,19 @@ window.RecipeDraft = (() => {
       });
       const slots = selects.map(select => select.value).filter(Boolean);
       return slots.length ? {loraDrafts:result, slots} : {};
-    };
+    }
+    const bindings = selects.map((select, index) => ({
+      select, order:orders?.[index] ?? index, group:data.groups[index], skipped:() => skipped(select)
+    }));
+    return {read, bindings};
+  }
+
+  function advise(container, data, draft, params, mapping, title) {
+    if (!window.StyleAdvice) {
+      container.append(el('div','recipe-meta','画风检查信息不足，请核对底模和 LoRA。'));
+      return;
+    }
+    return window.StyleAdvice.mount(container, data, draft, params, mapping.bindings, modelFields(draft), title);
   }
 
   // 测试中心的组合轴按行号归零未选成员，保留两组的独立 MODEL / CLIP 权重。
@@ -298,6 +315,9 @@ window.RecipeDraft = (() => {
       });
     }
     if (!IS_STANDALONE && window.parent.beginRecipeDraft) {
+      if (window.parent.MimiWorks?.related) {
+        container.append(button('查看关联原图', () => window.parent.MimiWorks.related(identity)));
+      }
       container.append(button('从关联作品恢复', () => list()), review);
     }
   }
@@ -310,6 +330,15 @@ window.RecipeDraft = (() => {
       el('div','recipe-meta','当前种子 · ' + (seeds.join(' / ') || '工作流默认')));
   }
 
+  function archiveRef(item) {
+    if (!item.library_id || !item.file || !item.archive_version) return;
+    return {scope:'intake-style', recipe_id:JSON.stringify([item.library_id,item.file]), version:item.archive_version};
+  }
+  function archiveRecipe(item) {
+    const ref = archiveRef(item);
+    const {style_words, artist} = item;
+    if (ref) return {...ref,title:item.title,snapshot:{style_words,artist}};
+  }
   async function verifyArchive(item) {
     const query = new URLSearchParams({q:item.file,limit:200});
     const {items} = await api('/api/intake/styles?' + query);
@@ -416,17 +445,21 @@ window.RecipeDraft = (() => {
     if (draft.form && draft.groups.length === 1 && item.archive_status === 'complete' &&
         item.groups.length === 1 && item.groups[0].loras.length && !warning && !replacement &&
         prompts.every(({use}) => !use.disabled)) {
-      const {loraDrafts} = mapped();
+      const {loraDrafts} = mapped.read();
       const params = selectedPrompts(base,prompts,draft);
-      return verifyArchive(item).then(() => draft.applyArchive({params,loraDrafts}));
+      return verifyArchive(item).then(() => {
+        draft.applyArchive({params,loraDrafts});
+        if (draft.advice) advise(draft.advice,item,draft,params,mapped,'载入时的画风检查');
+      });
     }
+    const advice = advise(dialog,item,draft,base,mapped);
     const status = el('div','recipe-warn'), bar = el('div','recipe-actions');
     status.setAttribute('role','alert');
     const confirm = button('确认应用', async () => {
       if (!dialog.open || confirm.disabled) return;
       let params, target;
       try {
-        target = mapped();
+        target = mapped.read();
         params = selectedPrompts(base,prompts,draft);
         if (!target.slots && !Object.keys(params).length) throw Error('没有可应用的变化，请核对分组和提示词');
       } catch (error) {
@@ -446,7 +479,10 @@ window.RecipeDraft = (() => {
         dialog.close('failed');
         return (draft.reportError || toast)(errText(error),'err');
       }
-      try { draft.applyArchive(patch, target.slots?.[0]); }
+      try {
+        draft.applyArchive(patch, target.slots?.[0], archiveRecipe(item));
+        if (advice && draft.advice) draft.advice.replaceChildren(advice);
+      }
       catch (error) { (draft.reportError || toast)(errText(error),'err'); }
     },true);
     bar.append(confirm,button('取消',()=>dialog.close()));
@@ -509,12 +545,19 @@ window.RecipeDraft = (() => {
           if (comparing) form.append(el('div','recipe-meta','对照版本 · ' + compare.title + ' · ' + compare.version));
           mapped = mapGroups(fields,draft,data,recipe.version);
         }
+        advise(form,data,draft,params,mapped,comparing ? '原画风检查' : '画风检查');
+        if (comparing) {
+          const bindings = mapped.bindings.map((binding,index) => ({...binding,group:compare.snapshot.groups[index]}));
+          if (bindings.every(binding => binding.group)) {
+            advise(form,compare.snapshot,draft,params,{bindings},'对照画风检查');
+          }
+        }
         const bar = el('div','recipe-actions');
         const confirm = button(comparing ? '打开对照实验' : restoring ? '确认恢复' : '确认应用', async () => {
           if (current !== form || confirm.disabled) return;
           const active = () => current === form && form.isConnected && !form.closest('[hidden], [inert], .panel:not(.active)');
           try {
-            const {loraDrafts, slots} = mapped();
+            const {loraDrafts, slots} = mapped.read();
             if (manual) {
               params = selectedPrompts({},prompts,draft);
               if (!slots && !Object.keys(params).length) throw Error('请选择要应用的补录字段');
@@ -562,5 +605,5 @@ window.RecipeDraft = (() => {
     actions.append(button('应用画风',()=>begin('style'),true),button('恢复整份草稿',()=>begin('restore')));
     if (compare) actions.append(button('对照生成',()=>begin('compare')));
   }
-  return {mount, works, archive, verifyArchive};
+  return {mount, works, archive, verifyArchive, archiveRef, archiveRecipe};
 })();

@@ -1981,3 +1981,59 @@ test('reopened studio restores expression and character markers without losing p
   reopened.titled('编辑岚').onclick();
   assert.equal(reopened.field('发型，每行一项').value,'短发');
 });
+
+test('character LoRA links are opt-in on use, ride the inserted section and survive reopen',async()=>{
+  const links=[{name:'set/hero.safetensors',strength:0.85,clipStrength:-0.1}];
+  const actor={id:'hero',title:'岚',traits:'银发',clothes:[],lora:'旧备注留档',loraLinks:links};
+  const h=await characterHarness({characters:[actor]});
+  h.titled('岚').onclick();
+  assert.match(characterText(h.body()),/LoRA 备注 · 旧备注留档/);
+  let box=characterNodes(h.body()).find(node=>node.tag==='input'&&node.type==='checkbox');
+  assert.equal(box.checked,true);
+  box.checked=false;await box.onchange();
+  await h.inModal('插入本页').onclick();
+  await h.tick();
+  const first=h.S.p.sections.at(-1);
+  assert.equal(Object.hasOwn(first.characterUse,'loraLinks'),false);
+
+  h.titled('岚').onclick();
+  box=characterNodes(h.body()).find(node=>node.tag==='input'&&node.type==='checkbox');
+  assert.equal(box.checked,true);
+  await h.inModal('另插一段').onclick();
+  await h.tick();
+  const second=h.S.p.sections.at(-1);
+  assert.deepEqual(characterPlain(second.characterUse.loraLinks),links);
+  await h.ctx.flush();
+  const reopened=await characterHarness({doc:characterPlain(h.S.doc)});
+  assert.deepEqual(characterPlain(reopened.S.p.sections.at(-1).characterUse.loraLinks),links);
+  assert.equal(Object.hasOwn(reopened.S.p.sections.at(-2).characterUse,'loraLinks'),false);
+});
+
+test('remote character LoRA review skips local compatibility evidence and asks for manual review',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  const source=fs.readFileSync(require.resolve('../plugins/creative_studio/static/character-loras.js'),'utf8')
+    .replace(/^export\s+/gm,'');
+  async function review({remote,state='available'}){
+    let compatibility=0;
+    const bridge={api:async(path,options)=>{
+      const body=JSON.parse(options.body);
+      if(path.endsWith('/character-loras'))return {
+        instance:body.instance,scope:'scope-a',source:'comfy',remote,
+        count:0,items:[],states:body.names.map(()=>state)};
+      if(path.endsWith('/style-advice')){compatibility++;return {};}
+      throw Error(path);
+    }};
+    const ctx={window:{BridgeWorkshop:{instance:()=> 'remote-a'},BridgeSDK:bridge}};
+    vm.runInNewContext(source+'\nglobalThis.api={review};',ctx);
+    const target={key:'moss',instance:'remote-a',label:'MOSS',stack:[],model:'base.safetensors'};
+    const link={name:'set/hero.safetensors',strength:0.85,clipStrength:-0.1};
+    const result=await ctx.api.review(target,[[link]],4);
+    return {result,compatibility};
+  }
+  const remote=await review({remote:true});
+  assert.equal(remote.compatibility,0);
+  assert.match(remote.result.summary.join('\n'),/手动核对/);
+  const local=await review({remote:false});
+  assert.equal(local.compatibility,1);
+  await assert.rejects(review({remote:true,state:'missing'}),/缺失/);
+});

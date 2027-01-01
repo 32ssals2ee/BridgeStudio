@@ -152,7 +152,7 @@ test('all lanes remain disjoint through repeated drag, resize, save and reload',
   }
 });
 
-function browser(storage) {
+function browser(storage, initialKey = 'test') {
   class Element extends EventTarget {
     constructor() {
       super();
@@ -172,6 +172,7 @@ function browser(storage) {
     get offsetHeight() { return 70; }
     getBoundingClientRect() { return {top:0, left:0}; }
     setAttribute(name, value) { this[name] = value; }
+    focus() {}
     matches() { return false; }
     setPointerCapture(id) { this.captured = id; }
     hasPointerCapture(id) { return this.captured === id; }
@@ -192,13 +193,34 @@ function browser(storage) {
   });
   const host = node(), toolbar = node();
   const items = cards.map(item => ({...item, label:item.id, node:node()}));
-  const mount = (key = 'test') => window.WorkbenchGrid.mount(host, {toolbar, items, key});
-  mount();
+  const mount = (key = initialKey) => window.WorkbenchGrid.mount(host, {toolbar, items, key});
+  const api = mount();
   toolbar.children[0].onclick();
   const tile = () => host.children[0];
   const handle = () => tile().children[0].children[0];
   const hide = () => tile().children[0].children[1].onclick();
-  return {window, host, toolbar, mount, tile, handle, hide, items, node};
+  return {window, host, toolbar, mount, api, tile, handle, hide, items, node};
+}
+
+function control(toolbar, className) {
+  return toolbar.children.find(node => String(node.className).split(/\s+/).includes(className));
+}
+
+function tileFor(host, id) {
+  return host.children.find(node => node.dataset.wbId === id);
+}
+
+function layoutSnapshot(host) {
+  return Object.fromEntries(cards.map(({id}) => {
+    const tile = tileFor(host, id);
+    return [id, {
+      left:tile.style.left,
+      top:tile.style.top,
+      width:tile.style.width,
+      height:tile.children[1].style.height,
+      hidden:tile.classList.contains('wb-hidden')
+    }];
+  }));
 }
 
 test('named layouts snapshot each breakpoint, reset independently and survive workflow and module changes', () => {
@@ -279,9 +301,10 @@ test('malformed presets are isolated and a concurrent edit wins over a stale con
 test('a disabled or full browser store keeps hidden fields connected through a redraw and recovers on the next successful save', () => {
   for (const name of ['SecurityError', 'QuotaExceededError']) {
     const values = new Map();
+    let readable = name !== 'SecurityError';
     const storage = {
       getItem(key) {
-        if (name === 'SecurityError') throw new DOMException('disabled', name);
+        if (!readable) throw new DOMException('disabled', 'SecurityError');
         return values.get(key);
       },
       setItem() { throw new DOMException('unavailable', name); }
@@ -298,6 +321,7 @@ test('a disabled or full browser store keeps hidden fields connected through a r
     assert.ok(!tile().hidden);
     assert.match(toolbar.children.at(-1).textContent, /仅本次/);
     storage.setItem = (key, raw) => values.set(key, JSON.parse(raw));
+    readable = true;
     api.reveal('prompt');
     assert.equal(tile().classList.contains('wb-hidden'), false);
     assert.deepEqual([...values.values()][0].hidden, []);
@@ -338,4 +362,528 @@ test('pointer cancellation, escape, lost capture and redraw roll back; a complet
   assert.equal(tile().style.left, position);
   toolbar.children[2].onclick();
   assert.equal(tile().style.left, '0px');
+});
+
+test('focus mode shows one full-width natural module without touching saved layout, presets or hidden list', () => {
+  const key = ['bridge', 'workbench', 'v1'].join('.') + '/test';
+  const saved = {
+    version:1, hidden:['output'],
+    views:{12:[{id:'prompt', x:0, w:8, height:120}, {id:'seed', x:8, w:4, height:null}]},
+    presets:[{name:'工作', hidden:['output'], views:{12:[{id:'prompt', x:0, w:8, height:120}]}}]
+  };
+  const data = new Map([[key, JSON.stringify(saved)]]);
+  const {host, toolbar, mount, items} = browser({
+    getItem:id=>data.get(id), setItem:(id, raw)=>data.set(id, raw)
+  });
+  const picker = toolbar.children[4];
+  const exit = toolbar.children[5];
+  toolbar.children[0].onclick();
+  assert.equal(host.classList.contains('wb-editing'), false);
+  const tile = id => host.children.find(node => node.dataset.wbId === id);
+  const visible = () => [...host.children].filter(node => node.dataset.wbId && !node.classList.contains('wb-hidden'));
+  assert.equal(tile('output').classList.contains('wb-hidden'), true);
+  const hiddenOption = picker.children.find(option => option.value === 'output');
+  assert.equal(hiddenOption.disabled, false);
+  picker.value = 'output';
+  picker.onchange();
+  assert.equal(host.classList.contains('wb-focused'), true);
+  assert.equal(host.dataset.wbFocus, 'output');
+  assert.deepEqual(visible().map(node => node.dataset.wbId), ['output']);
+  assert.equal(tile('output').classList.contains('wb-hidden'), false);
+  assert.equal(tile('output').style.left, '0px');
+  assert.equal(tile('output').style.width, '920px');
+  assert.equal(tile('output').style.height, '210px');
+  assert.equal(host.style.height, '210px');
+  const body = tile('output').children[1];
+  assert.equal(body.classList.contains('wb-fixed'), false);
+  assert.equal(body.style.height, '');
+  assert.equal(toolbar.children[0].hidden, true);
+  assert.equal(toolbar.children[2].hidden, true);
+  assert.equal(toolbar.children[3].hidden, true);
+  assert.equal(picker.hidden, false);
+  assert.equal(exit.hidden, false);
+  assert.equal(data.get(key), JSON.stringify(saved));
+  exit.onclick();
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(host.dataset.wbFocus, '');
+  assert.equal(tile('output').classList.contains('wb-hidden'), true);
+  assert.equal(toolbar.children[0].hidden, false);
+  assert.equal(toolbar.children[3].hidden, true);
+  assert.equal(exit.hidden, true);
+  assert.equal(picker.value, '');
+  assert.equal(data.get(key), JSON.stringify(saved));
+  // A reveal from a shortcut or preset while focused only redirects the temporary view.
+  picker.value = 'prompt';
+  picker.onchange();
+  const api = mount();
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  api.reveal('seed');
+  assert.equal(host.dataset.wbFocus, 'seed');
+  assert.deepEqual(visible().map(node => node.dataset.wbId), ['seed']);
+  assert.equal(data.get(key), JSON.stringify(saved));
+  api.reveal('output');
+  assert.equal(host.dataset.wbFocus, 'output');
+  assert.equal(data.get(key), JSON.stringify(saved));
+  // Removing a focused module is a target disappearance and falls back to normal layout.
+  items.splice(1, 1);
+  mount();
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(host.dataset.wbFocus, '');
+  assert.equal(data.get(key), JSON.stringify(saved));
+});
+
+test('focus survives same-key remount, resets on workflow change, and drops inactive or missing targets', () => {
+  const data = new Map();
+  const {host, toolbar, mount, items} = browser({
+    getItem:id=>data.get(id), setItem:(id, raw)=>data.set(id, raw)
+  });
+  const picker = () => toolbar.children[4];
+  toolbar.children[0].onclick();
+  assert.equal(host.classList.contains('wb-editing'), false);
+  const tile = id => host.children.find(node => node.dataset.wbId === id);
+  const focus = id => { picker().value = id; picker().onchange(); };
+  focus('prompt');
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  mount('test');
+  assert.equal(host.classList.contains('wb-focused'), true);
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  assert.equal(tile('prompt').style.width, '920px');
+  assert.equal(tile('prompt').classList.contains('wb-hidden'), false);
+  assert.equal(host.classList.contains('wb-editing'), false);
+  assert.equal(picker().hidden, false);
+  assert.equal(toolbar.children[0].hidden, true);
+  const other = mount('other');
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(host.dataset.wbFocus, '');
+  focus('prompt');
+  items[0].node.style.display = 'none';
+  other.refresh();
+  assert.equal(host.classList.contains('wb-focused'), false);
+  assert.equal(picker().children.find(option => option.value === 'prompt').disabled, true);
+  assert.equal(picker().children.find(option => option.value === 'prompt').hidden, true);
+  items[0].node.style.display = '';
+  other.refresh();
+  focus('prompt');
+  assert.equal(host.dataset.wbFocus, 'prompt');
+  toolbar.children[0].onclick();
+  assert.equal(host.classList.contains('wb-editing'), true);
+  assert.equal(picker().hidden, true);
+  assert.equal(toolbar.children[3].hidden, false);
+  toolbar.children[0].onclick();
+  assert.equal(picker().hidden, false);
+  assert.equal(data.size, 0);
+});
+
+test('a preset saved while a module is hidden restores default lane order at 1, 6 and 12 columns', () => {
+  const data = new Map();
+  const {host, toolbar, api} = browser({
+    getItem:key => data.get(key),
+    setItem:(key, raw) => data.set(key, raw)
+  }, 'params/default-order');
+  host.width = 1280;
+  api.refresh();
+  tileFor(host, 'prompt').children[0].children[1].onclick();
+  const [picker, name, save] = control(toolbar, 'wb-presets').children;
+  name.value = '工作';
+  save.onclick();
+  control(toolbar, 'wb-reset').onclick();
+  for (const [width, count] of [[360, 1], [600, 6], [1280, 12]]) {
+    picker.value = '工作';
+    picker.onchange();
+    host.width = width;
+    api.refresh();
+    const chip = control(toolbar, 'wb-shelf').children.find(node => node.textContent === 'prompt');
+    assert.ok(chip, count + ' 栏应保留隐藏模块的恢复入口');
+    chip.onclick();
+    const prompt = tileFor(host, 'prompt');
+    const output = tileFor(host, 'output');
+    const seed = tileFor(host, 'seed');
+    const style = tileFor(host, 'style');
+    assert.equal(prompt.style.top, '0px', count + ' 栏恢复后提示词不应漂移到末尾');
+    assert.equal(prompt.style.left, '0px');
+    const stride = (width + 12) / count;
+    if (count === 12) {
+      assert.equal(output.style.top, '0px');
+      assert.equal(output.style.left, (8 * stride) + 'px');
+      assert.equal(seed.style.top, '222px');
+      assert.equal(style.style.top, '222px');
+    } else if (count === 6) {
+      assert.equal(output.style.top, '0px');
+      assert.equal(output.style.left, (3 * stride) + 'px');
+      assert.equal(seed.style.top, '222px');
+      assert.equal(seed.style.left, '0px');
+      assert.equal(style.style.top, '222px');
+      assert.equal(style.style.left, (3 * stride) + 'px');
+    } else {
+      assert.equal(output.style.top, '222px');
+      assert.equal(seed.style.top, '444px');
+      assert.equal(style.style.top, '666px');
+    }
+  }
+});
+
+test('moving visible cards at another breakpoint does not lose a hidden card slot', () => {
+  for (const [width, count, key] of [[360, 1, 'ArrowDown'], [600, 6, 'ArrowLeft'], [1280, 12, 'ArrowLeft']]) {
+    const data = new Map();
+    const {host, toolbar, api} = browser({
+      getItem:id => data.get(id),
+      setItem:(id, raw) => data.set(id, raw)
+    }, 'params/hidden-slot-' + count);
+    host.width = 1280;
+    api.refresh();
+    tileFor(host, 'prompt').children[0].children[1].onclick();
+    host.width = width;
+    api.refresh();
+    tileFor(host, 'output').children[0].children[0].onkeydown({
+      key, preventDefault(){}, stopPropagation(){}
+    });
+    const chip = control(toolbar, 'wb-shelf').children.find(node => node.textContent === 'prompt');
+    chip.onclick();
+    assert.equal(tileFor(host, 'prompt').style.top, '0px', count + ' 栏修改其他卡片后隐藏项不应漂移');
+    assert.equal(tileFor(host, 'prompt').style.left, '0px');
+  }
+});
+
+test('hiding another module at another breakpoint keeps the earlier hidden module slot', () => {
+  for (const [width, count] of [[360, 1], [600, 6]]) {
+    const data = new Map();
+    const {host, toolbar, api} = browser({
+      getItem:id => data.get(id),
+      setItem:(id, raw) => data.set(id, raw)
+    }, 'params/multi-hidden-' + count);
+    host.width = 1280;
+    api.refresh();
+    tileFor(host, 'prompt').children[0].children[1].onclick();
+    host.width = width;
+    api.refresh();
+    tileFor(host, 'output').children[0].children[1].onclick();
+    const chip = control(toolbar, 'wb-shelf').children.find(node => node.textContent === 'prompt');
+    chip.onclick();
+    assert.equal(tileFor(host, 'prompt').style.top, '0px', count + ' 栏再次隐藏后前一项不应漂移');
+    assert.equal(tileFor(host, 'prompt').style.left, '0px');
+  }
+});
+
+test('a legacy preset that omitted a hidden module restores it to its natural slot', () => {
+  const key = 'params/legacy-hidden-preset';
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const legacy = JSON.stringify({
+    version:1,
+    hidden:[],
+    views:{},
+    presets:[{
+      name:'旧工作',
+      hidden:['prompt'],
+      views:{12:[
+        {id:'output', x:8, w:4, height:null},
+        {id:'seed', x:0, w:6, height:null},
+        {id:'style', x:6, w:6, height:null}
+      ]}
+    }]
+  });
+  const data = new Map([[storageKey, legacy]]);
+  const {host, toolbar} = browser({
+    getItem:id => data.get(id), setItem:(id, raw) => data.set(id, raw)
+  }, key);
+  host.width = 1280;
+  const [picker] = control(toolbar, 'wb-presets').children;
+  picker.value = '旧工作';
+  picker.onchange();
+  const chip = control(toolbar, 'wb-shelf').children.find(node => node.textContent === 'prompt');
+  chip.onclick();
+  assert.equal(tileFor(host, 'prompt').style.top, '0px');
+  assert.equal(tileFor(host, 'prompt').style.left, '0px');
+  assert.equal(tileFor(host, 'output').style.top, '0px');
+  assert.equal(tileFor(host, 'seed').style.top, '222px');
+  assert.equal(tileFor(host, 'style').style.top, '222px');
+});
+
+test('a keyboard-fixed height survives hiding and restoring a named preset at each breakpoint', () => {
+  for (const [width, count] of [[360, 1], [600, 6], [1280, 12]]) {
+    const data = new Map();
+    const {host, toolbar, api} = browser({
+      getItem:key => data.get(key),
+      setItem:(key, raw) => data.set(key, raw)
+    }, 'params/fixed-height-' + count);
+    host.width = width;
+    api.refresh();
+    const resize = tileFor(host, 'prompt').children[2].children[2];
+    resize.onkeydown({key:'ArrowDown', preventDefault(){}, stopPropagation(){}});
+    assert.equal(tileFor(host, 'prompt').children[1].style.height, '86px');
+    const expected = layoutSnapshot(host);
+    tileFor(host, 'prompt').children[0].children[1].onclick();
+    const [picker, name, save] = control(toolbar, 'wb-presets').children;
+    name.value = '固定高度';
+    save.onclick();
+    control(toolbar, 'wb-reset').onclick();
+    picker.value = '固定高度';
+    picker.onchange();
+    const chip = control(toolbar, 'wb-shelf').children.find(node => node.textContent === 'prompt');
+    chip.onclick();
+    assert.deepEqual(layoutSnapshot(host), expected, count + ' 栏恢复应保持键盘设置的高度');
+  }
+});
+
+test('a hidden fixed-height module keeps its explicit lane order and size through preset save, reset and reveal', () => {
+  const key = 'params/fixed-height-order';
+  const views = {
+    1:[
+      {id:'output', x:0, w:1, height:180},
+      {id:'style', x:0, w:1, height:null},
+      {id:'prompt', x:0, w:1, height:140},
+      {id:'seed', x:0, w:1, height:null}
+    ],
+    6:[
+      {id:'seed', x:0, w:3, height:120},
+      {id:'prompt', x:3, w:3, height:160},
+      {id:'output', x:0, w:3, height:null},
+      {id:'style', x:3, w:3, height:200}
+    ],
+    12:[
+      {id:'prompt', x:4, w:8, height:150},
+      {id:'output', x:0, w:4, height:90},
+      {id:'seed', x:0, w:12, height:null},
+      {id:'style', x:8, w:4, height:220}
+    ]
+  };
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const data = new Map([[storageKey, JSON.stringify({version:1, hidden:[], views})]]);
+  const {host, toolbar, api} = browser({
+    getItem:id => data.get(id), setItem:(id, raw) => data.set(id, raw)
+  }, key);
+  const expected = {};
+  for (const [width, count] of [[360,1], [600,6], [1280,12]]) {
+    host.width = width;
+    api.refresh();
+    expected[count] = layoutSnapshot(host);
+  }
+  host.width = 1280;
+  api.refresh();
+  tileFor(host, 'prompt').children[0].children[1].onclick();
+  const [picker, name, save] = control(toolbar, 'wb-presets').children;
+  name.value = '固定高度';
+  save.onclick();
+  control(toolbar, 'wb-reset').onclick();
+  for (const [width, count] of [[360,1], [600,6], [1280,12]]) {
+    picker.value = '固定高度';
+    picker.onchange();
+    host.width = width;
+    api.refresh();
+    assert.equal(tileFor(host, 'prompt').classList.contains('wb-hidden'), true);
+    const chip = control(toolbar, 'wb-shelf').children.find(node => node.textContent === 'prompt');
+    chip.onclick();
+    assert.deepEqual(layoutSnapshot(host), expected[count], count + ' 栏恢复应保持原顺序和固定高度');
+  }
+});
+
+test('a store that becomes writable before it is readable refuses to overwrite existing presets', () => {
+  const key = 'params/write-only-recovery';
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const original = JSON.stringify({
+    version:1,
+    hidden:['output'],
+    views:{12:[{id:'prompt', x:0, w:8, height:120}]},
+    presets:[{name:'工作', hidden:['output'], views:{12:[{id:'prompt', x:0, w:8, height:120}]}}]
+  });
+  const values = new Map([[storageKey, original]]);
+  let readable = false;
+  let writable = false;
+  let writes = 0;
+  const storage = {
+    getItem(id) {
+      if (!readable) throw new DOMException('blocked', 'SecurityError');
+      return values.get(id);
+    },
+    setItem(id, raw) {
+      writes++;
+      if (!writable) throw new DOMException('blocked', 'SecurityError');
+      values.set(id, raw);
+    }
+  };
+  const {toolbar, mount, hide} = browser(storage, key);
+  const api = mount(key);
+  hide();
+  const [, name, save] = control(toolbar, 'wb-presets').children;
+  name.value = '临时';
+  save.onclick();
+  const recovered = mount(key);
+  writable = true;
+  const attempts = writes;
+  recovered.reveal('prompt');
+  assert.equal(values.get(storageKey), original);
+  assert.equal(writes, attempts);
+  assert.match(control(toolbar, 'wb-notice').textContent, /仅本次|无法.*保存/);
+});
+
+test('first read failure preserves stored presets and merges a newly named preset after recovery', () => {
+  const key = 'params/read-recovery';
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const saved = {
+    version:1,
+    hidden:['output'],
+    views:{12:[{id:'prompt', x:0, w:8, height:120}]},
+    presets:[{name:'工作', hidden:['output'], views:{12:[{id:'prompt', x:0, w:8, height:120}]}}]
+  };
+  const original = JSON.stringify(saved);
+  const values = new Map([[storageKey, original]]);
+  let available = false;
+  const storage = {
+    getItem(id) {
+      if (!available) throw new DOMException('blocked', 'SecurityError');
+      return values.get(id);
+    },
+    setItem(id, raw) {
+      if (!available) throw new DOMException('blocked', 'SecurityError');
+      values.set(id, raw);
+    }
+  };
+  const {host, toolbar, mount, hide} = browser(storage, key);
+  const first = mount(key);
+  hide();
+  const [, name, save] = control(toolbar, 'wb-presets').children;
+  name.value = '临时';
+  save.onclick();
+  assert.match(control(toolbar, 'wb-notice').textContent, /仅本次/);
+  const recovered = mount(key);
+  available = true;
+  recovered.reveal('prompt');
+  const merged = JSON.parse(values.get(storageKey));
+  assert.deepEqual(merged.presets.map(entry => entry.name).sort(), ['临时', '工作'].sort());
+  assert.deepEqual(merged.presets.find(entry => entry.name === '工作'), saved.presets[0]);
+  assert.deepEqual(merged.presets.find(entry => entry.name === '临时').hidden, ['prompt']);
+  assert.deepEqual(merged.hidden, saved.hidden);
+  assert.deepEqual(merged.views, saved.views);
+  assert.equal(tileFor(host, 'output').classList.contains('wb-hidden'), true);
+  assert.equal(tileFor(host, 'prompt').classList.contains('wb-hidden'), false);
+  assert.deepEqual(control(toolbar, 'wb-presets').children[0].children.map(option => option.value), ['', '工作', '临时']);
+  assert.match(control(toolbar, 'wb-notice').textContent, /其他窗口/);
+});
+
+test('storage events cannot throw while local storage access is blocked', () => {
+  const key = 'params/blocked-storage-event';
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const {window, toolbar} = browser({
+    getItem:() => null, setItem() {}
+  }, key);
+  Object.defineProperty(window, 'localStorage', {
+    configurable:true,
+    get() { throw new DOMException('blocked', 'SecurityError'); }
+  });
+  window.dispatchEvent(Object.assign(new Event('storage'), {
+    key:storageKey, newValue:null, storageArea:{}
+  }));
+  assert.match(control(toolbar, 'wb-notice').textContent, /仅本次|无法.*保存/);
+});
+
+test('an unsaved write failure cannot overwrite a layout another window stored meanwhile', () => {
+  const key = 'params/failed-then-external';
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const values = new Map();
+  let writable = true;
+  const storage = {
+    getItem:id => values.get(id),
+    setItem(id, raw) {
+      if (!writable) throw new DOMException('full', 'QuotaExceededError');
+      values.set(id, raw);
+    }
+  };
+  const {window, host, toolbar, api} = browser(storage, key);
+  writable = false;
+  tileFor(host, 'prompt').children[0].children[1].onclick();
+  assert.match(control(toolbar, 'wb-notice').textContent, /仅本次/);
+  const external = JSON.stringify({
+    version:1, hidden:['output'], views:{12:[{id:'prompt', x:0, w:8, height:120}]}, presets:[]
+  });
+  values.set(storageKey, external);
+  window.dispatchEvent(Object.assign(new Event('storage'), {
+    key:storageKey, newValue:external, storageArea:storage
+  }));
+  assert.equal(tileFor(host, 'prompt').classList.contains('wb-hidden'), true);
+  writable = true;
+  api.reveal('prompt');
+  assert.equal(values.get(storageKey), external);
+  assert.match(control(toolbar, 'wb-notice').textContent, /其他窗口/);
+  assert.equal(tileFor(host, 'output').classList.contains('wb-hidden'), true);
+});
+
+test('a same-named preset that could not be read initially is overwritten only after confirmation', () => {
+  for (const allow of [false, true]) {
+    const key = 'params/same-name-' + allow;
+    const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+    const original = JSON.stringify({
+      version:1,
+      hidden:['output'],
+      views:{12:[{id:'prompt', x:0, w:8, height:120}]},
+      presets:[{name:'工作', hidden:['output'], views:{12:[{id:'prompt', x:0, w:8, height:120}]}}]
+    });
+    const values = new Map([[storageKey, original]]);
+    let available = false;
+    const storage = {
+      getItem(id) {
+        if (!available) throw new DOMException('blocked', 'SecurityError');
+        return values.get(id);
+      },
+      setItem(id, raw) {
+        if (!available) throw new DOMException('blocked', 'SecurityError');
+        values.set(id, raw);
+      }
+    };
+    const {window, toolbar, mount, hide} = browser(storage, key);
+    mount(key);
+    hide();
+    const [, name, save] = control(toolbar, 'wb-presets').children;
+    name.value = '工作';
+    save.onclick();
+    const recovered = mount(key);
+    available = true;
+    let asked = 0;
+    window.confirm = () => { asked++; return allow; };
+    recovered.reveal('prompt');
+    assert.ok(asked > 0, '恢复后遇到同名预设必须先确认');
+    if (!allow) {
+      assert.equal(values.get(storageKey), original);
+    } else {
+      const parsed = JSON.parse(values.get(storageKey));
+      assert.deepEqual(parsed.presets.map(entry => entry.name), ['工作']);
+      assert.deepEqual(parsed.presets[0].hidden, ['prompt']);
+    }
+  }
+});
+
+test('a stale window reloads the external layout with a conflict notice and clean storage events refresh', () => {
+  const key = 'params/cross-window';
+  const storageKey = ['bridge', 'workbench', 'v1'].join('.') + '/' + key;
+  const initial = JSON.stringify({
+    version:1, hidden:[], views:{12:[{id:'prompt', x:0, w:8, height:120}]}, presets:[]
+  });
+  let raw = initial;
+  const {window, host, toolbar, api} = browser({
+    getItem:() => raw, setItem:(id, next) => {raw = next;}
+  }, key);
+  const external = JSON.stringify({
+    version:1,
+    hidden:['output'],
+    views:{12:[{id:'prompt', x:4, w:8, height:130}]},
+    presets:[{name:'外部', hidden:[], views:{}}]
+  });
+  raw = external;
+  tileFor(host, 'prompt').children[0].children[1].onclick();
+  assert.equal(raw, external);
+  assert.match(control(toolbar, 'wb-notice').textContent, /其他窗口/);
+  assert.equal(tileFor(host, 'output').classList.contains('wb-hidden'), true);
+  assert.equal(tileFor(host, 'prompt').classList.contains('wb-hidden'), false);
+  const third = JSON.stringify({
+    version:1,
+    hidden:['seed'],
+    views:{12:[{id:'prompt', x:0, w:12, height:140}]},
+    presets:[{name:'第三窗', hidden:[], views:{}}]
+  });
+  raw = third;
+  window.dispatchEvent(Object.assign(new Event('storage'), {
+    key:storageKey, newValue:third, storageArea:window.localStorage
+  }));
+  api.refresh();
+  assert.equal(tileFor(host, 'seed').classList.contains('wb-hidden'), true);
+  assert.equal(tileFor(host, 'prompt').classList.contains('wb-hidden'), false);
+  assert.equal(control(toolbar, 'wb-notice').textContent, '');
 });
