@@ -543,12 +543,14 @@ function copilotHarness() {
     focus() { this.focused = true; }
   }
   const body = new Node('body');
+  const galleryToolbar = new Node('div'); galleryToolbar.className = 'ms-line ms-heading';
   const shelf = new Node('dialog'); shelf.msView = new Node('div');
   const instance = new Node('select'); instance.value = 'instance-a';
   for (const [id, value] of [['shelfLightbox', shelf], ['instanceSel', instance]]) nodes.set(id, value);
   const doc = {
     body, activeElement: body,
     getElementById: id => nodes.get(id) || null,
+    querySelector: selector => selector === '#tab-gal .ms-heading' ? galleryToolbar : null,
     createElement: tag => new Node(tag),
   };
   const windowObject = {
@@ -586,7 +588,7 @@ function copilotHarness() {
     .replace("import('/static/copilot-preferences.js')", 'loadPreferences()');
   vm.runInNewContext(rewritten, sandbox, {filename: 'copilot.js'});
   return {
-    Node, body, shelf, instance, doc, windowObject, observers, events, actions,
+    Node, body, galleryToolbar, shelf, instance, doc, windowObject, observers, events, actions,
     setLocal: value => { local = value; },
     dispatch: (type, event) => { for (const fn of events.get(type) || []) fn(event); },
     get panel() { return panel; },
@@ -597,10 +599,12 @@ test('copilot launcher follows authorized pages and the gallery modal top layer'
   const h = copilotHarness();
   const api = h.windowObject.StudioCopilot;
   api.activate('gal', '本地图库', false);
+  assert.equal(h.galleryToolbar.children.length, 0);
   assert.equal(h.body.children.length, 0);
   api.activate('gal', '本地图库', true);
-  assert.equal(h.body.children.length, 1);
-  const launcher = h.body.children[0];
+  assert.equal(h.galleryToolbar.children.length, 1);
+  assert.equal(h.body.children.length, 0);
+  const launcher = h.galleryToolbar.children[0];
   assert.equal(launcher.textContent, 'AI 助手');
   assert.equal(launcher.hidden, false);
   await launcher.onclick();
@@ -608,17 +612,19 @@ test('copilot launcher follows authorized pages and the gallery modal top layer'
   assert.equal(launcher.disabled, false);
   assert.equal(h.actions.toggles.length, 1);
   assert.equal(h.actions.toggles[0].page.route, 'gal');
-  assert.equal(launcher.parentNode, h.body);
+  assert.equal(launcher.parentNode, h.galleryToolbar);
   assert.equal(h.panel.box.parentNode, h.body);
+  assert.equal(h.actions.contexts.length, 1, 'opening the panel positions it after mounting');
 
   h.shelf.open = true;
   for (const observer of h.observers) observer.fn();
   assert.equal(launcher.parentNode, h.shelf.msView);
   assert.equal(h.panel.box.parentNode, h.shelf.msView);
+  h.actions.contexts.length = 0;
   api.contextChanged('gen');
-  assert.equal(h.actions.contexts.length, 1);
+  assert.equal(h.actions.contexts.length, 0);
   api.contextChanged('gal');
-  assert.equal(h.actions.contexts.length, 2);
+  assert.equal(h.actions.contexts.length, 1);
 
   h.dispatch('mimi:taskstatus', {detail: {active: true}});
   assert.deepEqual(plain(h.actions.contexts.at(-1)), [{active: true}]);
@@ -627,12 +633,17 @@ test('copilot launcher follows authorized pages and the gallery modal top layer'
   assert.equal(launcher.parentNode, h.body);
   assert.equal(h.panel.box.parentNode, h.body);
   assert.equal(h.actions.mounts.length, 1);
+  h.shelf.open = false;
+  api.activate('gal', '本地图库', true);
+  assert.equal(launcher.parentNode, h.galleryToolbar, 'returning to gallery restores the inline toolbar launcher');
+  assert.equal(h.panel.box.parentNode, h.body, 'the assistant panel stays outside the gallery toolbar');
 
   h.shelf.open = true;
   for (const observer of h.observers) observer.fn();
   h.shelf.open = false;
   for (const observer of h.observers) observer.fn();
-  assert.equal(launcher.parentNode, h.body);
+  assert.equal(launcher.parentNode, h.galleryToolbar);
+  assert.equal(h.panel.box.parentNode, h.body);
 
   h.setLocal(false);
   h.dispatch('bridge:unauthorized', {});
