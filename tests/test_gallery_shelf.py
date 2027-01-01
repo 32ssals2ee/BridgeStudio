@@ -32,7 +32,7 @@ os.environ.update(AGENT_BRIDGE_HOME=str(HOME), AGENT_BRIDGE_ROOT=str(ROOT),
 (HOME / 'config.json').write_text('{}')
 from agentbridge import bridge_share, plugins, config, sqlite_util
 from agentbridge.output import CliError
-from agentbridge.services import gallery
+from agentbridge.services import batch_ledger, gallery
 
 
 def picture(path, title):
@@ -1297,6 +1297,115 @@ class GalleryShelfTests(unittest.TestCase):
             self.post('batch', action='favorite', items=[row] * 101, enabled=True)
         with self.assertRaises(CliError):
             self.post('batch', action='purge', items=[row])
+
+    def test_gallery_stacks_attach_only_unambiguous_completed_output_batches(self):
+        for relative in ('night/b.png', 'night/c.png', 'single.png', 'free.png',
+                         'failed.png', 'temp.png'):
+            picture(self.output / relative, relative)
+        self.post('source', action='add', path=str(self.other))
+        sources = {src['scope']: src for src in self.get('sources')['items']}
+        default = next(src['scope'] for src in sources.values() if src['default'])
+        extra = next(scope for scope in sources if scope != default)
+
+        def output(relative, *, kind='image', type='output'):
+            folder, _, filename = relative.rpartition('/')
+            return dict(node='9', kind=kind, filename=filename, subfolder=folder, type=type)
+
+        ledger_root = config.state_dir('gallery').parent
+        with patch.object(config, 'global_state_root', return_value=ledger_root):
+            with batch_ledger._ledger() as db:
+                def add_batch(operation_id, batch_id, scope, jobs):
+                    db.execute('''INSERT INTO batches(operation_id,batch_id,target,url,created,
+                                     paused,cancel_requested,request_hash,request)
+                                  VALUES(?,?,?,?,?,?,?,?,?)''',
+                               (operation_id, batch_id, 'local', 'http://127.0.0.1:8188',
+                                0, 0, 0, operation_id, '{}'))
+                    for position, (status, outputs) in enumerate(jobs):
+                        job_id = operation_id + '-' + str(position)
+                        db.execute('''INSERT INTO jobs(job_id,operation_id,position,workflow,
+                                         status,graph_hash,outputs) VALUES(?,?,?,?,?,?,?)''',
+                                   (job_id, operation_id, position, 'work', status, 'hash',
+                                    json.dumps(outputs) if outputs is not None else None))
+                        db.execute('INSERT INTO work_records(job_id,output_scope) VALUES(?,?)',
+                                   (job_id, scope))
+
+                add_batch('op-group', 'batch-group', default, [
+                    ('completed', [output('night/a.png'), output('night/c.png'),
+                                   output('temp.png', type='temp'),
+                                   output('test.mp4', kind='image')]),
+                    ('completed', [output('night/a.png')]),
+                ])
+                add_batch('op-single', 'batch-single', default, [
+                    ('completed', [output('single.png')]),
+                ])
+                add_batch('op-amb-a', 'batch-amb-a', default, [
+                    ('completed', [output('night/b.png')]),
+                ])
+                add_batch('op-amb-b', 'batch-amb-b', default, [
+                    ('completed', [output('night/b.png')]),
+                ])
+                add_batch('op-failed', 'batch-failed', default, [
+                    ('failed', [output('failed.png')]),
+                ])
+                add_batch('op-extra', 'batch-extra', extra, [
+                    ('completed', [output('night/a.png')]),
+                ])
+
+            plain = self.get('list', kind='image', limit=100)
+            self.assertTrue(all('batch_id' not in item for item in plain['items']))
+            page = self.get('list', kind='image', stacks=1, limit=100)
+            rows = {(item['scope'], item['relative']): item for item in page['items']}
+            self.assertEqual((page['count'], len(page['items'])), (plain['count'], len(plain['items'])))
+            self.assertEqual(rows[default, 'night/a.png']['batch_id'], 'batch-group')
+            self.assertEqual(rows[default, 'night/c.png']['batch_id'], 'batch-group')
+            self.assertEqual(rows[default, 'single.png']['batch_id'], 'batch-single')
+            for relative in ('night/b.png', 'failed.png', 'temp.png', 'free.png'):
+                self.assertNotIn('batch_id', rows[default, relative])
+            self.assertNotIn('batch_id', rows[extra, 'night/a.png'])
+
+            full = self.get('list', stacks=1, limit=100)
+            video = next(item for item in full['items'] if item['kind'] == 'video')
+            self.assertNotIn('batch_id', video)
+
+            pool = self.get('list', kind='image', stacks=1, snapshot=page['snapshot'],
+                            index_batch=0, image_pool=1, limit=2)
+            self.assertTrue(all('batch_id' not in item for item in pool['items']))
+            paged = self.get('list', kind='image', stacks=1, limit=2, sort='name')
+            self.assertEqual((paged['count'], len(paged['items'])), (page['count'], 2))
+
+    def test_gallery_stacks_ledger_failure_warns_without_blocking_or_partial_page(self):
+        ledger_root = config.state_dir('gallery').parent
+        with patch.object(config, 'global_state_root', return_value=ledger_root):
+            batch_dir = ledger_root / 'batches'
+            batch_dir.mkdir(parents=True, exist_ok=True)
+            ledger = batch_dir / 'ledger.sqlite3'
+            with closing(sqlite3.connect(ledger)) as db:
+                db.execute('PRAGMA user_version=3')
+                db.commit()
+
+            with patch.object(batch_ledger, '_ledger', side_effect=AssertionError('eager ledger read')):
+                plain = self.get('list', kind='image')
+            self.assertNotIn('stack_warning', plain)
+            page = self.get('list', kind='image', stacks=1)
+            self.assertEqual(page['count'], plain['count'])
+            self.assertEqual(page['stack_warning'], '批次账本暂不可用，本页图片单独显示。')
+            self.assertTrue(all('batch_id' not in item for item in page['items']))
+
+            with patch.object(batch_ledger, '_ledger', side_effect=AssertionError('pool ledger read')):
+                pool = self.get('list', kind='image', stacks=1, snapshot=page['snapshot'],
+                                index_batch=0, image_pool=1, limit=1)
+            self.assertNotIn('stack_warning', pool)
+
+            ledger.unlink()
+            ledger.write_bytes(b'not a sqlite database')
+            broken = self.get('list', kind='image', stacks=1)
+            self.assertEqual(broken['stack_warning'], page['stack_warning'])
+            self.assertEqual(broken['count'], plain['count'])
+
+        with patch.object(batch_ledger, '_ledger', side_effect=CliError('forbidden', 'unexpected')):
+            with self.assertRaises(CliError) as error:
+                self.get('list', kind='image', stacks=1)
+        self.assertEqual(error.exception.code, 'forbidden')
 
 
 if __name__ == '__main__':

@@ -30,6 +30,22 @@ def output_scope():
     return hashlib.sha256(root.encode('utf-8', 'replace')).hexdigest()[:24]
 
 
+def image_batches(db, scope, relatives):
+    """Match one gallery page to completed outputs, omitting paths reused across batches."""
+    rows = db.execute('''
+        WITH images AS (
+            SELECT b.batch_id,
+                   ltrim(json_extract(o.value,'$.subfolder') || '/' || json_extract(o.value,'$.filename'), '/') relative
+            FROM work_records r JOIN jobs j USING(job_id) JOIN batches b USING(operation_id), json_each(j.outputs) o
+            WHERE r.output_scope=? AND j.status='completed' AND j.outputs IS NOT NULL
+              AND json_extract(o.value,'$.type')='output' AND json_extract(o.value,'$.kind')='image'
+        )
+        SELECT relative, min(batch_id) FROM images WHERE relative IN (SELECT value FROM json_each(?))
+        GROUP BY relative HAVING min(batch_id)=max(batch_id)
+        ''', (scope, json.dumps(relatives, ensure_ascii=False)))
+    return dict(rows)
+
+
 def reference(value, kind='resource'):
     keys = ('scope', kind + '_id', 'version')
     if isinstance(value, dict) and all(isinstance(value.get(k), str) and value[k].strip() for k in keys):

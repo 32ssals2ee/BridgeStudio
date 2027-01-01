@@ -176,6 +176,7 @@ GROUPS['plugins/intake/intake_core'] += ' catalog.py catalog_query.py catalog_sc
 GROUPS['web/static'] += ' shelf-scans.js'
 GROUPS['web/static'] += ' shelf-prompts.js'
 GROUPS['web/static'] += ' shelf-search.js'
+GROUPS['web/static'] += ' shelf-stacks.js'
 GROUPS['plugins/gallery'] += ' watch.py'
 GROUPS['plugins/gallery'] += ' win_directory.py'
 GROUPS['tests'] += ' test_gallery_watch.py'

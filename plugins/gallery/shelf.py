@@ -537,6 +537,19 @@ def _date_filter(q):
     return start, end
 
 
+def _attach_batches(items, scope):
+    images = [item for item in items if item['scope'] == scope and item['kind'] == 'image']
+    if not images:
+        return
+    from agentbridge.services import batch_ledger, work_index
+    with batch_ledger._ledger() as db:
+        batches = work_index.image_batches(db, scope, [item['relative'] for item in images])
+    for item in images:
+        batch_id = batches.get(item['relative'])
+        if batch_id:
+            item['batch_id'] = batch_id
+
+
 def listing(q):
     from agentbridge.services import storage
     batch = min(number(q.get('index_batch', '64'), 0, 64), storage.budgets()['index_batch'])
@@ -660,9 +673,17 @@ def listing(q):
     if members:
         for item, (_, _, auto, _) in zip(items, page):
             item['loras'] = [dict(row, name=metadata._basename(row['name'])) for row in auto['loras']]
-    return dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
-                pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
-                folder_media_count=folder_media_count, output_revision=stamp[0])
+    result = dict(items=items, count=count, offset=offset, more=offset + len(items) < count,
+                  pending=pending, annotations=enabled, snapshot=snapshot_id, folders=children,
+                  folder_media_count=folder_media_count, output_revision=stamp[0])
+    if q.get('stacks') == '1' and not image_pool:
+        try:
+            _attach_batches(items, default.scope)
+        except CliError as exc:
+            if exc.code not in ('ledger_error', 'ledger_version'):
+                raise
+            result['stack_warning'] = '批次账本暂不可用，本页图片单独显示。'
+    return result
 
 
 def detail(q):

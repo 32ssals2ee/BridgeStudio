@@ -148,6 +148,14 @@
 }
 #gal .ms-card:focus-within { border-color:var(--focus); }
 #gal .ms-card.ms-selected { border-color:var(--accent); background:var(--accent-soft); box-shadow:0 0 0 2px var(--accent); }
+#tab-gal #gal .ms-stack-toggle {
+  position:absolute; top:7px; right:7px; z-index:1; max-width:calc(100% - 42px); padding:5px 8px;
+  white-space:normal; overflow-wrap:anywhere; line-height:1.35; min-height:30px; font-size:12px;
+  color:white; background:#061422db; border:1px solid #ffffff66; border-radius:8px;
+  box-shadow:0 3px 0 -1px #061422b3, 0 5px 0 -2px #ffffffa6;
+}
+#tab-gal #gal .ms-stack-toggle[aria-expanded=true] { box-shadow:none; background:var(--accent); color:var(--card); }
+#tab-gal #gal .ms-stack-toggle:focus-visible { outline:3px solid var(--focus); outline-offset:1px; }
 #gal .ms-check {
   position:absolute; left:10px; top:10px; z-index:1; margin:0; width:19px; height:19px; cursor:pointer;
   box-shadow:0 0 0 3px var(--frost); border-radius:4px;

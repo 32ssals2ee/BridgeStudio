@@ -141,13 +141,17 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   // Run the on-demand dialog in the same DOM without requiring experimental VM modules.
   context.loadPrompts = async () => vm.runInContext(
     src('shelf-prompts.js').replace('export function', 'function') + '\n({choosePrompts})', context);
+  let stacksModule;
+  context.loadStacks = async () => stacksModule ??= vm.runInContext(
+    src('shelf-stacks.js').replace('export function', 'function') + '\n({createStacks})', context);
   let searches;
   context.loadSearch = async () => searches ??= vm.runInContext(
     '(() => {' + src('shelf-search.js').replaceAll('export ', '') +
     '\nreturn {rememberQuery, showSearch, sampleImage};})()', context);
   for (const f of files) {
     const code = src(f).replace("import('/static/shelf-prompts.js')", 'loadPrompts()')
-      .replace("import('/static/shelf-search.js')", 'loadSearch()');
+      .replace("import('/static/shelf-search.js')", 'loadSearch()')
+      .replace("import('/static/shelf-stacks.js')", 'loadStacks()');
     vm.runInContext(code,context,{filename:f});
   }
   return Object.assign(h,{doc,events,winEvents,context,storage:store,shortcuts:context.GalleryShortcuts,
@@ -1906,4 +1910,296 @@ test('prompt batch handles the 100 item cap, rejects non-string refs and retries
   assert.ok(retry.apply.disabled);
   retry.cancel.click();
   await retry.done;
+});
+
+function classNodes(root, name) {
+  const found = [];
+  const visit = node => {
+    if (node.classList?.contains(name)) found.push(node);
+    for (const child of node.children || []) visit(child);
+  };
+  visit(root);
+  return found;
+}
+function stackCards(h) {
+  return h.$('gal').children.filter(node => node.classList.contains('ms-card'));
+}
+function stackTitles(h) {
+  return stackCards(h).map(card => card.children[2].children[0].textContent);
+}
+function stackCard(h, title) {
+  return stackCards(h).find(card => card.children[2].children[0].textContent === title);
+}
+function stackToggle(card) {
+  return classNodes(card, 'ms-stack-toggle')[0];
+}
+
+test('stack switch loads on demand, reuses the snapshot, persists per instance and restores flat rows', async () => {
+  const items = [
+    row('a1.png', {batch_id:'batch-one'}),
+    row('a2.png', {batch_id:'batch-one'}),
+    row('solo.png', {batch_id:'batch-solo'}),
+    row('free.png'),
+    row('clip.mp4', {batch_id:'batch-one', kind:'video'}),
+  ];
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  h.get = (name, q) => name === 'list'
+    ? {items:h.items, count:9, more:false, snapshot:'snap-1', annotations:true, pending:0}
+    : undefined;
+  let imports = 0;
+  const loadStacks = h.context.loadStacks;
+  h.context.loadStacks = async () => { imports++; return loadStacks(); };
+  await h.load(true);
+  let lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.length, 1);
+  assert.ok(!('stacks' in lists[0].q));
+  assert.equal(imports, 0);
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.deepEqual(stackTitles(h), items.map(item => item.name));
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 0);
+  assert.match(src('media-shelf.js'), /import\('\/static\/shelf-stacks\.js'\)/);
+  assert.doesNotMatch(html, /<script[^>]+shelf-stacks\.js/);
+
+  await $('shelfStacks').click();
+  lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.length, 2);
+  assert.equal(lists[1].q.stacks, '1');
+  assert.equal(lists[1].q.snapshot, 'snap-1');
+  assert.equal(lists[1].q.index_batch, '0');
+  assert.equal(imports, 1);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), '1');
+  assert.equal($('shelfStacks').ariaPressed, 'true');
+  assert.deepEqual(stackTitles(h), ['a1.png','solo.png','free.png','clip.mp4']);
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 1);
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).getAttribute('aria-expanded'), 'false');
+  assert.equal($('galMeta').textContent, '作品  5 / 9 · 1 组');
+
+  $('instanceSel').value = 'other';
+  await h.load(true);
+  lists = log.reads.filter(read => read.name === 'list');
+  assert.ok(!('stacks' in lists.at(-1).q));
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.deepEqual(stackTitles(h), items.map(item => item.name));
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), '1');
+
+  $('instanceSel').value = 'local';
+  await h.load(true);
+  lists = log.reads.filter(read => read.name === 'list');
+  assert.equal(lists.at(-1).q.stacks, '1');
+  assert.equal(imports, 2);
+  assert.deepEqual(stackTitles(h), ['a1.png','solo.png','free.png','clip.mp4']);
+
+  const reads = log.reads.length;
+  await $('shelfStacks').click();
+  assert.equal(log.reads.length, reads);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), '0');
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.deepEqual(stackTitles(h), items.map(item => item.name));
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal($('galMeta').textContent, '作品  5 / 9');
+});
+
+test('stacked covers isolate detail, selection and favorite while scope and kind remain separate', async () => {
+  const items = [
+    row('a1.png', {batch_id:'one'}),
+    row('x1.png', {scope:'B', batch_id:'one'}),
+    row('b1.png', {batch_id:'two'}),
+    row('a2.png', {batch_id:'one'}),
+    row('x2.png', {scope:'B', batch_id:'one'}),
+    row('b2.png', {batch_id:'two'}),
+    row('a3.png', {batch_id:'one'}),
+    row('a4.png', {batch_id:'one'}),
+    row('solo.png', {batch_id:'solo'}),
+    row('clip.mp4', {kind:'video', batch_id:'one'}),
+    row('free.png'),
+  ];
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  h.get = (name, q) => name === 'list'
+    ? {items:h.items, count:11, more:false, snapshot:'snap-2', annotations:true, pending:0}
+    : undefined;
+  await h.load(true);
+  await $('shelfStacks').click();
+  assert.deepEqual(stackTitles(h), ['a1.png','x1.png','b1.png','solo.png','clip.mp4','free.png']);
+  assert.equal($('galMeta').textContent, '作品  11 / 11 · 3 组');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张');
+  assert.equal(stackToggle(stackCard(h, 'x1.png')).textContent, '展开 · 2 张');
+  assert.equal(stackToggle(stackCard(h, 'b1.png')).textContent, '展开 · 2 张');
+  assert.equal(stackToggle(stackCard(h, 'clip.mp4')), undefined);
+  assert.equal(stackToggle(stackCard(h, 'solo.png')), undefined);
+  assert.equal(stackToggle(stackCard(h, 'free.png')), undefined);
+
+  await h.frame(0).click();
+  assert.equal(log.details.at(-1).relative, 'a1.png');
+  assert.equal($('shelfPosition').textContent, '1 / 6');
+  assert.equal(log.reads.filter(read => read.name === 'detail').length, 1);
+  $('shelfClose').click();
+
+  const star = classNodes(stackCard(h, 'a1.png'), 'ms-star')[0];
+  await star.click();
+  assert.deepEqual(plain(log.writes.at(-1)), {name:'batch', action:'favorite',
+    items:[{scope:'A',relative:'a1.png',version:'v-1'}], enabled:true});
+  assert.equal(classNodes(stackCard(h, 'a1.png'), 'ms-star')[0].textContent, '★');
+
+  $('shelfSelectMode').click();
+  h.frame(0).click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 1 / 100');
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张 · 已选 1');
+
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.deepEqual(stackTitles(h), ['a1.png','a2.png','a3.png','a4.png',
+    'x1.png','b1.png','solo.png','clip.mp4','free.png']);
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).getAttribute('aria-expanded'), 'true');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '收起 · 4 张');
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  assert.equal(stackCard(h, 'a2.png').children[1].checked, false);
+  assert.deepEqual(JSON.parse(h.storage.get('mimi.gallery.expanded.v1.local')),
+    [JSON.stringify(['A','one'])]);
+
+  stackCard(h, 'a2.png').children[0].click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 2 / 100');
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.deepEqual(stackTitles(h), ['a1.png','x1.png','b1.png','solo.png','clip.mp4','free.png']);
+  assert.equal($('shelfSelectedCount').textContent, '已选 2 / 100');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张 · 已选 2');
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+
+  $('shelfClearSelection').click();
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '展开 · 4 张');
+  $('shelfSelectAll').click();
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+  assert.ok(stackCards(h).every(card => card.children[1].checked));
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  for (const title of ['a2.png','a3.png','a4.png']) {
+    assert.equal(stackCard(h, title).children[1].checked, false);
+  }
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+  await stackToggle(stackCard(h, 'x1.png')).click();
+  assert.equal(stackCard(h, 'x2.png').children[1].checked, false);
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+  await stackToggle(stackCard(h, 'b1.png')).click();
+  assert.equal(stackCard(h, 'b2.png').children[1].checked, false);
+  assert.equal(stackCard(h, 'a1.png').children[1].checked, true);
+  assert.equal($('shelfSelectedCount').textContent, '已选 6 / 100');
+});
+
+test('stack paging counts original works and expanded groups reopen per instance', async () => {
+  const items = [
+    row('a1.png', {batch_id:'one'}),
+    row('a2.png', {batch_id:'one'}),
+    row('solo.png'),
+  ];
+  const late = row('a3.png', {batch_id:'one'});
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  h.get = (name, q) => {
+    if (name !== 'list') return undefined;
+    return q.offset === '3'
+      ? {items:[late], count:4, more:false, snapshot:'snap-3', annotations:true, pending:0}
+      : {items:h.items, count:4, more:true, snapshot:'snap-3', annotations:true, pending:0};
+  };
+  await h.load(true);
+  await $('shelfStacks').click();
+  assert.equal($('galMeta').textContent, '作品  3 / 4 · 1 组');
+  await stackToggle(stackCard(h, 'a1.png')).click();
+  assert.deepEqual(stackTitles(h), ['a1.png','a2.png','solo.png']);
+
+  await h.load(false);
+  const more = log.reads.filter(read => read.name === 'list').at(-1).q;
+  assert.equal(more.offset, '3');
+  assert.equal(more.snapshot, 'snap-3');
+  assert.equal(more.stacks, '1');
+  assert.deepEqual(stackTitles(h), ['a1.png','a2.png','a3.png','solo.png']);
+  assert.equal($('galMeta').textContent, '作品  4 / 4 · 1 组');
+  assert.equal(stackToggle(stackCard(h, 'a1.png')).textContent, '收起 · 3 张');
+
+  const reopened = harness({items});
+  reopened.$('instanceSel').value = 'local';
+  reopened.$('shelfSource').value = '*';
+  for (const [key, value] of h.storage) reopened.storage.set(key, value);
+  reopened.get = (name, q) => {
+    if (name !== 'list') return undefined;
+    const list = q.offset === '3' ? [late] : reopened.items;
+    return {items:list, count:4, more:q.offset !== '3', snapshot:'snap-3',
+      annotations:true, pending:0};
+  };
+  await reopened.load(true);
+  assert.equal(reopened.log.reads.filter(read => read.name === 'list').at(-1).q.stacks, '1');
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png']);
+  await reopened.load(false);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','a3.png','solo.png']);
+  assert.equal(stackToggle(stackCard(reopened, 'a1.png')).getAttribute('aria-expanded'), 'true');
+
+  reopened.$('instanceSel').value = 'other';
+  await reopened.load(true);
+  assert.ok(!('stacks' in reopened.log.reads.filter(read => read.name === 'list').at(-1).q));
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png']);
+  assert.equal(classNodes(reopened.$('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal(reopened.$('shelfStacks').ariaPressed, 'false');
+
+  reopened.$('instanceSel').value = 'local';
+  await reopened.load(true);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png']);
+  await reopened.load(false);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','a3.png','solo.png']);
+  const reads = reopened.log.reads.length;
+  await reopened.$('shelfStacks').click();
+  assert.equal(reopened.log.reads.length, reads);
+  assert.deepEqual(stackTitles(reopened), ['a1.png','a2.png','solo.png','a3.png']);
+  assert.equal(classNodes(reopened.$('gal'), 'ms-stack-toggle').length, 0);
+  assert.equal(reopened.storage.get('mimi.gallery.stacks.v1.local'), '0');
+});
+
+test('stack import failures retry, server warnings surface and disabled storage stays page-local', async () => {
+  const items = [row('a1.png', {batch_id:'one'}), row('a2.png', {batch_id:'one'})];
+  const h = harness({items}), {$,log} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = '*';
+  let warning = '';
+  h.get = (name, q) => name === 'list'
+    ? {items:h.items, count:2, more:false, snapshot:'snap-f', annotations:true, pending:0,
+        ...(q.stacks && warning ? {stack_warning:warning} : {})}
+    : undefined;
+  await h.load(true);
+  const loadStacks = h.context.loadStacks;
+  h.context.loadStacks = async () => {throw Error('offline');};
+  await $('shelfStacks').click();
+  assert.equal(log.reads.filter(read => read.name === 'list').length, 1);
+  assert.equal($('shelfStacks').ariaPressed, 'false');
+  assert.match($('shelfNotice').textContent, /同批堆叠加载失败.*offline/);
+  assert.equal(h.storage.get('mimi.gallery.stacks.v1.local'), undefined);
+
+  h.context.loadStacks = loadStacks;
+  await $('shelfStacks').click();
+  assert.equal(log.reads.filter(read => read.name === 'list').at(-1).q.stacks, '1');
+  assert.equal($('shelfStacks').ariaPressed, 'true');
+  assert.equal(classNodes($('gal'), 'ms-stack-toggle').length, 1);
+  warning = '批次账本暂不可用，本页图片单独显示。';
+  await h.load(true);
+  assert.equal($('shelfNotice').textContent, warning);
+
+  const denied = harness({items});
+  denied.$('instanceSel').value = 'local';
+  denied.$('shelfSource').value = '*';
+  denied.get = (name, q) => name === 'list'
+    ? {items:denied.items, count:2, more:false, snapshot:'snap-d', annotations:true, pending:0}
+    : undefined;
+  denied.context.localStorage.getItem = () => {throw Error('denied');};
+  denied.context.localStorage.setItem = () => {throw Error('denied');};
+  await denied.load(true);
+  await denied.$('shelfStacks').click();
+  assert.equal(denied.$('shelfStacks').ariaPressed, 'true');
+  assert.match(denied.$('shelfNotice').textContent, /堆叠设置仅在本页生效/);
+  assert.equal(classNodes(denied.$('gal'), 'ms-stack-toggle').length, 1);
+  await stackToggle(stackCard(denied, 'a1.png')).click();
+  assert.match(denied.$('shelfNotice').textContent, /展开状态仅在本页生效/);
+  assert.deepEqual(stackTitles(denied), ['a1.png','a2.png']);
+  assert.equal(stackToggle(stackCard(denied, 'a1.png')).getAttribute('aria-expanded'), 'true');
 });
