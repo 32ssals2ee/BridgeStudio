@@ -316,12 +316,19 @@ try{
           <button type="button" id="removeFlow">移除流程</button>
         </div>
         <p id="flowSummary" class="hint"></p>
+        <div class="row" id="flowWatch" hidden>
+          <label>监听目录 <input id="flowRoot" placeholder="本机 input 下的子目录绝对路径"></label>
+          <button id="toggleWatch" type="button">启用监听</button>
+          <span class="hint" id="watchState"></span>
+          <span class="hint">启用后只处理该层新增或更新的 PNG、JPEG、WebP。停止监听后，已接管的运行可单独停止。</span>
+        </div>
         <details id="flowEditor">
           <summary>组合新流程</summary>
           <label>流程名称 <input id="flowName" maxlength="80"></label>
           <ol id="flowSteps"></ol>
           <div class="row">
             <select id="flowKind" aria-label="选择步骤"></select>
+            <select id="flowImageSlot" aria-label="监听图片填入位置" hidden></select>
             <select id="flowPool" aria-label="提示词池" hidden></select>
             <label id="flowThreshold" hidden>至少 <input id="flowMinimum" type="number" min="1" max="1000" value="1"> 个不同词条</label>
             <button type="button" id="addStep">加入步骤</button>

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 
-from .. import config, plugins, registry, sqlite_util
+from .. import config, plugins, registry, remote, sqlite_util
 from ..filelock import FileLock
 from ..output import CliError
 from . import batch_ledger, batch_worker
@@ -26,11 +27,18 @@ def schema(db):
         CREATE INDEX IF NOT EXISTS flow_ready ON flow_runs(updated) WHERE state IN ('ready','waiting');
         CREATE INDEX IF NOT EXISTS flow_recent ON flow_runs(updated);
         CREATE INDEX IF NOT EXISTS flow_open ON flow_runs(state) WHERE state NOT IN ('completed','cancelled','skipped');
+        CREATE TABLE IF NOT EXISTS flow_watch (
+            flow_id TEXT PRIMARY KEY REFERENCES flows(flow_id), watch_id TEXT UNIQUE NOT NULL,
+            root TEXT NOT NULL, reason TEXT, next_scan REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS flow_scan ON flow_watch(next_scan);
     ''')
 
 
 def pending(db):
-    return db.execute("SELECT 1 FROM flow_runs WHERE state IN ('ready','waiting') LIMIT 1").fetchone()
+    if db.execute("SELECT 1 FROM flow_runs WHERE state IN ('ready','waiting') LIMIT 1").fetchone():
+        return True
+    return db.execute('SELECT 1 FROM flow_watch WHERE next_scan<=? LIMIT 1', (time.time(),)).fetchone()
 
 
 def _flow(db, flow_id):
@@ -42,9 +50,11 @@ def _flow(db, flow_id):
 
 def _describe(db):
     flows = []
-    for row in db.execute('SELECT * FROM flows WHERE NOT archived ORDER BY rowid DESC'):
+    for row in db.execute('''SELECT f.*, w.watch_id, w.root, w.reason FROM flows f
+                             LEFT JOIN flow_watch w USING(flow_id) WHERE NOT archived ORDER BY f.rowid DESC'''):
         steps = json.loads(row['steps'])
         flows.append(dict(flow_id=row['flow_id'], name=row['name'], target=row['target'],
+                          watch_id=row['watch_id'], root=row['root'], reason=row['reason'],
                           steps=[{k: v for k, v in step.items() if k not in ('params', 'template')} for step in steps]))
     runs = []
     rows = db.execute('''WITH visible AS (
@@ -57,7 +67,7 @@ def _describe(db):
         data = json.loads(row['data'])
         run = {k: row[k] for k in ('run_id', 'name', 'target', 'position', 'kind', 'state', 'total',
                                   'version', 'operation_id', 'reason')}
-        run.update(history=data.get('history', []))
+        run.update(history=data.get('history', []), file=data.get('event', {}).get('relative_path'))
         runs.append(run)
     return dict(flows=flows, runs=runs)
 
@@ -102,8 +112,66 @@ def start(db, flow, run_id, data):
             raise CliError('operation_conflict', '运行编号已用于其他流程')
         return
     batch_ledger._target(flow['target'], flow['url'])
+    if 'event' not in data and (run_id.startswith('file-') or _uses_file(flow)):
+        raise CliError('bad_param', '文件流程请启用文件夹监听')
     db.execute('INSERT INTO flow_runs(run_id,flow_id,data,updated) VALUES(?,?,?,?)',
                (run_id, flow['flow_id'], encode(data).decode(), time.time()))
+
+
+def _uses_file(flow):
+    return any(step.get('file_slot') for step in json.loads(flow['steps']))
+
+
+def _watch(db, body):
+    from . import automation_files
+    flow = _flow(db, body.get('flow_id'))
+    if not _uses_file(flow) or not remote.url_loopback(flow['url']):
+        raise CliError('bad_param', '请选择带监听图片槽的本机工作流')
+    batch_ledger._target(flow['target'], flow['url'])
+    watch_id = uuid.uuid4().hex
+    root = body.get('root')
+
+    def enable():
+        _flow(db, flow['flow_id'])
+        batch_ledger._target(flow['target'], flow['url'])
+        if plugins.browser_session_revoked():
+            raise CliError('forbidden', '管理员身份已变化')
+        if not db.execute('INSERT OR IGNORE INTO flow_watch(flow_id,watch_id,root) VALUES(?,?,?)',
+                          (flow['flow_id'], watch_id, root)).rowcount:
+            raise CliError('version_conflict', '该流程已启用监听，请刷新')
+
+    # The baseline and its enabled flag are one transaction, including concurrent activation.
+    automation_files.schema(db)
+    automation_files.scan(db, instance=flow['target'], watch_id=watch_id, root=root, enable=enable)
+
+
+def _scan(db, stopping, on_error):
+    watches = db.execute('''SELECT f.*, w.watch_id, w.root FROM flow_watch w JOIN flows f USING(flow_id)
+                            WHERE next_scan<=? ORDER BY next_scan LIMIT 4''', (time.time(),)).fetchall()
+    if not watches:
+        return
+    from . import automation_files
+    for flow in watches:
+        if stopping():
+            return
+        watch_id = flow['watch_id']
+        reason = None
+        try:
+            batch_ledger._target(flow['target'], flow['url'])
+            result = automation_files.scan(db, instance=flow['target'], watch_id=watch_id, root=flow['root'])
+            if result['events'] and not stopping():
+                with sqlite_util.immediate_tx(db):
+                    if not db.execute('SELECT 1 FROM flow_watch WHERE watch_id=?', (watch_id,)).fetchone():
+                        continue
+                    for event in result['events']:
+                        start(db, flow, event['event_id'], dict(root=flow['root'], event=event))
+                    automation_files.acknowledge(db, [event['event_id'] for event in result['events']])
+        except Exception as exc:
+            reason = exc.code if isinstance(exc, CliError) else type(exc).__name__
+            if reason != 'target_changed':
+                on_error('flow_watch', exc)
+        db.execute('UPDATE flow_watch SET next_scan=?, reason=? WHERE watch_id=?',
+                   (time.time() + (10 if reason else 2), reason, watch_id))
 
 
 def update(db, run, state, *, data=None, operation=None, reason=None, advance=False, retry=False):
@@ -152,13 +220,20 @@ def execute(body):
             return {'flow_id': row[0] if row else None}
         if action == 'save':
             _save(db, body)
+        elif action == 'watch':
+            _watch(db, body)
         else:
             with sqlite_util.immediate_tx(db):
                 if action == 'run':
                     start(db, _flow(db, body.get('flow_id')), body.get('run_id'), {})
                 elif action == 'archive':
                     flow = _flow(db, body.get('flow_id'))
+                    db.execute('DELETE FROM flow_watch WHERE flow_id=?', (flow['flow_id'],))
                     db.execute('UPDATE flows SET archived=1 WHERE flow_id=?', (flow['flow_id'],))
+                elif action == 'unwatch':
+                    if not db.execute('DELETE FROM flow_watch WHERE watch_id=?',
+                                      (batch_ledger._identifier(body.get('watch_id')),)).rowcount:
+                        raise CliError('version_conflict', '监听已变化，请刷新')
                 else:
                     _control(db, body)
     batch_worker.wake()
@@ -224,11 +299,16 @@ def drain(stopping, on_error):
                     if stopping():
                         return
                     code = exc.code if isinstance(exc, CliError) else type(exc).__name__
-                    if code == 'target_changed' or run['state'] == 'waiting':
+                    if code == 'target_changed':
+                        _wait(db, run, code)
+                        continue
+                    if run['state'] == 'waiting':
                         _wait(db, run, code)
                     else:
                         db.execute("""UPDATE flow_runs SET state='failed', reason=?, version=version+1, updated=?
                                       WHERE run_id=? AND version=?""", (code, time.time(), run['run_id'], run['version']))
                     on_error('flow', exc)
+            if not stopping() and any(p['plugin'] == 'batch' for p in plugins.capability_providers('batch.accept')):
+                _scan(db, stopping, on_error)
     finally:
         lock.release()

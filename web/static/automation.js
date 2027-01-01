@@ -10,6 +10,7 @@ window.MimiAutomation = (() => {
     image_missing:'没有正式图片', stale_preview:'工作流已变化，请重新加入生成步骤',
     receipt_unknown:'回执待核对', submitted:'已投递', running:'运行中', accepted:'待派发',
     not_local:'需要本机实例', too_large:'请检查图片大小和像素上限', version_conflict:'原文件或目录已变化',
+    path_denied:'请核对文件夹位置和权限', too_many_files:'监听目录最多支持一万张图片',
     paused:'已暂停', workflow_validation_failed:'工作流预检未通过'};
   const panel = $('#automation'), saved = $('#savedFlows'), kind = $('#flowKind');
   const target = () => $('#instanceSel')?.value;
@@ -22,7 +23,7 @@ window.MimiAutomation = (() => {
   const selected = () => flows.find(flow=>flow.flow_id === saved.value);
 
   function title(step){
-    if(step.kind === 'generate') return '生成 · ' + step.workflow;
+    if(step.kind === 'generate') return '生成 · ' + step.workflow + (step.file_slot ? ' · 监听 → ' + step.file_slot : '');
     if(step.kind === 'prompt') return '抽词 · ' + step.pool;
     if(step.kind === 'tags') return '至少 ' + step.minimum + ' 个不同词条';
     return labels[step.kind];
@@ -30,6 +31,17 @@ window.MimiAutomation = (() => {
   function summary(){
     const flow = selected();
     for(const id of ['runFlow','copyFlow','removeFlow']) $('#'+id).disabled = !flow;
+    const listens = !!flow?.steps.some(step=>step.file_slot);
+    $('#runFlow').hidden = listens;
+    $('#flowWatch').hidden = !listens;
+    if(listens){
+      const root = $('#flowRoot');
+      if(root.dataset.flow !== flow.flow_id || flow.watch_id) root.value = flow.root || '';
+      root.dataset.flow = flow.flow_id;
+      root.disabled = !!flow.watch_id;
+      $('#toggleWatch').textContent = flow.watch_id ? '停止监听' : '启用监听';
+      $('#watchState').textContent = reasons[flow.reason] || flow.reason || (flow.watch_id ? '监听中' : '未启用');
+    }
     $('#flowSummary').textContent = flow ? flow.steps.map(title).join(' → ') : '从下方组合并保存第一个流程。';
   }
   function edit(){
@@ -48,7 +60,7 @@ window.MimiAutomation = (() => {
   }
   function showRun(run){
     const row = taskElement('article','batch-row');
-    const info = [run.name,run.target,states[run.state],
+    const info = [run.name,run.target,run.file,states[run.state],
       Math.min(run.position+1,run.total) + '/' + run.total,labels[run.kind],reasons[run.reason] || run.reason];
     row.append(taskElement('strong','',info.filter(Boolean).join(' · ')));
     const details = taskElement('details','');
@@ -68,6 +80,7 @@ window.MimiAutomation = (() => {
   async function refresh(){
     panel.hidden = !admin();
     if(panel.hidden || !panel.open || busy || reading) return;
+    imageOptions();
     const request = reading = call({action:'list'});
     try{
       const data = await request;
@@ -134,7 +147,18 @@ window.MimiAutomation = (() => {
       send(request,()=>localStorage.removeItem(receiptKey));
     }catch(error){message('无法保存运行编号 · ' + error.message);}
   }
+  function imageOptions(){
+    const slot = $('#flowImageSlot');
+    const fields = (state.detail?.fields || []).filter(f=>f.type === 'image' && !f.hidden &&
+      fieldVisibleInVariant(f,currentVariant(state.detail)));
+    slot.hidden = kind.value !== 'generate' || !fields.length;
+    const key = JSON.stringify([target(),state.wf,fields.map(f=>f.key)]);
+    if(key === slot.dataset.key) return;
+    slot.dataset.key = key;
+    slot.replaceChildren(choice('','使用出图页图片'),...fields.map(f=>choice(f.key,'文件触发 → ' + (f.label || f.key))));
+  }
   async function options(){
+    imageOptions();
     $('#flowThreshold').hidden = kind.value !== 'tags';
     const pool = $('#flowPool');
     pool.hidden = kind.value !== 'prompt';
@@ -155,7 +179,9 @@ window.MimiAutomation = (() => {
       if(step.kind === 'generate'){
         if(!state.detail || state.loading) throw Error('请先在出图页选好工作流');
         step.workflow = state.wf;
-        step.params = structuredClone(collectParams(false));
+        const slot = $('#flowImageSlot').value;
+        if(slot) step.file_slot = slot;
+        step.params = structuredClone(collectParams(false,slot));
       }
       if(step.kind === 'prompt'){
         step.pool = $('#flowPool').value;
@@ -195,6 +221,13 @@ window.MimiAutomation = (() => {
   $('#addStep').onclick = add;
   $('#saveFlow').onclick = save;
   $('#copyFlow').onclick = copy;
+  $('#toggleWatch').onclick = ()=>{
+    const flow = selected();
+    if(!flow) return;
+    if(flow.watch_id) return send({action:'unwatch',watch_id:flow.watch_id});
+    if(flow.target !== target()) return message('请切回流程绑定的实例');
+    send({action:'watch',flow_id:flow.flow_id,root:$('#flowRoot').value.trim()});
+  };
   $('#runFlow').onclick = event=>{ if(event.detail < 2) run(); };
   $('#removeFlow').onclick = ()=>{
     if(selected() && confirm('移除已保存流程？已有运行记录会保留。')) send({action:'archive',flow_id:saved.value});

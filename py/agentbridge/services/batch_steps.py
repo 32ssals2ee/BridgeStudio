@@ -17,10 +17,22 @@ def _generation(step, prompt):
     if prompt:
         require(spec.get('prompt_slot'), '工作流没有正向提示词映射')
     graph = registry.load_graph(spec, params)
+    slot = step.get('file_slot')
+    if slot is not None:
+        from .workflow_fields import active_nodes
+        slot = batch_ledger._identifier(slot)
+        field = registry.field_map(spec).get(slot)
+        variant = registry.variant_id(spec, params)
+        require(field and field.get('type') == 'image' and not field.get('hidden')
+                and registry.field_active(field, variant), '请检查当前模式的图片槽')
+        node, port = registry.field_target(field, variant)
+        require(node in active_nodes(graph) and port == 'image' and
+                graph[node]['class_type'] in ('LoadImage', 'LoadImageMask'), '图片槽未连接到正式输出')
+        params = {k: v for k, v in params.items() if k != slot}
     template = batch_snapshot.template_digest(spec, params, graph)
     if step.get('template', template) != template:
         raise CliError('stale_preview', '原工作流已变化，请重新加入步骤')
-    return dict(kind='generate', workflow=workflow, params=params, template=template)
+    return dict(kind='generate', workflow=workflow, params=params, template=template, file_slot=slot)
 
 
 def normalize(steps):
@@ -61,12 +73,22 @@ def _current(db, run, stopping):
 def _generate(db, run, step, data, token, stopping):
     workflow = step['workflow']
     params = step['params'].copy()
+    image_slot = step.get('file_slot')
+    if image_slot:
+        from . import automation_files
+        params[image_slot] = automation_files.freeze(run['target'], data['root'], data['event'])
     if 'caption' in data:
         slot = registry.get(workflow).get('prompt_slot')
         require(slot, '工作流没有正向提示词映射')
         params[slot] = data['caption']
     prepared = run_api.prepare_submission(workflow, params, dry_run=True, include_defaults=True,
                                           expected_template=step['template'])
+    if image_slot:
+        spec = prepared['spec']
+        field = registry.field_map(spec)[image_slot]
+        node, port = registry.field_target(field, registry.variant_id(spec, params))
+        require(prepared['graph'].get(node, {}).get('inputs', {}).get(port) == params[image_slot],
+                '监听图片槽被其他参数覆盖')
     # Reusable runs reference instance inputs only. Never reinterpret a relative input as a local upload.
     for field in prepared['spec']['fields']:
         value = prepared['params'].get(field['key'])
