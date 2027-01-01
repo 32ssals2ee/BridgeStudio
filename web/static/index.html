@@ -168,6 +168,9 @@ try{
     <section id="tab-gen" class="active">
       <div class="workstrip"><h2><svg class="ico" aria-hidden="true"><use href="#st-sparkles"/></svg> 创作台</h2><span id="activeName">还未选择工作流</span>
         <div id="composerTools"></div>
+        <button id="draftLocks" type="button" aria-haspopup="dialog">回填锁</button>
+        <button type="button" id="undoDraft" disabled><svg class="ico" aria-hidden="true"><use href="#bi-undo"/></svg>撤销</button>
+        <button type="button" id="redoDraft" disabled>重做</button>
         <button id="toolEdit" hidden title="工作流工具台" aria-label="工作流工具台"><svg class="ico" aria-hidden="true"><use href="#bi-toolflow"/></svg><span>工作流工具台</span></button>
       </div>
 
@@ -215,7 +218,7 @@ try{
       </div>
       <div id="composerGrid"></div>
       <div class="card" id="promptBox">
-        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-pen-line"/></svg><label for="positive">提示词正文</label> <button type="button" class="fieldHelp" aria-label="提示词正文说明" data-help="在这里写主体、环境和构图。正文下方标出对应工作流节点。若工作流拆分了多段提示词，可按各段用途单独填写。反向词留空时沿用工作流默认值。">?</button></h2><button class="link" id="undoDraft"><svg class="ico" aria-hidden="true"><use href="#bi-undo"/></svg>撤回填入</button><button id="clearDraft">清空</button><button type="button" class="btn" id="promptFragmentOpen" hidden aria-haspopup="dialog">插入提示词片段</button></div>
+        <div class="row"><h2><svg class="ico" aria-hidden="true"><use href="#st-pen-line"/></svg><label for="positive">提示词正文</label> <button type="button" class="fieldHelp" aria-label="提示词正文说明" data-help="在这里写主体、环境和构图。正文下方标出对应工作流节点。若工作流拆分了多段提示词，可按各段用途单独填写。反向词留空时沿用工作流默认值。">?</button></h2><button id="clearDraft">清空</button><button type="button" class="btn" id="promptFragmentOpen" hidden aria-haspopup="dialog">插入提示词片段</button></div>
         <div class="hint" id="promptTarget"></div>
         <textarea aria-label="提示词正文" id="positive" placeholder="描述你想要的画面…"></textarea>
         <div id="triggerPreview" class="hint" aria-live="polite" hidden></div>
@@ -236,9 +239,10 @@ try{
 
       <div class="card" id="promptPresets">
         <details><summary>预设管理</summary>
-        <div class="row"><select id="promptPresetSel" style="flex:1"></select> <button type="button" class="fieldHelp" aria-label="提示词预设说明" data-help="「保存当前」记录正反向提示词和可用参数。选中预设后点「应用」可回填到当前工作流。导入和导出使用 JSON 文件。">?</button></div>
+        <div class="row"><select id="promptPresetSel" style="flex:1"></select> <button type="button" class="fieldHelp" aria-label="提示词预设说明" data-help="「保存当前」记录正反向提示词和可用参数。「预览并填入」只改选中的草稿字段。「应用并设为默认」还会写入工作流默认值。导入和导出使用 JSON 文件。">?</button></div>
         <div class="row" style="margin-top:8px">
-          <button id="promptPresetApply" aria-label="应用提示词预设" class="primary">应用</button>
+          <button id="promptPresetReview" type="button" class="primary" aria-haspopup="dialog">预览并填入</button>
+          <button id="promptPresetApply" aria-label="应用提示词预设并写入工作流默认值">应用并设为默认</button>
           <button id="promptPresetSave" aria-label="保存当前提示词预设">保存当前</button>
           <button id="promptPresetDel" aria-label="删除提示词预设" class="danger">删除</button>
           <button id="promptPresetExport" aria-label="导出提示词预设">导出</button>
@@ -1366,6 +1370,7 @@ try{
 </dialog>
 <script src="/static/work-references.js" defer></script>
 <script src="/static/desk.js" defer></script>
+<script src="/static/draft-tools.js" defer></script>
 <script src="/plugin/intake/prompt-fragments.js" defer></script>
 <script src="/static/prompt-fragments.js" defer></script>
 <script src="/static/studio-chain.js" defer></script>

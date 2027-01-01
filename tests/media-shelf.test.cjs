@@ -2921,3 +2921,399 @@ test('unavailable fixed-snapshot placeholders are not rendered and the server cu
   assert.equal($('galMeta').textContent, '作品  2 / 5');
   assert.equal($('more').hidden, true);
 });
+
+test('gallery direct and complex lists use two thumbnail slots; SSD stream follows live pressure', async () => {
+  async function directQueues(complex) {
+    const items = Array.from({length:6}, (_, i) => row(`direct-${i}.png`, {
+      mtime:50-i, url:'', thumb:`/api/gallery/thumb?scope=A&relative=direct-${i}.png&version=v-1`,
+    }));
+    const h = harness({items}), {$} = h;
+    h.get = (name, q) => {
+      if (name === 'sources') return {items:h.sources};
+      if (name === 'list') return {items, count:items.length, offset:0, more:false,
+        pending:0, annotations:true, snapshot:'direct'};
+    };
+    if (complex) $('galQuery').value = 'needle';
+    const queues = [], saved = h.context.ShelfGrid.image;
+    h.context.ShelfGrid.image = (img, url, immediate, queue) => { if (queue) queues.push(queue); };
+    await h.load(true);
+    h.context.ShelfGrid.image = saved;
+    return queues;
+  }
+  for (const complex of [false, true]) {
+    const queues = await directQueues(complex);
+    assert.equal(queues.length, 6);
+    assert.ok(queues.every(queue => queue.slots === 2));
+    assert.deepEqual(plain(queues.map(queue => queue.ref)), Array.from({length:6}, (_, i) => ({
+      scope:'A', relative:`direct-${i}.png`, version:'v-1',
+    })));
+  }
+
+  const h = harness({items:[]}), {$} = h;
+  $('instanceSel').value = 'local'; $('shelfSource').value = 'A';
+  h.get = name => name === 'sources'
+    ? {items:h.sources, recent_stream:1, instance:'local'} : undefined;
+  const queues = [], saved = h.context.ShelfGrid.image;
+  h.context.ShelfGrid.image = (img, url, immediate, queue) => { if (queue) queues.push(queue); };
+  const response = controlledStream();
+  h.fetch = async () => response.response;
+  const items = Array.from({length:6}, (_, i) => row(`ssd-${i}.png`, {
+    mtime:50-i, url:'', thumb:`/api/gallery/thumb?scope=A&relative=ssd-${i}.png&version=v-1`,
+  }));
+  const loading = h.load(true);
+  await waitFor(() => h.log.reads.some(read => read.name === 'sources'), 'sources request');
+  await waitFor(() => typeof h.context.loadRecent === 'function', 'recent module loader');
+  await turn();
+  response.push({ok:true, data:{items, annotations:true, medium:'ssd'}});
+  await waitFor(() => queues.length === 6, 'SSD queues');
+  response.push(streamPage(items));
+  response.close();
+  await loading;
+  h.context.ShelfGrid.image = saved;
+  assert.ok(queues.every(queue => queue.slots === 4));
+  h.winEvents['mimi:taskstatus']({detail:{active:true}});
+  assert.ok(queues.every(queue => queue.slots === 2), 'generation pressure drops new dispatch to 2');
+  h.winEvents['mimi:taskstatus']({detail:{active:false}});
+  assert.ok(queues.every(queue => queue.slots === 4), 'generation completion restores SSD 4');
+  h.winEvents['mimi:performance']({detail:{visible:true, backgroundConcurrency:1}});
+  assert.ok(queues.every(queue => queue.slots === 2), 'priority background budget drops dispatch to 2');
+  h.winEvents['mimi:performance']({detail:{visible:true, backgroundConcurrency:4}});
+  assert.ok(queues.every(queue => queue.slots === 4));
+  h.context.state.sending = true;
+  assert.ok(queues.every(queue => queue.slots === 2), 'foreground sending keeps two slots');
+  h.context.state.sending = false;
+  assert.ok(queues.every(queue => queue.slots === 4));
+});
+
+test('gallery thumbnail queue shares one read per URL and cancels only after the last consumer leaves', async () => {
+  const h = harness(), grid = h.context.ShelfGrid;
+  const timers = new Map(); let nextTimer = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++nextTimer;
+    timers.set(id, {fn, delay, id});
+    return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  let active = 0, peak = 0, nextBlob = 0;
+  const requests = [], revoked = [];
+  h.context.URL = {
+    createObjectURL: () => `blob:thumb-${++nextBlob}`,
+    revokeObjectURL: value => revoked.push(value),
+  };
+  h.context.fetch = (url, {signal}) => {
+    let done = false;
+    const record = {url, signal};
+    active++; peak = Math.max(peak, active);
+    const promise = new Promise((resolve, reject) => {
+      const settle = () => { if (done) return false; done = true; active--; return true; };
+      record.resolve = blob => {
+        if (settle()) resolve({ok:true, blob:async () => blob});
+      };
+      signal.addEventListener('abort', () => {
+        if (settle()) reject(Object.assign(new Error('aborted'), {name:'AbortError'}));
+      }, {once:true});
+    });
+    requests.push(record);
+    return promise;
+  };
+  async function runTimers() {
+    for (let guard = 0; guard < 40 && timers.size; guard++) {
+      const timer = [...timers.values()].sort((a, b) => a.delay - b.delay || a.id - b.id)[0];
+      timers.delete(timer.id);
+      timer.fn();
+      await turn();
+    }
+  }
+  const a = new Element('img'), b = new Element('img');
+  grid.image(a, '/api/gallery/thumb?scope=A&relative=same.png&version=v1&size=320', false,
+    {slots:2, index:0, first:true});
+  grid.image(b, '/api/gallery/thumb?scope=A&relative=same.png&version=v1&size=320', false,
+    {slots:2, index:1, first:true});
+  await runTimers();
+  assert.equal(requests.length, 1, 'same URL shares one network read');
+  assert.equal(peak, 1);
+  grid.release(a);
+  assert.equal(requests[0].signal.aborted, false, 'removing one consumer must not cancel shared work');
+  requests[0].resolve('shared');
+  for (let i = 0; i < 8; i++) await turn();
+  assert.equal(a.src, '');
+  assert.equal(b.src, 'blob:thumb-1');
+  assert.equal(grid.reading(), false);
+  grid.release(b);
+  assert.deepEqual(revoked, ['blob:thumb-1']);
+
+  const c = new Element('img'), d = new Element('img');
+  grid.image(c, '/api/gallery/thumb?scope=A&relative=orphan.png&version=v1&size=320', false,
+    {slots:2, index:0, first:true});
+  grid.image(d, '/api/gallery/thumb?scope=A&relative=orphan.png&version=v1&size=320', false,
+    {slots:2, index:1, first:true});
+  await runTimers();
+  assert.equal(requests.length, 2);
+  grid.release(c);
+  assert.equal(requests[1].signal.aborted, false, 'one consumer still needs the shared read');
+  grid.release(d);
+  assert.equal(requests[1].signal.aborted, true, 'last consumer cancels shared work');
+  for (let i = 0; i < 8; i++) await turn();
+  await runTimers();
+  assert.equal(c.src, '');
+  assert.equal(d.src, '');
+  assert.equal(nextBlob, 1, 'cancelled work never creates object URLs');
+  assert.equal(grid.reading(), false);
+});
+
+test('gallery thumbnail queue dispatches visible previews before offscreen work within the slot budget', async () => {
+  const h = harness(), grid = h.context.ShelfGrid;
+  const timers = new Map(); let nextTimer = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++nextTimer;
+    timers.set(id, {fn, delay, id});
+    return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  h.context.URL = {createObjectURL:() => 'blob:priority', revokeObjectURL() {}};
+  let active = 0, peak = 0;
+  const requests = [];
+  h.context.fetch = (url, {signal}) => {
+    let done = false;
+    const record = {url, signal};
+    active++; peak = Math.max(peak, active);
+    const promise = new Promise((resolve, reject) => {
+      const settle = () => { if (done) return false; done = true; active--; return true; };
+      record.resolve = blob => {
+        if (settle()) resolve({ok:true, blob:async () => blob});
+      };
+      signal.addEventListener('abort', () => {
+        if (settle()) reject(Object.assign(new Error('aborted'), {name:'AbortError'}));
+      }, {once:true});
+    });
+    requests.push(record);
+    return promise;
+  };
+  async function settleTimers() {
+    for (let guard = 0; guard < 60; guard++) {
+      if (!timers.size) return;
+      const timer = [...timers.values()].sort((a, b) => a.delay - b.delay || a.id - b.id)[0];
+      timers.delete(timer.id);
+      timer.fn();
+      await turn();
+      if (!timers.size) await turn();
+    }
+  }
+  const off = new Element('img'), firstVisible = new Element('img'), secondVisible = new Element('img');
+  grid.image(off, '/offscreen', false,
+    {slots:1, index:0, first:false, position:{index:0, visible:false}});
+  grid.image(firstVisible, '/visible-1', false,
+    {slots:1, index:1, first:false, position:{index:1, visible:true}});
+  grid.image(secondVisible, '/visible-2', false,
+    {slots:1, index:2, first:false, position:{index:2, visible:true}});
+  const debounced = [...timers.values()];
+  timers.clear();
+  for (const timer of debounced) {
+    timer.fn();
+    await turn();
+  }
+  await settleTimers();
+  assert.deepEqual(requests.map(entry => entry.url), ['/visible-1']);
+  assert.equal(peak, 1);
+  requests[0].resolve('one');
+  for (let i = 0; i < 8; i++) await turn();
+  await settleTimers();
+  assert.deepEqual(requests.map(entry => entry.url), ['/visible-1', '/visible-2']);
+  requests[1].resolve('two');
+  for (let i = 0; i < 8; i++) await turn();
+  await settleTimers();
+  assert.deepEqual(requests.map(entry => entry.url), ['/visible-1', '/visible-2', '/offscreen']);
+  assert.equal(peak, 1);
+  requests[2].resolve('three');
+  for (let i = 0; i < 8; i++) await turn();
+  assert.equal(grid.reading(), false);
+});
+
+test('gallery live slot reduction lets started previews finish but caps new dispatch', async () => {
+  const h = harness(), grid = h.context.ShelfGrid;
+  const timers = new Map(); let nextTimer = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++nextTimer; timers.set(id, {fn, delay, id}); return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  h.context.URL = {createObjectURL: () => 'blob:live', revokeObjectURL: url => revoked.push(url)};
+  let slotLimit = 4, active = 0, peak = 0;
+  const requests = [], revoked = [];
+  h.context.fetch = (url, {signal}) => {
+    let done = false;
+    const record = {url, signal, settled: () => done}; active++; peak = Math.max(peak, active);
+    const pending = new Promise((resolve, reject) => {
+      const finish = () => { if (done) return false; done = true; active--; return true; };
+      record.resolve = blob => { if (finish()) resolve({ok:true, blob:async () => blob}); };
+      signal.addEventListener('abort', () => {
+        if (finish()) reject(Object.assign(new Error('aborted'), {name:'AbortError'}));
+      }, {once:true});
+    });
+    requests.push(record);
+    return pending;
+  };
+  async function runTimers() {
+    for (let guard = 0; guard < 80; guard++) {
+      await turn();
+      if (!timers.size) return;
+      const timer = [...timers.values()].sort((a, b) => a.delay - b.delay || a.id - b.id)[0];
+      timers.delete(timer.id); timer.fn();
+    }
+  }
+  const images = Array.from({length:8}, () => new Element('img'));
+  images.forEach((img, index) => grid.image(img, `/live-${index}`, false, {
+    get slots() { return slotLimit; }, index, first:true,
+  }));
+  await runTimers();
+  assert.equal(requests.length, 4, 'SSD budget starts four requests');
+  assert.equal(peak, 4);
+  slotLimit = 2;
+  requests[0].resolve('zero');
+  for (let i = 0; i < 8; i++) await turn();
+  await runTimers();
+  assert.equal(requests.length, 4, 'dropping to two allows existing in-flight requests to finish');
+  requests[1].resolve('one');
+  for (let i = 0; i < 8; i++) await turn();
+  await runTimers();
+  assert.equal(requests.length, 4, 'no new dispatch while two requests remain in flight');
+  requests[2].resolve('two');
+  for (let i = 0; i < 8; i++) await turn();
+  await runTimers();
+  assert.equal(requests.length, 5, 'new dispatch resumes only below the reduced limit');
+  assert.ok(peak <= 4);
+  for (let guard = 0; guard < 10 && requests.some(record => !record.settled()); guard++) {
+    requests.find(record => !record.settled()).resolve('remaining');
+    for (let i = 0; i < 8; i++) await turn();
+    await runTimers();
+  }
+  assert.equal(requests.length, 8);
+  assert.equal(active, 0, 'all shared preview reads finish');
+  assert.equal(grid.reading(), false);
+  images.forEach(img => grid.release(img));
+  assert.equal(revoked.length, 8, 'releasing the grid frees every preview object URL');
+});
+
+function thumbnailGridHarness(blobSize = 64) {
+  const h = harness();
+  const grid = new Element('div'), scroller = new Element('div');
+  scroller.clientHeight = 390; scroller.scrollTop = 0;
+  h.context.getComputedStyle = element => element === grid
+    ? {gridTemplateColumns:'90px 90px 90px 90px', rowGap:'10px'} : {height:'190px'};
+  const timers = new Map(); let nextTimer = 0, nextBlob = 0, activeUrls = 0, peakUrls = 0;
+  h.context.setTimeout = (fn, delay = 0) => {
+    const id = ++nextTimer; timers.set(id, {fn, delay, id}); return id;
+  };
+  h.context.clearTimeout = id => timers.delete(id);
+  h.context.URL = {
+    createObjectURL: () => {
+      activeUrls++; peakUrls = Math.max(peakUrls, activeUrls); return `blob:page-${++nextBlob}`;
+    },
+    revokeObjectURL: () => { activeUrls--; },
+  };
+  const fresh = [], checks = [], cards = new Map(), errors = [], positions = [];
+  const revoked = new Set();
+  h.context.fetch = async (url, {signal}) => {
+    assert.equal(signal.aborted, false);
+    fresh.push(url);
+    await turn();
+    return {ok:true, blob:async () => ({size:blobSize, source:url})};
+  };
+  h.context.api = async (path, options = {}) => {
+    assert.equal(path, '/api/gallery/thumb-check');
+    assert.equal(options.method, 'POST');
+    const items = JSON.parse(options.body).items;
+    checks.push(items);
+    return {readable: items.map(item => !revoked.has(item.relative))};
+  };
+  const view = h.context.ShelfGrid({
+    grid, scroller,
+    create(item, index, position) {
+      positions.push(position);
+      const card = new Element('figure'), image = new Element('img');
+      image.onerror = () => errors.push(item.relative);
+      card.media = image; card.append(image); cards.set(item.relative, image);
+      h.context.ShelfGrid.image(image, item.thumb + '&size=320', false, {
+        slots:2, index, first:index < 12, position,
+        ref:{scope:item.scope, relative:item.relative, version:item.version},
+      });
+      return card;
+    },
+    dispose(card) { h.context.ShelfGrid.release(card.media); },
+    nearEnd() {}, nearStart() {},
+  });
+  async function settle() {
+    for (let guard = 0; guard < 600; guard++) {
+      for (let i = 0; i < 4; i++) await turn();
+      const ready = [...timers.values()].filter(timer => timer.delay < 1000);
+      if (ready.length) {
+        const timer = ready.sort((a, b) => a.delay - b.delay || a.id - b.id)[0];
+        timers.delete(timer.id); timer.fn(); continue;
+      }
+      if (!h.context.ShelfGrid.reading()) return;
+    }
+    assert.fail('thumbnail queue did not settle');
+  }
+  function scrollTo(position) {
+    scroller.scrollTop = position;
+    scroller.onscroll({});
+    assert.equal(typeof h.paint, 'function');
+    const paint = h.paint; h.paint = null; paint();
+  }
+  const items = Array.from({length:24}, (_, i) => row(`img-${String(i).padStart(2, '0')}.png`, {
+    mtime:100-i, url:'', thumb:`/api/gallery/thumb?scope=A&relative=img-${String(i).padStart(2, '0')}.png&version=v1`,
+  }));
+  return {h, grid, scroller, view, items, fresh, checks, cards, errors, positions, revoked,
+    settle, scrollTo, activeUrls: () => activeUrls, peakUrls: () => peakUrls};
+}
+
+test('gallery rollback reuses page blobs only after batch permission recheck', async () => {
+  const g = thumbnailGridHarness();
+  g.view.set(g.items, 0);
+  await g.settle();
+  assert.equal(g.fresh.length, 12, 'first viewport fetches only visible and buffer rows');
+  assert.equal(g.checks.length, 0);
+  assert.equal(g.activeUrls(), 12);
+
+  g.scrollTo(800);
+  await g.settle();
+  assert.equal(g.fresh.length, 24);
+  assert.equal(g.checks.length, 0);
+  assert.equal(g.activeUrls(), 12, 'offscreen object URLs were revoked');
+
+  g.scrollTo(0);
+  await g.settle();
+  assert.equal(g.fresh.length, 24, 'rollback should reuse compressed page blobs');
+  assert.equal(g.checks.length, 2, 'twelve cached images fit two batch checks of at most eight');
+  assert.deepEqual(g.checks.flat().map(item => item.relative).sort(),
+    g.items.slice(0, 12).map(item => item.relative).sort());
+  assert.ok(g.checks.every(batch => batch.length <= 8));
+  assert.ok(g.positions.some(position => position.visible === false));
+  assert.ok(g.positions.some(position => position.visible === true));
+  assert.equal(g.errors.length, 0);
+
+  g.revoked.add('img-05.png');
+  g.scrollTo(800);
+  await g.settle();
+  g.scrollTo(0);
+  await g.settle();
+  assert.equal(g.fresh.length, 24, 'revoked cached preview must not fall back to a fresh image');
+  assert.ok(g.errors.includes('img-05.png'));
+  assert.equal(Boolean(g.cards.get('img-05.png').src), false);
+  assert.notEqual(g.cards.get('img-04.png').src, '');
+  assert.equal(g.activeUrls(), 11);
+});
+
+test('gallery page preview cache enforces an 8 MiB ceiling on rollback reuse', async () => {
+  const g = thumbnailGridHarness(3 * 1024 * 1024);
+  g.view.set(g.items, 0);
+  await g.settle();
+  assert.equal(g.fresh.length, 12);
+  assert.ok(g.peakUrls() >= 1);
+  g.scrollTo(800);
+  await g.settle();
+  g.scrollTo(0);
+  await g.settle();
+  assert.equal(g.checks.length, 0, 'oversize aggregate cache must not retain the full prior page');
+  assert.equal(g.fresh.length, 36, 'evicted rollback entries are fetched again instead of retained');
+  assert.equal(g.activeUrls(), 12);
+});

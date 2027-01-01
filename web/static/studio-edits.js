@@ -110,6 +110,7 @@ window.StudioEdits=(()=>{
       const t=item.trigger, busy=pending.has(item);
       const change=()=>{drawRows();preview();schedule();};
       const toggle=button('联动',()=>{
+        saveUndo();
         if(busy&&!t){pending.delete(item);seed(item,[],false);change();return;}
         if(!t){sync([item],true);return;}
         t.enabled=!t.enabled;change();
@@ -121,14 +122,16 @@ window.StudioEdits=(()=>{
       host.append(toggle,refresh,button('编辑',()=>{
         const raw=prompt('编辑本条 LoRA 的触发词，用逗号或换行分隔。留空可清除。',(t?.words||[]).join(', '));
         if(raw===null)return;
+        saveUndo();
         pending.delete(item);problems.delete(item);seed(item,raw,!!raw.trim());change();
       }));
       if(t?.words.length){
-        host.append(button('全选',()=>{t.disabled=[];t.enabled=true;change();}),
-          button('清空',()=>{pending.delete(item);problems.delete(item);seed(item,[],false);change();}));
+        host.append(button('全选',()=>{saveUndo();t.disabled=[];t.enabled=true;change();}),
+          button('清空',()=>{saveUndo();pending.delete(item);problems.delete(item);seed(item,[],false);change();}));
         const chips=document.createElement('div');chips.className='trigger-chips';
         for(const word of t.words){
           const chip=button(word,()=>{
+            saveUndo();
             if(!t.enabled){t.enabled=true;t.disabled=t.words.filter(w=>w!==word);}
             else if(t.disabled.includes(word))t.disabled=t.disabled.filter(w=>w!==word);
             else t.disabled.push(word);
@@ -146,6 +149,7 @@ window.StudioEdits=(()=>{
     }
   }
   $('#autoTriggers').onchange=e=>{
+    saveUndo();
     state.autoTriggers=e.target.checked;
     for(const item of allRows()){
       if(!state.autoTriggers)pending.delete(item);
@@ -262,11 +266,12 @@ window.StudioEdits=(()=>{
     if(!record?.stale||!confirm('恢复正反向提示词及仍匹配的普通字段？旧 LoRA、图像与模型组件不会恢复。'))return;
     saveUndo();
     const old=record.data;
-    if(state.detail.prompt_slot)$('#positive').value=old.positive;
-    if(!$('#negative').hidden){$('#negative').value=old.negative;setEmptyNegative();}
+    if(state.detail.prompt_slot && !window.DraftTools?.locked(state.detail.prompt_slot))$('#positive').value=old.positive;
+    if(!$('#negative').hidden && !window.DraftTools?.locked('negative')){$('#negative').value=old.negative;setEmptyNegative();}
     for(const [k,v] of old.fields){
       const f=state.detail.fields.find(x=>x.key===k),el=fieldFor(k);
       if(!el||!f||f.type==='image'||k===state.detail.variant_field||f.lookup||el.closest('[hidden]'))continue;
+      if(el.dataset.fixed==='1' || window.DraftTools?.locked(k)) continue;
       if(el.options&&![...el.options].some(o=>o.value===String(v)))continue;
       if(el.type==='number'&&!Number.isFinite(Number(v)))continue;
       setField(el,v);

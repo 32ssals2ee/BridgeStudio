@@ -133,6 +133,31 @@ code { color: #c4b5fd; }
 .ref-card img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 6px; background: #0a1020; display: block; }
 .angle-row { gap: 3px; }
 .empty { padding: 24px 12px; text-align: center; color: var(--muted); line-height: 1.7; }
+
+/* Theme the controls and overlays independently of the scene and brush colors. */
+:root[data-theme=porcelain] {
+  --bg2: var(--field);
+  --danger: var(--err);
+  --violet: var(--accent2);
+  & :is(.toolrail,.inspector,.modal-box,.modal-head,.hud,.floatbar,.drawer) {
+    background: var(--panel); color: var(--fg); border-color: var(--line);
+  }
+  & :is(.quick-btn,.modal-head.second,.codebox,.preview-img,.ref-card img) { background: var(--field); color: var(--fg); }
+  & :is(.drawer label,.card label,.stack label,.check,.pill,.tool-btn,.btn-grid2 button,.btn-grid3 button,.scene-btn,.angle-btn,.moss-cam-btn) { color: var(--fg); }
+  & :is(.group-title,.mini-del,.dim) { color: var(--dim); opacity: 1; }
+  & :is(.btn.danger,.tool-btn.danger,.mini-del:hover) { color: var(--err); }
+  & a { color: var(--accent); }
+  & :is(.brand .badge,.pill.violet,code) { color: var(--violet); background: var(--panel2); }
+  & :is(.btn.primary-violet,.btn.primary-violet:enabled:hover) {
+    color: var(--on-accent); background: var(--accent2); border-color: var(--accent2);
+  }
+  & :is(.mod-tab,.tool-btn,.seg button,.plane-btn,.limb-tab-btn,.scene-btn,.angle-btn,.pose-btn,.proj-btn,.btn).active {
+    background: var(--accent-soft); color: var(--accent); border-color: var(--accent);
+  }
+  & :is(.quick-btn,.tool-btn,.mod-tab,.seg button,.plane-btn,.limb-tab-btn,.scene-btn,.angle-btn,.pose-btn,.proj-btn):enabled:hover {
+    border-color: var(--accent); background: var(--accent-soft);
+  }
+}
 @media (max-width: 980px) {
   .topbar { height: auto; min-height: 46px; flex-wrap: wrap; padding: 6px 8px; row-gap: 6px; }
   .brand { flex: 0 0 auto; }

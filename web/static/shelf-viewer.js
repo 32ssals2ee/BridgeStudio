@@ -143,6 +143,7 @@
     strip.replaceChildren();
     strip.hidden = !enabled;
     if (!enabled) return;
+    const scheduled = [];
     const start = Math.max(0,Math.min(session.index-4,session.items.length-9));
     for (let i=start;i<Math.min(session.items.length,start+9);i++) {
       const item = session.items[i];
@@ -153,11 +154,17 @@
         const img = node('img');
         img.alt = '';
         img.onerror = () => tile.replaceChildren(String(i+1));
-        img.src = thumb.startsWith('/api/gallery/thumb?') ? thumb+'&size=320' : thumb;
+        const graded = thumb.startsWith('/api/gallery/thumb?');
+        if (graded && win.ShelfGrid) {
+          scheduled.push(img);
+          win.ShelfGrid.image(img, thumb+'&size=320', false,
+            {index:Math.abs(i-session.index), slots:2, strip:true});
+        } else img.src = graded ? thumb+'&size=320' : thumb;
         tile.append(img);
       } else tile.textContent = String(i+1);
       strip.append(tile);
     }
+    return () => scheduled.forEach(img => win.ShelfGrid.release(img));
   }
 
   function mount(session, item, controls) {
@@ -194,7 +201,7 @@
     box.style.setProperty('--viewer-width',layout.width ? layout.width+'px' : 'clamp(312px,29vw,468px)');
     configure.hidden = !ui;
     configure.onclick = () => ui.customize({...options,trigger:configure});
-    filmstrip(session,capabilities.thumbnails && layout.thumbnails,controls);
+    const releaseStrip = filmstrip(session,capabilities.thumbnails && layout.thumbnails,controls);
     const unsubscribe = ui?.subscribe(refresh);
     const requests = new Map();
     function stop(id) {
@@ -270,6 +277,7 @@
         host.replaceChildren();
         configure.onclick=null;
         configure.hidden=true;
+        releaseStrip?.();
         el('shelfFilmstrip').replaceChildren();
         el('shelfFilmstrip').hidden=true;
       }};

@@ -5,7 +5,7 @@
   function say(text, error) {
     var node = el('status');
     node.textContent = text || '';
-    node.style.color = error ? '#ff9a9a' : '';
+    node.style.color = error ? 'var(--err, #ff9a9a)' : '';
   }
   async function request(path, body) {
     var opts = { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, cache: 'no-store' };

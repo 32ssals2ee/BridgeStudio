@@ -262,6 +262,7 @@
           return other!==f&&otherNode===node&&otherInput===inputName;
         }))throw Error('LoRA 映射重复或不可用，请核对当前变体');
         const entries=checkedLoraStack(m.items);
+        window.DraftTools?.checkLocks({loraDrafts:{[f.key]:true}});
         if(!Array.isArray(m.origins)||m.origins.length!==entries.length)throw Error('请重新读取 LoRA 栈');
         let replacement;
         if(m.group!==undefined){
@@ -337,6 +338,7 @@
         window.MimiDraft.apply({params:prompts,...project},window.MimiDraft.snapshot());
         reply({ok:true});bus.openTab('gen');toast('已回填本次草稿，可撤回');return;
       }
+      window.DraftTools?.checkLocks({params:prompts});
       saveUndo();
       if(typeof draftLinks!=='undefined'){
         delete draftLinks.wardrobe;
