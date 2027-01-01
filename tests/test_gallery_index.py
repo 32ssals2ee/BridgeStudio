@@ -40,17 +40,16 @@ class GalleryIndex(unittest.TestCase):
         class Changes:
             instances = []
 
-            def __init__(self, root, *, recursive=True):
+            def __init__(self, root):
                 self.root = Path(root)
-                self.recursive = recursive
-                self.dirty = False
+                self.dirty = set()
                 self.closed = False
                 self.calls = 0
                 type(self).instances.append(self)
 
             def changed(self):
                 self.calls += 1
-                value, self.dirty = self.dirty, False
+                value, self.dirty = set(self.dirty), set()
                 return value
 
             def close(self):
@@ -168,14 +167,14 @@ class GalleryIndex(unittest.TestCase):
         self.write('sub/b.png')
         snapshot = self.quick()
         self.assertEqual(manager.key, snapshot)
-        self.assertGreaterEqual(len(changes.instances), 3)
+        self.assertEqual(len(changes.instances), 1)
+        self.assertEqual(set(manager.handles), {self.default})
         manager.retire()
         self.assertIsNone(manager.owner)
         self.assertIsNone(manager.timer)
         self.assertIsNone(manager.key)
         self.assertEqual(manager.handles, {})
-        self.assertTrue(all(handle.closed for handle in changes.instances),
-                        'a recursive barrier handle was replaced without being closed')
+        self.assertTrue(all(handle.closed for handle in changes.instances))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows directory leases')
     def test_cancelled_build_releases_owner_timer_and_opened_handles(self):
@@ -216,7 +215,7 @@ class GalleryIndex(unittest.TestCase):
             def hint(self, *args):
                 pass
 
-        manager.handles[(self.default, 'sub')].dirty = True
+        manager.handles[self.default].dirty = {'sub'}
         with g._store() as (db, home):
             sources = g._snapshot_sources(db, home, '')
             with self.assertRaises(CliError):
@@ -236,25 +235,25 @@ class GalleryIndex(unittest.TestCase):
         self.assertEqual(manager.begin('too-many', roots), (None, None))
         self.assertEqual(changes.instances, [])
         owner, _ = manager.begin('many-paths', {'scope': self.base})
-        manager.finish(owner, 'snap', {(f'scope{i}', ''): self.base for i in range(257)}, install=False)
+        manager.finish(owner, 'snap', [(f'scope{i}', '') for i in range(257)])
         self.assertIsNone(manager.owner)
         self.assertTrue(all(handle.closed for handle in changes.instances))
 
         owner, dirty = manager.begin('snap', {'scope': self.base})
         self.assertIsNotNone(owner)
         self.assertIsNone(dirty)
-        self.assertEqual(manager.handles['scope'].recursive, True)
-        manager.handles['scope'].dirty = True
-        manager.finish(owner, 'snap', {('scope', ''): self.base}, install=False)
+        self.assertEqual(set(manager.handles), {'scope'})
+        manager.handles['scope'].dirty = {''}
+        manager.finish(owner, 'snap', [('scope', '')])
         self.assertIsNone(manager.owner, 'notification during install must invalidate the lease')
         self.assertTrue(all(handle.closed for handle in changes.instances))
 
         owner, _ = manager.begin('snap', {'scope': self.base})
         self.assertIsNotNone(owner)
-        self.assertEqual(manager.handles['scope'].recursive, True)
+        self.assertEqual(set(manager.handles), {'scope'})
         self.assertAlmostEqual(manager.deadline, 1120.0)
         self.assertAlmostEqual(manager.timer.interval, 60.0)
-        manager.finish(owner, 'snap', {('scope', ''): self.base}, install=False)
+        manager.finish(owner, 'snap', [('scope', '')])
         self.assertEqual(manager.key, 'snap')
 
         timer = manager.timer
@@ -266,14 +265,14 @@ class GalleryIndex(unittest.TestCase):
         self.assertTrue(all(handle.closed for handle in changes.instances))
 
         owner, _ = manager.begin('snap', {'scope': self.base})
-        manager.finish(owner, 'snap', {('scope', ''): self.base}, install=False)
+        manager.finish(owner, 'snap', [('scope', '')])
         old = list(manager.handles.values())
         clock.value = 1121.0
         owner, dirty = manager.begin('snap', {'scope': self.base})
         self.assertEqual(dirty, None, 'the 120 second deadline must force a metadata recheck')
         self.assertTrue(all(handle.closed for handle in old))
         self.assertAlmostEqual(manager.deadline, 1241.0)
-        manager.finish(owner, 'snap', {('scope', ''): self.base}, install=False)
+        manager.finish(owner, 'snap', [('scope', '')])
         self.assertEqual(manager.key, 'snap')
         manager.retire()
         self.assertEqual(manager.begin('snap', {'scope': self.base}), (None, None))
@@ -292,7 +291,7 @@ class GalleryIndex(unittest.TestCase):
         v0 = {name: g.version_for(path.lstat()) for name, path in paths.items()}
         first = self.quick()
         storage = first
-        self.assertEqual(set(manager.handles), {(scope, ''), (scope, 'sub')})
+        self.assertEqual(set(manager.handles), {scope})
 
         paths['a.png'].write_bytes(b'a1')
         os.utime(paths['a.png'], ns=(1_700_001_001_000_000_000,) * 2)
@@ -300,8 +299,7 @@ class GalleryIndex(unittest.TestCase):
         paths['b.png'].unlink()
         paths['sub/e.png'] = self.write('sub/e.png', b'e1', 1_700_001_002)
         v1e = g.version_for(paths['sub/e.png'].lstat())
-        for handle in manager.handles.values():
-            handle.dirty = True
+        manager.handles[scope].dirty = {'', 'sub'}
         second = self.quick()
         self.assertNotEqual(second, first)
         self.assertEqual(manager.key, second)
@@ -312,8 +310,7 @@ class GalleryIndex(unittest.TestCase):
         paths['sub/c.png'].unlink()
         paths['f.png'] = self.write('f.png', b'f2', 1_700_002_002)
         v2f = g.version_for(paths['f.png'].lstat())
-        for handle in manager.handles.values():
-            handle.dirty = True
+        manager.handles[scope].dirty = {'', 'sub'}
         third = self.quick()
         self.assertNotEqual(third, second)
         self.assertEqual(manager.key, third)
@@ -366,7 +363,7 @@ class GalleryIndex(unittest.TestCase):
         self.assertEqual(items(second)[0]['sub/generated.png'], version)
         self.assertEqual(items(second)[1], 4)
         self.assertEqual(manager.key, second)
-        self.assertGreaterEqual(len(changes.instances), 3)
+        self.assertEqual(len(changes.instances), 1)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows directory leases')
     def test_expired_large_snapshot_renews_existing_storage_without_rescan_or_rebuild(self):
@@ -402,8 +399,7 @@ class GalleryIndex(unittest.TestCase):
         first = self.quick()
         for index in range(3):
             self.write(f'new{index}.png', b'n', 1_700_000_010 + index)
-        for handle in manager.handles.values():
-            handle.dirty = True
+        manager.handles[self.default].dirty = {''}
         # Use a transparent wrapper so the count includes only completed scans.
         original = g._scan
         calls = []
@@ -428,7 +424,7 @@ class GalleryIndex(unittest.TestCase):
         self.write('a.png')
         self.write('b.png')
         first = self.quick()
-        manager.handles[(scope, '')].dirty = True
+        manager.handles[scope].dirty = {''}
         self.write('new/deep/e.png')
         second = self.quick()
         self.assertNotEqual(second, first)
@@ -443,9 +439,9 @@ class GalleryIndex(unittest.TestCase):
             self.assertEqual(self.quick(), second)
         self.assertEqual(entries.call_count, 3)
         self.assertEqual(manager.key, second)
-        self.assertEqual(set(manager.handles), {(scope, ''), (scope, 'new'), (scope, 'new/deep')})
+        self.assertEqual(set(manager.handles), {scope})
 
-        manager.handles[(scope, '')].dirty = True
+        manager.handles[scope].dirty = {''}
         shutil.rmtree(self.output / 'new')
         third = self.quick()
         self.assertNotEqual(third, second)
@@ -480,6 +476,134 @@ class GalleryIndex(unittest.TestCase):
         self.assertIsNone(manager.owner)
         self.assertIsNone(manager.timer)
         self.assertIsNone(manager.key)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory notifications')
+    def test_recursive_root_handle_allows_root_and_nested_directory_renames(self):
+        watch = self.watch_module()
+        manager = watch.IndexWatches()
+        self.set_value(watch, 'index_watches', manager)
+        self.addCleanup(manager.retire)
+        self.set_value(g, '_LEASE_MIN_FILES', 2)
+        self.write('a.png')
+        self.write('b.png')
+        self.write('sub/c.png')
+        self.write('sub/deep/d.png')
+        first = self.quick()
+        deadline = time.monotonic() + 3
+        while manager.key is None and time.monotonic() < deadline:
+            first = self.quick()
+            time.sleep(0.02)
+        self.assertEqual(set(manager.handles), {self.default})
+        self.assertEqual(manager.key, first)
+
+        parked = self.base / 'parked-output'
+        self.output.rename(parked)
+        with self.assertRaises(CliError) as found:
+            self.quick()
+        self.assertIn(found.exception.code, {'not_found', 'stale_root'})
+        parked.rename(self.output)
+        deadline = time.monotonic() + 3
+        restored = first
+        while time.monotonic() < deadline:
+            restored = self.quick()
+            if items(restored)[1] == 4 and manager.key == restored:
+                break
+            time.sleep(0.02)
+        self.assertEqual(items(restored)[1], 4)
+        self.assertEqual(manager.key, restored)
+
+        (self.output / 'sub').rename(self.output / 'renamed')
+        deadline = time.monotonic() + 3
+        moved = restored
+        while time.monotonic() < deadline:
+            moved = self.quick()
+            rows = items(moved)[0]
+            if items(moved)[1] == 4 and 'renamed/deep/d.png' in rows and 'sub/c.png' not in rows:
+                break
+            time.sleep(0.02)
+        self.assertEqual(items(moved)[1], 4)
+        self.assertIn('renamed/deep/d.png', items(moved)[0])
+        self.assertNotIn('sub/c.png', items(moved)[0])
+        deadline = time.monotonic() + 3
+        while manager.key != moved and time.monotonic() < deadline:
+            self.assertEqual(self.quick(), moved)
+            time.sleep(0.02)
+        self.assertEqual(set(manager.handles), {self.default})
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory notifications')
+    def test_unknown_paths_and_notification_overflow_reconcile_every_directory(self):
+        _, manager, _ = self.synthetic_watches()
+        self.set_value(g, '_LEASE_MIN_FILES', 2)
+        self.write('a.png', b'a0', 1_700_000_001)
+        self.write('b.png', b'b0', 1_700_000_002)
+        self.write('sub/c.png', b'c0', 1_700_000_003)
+        self.write('sub/deep/d.png', b'd0', 1_700_000_004)
+        first = self.quick()
+        win_directory = importlib.import_module(g.__package__ + '.win_directory')
+
+        self.write('a.png', b'a1', 1_700_001_001)
+        manager.handles[self.default].dirty = {'untracked-relative-path'}
+        original_entries = win_directory.entries
+        with patch.object(win_directory, 'entries', wraps=original_entries) as entries:
+            second = self.quick()
+            self.assertNotEqual(second, first)
+            self.assertEqual(items(second)[1], 4)
+            self.assertEqual(manager.key, second)
+            # An unknown event may name a renamed/new subtree, so the whole
+            # source scope is reconciled instead of opening an untrusted path.
+            self.assertEqual(entries.call_count, 3)
+
+        self.write('e.png')
+        manager.handles[self.default].dirty = {f'overflow-{index}' for index in range(257)}
+        third = self.quick()
+        self.assertNotEqual(third, second)
+        self.assertEqual(items(third)[1], 5)
+        self.assertEqual(manager.key, third)
+
+    def test_directory_changes_overflow_rejects_empty_buffer(self):
+        win_directory = importlib.import_module(g.__package__ + '.win_directory')
+        changes = object.__new__(win_directory.DirectoryChanges)
+        changes.handle = 42
+        changes.pending = win_directory._Overlapped()
+        changes.buffer = bytearray()
+
+        def completed(handle, operation, size, wait):
+            size._obj.value = 0
+            return 1
+
+        with patch.object(win_directory, '_result', completed):
+            with self.assertRaisesRegex(OSError, '溢出'):
+                changes.changed()
+        self.assertIsNone(changes.pending)
+
+    def test_directory_changes_close_cancels_and_waits_for_overlapped_result(self):
+        win_directory = importlib.import_module(g.__package__ + '.win_directory')
+        changes = object.__new__(win_directory.DirectoryChanges)
+        changes.handle = 42
+        changes.pending = win_directory._Overlapped()
+        calls = []
+
+        def cancel(handle, operation):
+            calls.append(('cancel', handle, bool(operation)))
+
+        def result(handle, operation, size, wait):
+            calls.append(('result', handle, bool(operation), wait))
+            return 1
+
+        def close(handle):
+            calls.append(('close', handle))
+
+        with patch.object(win_directory, '_cancel', cancel), \
+                patch.object(win_directory, '_result', result), \
+                patch.object(win_directory, '_close', close):
+            changes.close()
+        self.assertEqual(calls, [
+            ('cancel', 42, True),
+            ('result', 42, True, True),
+            ('close', 42),
+        ])
+        self.assertIsNone(changes.handle)
+        self.assertIsNone(changes.pending)
 
 
 if __name__ == '__main__':
