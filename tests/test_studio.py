@@ -46,9 +46,23 @@ class StudioTests(unittest.TestCase):
         (cls.output / 'album').mkdir(parents=True)
         (cls.output / 'album/test.png').write_bytes(sample_png())
         (cls.output / 'test.mp4').write_bytes(b'')
-        mock = patch.object(config, 'output_dir', return_value=cls.output)
-        mock.start()
-        cls.addClassCleanup(mock.stop)
+        cfg = config.load()
+        cfg['output_dir'] = str(cls.output)
+
+        def load():
+            return json.loads(json.dumps(cfg))
+
+        state_root = HOME / 'state'
+
+        def state(sub='', *, cfg=None):
+            path = state_root / sub
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
+        for mock in (patch.object(config, 'load', side_effect=load),
+                     patch.object(config, 'state_dir', side_effect=state)):
+            mock.start()
+            cls.addClassCleanup(mock.stop)
 
     def test_batch_stages_once_and_submits_each_caption(self):
         from agentbridge.services import batch, run_api

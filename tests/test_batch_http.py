@@ -24,6 +24,7 @@ LAN = 'fd00::42'
 BATCHES = '/api/batches'
 DETAIL = BATCHES + '?operation_id=op1'
 CONTROL = BATCHES + '/control'
+FLOW = '/api/batch/flow'
 EXIT = '/api/service/exit'
 EXIT_REQUEST = {'confirm': 'exit-bridge-studio'}
 
@@ -79,7 +80,7 @@ class BatchHTTPTests(unittest.TestCase):
             with connection.getresponse() as response:
                 raw = response.read()
                 self.assertEqual(response.status, status, (method, path, raw[:300]))
-                if path.startswith(BATCHES) and status == 200:
+                if path.startswith('/api/batch') and status == 200:
                     self.assertIn('no-store', response.getheader('Cache-Control', ''))
                 result = json.loads(raw)
         self.assertIs(result['ok'], error is None)
@@ -278,6 +279,40 @@ class BatchHTTPTests(unittest.TestCase):
         self.http(CONTROL, pause, origin=False, status=403, error='forbidden')
         self.assertFalse(self.http(DETAIL)['paused'])
         self.assertEqual(self.api.posts, [])
+
+    def test_automation_flow_registers_real_plugin_route_and_static_entry(self):
+        self.assertEqual(plugins.route_owner('POST', FLOW), 'batch')
+        routes = [(method, path, handler) for method, path, handler in plugins.all_routes()
+                  if path == FLOW]
+        self.assertEqual(len(routes), 1)
+        method, path, handler = routes[0]
+        self.assertEqual((method, path), ('POST', FLOW))
+        self.assertIs(handler.local_browser_only, True)
+        self.assertIs(handler.recheck_admin, True)
+        self.assertIs(handler.no_store, True)
+
+        self.assertEqual(self.http(FLOW, {'action': 'list'}), {'flows': [], 'runs': []})
+        self.http(FLOW, {'action': 'list'}, role='viewer', status=403, error='forbidden')
+        self.http(FLOW, {'action': 'list'}, origin=False, status=403, error='forbidden')
+        self.http(FLOW, {}, status=400, error='bad_param')
+        self.host.peer = LAN
+        try:
+            self.http(FLOW, {'action': 'list'}, status=403, error='forbidden')
+        finally:
+            self.host.peer = LOCAL
+
+        session = server._new_session('admin')
+        self.addCleanup(server._revoke_session, session)
+        with closing(HTTPConnection(*self.host.server_address, timeout=5)) as connection:
+            connection.request('GET', '/static/automation.js', headers={
+                'Cookie': server._cookie_header(session).split(';', 1)[0],
+                'Connection': 'close',
+            })
+            with connection.getresponse() as response:
+                body = response.read()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader('Content-Type'), 'text/javascript; charset=utf-8')
+        self.assertIn(b'window.MimiAutomation', body)
 
 
 if __name__ == '__main__':
