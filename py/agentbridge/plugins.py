@@ -1737,10 +1737,10 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         if target is not None:
             _retire_before_change(target, candidate)
         try:
-            if plugin_id not in permissions.OFFICIAL_PLUGINS:
+            # A restored package can have default_enabled=False regardless of
+            # its origin. Persist the explicit choice across refresh and upgrade.
+            if target is None and plugin_id not in permissions.CORE_PLUGINS:
                 _save_enabled(plugin_id)
-            elif plugin_id in disabled:
-                _write_disabled([pid for pid in disabled if pid != plugin_id])
             if candidate._worker is not None:
                 plugin_logs.clear_fault(plugin_id)
         except (OSError, ValueError, RuntimeError):
