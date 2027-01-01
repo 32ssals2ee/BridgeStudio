@@ -113,6 +113,7 @@ GROUPS['py/agentbridge/services'] += ' batch_flow.py batch_steps.py batch_post.p
 GROUPS['py/agentbridge/services'] += ' automation_files.py automation_resources.py'
 GROUPS['web/static'] += ' automation.js'
 GROUPS['tests'] += ' automation.test.cjs'
+GROUPS['tests'] += ' test_automation_flow.py test_automation_files.py test_automation_resources.py'
 GROUPS['web/static'] += ' batch-schedule.js'
 GROUPS['tests'] += ' test_batch_schedule.py'
 GROUPS['docs'] += ' batch-ledger.md'
