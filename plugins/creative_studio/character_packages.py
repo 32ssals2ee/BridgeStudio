@@ -143,6 +143,11 @@ def _build_package(doc, actor):
 
     links = actor.get('sharedWardrobe', {}).get('links', []) if isinstance(actor.get('sharedWardrobe'), dict) else []
     wanted = [link.get('setId') for link in links if isinstance(link, dict) and isinstance(link.get('setId'), str)]
+    default = actor.get('defaultChoice', {}).get('look', {})
+    if default.get('scope') == 'shared' and default['setId'] not in wanted:
+        copies = actor.get('sharedWardrobe', {}).get('sets', [])
+        if not any(item['id'] == default['setId'] for item in copies):
+            wanted.append(default['setId'])
     public_sets = doc.get('sharedWardrobe', {}).get('sets', []) if isinstance(doc.get('sharedWardrobe'), dict) else []
     public_by_id = {item['id']: item for item in public_sets}
     for set_id in wanted:
@@ -300,12 +305,18 @@ def _preview_ids(value, found=None):
     return result
 
 
-def _clear_missing_preset_preview(character):
+def _clear_missing_preset_preview(character, shared_sets):
     wardrobe = character.get('wardrobe')
     preset = wardrobe.get('preset') if isinstance(wardrobe, dict) else None
     if isinstance(preset, dict) and 'previewId' in preset:
         if preset['previewId'] not in _preview_ids(wardrobe):
             preset.pop('previewId', None)
+    choice = character.get('defaultChoice')
+    look = choice.get('look') if isinstance(choice, dict) else None
+    if isinstance(look, dict) and isinstance(look.get('previewId'), str):
+        source = [shared_sets, character.get('sharedWardrobe')] if look.get('scope') == 'shared' else wardrobe
+        if look['previewId'] not in _preview_ids(source):
+            look.pop('previewId')
 
 
 def _package_expressions(value):
@@ -344,10 +355,8 @@ def _remap(value, local, public, expressions):
         for key, child in value.items():
             if key == 'id' and isinstance(child, str):
                 result[key] = local.get(child, child)
-            elif key == 'setId' and isinstance(child, str):
+            elif key in ('setId', 'styleId', 'viewId', 'previewId') and isinstance(child, str):
                 result[key] = local.get(child, public.get(child, child))
-            elif key in ('styleId', 'viewId', 'previewId') and isinstance(child, str):
-                result[key] = local.get(child, child)
             elif key == 'expressionId' and isinstance(child, str) and child:
                 result[key] = expressions.get(child, child)
             else:
@@ -387,9 +396,9 @@ def _prepare_import(doc, package):
     require(len(shared_sets) <= 3000, '角色包公共服装款超过上限')
     expressions = _package_expressions(package.get('expressions', []))
     _strip_external_previews(character, missing)
-    _clear_missing_preset_preview(character)
     for item in shared_sets:
         _strip_external_previews(item, missing)
+    _clear_missing_preset_preview(character, shared_sets)
 
     source_id = ident(character.get('id'))
     source_title = text(character.get('title'), 256).strip()

@@ -1751,7 +1751,7 @@ test('workflow chat locks changes while binding and drops a closed turn before i
   assert.equal(last('textarea').value,'new chat');
 });
 
-const characterNodes=node=>[node,...(node.children||[]).filter(child=>typeof child!=='string').flatMap(characterNodes)];
+const characterNodes=node=>[node,...(node.children||[]).filter(child=>child&&typeof child==='object').flatMap(characterNodes)];
 const characterText=node=>typeof node==='string'?node:node.textContent??(node.children||[]).map(characterText).join(' ');
 const characterPlain=value=>JSON.parse(JSON.stringify(value));
 const characterFind=(root,predicate)=>characterNodes(root).find(predicate);
@@ -2155,7 +2155,8 @@ test('character LoRA links are opt-in on use, ride the inserted section and surv
 
   h.titled('岚').onclick();
   box=characterNodes(h.body()).find(node=>node.tag==='input'&&node.type==='checkbox');
-  assert.equal(box.checked,true);
+  assert.equal(box.checked,false,'the existing page paragraph keeps its opted-out LoRA choice');
+  box.checked=true;await box.onchange();
   await h.inModal('另插一段').onclick();
   await h.tick();
   const second=h.S.p.sections.at(-1);
@@ -2500,4 +2501,181 @@ test('character package export blocks hydrated resources beyond the asset limit'
   await h.inModal('导出角色包').onclick();
   assert.equal(downloads.length,0);
   assert.match(h.alert(),/1024|上限/);
+});
+
+test('character default choices save text outfits, opt out of linked LoRAs and guard replacement',async()=>{
+  const links=[{name:'set/hero.safetensors',strength:0.8,clipStrength:-0.2}];
+  const actor={id:'hero',title:'岚',traits:'银发',variants:{hair:['短发','长发']},clothes:['斗篷'],loraLinks:links};
+  const h=await characterHarness({characters:[actor],expressions:[{id:'smile',title:'微笑',text:'gentle smile'}]});
+  h.titled('岚').onclick();
+  let picks=h.selects();
+  for(const [index,value] of [[0,'长发'],[1,'斗篷'],[2,'smile']]){
+    picks[index].value=value;await picks[index].onchange();
+  }
+  let box=characterNodes(h.body()).find(node=>node.tag==='input'&&node.type==='checkbox');
+  box.checked=false;await box.onchange();
+  await h.inModal('设为默认搭配').onclick();
+  await h.tick();
+  const saved=h.S.doc.characters[0].defaultChoice;
+  assert.deepEqual(characterPlain(saved),{hair:'长发',clothes:'斗篷',expressionId:'smile',includeLoras:false});
+  assert.equal(h.saves.at(-1).label,'设置默认搭配');
+  assert.equal(h.modal().open,false);
+
+  h.titled('岚').onclick();
+  picks=h.selects();
+  assert.equal(picks[0].value,'长发');
+  assert.equal(picks[1].value,'斗篷');
+  assert.equal(picks[2].value,'smile');
+  box=characterNodes(h.body()).find(node=>node.tag==='input'&&node.type==='checkbox');
+  assert.equal(box.checked,false,'a saved opt-out must not silently include linked LoRAs');
+  await h.inModal('插入本页').onclick();
+  await h.tick();
+  const inserted=h.S.p.sections.at(-1);
+  assert.deepEqual(characterPlain(inserted.characterUse),{id:'hero',hair:'长发',clothes:'斗篷',expressionId:'smile'});
+  assert.equal(Object.hasOwn(inserted.characterUse,'loraLinks'),false);
+
+  h.titled('岚').onclick();
+  picks=h.selects();
+  picks[0].value='短发';await picks[0].onchange();
+  box=characterNodes(h.body()).find(node=>node.tag==='input'&&node.type==='checkbox');
+  box.checked=true;await box.onchange();
+  h.ctx.confirm=message=>{h.confirms.push(message);return false;};
+  await h.inModal('设为默认搭配').onclick();
+  await h.tick();
+  assert.match(h.confirms.at(-1),/替换「岚」的默认搭配/);
+  assert.equal(h.S.doc.characters[0].defaultChoice.hair,'长发');
+  h.ctx.confirm=()=>true;
+  await h.inModal('设为默认搭配').onclick();
+  await h.tick();
+  assert.deepEqual(characterPlain(h.S.doc.characters[0].defaultChoice),{hair:'短发',clothes:'斗篷',expressionId:'smile',includeLoras:true});
+  assert.equal(Object.hasOwn(h.S.doc.characters[0].defaultChoice,'loraLinks'),false,
+    'the default stores the opt-in; it reads the latest actor links when used');
+});
+
+test('character default choices reject removed sources and original roles route outfits to the wardrobe',async()=>{
+  const stale={id:'stale',title:'旧源',traits:'银发',variants:{hair:['短发']},clothes:['斗篷'],
+    defaultChoice:{hair:'已删发型',clothes:'旧斗篷',expressionId:'gone',includeLoras:false}};
+  const h=await characterHarness({characters:[stale]});
+  h.titled('旧源').onclick();
+  assert.ok(h.selects().some(node=>node.value==='已删发型'));
+  assert.ok(h.selects().some(node=>node.value==='gone'));
+  assert.match(h.body().children.map(characterText).join(' '),/已移除/);
+  const before=h.S.p.sections.length;
+  await h.inModal('插入本页').onclick();
+  assert.equal(h.S.p.sections.length,before);
+  assert.match(h.alert(),/已移除/);
+  await h.inModal('清除默认搭配').onclick();
+  await h.tick();
+  assert.equal(Object.hasOwn(h.S.doc.characters[0],'defaultChoice'),false);
+  assert.equal(h.saves.at(-1).label,'清除默认搭配');
+
+  const oc={id:'oc-a',title:'原创甲',oc:true,defaultChoice:{look:{setId:'set-a',styleId:'style-a',
+    viewId:'view-a',previewId:'pv-a'},includeLoras:false}};
+  const shared={id:'pub-a',title:'公共乙',oc:false,defaultChoice:{look:{scope:'shared',setId:'set-s',
+    styleId:'style-s',previewId:'pv-s'},includeLoras:true}};
+  const copy={id:'copy-a',title:'独立副本丙',oc:false,defaultChoice:{look:{scope:'shared',setId:'set-c',
+    viewId:'view-c'},includeLoras:false}};
+  const w=await characterHarness({characters:[oc,shared,copy]});
+  const calls=[];
+  w.ctx.openCloset=(...args)=>{calls.push(args);};
+  for(const title of ['原创甲','公共乙','独立副本丙'])w.titled(title).onclick();
+  assert.equal(calls.length,3);
+  assert.equal(calls[0][0].id,'oc-a');
+  assert.deepEqual(characterPlain(calls[0][2]),oc.defaultChoice.look);
+  assert.equal(calls[0][3],undefined);
+  assert.equal(calls[0][4],false);
+  assert.equal(calls[1][0].id,'pub-a');
+  assert.equal(calls[1][2].scope,'shared');
+  assert.equal(calls[1][4],true);
+  assert.equal(calls[2][0].id,'copy-a');
+  assert.deepEqual(characterPlain(calls[2][2]),copy.defaultChoice.look);
+  assert.equal(calls[2][4],false);
+});
+
+test('multi-character templates preserve order, dual weights, fragments and safe undo after sources vanish',async()=>{
+  const aLinks=[{name:'cast/a.safetensors',strength:0.75,clipStrength:0.25}];
+  const bLinks=[{name:'cast/b.safetensors',strength:1.1,clipStrength:-0.4}];
+  const actors=[{id:'a',title:'甲',traits:'甲特征',clothes:[],loraLinks:aLinks},
+    {id:'b',title:'乙',traits:'乙特征',clothes:['斗篷'],loraLinks:bLinks}];
+  const h=await characterHarness({characters:actors});
+  h.S.p.sections=[
+    {id:'keep',title:'正文',text:'开头',locked:true},
+    {id:'fa',title:'角色 · 甲',text:'甲, 手改正文',characterUse:{id:'a',hair:'长发',loraLinks:aLinks}},
+    {id:'fb0',fragment:'joined',title:'角色 · 乙',text:'乙前',characterUse:{id:'b',negative:'随装反向',expressionId:'gone',loraLinks:bLinks}},
+    {id:'fb1',fragment:'joined',text:'乙后'},
+  ];
+  await h.ctx.library();
+  const saveTemplate=async name=>{
+    h.visible('多人模板').onclick();
+    h.field('多人模板名称').value=name;
+    await h.inModal('保存本页角色').onclick();
+    await h.tick();
+  };
+  await saveTemplate('第一组');
+  assert.equal(h.S.doc.castTemplates.length,1);
+  const first=structuredClone(characterPlain(h.S.doc.castTemplates[0]));
+  assert.deepEqual(first.rows.map(row=>row.characterUse.id),['a','b'],'non-character sections are skipped and order is kept');
+  assert.equal(first.rows[0].text,'甲, 手改正文');
+  assert.equal(first.rows[1].text,'乙前乙后','partial-lock fragments are captured together');
+  assert.deepEqual(first.rows[1].characterUse.loraLinks,bLinks);
+  assert.equal(first.rows[1].characterUse.negative,'随装反向');
+  assert.equal(first.rows[1].characterUse.expressionId,'gone');
+
+  h.S.p.sections.find(section=>section.id==='fa').text='甲, 覆盖前';
+  const savedBefore=h.saves.length;
+  h.visible('多人模板').onclick();
+  h.ctx.confirm=message=>{h.confirms.push(message);return false;};
+  h.field('多人模板名称').value='第一组';
+  await h.inModal('保存本页角色').onclick();
+  assert.equal(h.saves.length,savedBefore,'cancel keeps the stored template and open dialog');
+  assert.match(h.confirms.at(-1),/覆盖多人模板「第一组」/);
+  h.ctx.confirm=()=>true;
+  await h.inModal('保存本页角色').onclick();
+  await h.tick();
+  assert.equal(h.S.doc.castTemplates.length,1);
+  assert.equal(h.S.doc.castTemplates[0].id,first.id);
+  assert.equal(h.S.doc.castTemplates[0].rows[0].text,'甲, 覆盖前');
+  assert.equal(h.saves.at(-1).label,'更新多人模板');
+
+  h.S.p.sections.find(section=>section.id==='fa').text='甲, 第二组';
+  await saveTemplate('第二组');
+  assert.deepEqual(characterPlain(h.S.doc.castTemplates.map(item=>item.title)),['第一组','第二组']);
+  assert.equal(h.S.doc.castTemplates[0].id,first.id);
+  assert.equal(h.saves.at(-1).label,'新增多人模板');
+  const beforeApply=h.S.p.sections.length;
+
+  h.S.doc.characters=[];
+  await h.ctx.library();
+  h.visible('多人模板').onclick();
+  assert.match(h.body().children.map(characterText).join(' '),/角色已移除，将按保存的快照插入/);
+  await h.inModal('追加到本页').onclick();
+  await h.tick();
+  await h.ctx.flush();
+  const appended=h.S.p.sections.slice(beforeApply);
+  assert.equal(appended.length,2);
+  assert.deepEqual(characterPlain(appended.map(section=>section.text)),['甲, 覆盖前','乙前乙后']);
+  assert.deepEqual(characterPlain(appended[0].characterUse.loraLinks),aLinks);
+  assert.deepEqual(characterPlain(appended[1].characterUse.loraLinks),bLinks);
+  assert.equal(appended[1].characterUse.negative,'随装反向');
+  assert.equal(h.saves.at(-1).label,'应用多人模板');
+  const prior=h.saves.filter(item=>item.doc?.series?.[0]?.pages?.[0]);
+  assert.ok(prior.some(item=>item.doc.series[0].pages[0].sections.length===beforeApply),
+    'the preceding saved revision remains available as the history snapshot');
+
+  const original=appended[0].text;
+  appended[0].text='手改后不可覆盖';
+  await h.visible('撤销应用多人模板').onclick();
+  await h.tick();
+  assert.equal(h.S.p.sections.length,beforeApply+2);
+  assert.match(h.toast(),/已变化|已锁定/);
+  appended[0].text=original;
+  appended[1].locked=true;
+  await h.visible('撤销应用多人模板').onclick();
+  await h.tick();
+  assert.equal(h.S.p.sections.length,beforeApply+2);
+  assert.match(h.toast(),/已变化|已锁定/);
+  appended[1].locked=false;
+  await h.visible('撤销应用多人模板').onclick();
+  await h.tick();
+  assert.equal(h.S.p.sections.length,beforeApply);
 });

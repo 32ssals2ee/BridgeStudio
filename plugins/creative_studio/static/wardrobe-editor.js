@@ -1,14 +1,15 @@
 import {features, mountWardrobe, previewNode, resolveLook} from './wardrobe.js';
 
-export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,save,insertSection,tagsOf}) {
+export function openWardrobe(root,{doc,page,actor,target,initial,tab,includeLoras,current,save,insertSection,tagsOf,saveDefault,textChoice}) {
   const expressions = doc.expressions || [];
   const sharedWardrobe = doc.sharedWardrobe || {};
   const targets = item=>item.id ? page.sections.filter(s=>s.characterUse?.id===item.id) : [];
   const previous = item=>targets(item).find(s=>s===target) || targets(item).at(-1);
-  function browse(item,selection,tab) {
+  function browse(item,selection,tab,include) {
     current();
+    const existing=item && previous(item)?.characterUse;
     mountWardrobe(root,{characters:doc.characters,expressions,actorId:item?.id,tab,sharedWardrobe,
-      initial:selection || (item && previous(item)?.characterUse.look),actions});
+      initial:selection || existing?.look,includeLoras:include ?? (existing && !!existing.loraLinks?.length),actions});
   }
   function actions(choice) {
     const {actor:item,outfit,style,view,look,positive,negative,tab,link,loraLinks} = choice;
@@ -48,7 +49,10 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
       add(last?'穿戴到本页角色':'穿戴到本页',()=>wear(last),false,true);
       if(last)add('另插一段',()=>wear(null));
       add('送创作台',send);
+      if(saveDefault)add('设为默认搭配',()=>saveDefault(item,{look,includeLoras:!item.loraLinks?.length || !!loraLinks}));
     }
+    if(item.defaultChoice && saveDefault)add('清除默认搭配',()=>saveDefault(item,null),true);
+    if(item.id && textChoice)add('文字搭配',()=>textChoice(item,last,!!loraLinks),true);
     async function send() {
       current();
       await flush();
@@ -69,7 +73,7 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
       delete updated.preset;
       return save(item,updated,'清除默认展示',look);
     },true);
-    const back = ()=>browse(item,look,tab);
+    const back = ()=>browse(item,look,tab,!!loraLinks);
     function edit(kind,create=false,seed=null) {
       current();
       editLayer(root,choice,kind,create,{doc,expressions,save,tagsOf,current,back,seed});
@@ -106,7 +110,7 @@ export function openWardrobe(root,{doc,page,actor,target,initial,tab,current,sav
     }
     return controls;
   }
-  browse(actor,initial,tab);
+  browse(actor,initial,tab,includeLoras);
 }
 
 function editLayer(root,selection,kind,create,{doc,expressions,save,tagsOf,current,back,seed}) {
