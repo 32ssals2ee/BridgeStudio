@@ -243,6 +243,21 @@
       body.append(row);
       if (item.status === 'completed' && output.type === 'output' && output.kind === 'image') {
         images.add(new Option((i + 1) + ' · ' + path, i));
+        // When the history service supplies its multi-image viewer, it owns these actions.
+        if (Array.isArray(item.originals)) continue;
+        row.append(button('归档并查看原图', async () => {
+          checkTarget(item);
+          const originals = await import('/static/original-storage.js');
+          const record = await originals.archive(item.job_id, i);
+          checkTarget(item);
+          message('原图已归档');
+          if ($('#shelfLightbox').open) window.MediaShelf.close();
+          const src = originals.imageURL(record);
+          if (window.StudioImages.view) {
+            return window.StudioImages.view([{src, title:output.filename, work_id:record.work_id}]);
+          }
+          return window.StudioImages.open(src, output.filename);
+        }));
       }
     }
     if (images.options.length) {

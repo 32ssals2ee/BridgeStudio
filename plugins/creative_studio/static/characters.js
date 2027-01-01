@@ -3,6 +3,7 @@ const variantLabels = {hair:'发型', age:'年龄状态', accessories:'装饰', 
 const undoByProject = new WeakMap();
 const tagsOf = value=>[...new Set(value.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean))];
 const searchable = actor=>[actor.title,actor.alias,actor.ip,actor.traits,actor.info,actor.category,...(actor.tags || [])];
+const linkedModels = actor=>actor.loraLinks?.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n');
 
 function portrait(actor,large=false) {
   const frame=el('div',large?'actorPortrait enlarged':'actorPortrait');
@@ -46,7 +47,8 @@ function cardActions(actor) {
 function viewProfile(actor) {
   const profile=el('div','actorProfile',portrait(actor,true));
   const fields=[['角色类型',actor.oc?'原创角色（OC）':'普通角色'],['分类',actor.category],['标签',actor.tags?.join('、')],
-    ['别名',actor.alias],['所属作品',actor.ip],['简介',actor.info],['固定特征',actor.traits],['LoRA',actor.lora]];
+    ['别名',actor.alias],['所属作品',actor.ip],['简介',actor.info],['固定特征',actor.traits],
+    ['关联 LoRA',linkedModels(actor)],['LoRA 备注',actor.lora]];
   for(const [label,value] of fields) {
     if(value)profile.append(el('div','actorFact',hint(label),el('span','',value)));
   }
@@ -204,7 +206,7 @@ async function undoAction(doc,undo) {
   }
 }
 
-function recordActions(key,original,build,extra=[]) {
+function recordActions(key,original,build,extra=[],prepare) {
   const doc = S.doc, previous = doc[key];
   const kind = key==='characters'?'角色':'表情';
   const save = btn('保存',()=>commit(false),'primary');
@@ -222,6 +224,12 @@ function recordActions(key,original,build,extra=[]) {
       if(key==='characters')syncForms(items,original.id,new Set());
       label = '删除'+kind;
     } else {
+      if(prepare) {
+        save.disabled = remove.disabled = true;
+        try {await prepare();}
+        finally {save.disabled = remove.disabled = false;}
+        if(!save.isConnected || !modal.open || doc!==S.doc || previous!==doc[key])throw Error('角色库已变化，请重新打开');
+      }
       const draft = build();
       draft.title = draft.title?.trim();
       if(!draft.title)throw Error('请填写'+kind+'名称');
@@ -292,7 +300,7 @@ function editCharacter(actor) {
   };
   forms.hidden = !draft.oc;
   const oc = check('原创角色（OC）',draft.oc,on=>{draft.oc=on;forms.hidden=!on;});
-  const fields = [['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','固定特征'],['lora','LoRA 名称与权重']];
+  const fields = [['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','固定特征'],['lora','LoRA 备注（仅记录文字）']];
   const inputs = fields.map(([key,label])=>el('label','characterField',label,
     field(draft[key],label,value=>draft[key]=value,key==='title'?'text':'area')));
   const choices = {};
@@ -323,6 +331,13 @@ function editCharacter(actor) {
       loading = false;
     }
   }));
+  const modelBox = el('div','characterLoras');
+  let prepareLinks;
+  async function loadModels() {
+    const {editLinks}=await import('./character-loras.js');
+    if(modelBox.isConnected && modal.open)prepareLinks=editLinks(modelBox,draft);
+  }
+  modelBox.append(btn('关联 LoRA',loadModels));
   const actions = recordActions('characters',actor,()=>{
     if(loading)throw Error('请等待参考图读取完成');
     const variants = {};
@@ -345,10 +360,16 @@ function editCharacter(actor) {
       next.wardrobe = {sets};
     }
     return next;
-  },[thumbnail,attach]);
+  },[thumbnail,attach],async()=>{
+    if(!prepareLinks)return;
+    modelBox.inert=true;
+    try {await prepareLinks();}
+    finally {modelBox.inert=false;}
+  });
   dialog('角色资料',el('div','characterOptions',...inputs.slice(0,4),el('label','','角色分类',category),el('label','','标签',tags)),oc,forms,inputs[4],
     el('strong','','可变特征'),hint('每行一个选项，调用角色时按需选择。'),variants,
-    el('label','characterField','文字服装',outfits),inputs[5],actions);
+    el('label','characterField','文字服装',outfits),modelBox,inputs[5],actions);
+  if(draft.loraLinks?.length)run(loadModels)();
 }
 
 function insertSection(rowData,target,previousText,label) {
@@ -428,6 +449,12 @@ function useCharacter(actor,selected) {
   const faces = expressions || [];
   const previous = target?.characterUse || {};
   const choice = {id:actor.id};
+  const links=actor.loraLinks;
+  function includeLinks(on) {
+    if(on)choice.loraLinks=structuredClone(links);
+    else delete choice.loraLinks;
+  }
+  if(links?.length)includeLinks(true);
   const inputs = el('div','characterOptions');
   const preview = el('pre','');
   const missing = new Set();
@@ -508,12 +535,13 @@ function useCharacter(actor,selected) {
   async function sendCharacter() {
     const text=checkChoice();
     await flush();
-    const info=await bridge.request('creative.inspect',{});
-    if(text!==checkChoice())throw Error('角色选择已变化，请重新确认');
-    if(!confirm('将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？'))return;
+    const selected=choice.loraLinks;
     const character={actorId:actor.id,rev:S.rev,choice:{...choice}};
-    await bridge.request('creative.fill',{ticket:info.ticket,text,negative:'',character});
-    if(preview.isConnected)modal.close();
+    const info=await bridge.request('creative.inspect',{characterLoras:!!selected});
+    const sent=await fillCharacter(info,{text,negative:'',character},selected,()=>{
+      if(character.rev!==S.rev || text!==checkChoice() || selected!==choice.loraLinks)throw Error('角色选择已变化，请重新确认');
+    },'将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？');
+    if(sent && preview.isConnected)modal.close();
   }
   const actions = row(btn(actor.oc?'服装':'公共搭配',()=>openCloset(actor,target)),
     target?btn('更新本页角色',()=>apply(true),'primary'):null,
@@ -521,7 +549,8 @@ function useCharacter(actor,selected) {
     btn('送创作台',sendCharacter),btn('加入系列设定',addNotes),btn('编辑',()=>editCharacter(actor)));
   const details = [picture.src && picture,summary && hint(summary),choose,
     previous.look && hint('此段已穿戴服装。点「'+(actor.oc?'服装':'公共搭配')+'」调整搭配，更新下方文字组合会卸下该套装。'),inputs,status,
-    hint('本页提示词'),preview,actor.lora && hint(actor.lora),actions];
+    hint('本页提示词'),preview,links?.length && check('带入关联 LoRA',true,includeLinks),
+    links?.length && el('pre','',linkedModels(actor)),actor.lora && hint('LoRA 备注 · '+actor.lora),actions];
   dialog(actor.title,...details.filter(Boolean));
 }
 

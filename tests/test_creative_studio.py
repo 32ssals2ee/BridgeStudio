@@ -891,5 +891,204 @@ class Creative(unittest.TestCase):
             self.assertEqual(after['doc'], before['doc'])
 
 
+class CharacterLoraAcceptance(unittest.TestCase):
+    def test_links_round_trip_projection_and_atomic_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ws.Store(Path(tmp))
+            state = store.state()
+            doc = state["doc"]
+            links = [
+                dict(name="set/a/shared.safetensors", strength=0.85, clipStrength=-0.1),
+                dict(name="set/b/shared.safetensors", strength=-1.25, clipStrength=0),
+            ]
+            doc["characters"] = [dict(
+                id="hero", title="角色", oc=True, category="", tags=[], formIds=[],
+                traits="银发", clothes=[], lora="旧备注留档", loraLinks=links)]
+            use = [dict(name="use/a.safetensors", strength=0.5, clipStrength=0.25)]
+            doc["series"][0]["pages"][0]["sections"][0]["characterUse"] = {
+                "id": "hero", "loraLinks": use}
+            store.save({"rev": state["rev"], "doc": doc, "label": "关联 LoRA"})
+            reopened = ws.Store(Path(tmp))
+            persisted = reopened.state()["doc"]
+            self.assertEqual(persisted["characters"][0]["loraLinks"], links)
+            self.assertEqual(persisted["characters"][0]["lora"], "旧备注留档")
+            self.assertEqual(
+                persisted["series"][0]["pages"][0]["sections"][0]["characterUse"]["loraLinks"],
+                use)
+            projected = reopened.wardrobe({})["characters"][0]
+            self.assertEqual(projected["loraLinks"], links)
+            self.assertEqual(projected["lora"], "旧备注留档")
+
+            invalid = [
+                lambda d: d["characters"][0].update(loraLinks=None),
+                lambda d: d["characters"][0].update(loraLinks=[
+                    links[0], dict(links[0], name="SET\\A\\SHARED.safetensors")]),
+                lambda d: d["characters"][0].update(loraLinks=[
+                    dict(links[0], name="../escape.safetensors")]),
+                lambda d: d["characters"][0].update(loraLinks=[
+                    dict(links[0], strength=float("nan"))]),
+                lambda d: d["characters"][0].update(loraLinks=links * 65),
+                lambda d: d["series"][0]["pages"][0]["sections"][0]["characterUse"].update(
+                    loraLinks=[dict(use[0], clipStrength=float("inf"))]),
+            ]
+            for mutate in invalid:
+                with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as bad_tmp:
+                    bad = ws.Store(Path(bad_tmp))
+                    state = bad.state()
+                    state["doc"]["characters"] = [dict(
+                        id="hero", title="角色", oc=True, clothes=[], lora="旧备注")]
+                    state["doc"]["series"][0]["pages"][0]["sections"][0]["characterUse"] = {
+                        "id": "hero"}
+                    mutate(state["doc"])
+                    before = bad.state()
+                    with self.assertRaises(CliError):
+                        bad.save(state)
+                    self.assertEqual(bad.state(), before)
+
+    def test_catalog_uses_live_scope_exact_names_and_remote_flag(self):
+        from plugins.creative_studio import character_loras
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            primary, extra, downloads = base / "primary", base / "extra", base / "downloads"
+            for path in (primary / "cat/a.safetensors", primary / "dup/shared.safetensors",
+                         extra / "loras/dup/shared.safetensors",
+                         extra / "loras/extra-only.safetensors"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+            cfg = dict(
+                active_instance="local", comfy_url="http://127.0.0.1:8188",
+                comfy_dir=str(base / "comfy"), comfy_lora_dir=str(primary),
+                extra_model_dirs=[str(extra)], shared_model_dirs=[], remote=False, ssh={},
+                download_dirs=[str(downloads)])
+            responses = {
+                cfg["comfy_url"]: [
+                    "cat/a.safetensors", "cat/b.safetensors",
+                    "dup/shared.safetensors", "remote/r.safetensors"],
+            }
+
+            class FakeComfy:
+                def __init__(self, base_url, timeout=3):
+                    self.base_url = base_url
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_):
+                    return False
+                def get(self, path):
+                    self.path = path
+                    result = responses[self.base_url]
+                    if isinstance(result, Exception):
+                        raise result
+                    return list(result)
+
+            def run(payload, current=cfg):
+                with patch.object(character_loras.config, "load", return_value=current), \
+                        patch.object(character_loras, "ComfyClient", FakeComfy):
+                    return character_loras.catalog(payload)
+
+            names = [
+                "remote/r.safetensors", "cat/b.safetensors", "dup/shared.safetensors",
+                "cat/missing.safetensors", "CAT\\A.SAFETENSORS"]
+            result = run(dict(instance="local", query="", offset=0, names=names))
+            self.assertFalse(result["remote"])
+            self.assertEqual(result["count"], 4)
+            self.assertEqual(result["states"], [
+                "available", "available", "ambiguous", "missing", "missing"])
+            self.assertEqual(result["items"][2],
+                             {"name": "dup/shared.safetensors", "status": "ambiguous"})
+            self.assertNotEqual(character_loras.scope(cfg),
+                                character_loras.scope({**cfg, "download_dirs": []}))
+
+            with patch.object(character_loras.config, "load",
+                              side_effect=[cfg, {**cfg, "download_dirs": []}]), \
+                    patch.object(character_loras, "ComfyClient", FakeComfy):
+                with self.assertRaises(CliError) as caught:
+                    character_loras.catalog(dict(instance="local", names=[]))
+            self.assertEqual(caught.exception.code, "conflict")
+
+            responses[cfg["comfy_url"]] = CliError("comfy_timeout", "offline")
+            offline = run(dict(instance="local", query="", offset=0, names=[]))
+            self.assertEqual(offline["source"], "local")
+            self.assertEqual(offline["count"], 3)
+
+            for label, change in (
+                ("remote", dict(comfy_url="http://192.0.2.10:8188", remote=True)),
+                ("tunnel", dict(remote=False, ssh={"host": "example"})),
+            ):
+                current = {**cfg, "active_instance": label, **change}
+                responses[current["comfy_url"]] = ["remote/r.safetensors"]
+                remote = run(dict(instance=label, names=["remote/r.safetensors"]), current)
+                self.assertTrue(remote["remote"], label)
+
+    def test_prepared_pages_keep_independent_character_loras(self):
+        from plugins.creative_studio import character_loras
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = ws.Store(base / "state")
+            state = store.state()
+            doc = state["doc"]
+            series = doc["series"][0]
+            first = series["pages"][0]
+            second = ws.blank()["series"][0]["pages"][0]
+            series["pages"].append(second)
+            first["sections"][0]["text"], second["sections"][0]["text"] = "sky", "cloud"
+            doc["characters"] = [dict(
+                id="hero", title="角色", oc=True, clothes=[],
+                loraLinks=[dict(name="set/a.safetensors", strength=.85, clipStrength=-.1)])]
+            first["sections"][0]["characterUse"] = {
+                "id": "hero",
+                "loraLinks": [dict(name="set/a.safetensors", strength=.85, clipStrength=-.1)]}
+            second["sections"][0]["characterUse"] = {
+                "id": "hero",
+                "loraLinks": [dict(name="set/b.safetensors", strength=.35, clipStrength=.65)]}
+            rev = store.save({"rev": state["rev"], "doc": doc})["rev"]
+            api = base / "demo.api.json"
+            api.write_text(json.dumps({
+                "1": {"class_type": "TextEncode", "inputs": {"text": ""}},
+                "2": {"class_type": "LoraLoader (LoraManager)", "inputs": {"loras": []}},
+            }), encoding="utf-8")
+            spec = dict(
+                id="demo", api_file=api.name, _file=str(base / "demo.json"),
+                prompt_slot="text", defaults={}, fields=[
+                    dict(key="text", type="textarea", node="1", input="text"),
+                    dict(key="moss", type="loras", node="2", input="loras")])
+            cfg = dict(
+                active_instance="local", comfy_url="http://127.0.0.1:8188",
+                comfy_dir="", comfy_lora_dir="", extra_model_dirs=[],
+                shared_model_dirs=[], remote=False, ssh={}, download_dirs=[])
+            existing = dict(name="base.safetensors", strength=1, clipStrength=1, active=True)
+            rows = [
+                [dict(name="set/a.safetensors", strength=.85, clipStrength=-.1, active=True)],
+                [dict(name="set/b.safetensors", strength=.35, clipStrength=.65, active=True)]]
+            models = dict(
+                scope=character_loras.scope(cfg), target=["moss", "2", "loras"],
+                stack=[existing], additions=rows)
+            sent = []
+
+            def submit_capability(capability, payload, plugin=None):
+                sent.append(payload)
+                return {"result": {"prompt_id": "pid" + str(len(sent))}}
+
+            service = jobs.Jobs(store)
+            with patch.object(jobs.registry, "_wf_dir", return_value=base), \
+                    patch.object(jobs.registry, "load_all", return_value={}), \
+                    patch.object(jobs.registry, "get", return_value=spec), \
+                    patch.object(jobs.run_api, "submission_target",
+                                 return_value=("local", "http://127.0.0.1:9")), \
+                    patch.object(jobs.plugins, "call_capability",
+                                 side_effect=submit_capability), \
+                    patch.object(character_loras.config, "load", return_value=cfg):
+                service.prepare(dict(
+                    id="pages", confirm=True, workflow="demo", rev=rev, mode="写词",
+                    params={"text": "sky"}, negative_target=None, previous=None, models=models,
+                    items=[dict(id="pa", page=first["id"]), dict(id="pb", page=second["id"])]))
+                for token, page in (("pa", first), ("pb", second)):
+                    result = service.submit(dict(
+                        id=token, page=page["id"], plan="pages", confirm=True,
+                        workflow="demo", rev=rev, prompt=None, layout=None))
+                    self.assertEqual(result["status"], "queued")
+            self.assertEqual(sent[0]["params"]["moss"], [existing] + rows[0])
+            self.assertEqual(sent[1]["params"]["moss"], [existing] + rows[1])
+
+
 if __name__=='__main__':
     unittest.main()

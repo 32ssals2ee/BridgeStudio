@@ -554,6 +554,22 @@ window.MimiDraft=(()=>{
     const updates={};
     for(const [key,group] of entries){
       if(!editable.has(key)) throw Error('当前 LoRA 组不可用或映射已变化，请重新预览');
+      if(isMap(group) && Object.hasOwn(group,'append')){
+        const current=state.loraDrafts[key];
+        if(Object.keys(group).length!==1 || !Array.isArray(group.append) || !group.append.length)
+          throw Error('请单独提供要追加的 LoRA');
+        if(current.active===false || editable.get(key).lora_model_only)
+          throw Error('请选择已启用且支持双权重的 LoRA 组');
+        const additions=checkedLoraStack(group.append);
+        if(current.stack.length+additions.length>128)throw Error('每组最多 128 条 LoRA');
+        // 只继承编辑器内的版本、来源与触发词，外部追加不能构造这些元数据。
+        for(const item of group.append){
+          if(Object.hasOwn(item,'trigger') || Object.hasOwn(item,'version') ||
+             unsafeNumber(item.strength) || unsafeNumber(item.clipStrength))throw Error('请核对追加的 LoRA 行');
+        }
+        updates[key]={...loraGroupMetadata(current),stack:[...current.stack,...additions],dirty:true};
+        continue;
+      }
       if(!isMap(group) || !Object.hasOwn(group,'stack') ||
          Object.keys(group).some(name=>name!=='stack' && !loraMetadataKeys.includes(name))) throw Error('LoRA 组格式无效');
       const stack=checkedLoraStack(group.stack);

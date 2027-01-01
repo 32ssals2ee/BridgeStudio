@@ -116,10 +116,11 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
   query.setAttribute('aria-label',query.placeholder);
   query.oninput = ()=>{filter();};
   root.replaceChildren(head,tabs,filters,query,catalog,more,note,detail);
-  let actor, sets, category, tag, look, limit, active, links, linkedOnly;
+  let actor, sets, category, tag, look, limit, active, links, linkedOnly, includeLinks;
   const selectionFor = set=>active==='oc' ? {setId:set.id} : {scope:'shared',setId:set.id};
   const resolve = choice=>resolveLook(actor,choice,expressions,sharedWardrobe);
   function switchActor(next,saved,requested=active) {
+    if(actor!==next)includeLinks=!!next.loraLinks?.length;
     actor = next;
     const copies = actor.sharedWardrobe?.sets || [];
     const catalogSets = sharedWardrobe?.sets || [];
@@ -303,12 +304,20 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
       if(legacy)detail.append(node('small','hint','旧档编号 · '+legacy));
       detail.append(node('pre','',result.positive));
       if(result.negative)detail.append(node('pre','','反向 · '+result.negative));
+      if(actor.loraLinks?.length) {
+        const toggle=node('input','');
+        toggle.type='checkbox';
+        toggle.checked=includeLinks;
+        toggle.onchange=()=>{includeLinks=toggle.checked;drawDetail();};
+        detail.append(node('label','',toggle,'带入关联 LoRA'),node('pre','',actor.loraLinks.map(item=>
+          item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n')));
+      }
     }
     if(look.setId && missing.length)detail.append(node('div','hint',missing.join('、')+'已移除，请重新选择。'));
     const toolbar = line();
     const error = node('div','lookError');
     error.setAttribute('role','alert');
-    const selection = {actor,look:{...look},tab:active,...result};
+    const selection = {actor,look:{...look},tab:active,...result,loraLinks:includeLinks?actor.loraLinks:undefined};
     const groups = new Map();
     for(const {title,run,primary,edit,group} of actions(selection)) {
       const action = button(title,async()=>{
