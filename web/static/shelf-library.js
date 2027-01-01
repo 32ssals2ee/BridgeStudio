@@ -222,6 +222,13 @@
     const [scope,relative] = jump.parts;
     return readItem({source:jump.type, scope, relative});
   };
+  window.openIndexedImage = (row, scope) => {
+    const panels = window.agentBridgePanels;
+    if (!panels?.localAdmin?.() || !panels.list().some(panel=>panel.id==='intake')) return;
+    const item = indexedItem(row, scope);
+    if (!visible()) panels.openTab('gal');
+    if (visible()) return readItem(item);
+  };
   // Object URLs on mounted thumbnails expire when the virtual window moves.
   // Keep the filtered group's source identities for paging and comparison.
   function previewRow(item) {

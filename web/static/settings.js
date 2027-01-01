@@ -508,7 +508,7 @@ $('#feOpenToolflow').onclick = () => {
   const sections = [
     ['常规', ['envHealthCard','instanceManagerCard','gitMirrorCard','experience','themePicker','updateCard']],
     ['工作流与模型', ['defWfSel','lmToggle','feOpenToolflow']],
-    ['图库', ['shortcutCard']],
+    ['快捷键', ['shortcutCard']],
     ['原图存储', ['originalStorage']],
     ['插件与账号', ['pluginManageCard','pluginSettingsCard','civitaiAccountCard']],
     ['维护', ['cfgBox','devToggle']]
