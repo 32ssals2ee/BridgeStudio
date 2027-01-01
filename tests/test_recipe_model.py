@@ -20,6 +20,31 @@ def recipe(*members, **fields):
 
 
 class RecipeModelTests(unittest.TestCase):
+    def test_group_versions_are_ordered_optional_and_independent_of_member_versions(self):
+        first = dict(stage='k2', version='k2-1', loras=[A])
+        empty = dict(stage='moss', active=False, version='ink-1', loras=[])
+        source = recipe(groups=[first, empty])
+        info = analyze(source, strict=True)
+        self.assertTrue(info['exact'])
+        self.assertEqual(info['group_versions'], ['k2-1', 'ink-1'])
+        adjusted = recipe(groups=[dict(first, loras=[dict(A, clip_weight=-.375)]), empty])
+        self.assertEqual(compare(source, adjusted)['relation'], 'weight')
+        for groups in ([dict(first, version='k2-2'), empty], [first, dict(empty, version='ink-2')],
+                       [dict(stage='k2', loras=[A]), empty]):
+            other = recipe(groups=groups)
+            changed = analyze(other, strict=True)
+            self.assertTrue(changed['exact'])
+            self.assertNotEqual(info['family'], changed['family'])
+            result = compare(source, other, distinguish_stack=True)
+            self.assertEqual(result['relation'], 'similar')
+            self.assertIn('groups', result['diff']['changes'])
+        for group in (dict(first, version='unknown'), dict(first, version=None), dict(first, version=' '),
+                      dict(first, extra=True), dict(first, loras=[dict(A, version=None)])):
+            self.assertIsNone(analyze(recipe(groups=[group]), strict=True)['exact'])
+        for value in (True, [], 'x' * 1025):
+            with self.assertRaises(CliError):
+                analyze(recipe(groups=[dict(first, version=value)]), strict=True)
+
     def test_disabled_group_keeps_independent_row_switches_and_empty_groups(self):
         disabled = dict(stage='k2', active=False, loras=[A, A])
         source = recipe(groups=[disabled])

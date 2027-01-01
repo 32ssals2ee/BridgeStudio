@@ -63,7 +63,7 @@ def _stack(data):
         stages.append(stage)
         enabled = group.get('active', True)
         _require(isinstance(enabled, bool), '分组开关必须为布尔值。')
-        if stage.casefold() in _UNKNOWN or group.keys() - {'stage', 'loras', 'active'}:
+        if stage.casefold() in _UNKNOWN or group.keys() - {'stage', 'loras', 'active', 'version'}:
             known = False
         for row in group['loras']:
             _require(isinstance(row, dict), 'LoRA 成员必须为对象。')
@@ -85,7 +85,12 @@ def _stack_key(info, members):
     # 阶段包含空组，组号保留同名阶段间的边界。按加载顺序保留重复项和停用项。
     rows = [(row['group'], row['name'], row['version'], row.get('row_active', row['active'])) for row in members]
     key = (info['stages'], rows)
-    return (*key, info['switches']) if 'switches' in info else key
+    if 'switches' in info:
+        key = (*key, info['switches'])
+    # 旧栈的身份保持稳定。新栈按组位置记录版本，包括空组和停用组。
+    if 'group_versions' in info:
+        key = (*key, info['group_versions'])
+    return key
 
 
 def _read(data, strict):
@@ -106,14 +111,23 @@ def _read(data, strict):
     _require(isinstance(data.get('workflow', ''), (str, dict)), '工作流需要名称或快照。')
     header = dict(model=model, model_version=version, style_words=words, artist=artist)
     info = dict(header, stages=stages)
-    switches = [group.get('active') for group in data.get('groups', [])]
+    groups = data.get('groups', [])
+    switches = [group.get('active') for group in groups]
     if any(value is not None for value in switches):
         info['switches'] = switches
+    if any('version' in group for group in groups):
+        versions = [_version(group['version']) if 'version' in group else None for group in groups]
+        info['group_versions'] = versions
+        known = known and '' not in versions
+    known = known and data.keys() <= _KNOWN
     exact = family = None
     if (content and known and isinstance(data.get('model'), str) and model.casefold() not in _UNKNOWN and version
-            and 'style_words' in data and data.keys() <= _KNOWN):
+            and 'style_words' in data):
         family = digest([header, *_stack_key(info, members)])
         exact = digest([family, [(row['model_weight'], row['clip_weight']) for row in members]])
+    elif known and members and info.get('group_versions') and all(info['group_versions']):
+        # 只允许有完整版本的栈单独预览，不补造底模或画风词，也不参与折叠。
+        info['editable_groups'] = True
     return dict(info, exact=exact, family=family), members
 
 
@@ -181,7 +195,7 @@ def compare(left, right, *, distinguish_stack=False):
     second, after = _profile(right)
     diff = _differences(before, after)
     diff['changes'] = [key for key in (*_HEADER, 'stages') if first[key] != second[key]]
-    if first.get('switches') != second.get('switches'):
+    if any(first.get(key) != second.get(key) for key in ('switches', 'group_versions')):
         diff['changes'].append('groups')
     if first['exact'] and first['exact'] == second['exact']:
         return dict(relation='exact', score=1.0, diff=diff)

@@ -401,6 +401,39 @@ test('reopening an editable work copy preserves group versions and re-enables on
   assert.equal(h.host.loraParams(k2).filter(row=>row.active).length,11);
 });
 
+test('verified text variants map only the edited stack and recheck the source before applying',async()=>{
+  const row={...member('Ink'),clip_weight:-.375,version:'k2-v12'};
+  const groups=[{...group('k2',row),active:true,version:'k2-v1'}];
+  const source={type:'manual',source:'text',scope:'S'};
+  const variant={...recipe({},'edited'),candidate:true,source:{...source,editable_groups:true},
+    sources:[{...source,recipe_version:'edited'}],images:[],
+    snapshot:{source:'text',positive:'original',groups,derived_from:{scope:'S',recipe_id:'base',version:'old'}}};
+  const h=page(variant);
+  h.host.MimiDraft.loraGroups=1;
+  h.host.activateLoraField=stub;
+  assert.equal(h.find('恢复整份草稿'),undefined);
+  assert.equal(h.find('使用手补内容'),undefined);
+  await h.click('应用画风');
+  await h.click('确认应用');
+  assert.equal(h.writes[0].selected.version,'edited');
+  assert.deepEqual(h.writes[0].params,{});
+  assert.deepEqual(h.writes[0].loraDrafts.k2,{stage:'k2',order:0,active:true,version:'k2-v1',
+    stack:[{name:'Ink',strength:.7,clipStrength:-.375,active:true,version:'k2-v12'}]});
+  const stale=page(variant);
+  stale.host.MimiDraft.loraGroups=1;
+  await stale.click('应用画风');
+  stale.intake.api=async()=>({item:{...variant,source}});
+  await stale.click('确认应用');
+  assert.match(stale.notices.at(-1),/来源已变化/);
+  assert.equal(stale.writes.length,0);
+  for(const old of [{...variant,source},{...variant,sources:[]},
+    {...variant,sources:[{...source,recipe_version:'other'}]}]){
+    const blocked=page(old);
+    await blocked.click('应用画风');
+    assert.equal(blocked.find('确认应用'),undefined);
+  }
+});
+
 test('empty managers retain their position and clear a stack only after explicit mapping',async()=>{
   for (const clear of [false,true]) {
     const source = manualRecipe([{...group('moss'),active:false,version:'empty'},group('k2',member('B'))]);
