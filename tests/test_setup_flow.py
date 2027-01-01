@@ -1014,13 +1014,11 @@ class SetupFlowTests(unittest.TestCase):
             setup.save_setup(dict(comfy_dir=str(old), lora_dir=str(self.base / 'missing')))
         self.assertEqual(config.path('comfy_dir'), root)
 
-    def test_native_lora_dry_runs_resolve_local_and_yaml_names_without_root_order(self):
+    def native_lora_workflow(self, local_names, external_names):
         root = self.installation('ComfyUI')
         local = root / 'models/loras'
         external = self.base / 'external'
-        for base, names in [(local, ['A/dual.safetensors', 'A/other.pt', 'A/top.pt', 'same/x.pt']),
-                            (external, ['B/dual.safetensors', 'B/other.pt', 'B/solo.safetensors',
-                                        'top.pt', 'same/x.pt'])]:
+        for base, names in [(local, local_names), (external, external_names)]:
             for name in names:
                 path = base / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1031,6 +1029,54 @@ class SetupFlowTests(unittest.TestCase):
                  '2': dict(class_type='LoraLoader', inputs=dict(model=['1', 0], clip=['1', 1], lora_name='top.pt')),
                  '3': dict(class_type='KSampler', inputs=dict(model=['2', 0]))}
         spec = dict(id='demo', fields=[dict(key='weights', type='loras', node='2', input='lora_name')])
+        self.stack.enter_context(patch.object(registry, 'get', return_value=spec))
+        self.stack.enter_context(patch.object(registry, 'load_graph', return_value=graph))
+        self.stack.enter_context(patch.object(plugins, 'run_hooks', return_value=None))
+        return local, graph
+
+    def test_native_lora_moved_paths_never_reach_submission(self):
+        files = ['only_pt.pt', 'only_ckpt.ckpt', 'only_bin.bin', 'only_safetensors.safetensors']
+        self.native_lora_workflow(['A/local.pt'], ['B/' + name for name in files])
+        send = self.stack.enter_context(patch.object(run_api.ComfyClient, 'submit', return_value='simulated'))
+
+        for filename in files:
+            for name in ('old/' + filename, 'old\\' + filename.upper(), ' old/' + filename + ' '):
+                params = {'weights': [dict(name=name)]}
+                for dry_run in (True, False):
+                    with self.subTest(name=name, dry_run=dry_run):
+                        send.reset_mock()
+                        with self.assertRaisesRegex(CliError, '精确匹配') as error:
+                            run_api.submit('demo', params, dry_run=dry_run)
+                        self.assertEqual(error.exception.code, 'bad_param')
+                        send.assert_not_called()
+
+            old = 'old/' + filename
+            studio = run_api.prepare_submission('demo', {'studio_loras_0': [dict(name=old)]}, dry_run=True)
+            self.assertEqual(studio['graph']['bs_lora_0_0']['inputs']['lora_name'], old)
+            target = 'B/' + filename
+            stem = Path(filename).stem
+            cases = [(target, target), (' ' + target + ' ', target), ('b\\' + filename.upper(), 'b/' + filename.upper()),
+                     (stem, target), ('old/' + stem, target)]
+            if filename.endswith('.safetensors'):
+                with self.assertRaisesRegex(CliError, '精确匹配'):
+                    run_api.prepare_submission('demo', {'weights': [dict(name=filename)]}, dry_run=True)
+            else:
+                cases.append((filename, target))
+            for name, expected in cases:
+                with self.subTest(name=name):
+                    send.reset_mock()
+                    params = {'weights': [dict(name=old, active=False), dict(name=name)]}
+                    preview = run_api.prepare_submission('demo', params, dry_run=True)['graph']
+                    send.assert_not_called()
+                    self.assertEqual(run_api.submit('demo', params)['status'], 'queued')
+                    send.assert_called_once_with(preview)
+                    actual = preview['ab_lora_1_1']['inputs']['lora_name']
+                    self.assertEqual(actual.replace(chr(92), '/'), expected)
+
+    def test_native_lora_dry_runs_resolve_local_and_yaml_names_without_root_order(self):
+        local, graph = self.native_lora_workflow(
+            ['A/dual.safetensors', 'A/other.pt', 'A/top.pt', 'same/x.pt'],
+            ['B/dual.safetensors', 'B/other.pt', 'B/solo.safetensors', 'top.pt', 'same/x.pt'])
 
         def prepare(key, name):
             rows = [dict(name=name, strength=0, clipStrength=-0.5), dict(name='dual', active=False)]
@@ -1040,9 +1086,7 @@ class SetupFlowTests(unittest.TestCase):
             self.assertEqual((inputs['strength_model'], inputs['strength_clip']), (0, -0.5))
             return inputs['lora_name'].replace(chr(92), '/')
 
-        with patch.object(registry, 'get', return_value=spec), patch.object(registry, 'load_graph', return_value=graph), \
-                patch.object(plugins, 'run_hooks', return_value=None), lora.batch_index(), \
-                patch.object(lora, 'local_files', wraps=lora.local_files) as files:
+        with lora.batch_index(), patch.object(lora, 'local_files', wraps=lora.local_files) as files:
             for key in ('weights', 'studio_loras_0'):
                 for name in ('dual', 'dual.safetensors', 'old/dual', 'old/dual.safetensors', 'old/other.pt', 'top'):
                     with self.subTest(key=key, name=name), self.assertRaisesRegex(CliError, '同名.*相对路径'):
