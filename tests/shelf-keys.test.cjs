@@ -77,6 +77,7 @@ test('default bindings are numpad arrows and Delete, labels are readable, other 
   assert.deepEqual({...api.keys()}, {
     prev: 'Numpad4', next: 'Numpad6', zoomIn: 'Numpad8', zoomOut: 'Numpad2',
     favorite: '', delete: 'Delete', zoomReset: 'Digit0', fullscreen: 'KeyG', close: '',
+    rate1: 'Digit1', rate2: 'Digit2', rate3: 'Digit3', rate4: 'Digit4', rate5: 'Digit5',
   });
   assert.equal(api.label('Numpad4'), '小键盘 ←');
   assert.equal(api.label('Numpad6'), '小键盘 →');
@@ -133,7 +134,7 @@ test('settings card renders rows, records keys, cancels capture and clears or re
   const h = harness(), api = h.api;
   const host = h.ids.galleryShortcutList, status = h.ids.shortcutStatus, reset = h.ids.shortcutReset;
   const rows = () => host.children;
-  assert.equal(rows().length, 9);
+  assert.equal(rows().length, 14);
   const rowFor = label => rows().find(row => row.children[0].children[0].textContent === label);
   const keyButton = label => rowFor(label).children[1];
   assert.equal(keyButton('上一张').textContent, '小键盘 ←');
@@ -142,6 +143,10 @@ test('settings card renders rows, records keys, cancels capture and clears or re
   assert.equal(keyButton('缩小').textContent, '小键盘 ↓');
   assert.equal(keyButton('移入回收站').textContent, 'Delete');
   assert.equal(keyButton('收藏 / 取消收藏').textContent, '未设置');
+  for (let score = 1; score <= 5; score++) {
+    assert.equal(keyButton('评 ' + score + ' 分').textContent, String(score));
+    assert.equal(rowFor('评 ' + score + ' 分').children[2].disabled, false);
+  }
   assert.equal(rowFor('上一张').children[2].disabled, false);
   assert.equal(rowFor('收藏 / 取消收藏').children[2].disabled, true);
 
@@ -184,6 +189,94 @@ test('settings card renders rows, records keys, cancels capture and clears or re
   assert.equal(api.keyFor('prev'), 'Numpad4');
   assert.equal(api.keyFor('favorite'), '');
   assert.equal(typeof reset.onclick, 'function');
+});
+
+test('rating defaults use Digit1 to Digit5 without taking Numpad or modifier shortcuts', () => {
+  const h = harness(), api = h.api;
+  const existingNumpad = {2: 'zoomOut', 4: 'prev'};
+  for (let score = 1; score <= 5; score++) {
+    assert.equal(api.keyFor('rate' + score), 'Digit' + score);
+    assert.equal(api.label('Digit' + score), String(score));
+    assert.equal(api.actionForEvent({code: 'Digit' + score, key: String(score)}), 'rate' + score);
+    assert.equal(api.actionForEvent({code: 'Numpad' + score, key: String(score)}), existingNumpad[score] || '');
+    assert.equal(api.actionForEvent({code: 'Digit' + score, ctrlKey: true}), '');
+    assert.equal(api.actionForEvent({code: 'Digit' + score, altKey: true}), '');
+  }
+  assert.equal(api.actionForEvent({code: 'Digit0', key: '0'}), 'zoomReset');
+  assert.equal(api.actionForEvent({code: 'KeyG', key: 'g'}), 'fullscreen');
+});
+
+test('rating bindings conflict with original actions and release their default digit when cleared', () => {
+  const h = harness(), api = h.api;
+  assert.equal(api.setKey('prev', 'Digit4').reason, 'conflict');
+  assert.equal(api.keyFor('prev'), 'Numpad4');
+  assert.equal(api.setKey('favorite', 'Digit3').reason, 'conflict');
+  assert.equal(api.keyFor('favorite'), '');
+  assert.equal(api.setKey('rate2', 'Numpad4').reason, 'conflict');
+  assert.equal(api.keyFor('rate2'), 'Digit2');
+  assert.equal(api.setKey('rate2', 'KeyF').ok, true);
+  assert.equal(api.actionForEvent({code: 'KeyF', key: 'f'}), 'rate2');
+  assert.equal(api.actionForEvent({code: 'Digit2'}), '');
+  assert.equal(api.setKey('favorite', 'Digit2').ok, true);
+  assert.equal(api.actionForEvent({code: 'Digit2'}), 'favorite');
+  api.resetDefaults();
+  assert.equal(api.actionForEvent({code: 'Digit2'}), 'rate2');
+  assert.equal(api.keyFor('favorite'), '');
+  assert.equal(api.setKey('rate1', 'Ctrl+Digit1').reason, 'reserved');
+  assert.equal(api.setKey('rate1', 'Escape').reason, 'reserved');
+});
+
+test('legacy saved shortcuts gain rating defaults and duplicate repair keeps one valid owner', () => {
+  const old = harness(JSON.stringify({version: 1, keys: {prev: 'KeyQ', favorite: 'KeyF'}}));
+  assert.equal(old.api.keyFor('prev'), 'KeyQ');
+  assert.equal(old.api.keyFor('favorite'), 'KeyF');
+  for (let score = 1; score <= 5; score++) assert.equal(old.api.keyFor('rate' + score), 'Digit' + score);
+
+  const duplicate = harness(JSON.stringify({version: 1, keys: {
+    prev: 'Digit1', rate1: 'Digit1', zoomIn: 'Digit1', rate2: 'KeyZ', delete: '',
+  }}));
+  assert.equal(duplicate.api.keyFor('prev'), 'Digit1');
+  assert.equal(duplicate.api.keyFor('rate1'), '');
+  assert.equal(duplicate.api.keyFor('zoomIn'), 'Numpad8');
+  assert.equal(duplicate.api.keyFor('rate2'), 'KeyZ');
+  assert.equal(duplicate.api.keyFor('delete'), '');
+});
+
+test('rating settings capture conflicts, cancel and reset independently', () => {
+  const h = harness(), api = h.api;
+  const rowFor = label => h.ids.galleryShortcutList.children.find(row =>
+    row.children[0].children[0].textContent === label);
+  const keyButton = label => rowFor(label).children[1];
+  keyButton('评 5 分').click();
+  assert.equal(keyButton('评 5 分').focused, true);
+  h.press({key: '1', code: 'Digit1'});
+  assert.match(h.ids.shortcutStatus.textContent, /已用于「评 1 分」/);
+  assert.equal(api.keyFor('rate5'), 'Digit5');
+  h.press({key: 'Escape', code: 'Escape'});
+  assert.match(h.ids.shortcutStatus.textContent, /已取消/);
+  keyButton('评 4 分').click();
+  h.press({key: 'r', code: 'KeyR'});
+  assert.equal(api.keyFor('rate4'), 'KeyR');
+  assert.equal(keyButton('评 4 分').textContent, 'R');
+  rowFor('评 4 分').children[2].click();
+  assert.equal(api.keyFor('rate4'), '');
+  assert.equal(keyButton('评 4 分').textContent, '未设置');
+  h.ids.shortcutReset.click();
+  assert.equal(api.keyFor('rate4'), 'Digit4');
+  assert.equal(api.keyFor('rate1'), 'Digit1');
+});
+
+test('rating digits and workbench shortcuts coexist without cross-group conflicts', () => {
+  const h = harness(), api = h.api;
+  if (typeof api.workbenchAction !== 'function') return;
+  assert.equal(api.workbenchAction({code: 'Digit1', key: '1'}), '');
+  assert.equal(api.actionForEvent({code: 'KeyK', ctrlKey: true}), '');
+  assert.equal(api.setKey('favorite', 'Ctrl+KeyK').reason, 'conflict');
+  assert.equal(api.setKey('gen', 'Digit2').reason, 'invalid');
+  assert.equal(api.setKey('gen', 'Alt+Digit2').ok, true);
+  assert.equal(api.keyFor('rate2'), 'Digit2');
+  assert.equal(api.actionForEvent({code: 'Digit2'}), 'rate2');
+  assert.equal(api.workbenchAction({code: 'Digit2', altKey: true}), 'gen');
 });
 
 test('reserved keys are rejected and blur/navigation cancels capture without hijacking input', () => {
