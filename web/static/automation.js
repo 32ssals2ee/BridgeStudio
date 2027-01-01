@@ -10,11 +10,13 @@ window.MimiAutomation = (() => {
     capability_not_found:'请启用对应插件', capability_failed:'插件调用失败',
     image_missing:'没有正式图片', stale_preview:'工作流已变化，请重新加入生成步骤',
     receipt_unknown:'回执待核对', submitted:'已投递', running:'运行中', accepted:'待派发',
-    not_local:'需要本机实例', too_large:'请检查图片大小和像素上限', version_conflict:'原文件、目录或资源清单已变化',
+    not_local:'需要本机实例', too_large:'请检查文件大小，二倍放大仅支持 800 万像素以内的静态图片',
+    FileNotFoundError:'找不到文件，请检查原文件和目录是否仍在原位置',
+    version_conflict:'原文件、目录或资源清单已变化',
     path_denied:'请核对文件夹位置和权限', too_many_files:'监听目录最多支持一万张图片',
     flow_backlog:'已有 8 项待处理，完成或停止后自动继续监听',
     bad_param:'请核对流程参数和模型清单', comfy_down:'无法连接原实例',
-    paused:'已暂停', workflow_validation_failed:'工作流预检未通过'};
+    paused:'已暂停', workflow_validation_failed:'工作流预检未通过，请检查原实例连接和工作流节点'};
   const panel = $('#automation'), saved = $('#savedFlows'), kind = $('#flowKind');
   const target = () => $('#instanceSel')?.value;
   const admin = () => window.agentBridgePanels?.localAdmin?.() && !window.BridgeSDK?.isAuthLost?.();
