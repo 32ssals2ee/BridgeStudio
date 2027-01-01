@@ -31,3 +31,19 @@
   .copilot-panel:not([hidden]) { bottom:64px; max-height:calc(100dvh - 76px); }
   .copilot-launcher { bottom:14px; }
 }
+/* Keep the workspace controls reachable when zoom moves navigation below them.
+   Gallery dialogs host their own launcher outside the workspace layout. */
+#workspaceBar { anchor-name:--workspace-actions; }
+body > .copilot-launcher {
+  bottom:82px;
+  bottom:calc(anchor(--workspace-actions top, 70px) + 12px);
+}
+body > .copilot-panel:not([hidden]) {
+  bottom:134px;
+  bottom:calc(anchor(--workspace-actions top, 70px) + 64px);
+  top:12px;
+  margin-top:auto;
+  height:fit-content;
+  max-height:calc(100dvh - 150px);
+  max-height:calc(100dvh - anchor-size(--workspace-actions height, 70px) - 80px);
+}
