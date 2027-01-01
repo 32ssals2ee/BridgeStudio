@@ -77,6 +77,65 @@
 [data-bridge-panel=creative_studio] #assistant .chatSettings>.chatEffort{flex-basis:121px}
 [data-bridge-panel=creative_studio] #assistant .chatPopover :is(input[type=checkbox],input[type=checkbox]:before){transition:background .18s,translate .18s var(--ease)}
 
+/* Legacy panels define extra surface tokens outside the host palette. */
+:root[data-theme=porcelain]:is([data-bridge-panel=model_hub],[data-bridge-panel=env_manager],[data-bridge-panel=node_manager]) {
+  --panel-2:var(--panel2);
+  --border:var(--line);
+  --danger:var(--err);
+  --primary:var(--accent);
+}
+[data-theme=porcelain][data-bridge-panel=model_hub] .mast {background:var(--panel)}
+[data-theme=porcelain][data-bridge-panel=model_hub] .progress {background:var(--line)}
+[data-theme=porcelain][data-bridge-panel=model_hub] tbody tr.selected {background:var(--accent-soft)}
+[data-theme=porcelain][data-bridge-panel=env_manager] :is(h3,.check,.item-body,.summary) {color:var(--fg)}
+[data-theme=porcelain]:is([data-bridge-panel=env_manager],[data-bridge-panel=model_hub]) .badge {
+  background:var(--card); color:var(--dim); border-color:var(--line);
+}
+[data-theme=porcelain]:is([data-bridge-panel=env_manager],[data-bridge-panel=model_hub],[data-bridge-panel=node_manager]) {
+  & :is(button.danger,.badge.error,.badge.danger,.notice.error,.notice[data-tone=error]) {color:var(--err); border-color:currentColor}
+  & :is(.badge.ok,.notice[data-tone=ok]) {color:var(--ok); border-color:currentColor}
+  & :is(.check.confirm,.badge.warning,.badge.warn) {color:var(--warn); border-color:currentColor}
+  & .badge.info {color:var(--accent2); border-color:currentColor}
+  & button:enabled:hover {border-color:var(--accent)}
+}
+
+/* These two utilities use a fixed dark palette when opened outside the host. */
+[data-theme=porcelain]:is([data-bridge-panel=console],[data-bridge-panel=webui]) {
+  & :is(.panel,.card) {background:var(--card); border-color:var(--line)}
+  & :is(.side,code,pre) {background:var(--field); border-color:var(--line)}
+  & :is(.hint,.cwd,.entries li .sz) {color:var(--dim)}
+  & .entries li.dir {color:var(--accent2)}
+  & button:not(.primary) {background:var(--panel2); color:var(--fg); border-color:var(--line)}
+  & :is(button:not(.primary):enabled:hover,.entries li:hover) {background:var(--accent-soft); color:var(--accent)}
+}
+
+[data-theme=porcelain][data-bridge-panel=intake] {
+  & :is(.asset-empty,.asset-list img,.style-thumb,.gen-image,.gen-thumb,.gal-tile,.gal-preview,.scan-preview img) {background:var(--field)}
+  & .gal-name {background:#101b2ac9; color:white}
+  & .lora-row.inactive {opacity:1; color:var(--dim)}
+  & .badge.pin {background:var(--accent-soft)}
+  & .asset-list button:hover {border-color:var(--accent)}
+}
+[data-theme=porcelain][data-bridge-panel=extractor] {
+  & :is(#nativeEditor,#wardDirectory,.picker-frame) {background:var(--panel)}
+  & :is(#nativeTabs .btn[aria-pressed=true],button.ward-card:hover,button.ward-card[aria-pressed=true]) {background:var(--accent-soft); color:var(--accent)}
+  & .ward-card span {color:var(--dim)}
+  & .ward-card .ward-photo {background:var(--field); color:var(--dim)}
+  & .ward-card[aria-pressed=true]::after {color:var(--on-accent)}
+  & .libbtn .cnt {opacity:1}
+}
+[data-theme=porcelain][data-bridge-panel=tag_library] .card .star:is(:hover,[aria-pressed=true]) {color:var(--warn)}
+[data-theme=porcelain][data-bridge-panel=creative_studio] .effortCard {--violet:var(--accent2)}
+[data-theme=porcelain][data-bridge-panel=creative_studio] .previewJobs .pvPrimary {color:var(--on-accent)}
+[data-theme=porcelain][data-bridge-panel=lora_hub] {
+  & #results .cover {background:var(--field); color:var(--dim)}
+  & #results .actions {background:linear-gradient(#080b10e6,#080b10b8 68%,transparent)}
+  & #results .cardSummary {background:linear-gradient(transparent,#080b10db 36%,#080b10f5)}
+  & #results .icon:hover:enabled, & #results a.icon:hover {background:var(--card); color:var(--accent)}
+  & #results .icon[aria-pressed=true]:not(:hover) svg {color:#ffcf86}
+  & #results .cardSummary .name:hover {background:transparent; color:white; text-decoration:underline}
+}
+
 .collect-panel, .collect-panel * {box-sizing:border-box; min-width:0}
 .collect-panel {
   --space:clamp(12px,1.6vw,22px);

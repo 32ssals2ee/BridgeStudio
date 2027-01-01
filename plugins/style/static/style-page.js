@@ -98,7 +98,7 @@
         '<div class="meta"><span>▸ <b>' + esc(it.workflow || '未绑定') + '</b></span>' +
         '<span>LoRA <b>' + (it.lora_count == null ? '?' : it.lora_count) + '</b></span></div>' +
         (params ? '<div class="params">' + esc(params) + '</div>' : '') +
-        (it.error ? '<div class="params" style="color:#ffb3b3">' + esc(it.error) + '</div>' : '') +
+        (it.error ? '<div class="params" style="color:var(--err, #ffb3b3)">' + esc(it.error) + '</div>' : '') +
         '</div>';
     }).join('');
 

@@ -9,6 +9,7 @@
   max-width:1480px; container-type:inline-size; font-variant-numeric:tabular-nums;
   --slot-0:var(--accent2); --slot-1:var(--accent); --slot-2:var(--sun); --slot-3:#b18bee;
 }
+[data-theme=porcelain] #tab-activity { --sun:#a45b12; --slot-3:#7844ac; }
 #tab-activity .workstrip { gap:8px; }
 #tab-activity .workstrip :is(button,select), #shelfDatePicker :is(button,select) {
   width:auto; font-size:13px; padding:6px 10px; min-height:35px;
