@@ -127,11 +127,7 @@ def _source_names() -> set[str]:
     # 只信任维护工具随附的白名单；不加载升级包中的 Python 代码。
     import runpy
     local = runpy.run_path(str(HERE / 'source_release.py'))
-    groups = dict(local['GROUPS'])
-    for plugin in local['PLUGINS']:
-        key = 'plugins/' + plugin
-        groups[key] = 'manifest.json plugin.py ' + groups.get(key, '')
-    return {(Path(folder) / name).as_posix() for folder, names in groups.items() for name in names.split()}
+    return local['source_names'](release=True)
 
 
 def _core_plugins() -> set[str]:

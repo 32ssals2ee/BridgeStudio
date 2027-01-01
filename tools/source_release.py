@@ -206,22 +206,55 @@ GROUPS['plugins/training/static'] = 'index.html app.css app.js'
 GROUPS['tests'] += ' test_training.py training.test.cjs'
 GROUPS['py/agentbridge'] += ' worker_panel.py'
 
+# 开发树和独立打包工具共用完整白名单。正式发行仅带可选包摘要和离线使用说明。
+OPTIONAL = ('qqcollect', 'qqinbox')
+INVENTORY = 'tools/optional-plugins.json'
+
+
+def source_names(*, release=False):
+    groups = {**GROUPS, **{f'plugins/{p}': 'manifest.json plugin.py ' + GROUPS.get(f'plugins/{p}', '') for p in PLUGINS}}
+    names = {(Path(folder) / name).as_posix() for folder, group in groups.items() for name in group.split()}
+    if release:
+        names = {name for name in names if not name.startswith(tuple(f'plugins/{p}/' for p in OPTIONAL))}
+        names.update(f'docs/{p}/README.md' for p in OPTIONAL)
+        names.add(INVENTORY)
+    return names
+
 
 def collect() -> dict[str, bytes]:
-    groups = {**GROUPS, **{f'plugins/{p}': 'manifest.json plugin.py ' + GROUPS.get(f'plugins/{p}', '') for p in PLUGINS}}
+    # 从已解压的源码包重建时，忽略后来装入的扩展，保留本版收据。
     files = {}
-    for folder, names in groups.items():
-        for name in names.split():
-            path = ROOT / folder / name
-            rel = path.relative_to(ROOT).as_posix()
-            if (path.resolve() != path or not path.is_file() or not path.is_relative_to(ROOT)
-                    or '..' in path.parts or path.is_symlink()):
-                raise ValueError(f'linked source: {rel}')
-            data = path.read_bytes()
-            if name.endswith('.cmd'):
-                data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
-            files[rel] = data
+    for rel in sorted(source_names(release=(ROOT / INVENTORY).is_file())):
+        path = ROOT / rel
+        if (path.resolve() != path or not path.is_file() or not path.is_relative_to(ROOT)
+                or '..' in path.parts or path.is_symlink()):
+            raise ValueError(f'linked source: {rel}')
+        data = path.read_bytes()
+        if rel.endswith('.cmd'):
+            data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        files[rel] = data
     return files
+
+
+def release_source():
+    version, files = checked_source()
+    if INVENTORY in files:
+        return version, files
+    inventory = {}
+    for pid in OPTIONAL:
+        prefix = f'plugins/{pid}/'
+        package = {k[len(prefix):]: files.pop(k) for k in list(files) if k.startswith(prefix)}
+        inventory[pid] = {k: hashlib.sha256(v).hexdigest() for k, v in package.items()}
+        files[f'docs/{pid}/README.md'] = package['README.md'].replace(
+            b'(../toolflow/', b'(../../plugins/toolflow/')
+    for name, data in files.items():
+        if name.endswith('.md'):
+            for pid in OPTIONAL:
+                data = data.replace(f'plugins/{pid}/README.md'.encode(), f'docs/{pid}/README.md'.encode())
+            files[name] = data
+    files[INVENTORY] = json.dumps(inventory, sort_keys=True, indent=2).encode()
+    public_contract(files, version)
+    return version, files
 
 
 PRIVATE = {
@@ -268,7 +301,18 @@ def public_contract(files, version):
     for key in ('README.md', 'CHANGELOG.md', 'docs/README.md'):
         if version not in files[key].decode('utf8'):
             raise ValueError('Document version mismatch: ' + key)
+    if INVENTORY in files:
+        inventory = json.loads(files[INVENTORY])
+        if set(inventory) != set(OPTIONAL) or set(files) != source_names(release=True):
+            raise ValueError('Invalid optional plugin inventory')
+        for pid, hashes in inventory.items():
+            prefix = f'plugins/{pid}/'
+            expected = {name[len(prefix):] for name in source_names() if name.startswith(prefix)}
+            if set(hashes) != expected or not all(re.fullmatch('[0-9a-f]{64}', h) for h in hashes.values()):
+                raise ValueError('Invalid file inventory: ' + pid)
     for plugin in PLUGINS:
+        if INVENTORY in files and plugin in OPTIONAL:
+            continue
         meta = json.loads(files[f'plugins/{plugin}/manifest.json'])
         if meta['id'] != plugin or not meta['version']:
             raise ValueError('Invalid plugin: ' + plugin)
@@ -298,9 +342,9 @@ def checked_source():
 
 
 def build(out=None):
-    version, files = checked_source()
+    version, files = release_source()
     manifest = dict(version=version, profile='source', files={k: hashlib.sha256(v).hexdigest() for k, v in files.items()})
-    print(f'v{version}: {len(files)} files, {len(PLUGINS)} plugins, audit OK')
+    print(f'v{version}: {len(files)} files, {len(PLUGINS) - len(OPTIONAL)} bundled plugins, {len(OPTIONAL)} optional, audit OK')
     if out:
         files['MANIFEST.json'] = json.dumps(manifest, sort_keys=True, indent=2).encode()
         with zipfile.ZipFile(out, 'x') as z:
