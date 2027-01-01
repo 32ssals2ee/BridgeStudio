@@ -1,8 +1,12 @@
 """On-demand, pinned Anima tag snapshot. Only public tag names, category and counts are used."""
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
+import contextvars
 import hashlib
+import secrets
 import sqlite3
 import tempfile
 import time
@@ -20,16 +24,54 @@ SHA256 = "4ec8f9a7e70956b00d892a8105bf421a519d9b86e8fb17ce333010b69dedebd4"
 TOTAL = 273_009
 CHUNK = 128 * 1024
 META = "anima_hf_revision"
+SNAPSHOT = "tag_snapshot.read"
+MAX_BLOCK = 512 * 1024  # Base64 and metadata must fit in a 1 MiB worker frame.
 
 
 def online_source(ctx):
     if not plugins.is_local_admin_context() or not ctx.can_write() or plugins.browser_session_revoked():
         return None
-    try:
-        source = ctx.consume_service("anima_tags.snapshot.v1", provider_plugin="anima_tags")
-    except KeyError:
+    matches = [cap["plugin"] for cap in plugins.capability_providers(SNAPSHOT)
+               if cap["version"] == 1 and cap["kind"] == "action" and cap["scope"] == "local" and cap["admin_only"]]
+    if len(matches) != 1:
         return None
-    return source if source.available(REVISION) else None
+    return next((owner for owner in plugins.discover()
+                 if owner.plugin_id == matches[0] and owner.manifest.get("sdk") == 1
+                 and owner.manifest.get("execution") == "process"
+                 and owner.manifest.get("worker", {}).get("on_demand") is True
+                 and owner.facade.has("http")), None)
+
+
+def _download(ctx, owner, port, check):
+    transfer = {"revision": REVISION, "transfer": secrets.token_hex(16)}
+    offset = 0
+    finished = False
+    try:
+        while offset < SIZE:
+            check()
+            request = dict(transfer, offset=offset, proxy_port=port)
+            result = plugins.call_capability(SNAPSHOT, request, plugin=owner.plugin_id)["result"]
+            check()
+            if (not isinstance(result, dict) or type(result.get("offset")) is not int or result["offset"] != offset
+                    or type(result.get("eof")) is not bool or not isinstance(result.get("block"), str)
+                    or len(result["block"]) > 4 * ((MAX_BLOCK + 2) // 3)):
+                raise TagLibraryError("bad_file", "词库数据块格式无效")
+            try:
+                block = base64.b64decode(result["block"], altchars=b"-_", validate=True)
+            except (ValueError, binascii.Error):
+                raise TagLibraryError("bad_file", "词库数据块编码无效") from None
+            if not min(CHUNK, SIZE - offset) <= len(block) <= min(MAX_BLOCK, SIZE - offset):
+                raise TagLibraryError("bad_file", "词库数据块长度无效")
+            offset += len(block)
+            if result["eof"] != (offset == SIZE):
+                raise TagLibraryError("bad_file", "词库文件大小与指定版本不符")
+            finished = result["eof"]
+            yield block
+    finally:
+        # A cancelled request may release only its own transfer on the original, still authorized worker.
+        if not finished and online_source(ctx) is owner:
+            with contextlib.suppress(CliError):
+                plugins.call_capability(SNAPSHOT, dict(transfer, close=True), plugin=owner.plugin_id)
 
 
 def _verified_copy(path, chunks, progress, check):
@@ -97,8 +139,7 @@ def start(svc, body):
     if source is None:
         online = online_source(svc.ctx)
         if online is None:
-            raise TagLibraryError("source_unavailable", "请启用 Anima 在线标签来源，或选择离线文件", 503)
-        stream = online.open(REVISION, port)
+            raise TagLibraryError("source_unavailable", "请启用一个兼容的在线标签来源，或选择离线文件", 503)
     svc._prepare()
 
     def runner(job):
@@ -106,7 +147,7 @@ def start(svc, body):
             svc._job_progress(job, *args)
 
         def check():
-            if job["cancel"].is_set() or (online is not None and not online.available(REVISION)):
+            if job["cancel"].is_set() or (online is not None and online_source(svc.ctx) is not online):
                 raise importers.CancelledError()
 
         check()
@@ -118,7 +159,7 @@ def start(svc, body):
                     with source.open("rb") as data:
                         _verified_copy(path, iter(lambda: data.read(CHUNK), b""), progress, check)
                 else:
-                    with contextlib.closing(stream) as chunks:
+                    with contextlib.closing(_download(svc.ctx, online, port, check)) as chunks:
                         _verified_copy(path, chunks, progress, check)
             except (TagLibraryError, importers.CancelledError):
                 raise
@@ -132,4 +173,8 @@ def start(svc, body):
             with contextlib.closing(db.connect(svc.db_path)) as conn:
                 return _merge(conn, path, progress, check)
 
+    if online is not None:
+        # Preserve the caller's local role and live revocation check across the job thread boundary.
+        request = contextvars.copy_context()
+        return svc.start_job("hf_tags", lambda job: request.run(runner, job), SIZE)
     return svc.start_job("hf_tags", runner, SIZE)

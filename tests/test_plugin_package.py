@@ -241,6 +241,72 @@ class PluginPackageTests(unittest.TestCase):
                 pkg.build_plugin('not_a_release_plugin', self.work / 'bad.zip')
         self.assertLessEqual(absent, optional)
 
+    def test_repository_publishes_index_and_complete_packages_atomically(self):
+        source = self.work / 'repository-source'
+        expected = {}
+        inventory = {}
+        for index, pid in enumerate(('alpha', 'beta', 'gamma', 'delta')):
+            files = {
+                'manifest.json': json.dumps(dict(
+                    id=pid, version=f'1.{index}.0', api=2, min_framework_version='1.2.3',
+                )).encode(),
+                'plugin.py': f'NAME = {pid!r}\n'.encode(),
+                'static/app.js': b'export default 1;\n',
+            }
+            expected[pid] = files
+            inventory[pid] = dict(
+                official=index < 3,
+                files={name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+            )
+            for name, data in files.items():
+                write(source, f'optional/plugins/{pid}/{name}', data)
+        selected = {release.INVENTORY: json.dumps(inventory).encode()}
+        out = self.work / 'repository'
+        with patch.object(release, 'OPTIONAL', inventory), \
+                patch.object(pkg, 'ROOT', source), \
+                patch.object(release, 'checked_source', return_value=(self.version, selected)):
+            result = pkg.build_repository(out)
+            before = snapshot(out)
+            with self.assertRaises(ValueError):
+                pkg.build_repository(out)
+            self.assertEqual(before, snapshot(out))
+
+            self.assertEqual(Path(result['path']), out)
+            self.assertEqual({path.name for path in out.iterdir()},
+                             {'index.json'} | {pid + '.zip' for pid in inventory})
+            index = json.loads((out / 'index.json').read_bytes())
+            self.assertEqual(set(index), {'version', 'packages'})
+            self.assertEqual(index['version'], 1)
+            self.assertEqual([row['id'] for row in index['packages']], list(inventory))
+            for row in index['packages']:
+                with self.subTest(plugin=row['id']):
+                    pid = row['id']
+                    self.assertEqual(set(row), {'id', 'version', 'file', 'sha256', 'api',
+                                                 'min_framework_version'})
+                    self.assertEqual(row['file'], pid + '.zip')
+                    package = out / row['file']
+                    self.assertEqual(row['sha256'], hashlib.sha256(package.read_bytes()).hexdigest())
+                    meta, tree = pkg._archive(package)
+                    self.assertEqual((meta['id'], meta['version'], meta['api'], meta['min_host']),
+                                     (pid, row['version'], row['api'], row['min_framework_version']))
+                    receipt = json.loads(tree.pop(pkg.RECEIPT))
+                    self.assertEqual(tree, expected[pid])
+                    self.assertEqual(receipt['files'], inventory[pid]['files'])
+
+            failed = self.work / 'repository-failed'
+            real_build = pkg.build_plugin
+
+            def interrupt(pid, path, **kwargs):
+                if pid == 'gamma':
+                    raise OSError('simulated disk full')
+                return real_build(pid, path, **kwargs)
+
+            with patch.object(pkg, 'build_plugin', side_effect=interrupt):
+                with self.assertRaises(OSError):
+                    pkg.build_repository(failed)
+            self.assertFalse(failed.exists())
+            self.assertEqual([path.name for path in self.work.iterdir() if path.name.startswith('.repository-')], [])
+
     def test_upgrade_dry_run_and_rollback(self):
         self.assertIn('web_api.py', self.current)
         old = self.package('old', version='0.1.0', omit=('web_api.py',))

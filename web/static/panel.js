@@ -286,20 +286,26 @@
   }
 
   function readPanels(data) {
-    var src = (data && data.panels) || [];
-    if (!Array.isArray(src) || !src.length) {
-      var plugins = (data && data.plugins) || [];
-      if (Array.isArray(plugins)) {
-        plugins.forEach(function (p) {
-          if (p && Array.isArray(p.panels)) src = src.concat(p.panels);
-        });
-      }
-    }
+    const catalog = new Map((Array.isArray(data.catalog) ? data.catalog : []).filter(item => item?.id).map(item => [item.id, item]));
+    // An explicitly empty authorized list must win over legacy plugin summaries.
+    const src = Array.isArray(data.panels) ? data.panels : data.plugins.flatMap(plugin =>
+      (Array.isArray(plugin?.panels) ? plugin.panels : []).map(panel => ({...panel, plugin_id:plugin.id})));
     var out = [];
     var seen = Object.create(null);
-    (Array.isArray(src) ? src : []).forEach(function (raw) {
+    src.forEach(function (raw) {
       var panel = safePanel(raw);
       if (!panel || seen[panel.id]) return;
+      const owner = raw.plugin_id || panel.id;
+      if (owner !== panel.id && !panel.id.startsWith(owner + '.')) return;
+      const item = catalog.get(owner);
+      if (item && (item.hidden || item.fault || item.worker?.disabled || item.loaded === false || item.enabled === false ||
+          item.compatible === false || (item.status && item.status !== 'loaded') ||
+          (item.lifecycle && !['running','loaded'].includes(item.lifecycle)))) return;
+      panel.local_admin_only = raw.local_admin_only === true || item?.execution === 'process';
+      if (panel.local_admin_only && data.local_admin !== true) return;
+      panel.optional = item?.optional === true;
+      panel.official = item?.official;
+      panel.keywords = [item?.name, item?.summary, text(raw.keywords, 200)].filter(Boolean).join(' ');
       seen[panel.id] = 1;
       out.push(panel);
     });
@@ -314,15 +320,8 @@
         return r.json().then(function (j) {
           if (!j || typeof j !== 'object' || Array.isArray(j) || j.ok === false) return { ok: false };
           var data = (j.ok === true && j.data && typeof j.data === 'object') ? j.data : j;
-          var raw = null;
-          if (Array.isArray(data.panels)) raw = data.panels;
-          else if (Array.isArray(data.plugins)) {
-            raw = [];
-            data.plugins.forEach(function (p) {
-              if (p && Array.isArray(p.panels)) raw = raw.concat(p.panels);
-            });
-          } else return { ok: false };
-          return { ok: true, panels: readPanels({ panels: raw }), localAdmin: data.local_admin === true };
+          if (!Array.isArray(data.panels) && !Array.isArray(data.plugins)) return { ok: false };
+          return { ok: true, panels: readPanels(data), localAdmin: data.local_admin === true, resourceLoad:data.resource_load === true };
         }, function () { return { ok: false }; });
       }, function () { return { ok: false }; });
   }
@@ -703,14 +702,22 @@
     workflow:() => document.querySelector('#wfChips .chip.active')?.dataset.id
   };
 
+  window.addEventListener('message', ({origin, source, data}) => {
+    if (origin !== location.origin || data?.type !== 'mimi:resourceload' || !state.localAdmin || !state.id) return;
+    const panel = state.panels.find(item => item.id === state.id);
+    if (!panel || source !== state.frame?.contentWindow || state.frame.contentDocument?.URL !== location.origin + panel.url) return;
+    if (!data.detail?.instance || data.detail.instance !== byId('instanceSel')?.value || typeof data.detail.active !== 'boolean') return;
+    // Only the host knows whether a second provider still has work in flight.
+    window.MediaShelf?.refreshResourceLoad?.();
+  });
+
   function applyPanels(result, seq) {
     if (seq !== panelsSeq || !result || !result.ok) return false;
     var wasReady = state.ready;
     var prevId = state.id;
     const lostAdmin = state.localAdmin && result.localAdmin !== true;
     state.localAdmin = result.localAdmin === true;
-    state.panels = (result.panels || []).filter(panel =>
-      state.localAdmin || !['training', 'qqcollect', 'qqinbox'].includes(panel.id));
+    state.panels = result.panels;
     const enabled = new Set(state.panels.map(panel => panel.url));
     for (const [url, frame] of parked) {
       if (!state.localAdmin || !enabled.has(url)) {
@@ -730,6 +737,7 @@
     const adapt = byId('flowAdapt');
     if (adapt) adapt.hidden = !state.localAdmin || !state.panels.some(panel => panel.id === 'toolflow');
     state.ready = true;
+    window.MediaShelf?.resourceLoad?.(state.localAdmin && result.resourceLoad);
     capabilityRead = null;
     discoverScenes();
     renderNav();
@@ -756,7 +764,7 @@
     var seq = ++panelsSeq;
     if (snapshot && Array.isArray(snapshot.panels) && typeof snapshot.local_admin === 'boolean') {
       return Promise.resolve(applyPanels({
-        ok: true, panels: readPanels({ panels: snapshot.panels }), localAdmin: snapshot.local_admin
+        ok: true, panels: readPanels(snapshot), localAdmin: snapshot.local_admin, resourceLoad:snapshot.resource_load === true
       }, seq));
     }
     return loadPanelsState().then(function (result) {

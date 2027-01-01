@@ -359,14 +359,15 @@ class PluginPlatformTests(unittest.TestCase):
         }, "def setup(ctx):\n    pass\n")
         try:
             with contextlib.redirect_stderr(io.StringIO()):
-                plugins.discover(refresh=True)
+                self.assertFalse(plugins.set_enabled("badcfg", True)['loaded'])
             snap = plugins.snapshot()
             err = next(e for e in snap["errors"] if e["dir"] == "badcfg")
             self.assertEqual(err["category"], "manifest")
             self.assertIn("repair", err)
             row = next(x for x in snap["catalog"] if x["id"] == "badcfg")
-            self.assertEqual(row["status"], "error")
-            self.assertIn("settings", row["error"])
+            self.assertEqual(row["status"], "disabled")
+            self.assertFalse(row["loaded"])
+            self.assertTrue(row["error"])
         finally:
             shutil.rmtree(bad, ignore_errors=True)
             with contextlib.redirect_stderr(io.StringIO()):
@@ -447,9 +448,11 @@ class PluginPlatformTests(unittest.TestCase):
         with self.assertRaises(CliError):
             plugin_packages._validate_entry(fake, set())
 
-        res = plugin_packages.install_local(good, confirm=True)
+        res = plugin_packages.install_local(good, confirm=True, activate=True)
         self.assertEqual(res["id"], "third")
         self.assertTrue(res["installed"])
+        self.assertFalse(res["loaded"])
+        self.assertTrue(plugins.set_enabled("third", True)["loaded"])
         with contextlib.redirect_stderr(io.StringIO()):
             plugins.discover(refresh=True)
         self.assertIn("third", {c.plugin_id for c in plugins.discover()})
@@ -543,13 +546,15 @@ def setup(ctx):
             manifest = dict(id='lazy', api=2, version=f'{version}.0.0')
             data = _zip_bytes([('manifest.json', json.dumps(manifest)), ('plugin.py', source),
                                ('sub/__init__.py', ''), ('sub/late.py', f'value = {version}')])
-            plugin_packages.install_local(data, confirm=True, upgrade=True, activate=True)
+            return plugin_packages.install_local(data, confirm=True, upgrade=True, activate=True)
 
         def read():
             handler = next(h for _, path, h in plugins.all_routes() if path == '/api/lazy/read')
             return plugins.call_route(handler, {})
 
-        install(1, code)
+        first = install(1, code)
+        self.assertFalse(first["loaded"])
+        self.assertTrue(plugins.set_enabled("lazy", True)["loaded"])
         seen = []
 
         def reject(data):
@@ -579,6 +584,7 @@ def setup(ctx):
             plugin_packages.install_local(pack(f"1.{minor}.0", good_code), confirm=True, upgrade=True)
         record = plugin_packages.registry_snapshot()["packages"]["multi"]
         self.assertEqual(len(record["previous"]), 3)
+        self.assertTrue(plugins.set_enabled("multi", True)["loaded"])
         previous = plugins.reload_plugin("multi")
         self.assertTrue(previous["loaded"])
         live = plugins.discover()

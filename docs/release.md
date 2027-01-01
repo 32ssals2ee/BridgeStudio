@@ -118,7 +118,7 @@ if ($LASTEXITCODE) { throw '安装器验收失败' }
 
 ## 可选插件与核心回归
 
-群聊采集器和 AstrBot 收件箱独立安装，入口位于「插件」。核心构建仅携带使用说明和已发布的文件摘要。源码、便携版与安装器的构建和验收均可在没有可选插件源码及 ZIP 的环境中完成。可选插件的实现与专项用例在仓库的 optional 目录单独维护。
+群聊采集器、AstrBot 收件箱、Anima 在线标签来源和 LoRA 炼制分别从仓库下载。核心构建只需使用说明和受审的文件摘要。源码、便携版与安装器应在没有可选插件源码及 ZIP 的环境中构建和验收。插件实现和专属用例在仓库 optional 目录独立维护。
 
 ## 在两个新解包目录验收
 
@@ -162,7 +162,9 @@ if ($LASTEXITCODE) { throw '维护夹具失败' }
 
 ### 构建独立可选 anima_tags 包
 
-官方可选 `anima_tags` 包放进 `$out\optional`。三个必发附件仍是 `BridgeStudio-v0.33.1-source.zip`、`BridgeStudio-v0.33.1-win64.zip`、`BridgeStudio-v0.33.1-win64-setup.exe`，原附件名和主 `SHA256SUMS` 的三项范围不变。构建器只收集公开白名单内的 `plugins/anima_tags/`，并生成 `PLUGIN_PACKAGE.json` 收据。
+在包含可选源码的仓库根运行 `python -I -B -X utf8 tools/plugin_package.py repository --out ../plugin_repository`，目标目录须尚未创建。核对生成的 `index.json` 和各个 ZIP 摘要，再将它们单独发布到插件仓库。主程序的三个附件和主校验和均不包含这些文件。
+
+下例单独构建官方可选包 `anima_tags`。构建器按受审收据读取 `optional/plugins/anima_tags/`。
 
 ```powershell
 $optional = Join-Path $out 'optional'

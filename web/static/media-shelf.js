@@ -88,13 +88,13 @@
   const active = () => tab?.classList.contains('active') && !tab.closest('main')?.hidden;
   let generating = false, away = false, outputRevision;
   const instance = el('instanceSel') || {value:''};
-  let trainingEnabled = false, trainingInstance, trainingTimer, trainingRequest, trainingUnknown = false;
+  let loadEnabled = false, loadDirty = false, loadInstance, loadTimer, loadRequest, loadUnknown = false;
   let performancePolicy = win.MimiPerformance?.snapshot();
   function indexLimit(foreground = false) {
     if (doc.hidden || away || performancePolicy?.visible === false || performancePolicy?.backgroundConcurrency === 0 || win.state?.sending) return 0;
     if (filling && !foreground) return 0;
-    if (generating || trainingRequest || (trainingInstance && trainingInstance === instance.value)) return foreground ? 1 : 0;
-    return trainingUnknown || performancePolicy?.backgroundConcurrency === 1 ? 4 : 200;
+    if (generating || loadRequest || (loadInstance && loadInstance === instance.value)) return foreground ? 1 : 0;
+    return loadUnknown || performancePolicy?.backgroundConcurrency === 1 ? 4 : 200;
   }
   const wakeIndex = () => win.dispatchEvent(new CustomEvent('shelf:ready', {}));
   function outputChanged() {
@@ -104,7 +104,7 @@
   win.addEventListener('pageshow', () => {
     if (!away) return;
     away = false;
-    checkTraining();
+    checkResourceLoad();
     resumeWindow();
     wakeIndex();
   });
@@ -116,66 +116,82 @@
     wakeIndex();
   });
   // Use the workspace's authorized discovery. A panel event supersedes an older status read.
-  const mayReadTraining = () => trainingEnabled && win.agentBridgePanels?.localAdmin() && instance.value && !doc.hidden && !away;
-  function stopTrainingRead() {
-    clearTimeout(trainingTimer);
-    trainingRequest?.abort();
-    trainingRequest = null;
+  const mayReadLoad = () => loadEnabled && win.agentBridgePanels?.localAdmin() && instance.value && !doc.hidden && !away;
+  function stopLoadRead() {
+    clearTimeout(loadTimer);
+    loadRequest?.abort();
+    loadRequest = null;
+    loadDirty = false;
   }
-  function setTraining(detail) {
+  function setResourceLoad(detail) {
     if (!detail?.instance || detail.instance !== instance.value || typeof detail.active !== 'boolean') return false;
-    stopTrainingRead();
-    trainingUnknown = false;
-    trainingInstance = detail.active ? detail.instance : null;
-    if (trainingInstance && mayReadTraining()) trainingTimer = setTimeout(checkTraining, 30000);
+    stopLoadRead();
+    loadUnknown = false;
+    loadInstance = detail.active ? detail.instance : null;
+    if (loadInstance && mayReadLoad()) loadTimer = setTimeout(checkResourceLoad, 30000);
     wakeIndex();
     return true;
   }
-  async function checkTraining() {
-    if (!mayReadTraining() || trainingRequest) return;
-    clearTimeout(trainingTimer);
-    const request = trainingRequest = new AbortController();
+  async function checkResourceLoad() {
+    if (!mayReadLoad() || loadRequest) return;
+    clearTimeout(loadTimer);
+    const request = loadRequest = new AbortController();
     const expected = instance.value;
     const deadline = setTimeout(() => request.abort(), 8000);
     try {
-      const detail = await api('/api/training/status',{method:'POST',body:'{}',signal:request.signal});
-      if (trainingRequest !== request || expected !== instance.value) return;
-      if (!setTraining(detail)) throw Error('训练状态与当前实例不匹配');
+      const detail = await api('/api/resource-load',{signal:request.signal});
+      if (loadRequest !== request || expected !== instance.value) return;
+      if (loadDirty) return;
+      if (!setResourceLoad(detail)) throw Error('资源负载与当前实例不匹配');
     } catch (error) {
-      if (trainingRequest !== request) return;
-      trainingUnknown = true;
-      if (trainingInstance === expected && mayReadTraining() && ![401,403,404].includes(error.status)) {
-        trainingTimer = setTimeout(checkTraining, 30000);
-      } else trainingInstance = null;
-      console.warn('无法核对训练状态，已限制索引负载。', error.message);
+      if (loadRequest !== request) return;
+      if ([401,403,404].includes(error.status)) return resourceLoad(false);
+      loadUnknown = true;
+      if (loadInstance === expected && mayReadLoad()) {
+        loadTimer = setTimeout(checkResourceLoad, 30000);
+      } else loadInstance = null;
+      console.warn('无法核对资源负载，已限制索引负载。', error.message);
     } finally {
       clearTimeout(deadline);
-      if (trainingRequest === request) { trainingRequest = null; wakeIndex(); }
+      if (loadRequest === request) {
+        loadRequest = null;
+        if (loadDirty) {
+          loadDirty = false;
+          checkResourceLoad();
+        }
+        wakeIndex();
+      }
     }
   }
-  const watchInstance = new win.MutationObserver(checkTraining);
-  function trainingAvailable(enabled) {
-    if (!enabled && !trainingEnabled) return;
-    if (trainingEnabled) watchInstance.disconnect();
-    stopTrainingRead();
-    trainingEnabled = enabled;
-    trainingInstance = null;
-    trainingUnknown = false;
+  function refreshResourceLoad() {
+    if (!mayReadLoad()) return;
+    if (loadRequest) { loadDirty = true; return; }
+    checkResourceLoad();
+  }
+  const watchInstance = new win.MutationObserver(refreshResourceLoad);
+  function resourceLoad(enabled) {
+    if (enabled && loadEnabled) return refreshResourceLoad();
+    if (!enabled && !loadEnabled) return;
+    if (loadEnabled) watchInstance.disconnect();
+    stopLoadRead();
+    loadEnabled = enabled;
+    loadInstance = null;
+    loadUnknown = false;
     if (enabled) {
       watchInstance.observe(instance, {childList:true});
-      checkTraining();
+      checkResourceLoad();
     }
     wakeIndex();
   }
   doc.addEventListener('change', event => {
     if (event.target === instance) {
       if (session) close();
-      trainingAvailable(false);
+      resourceLoad(false);
       if (filling || recentWatch) leave();
     }
   });
-  win.addEventListener('mimi:trainingstatus', ({detail}) => {
-    if (trainingEnabled && win.agentBridgePanels?.localAdmin()) setTraining(detail);
+  win.addEventListener('mimi:resourceload', ({detail}) => {
+    if (loadEnabled && win.agentBridgePanels?.localAdmin()) setResourceLoad(detail);
   });
   const label = item => item.name || item.relative?.split('/').pop() || '未命名作品';
   const canMark = item => !trash && !item.external && item.scope && item.relative &&
@@ -2685,10 +2701,10 @@
     if (resumeFill && !doc.hidden && !away && active()) void load(true, undefined, false, {keepFailures:true});
   }
   doc.addEventListener('visibilitychange', () => {
-    if (doc.hidden) { stopTrainingRead(); pauseWindow(); close(); }
-    else { checkTraining(); resumeWindow(); }
+    if (doc.hidden) { stopLoadRead(); pauseWindow(); close(); }
+    else { checkResourceLoad(); resumeWindow(); }
   });
-  win.addEventListener('pagehide', () => { away = true; stopTrainingRead(); pauseWindow(); wakeIndex(); close(); });
+  win.addEventListener('pagehide', () => { away = true; stopLoadRead(); pauseWindow(); wakeIndex(); close(); });
   win.addEventListener('bridge:unauthorized', tab ? leave : close);
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
@@ -2861,7 +2877,7 @@
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, closeForDocument, manualFor, indexLimit, trainingAvailable, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
+  win.MediaShelf = {load, open, close, closeForDocument, manualFor, indexLimit, resourceLoad, refreshResourceLoad, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
   win.MediaShelf.openPeriod = openPeriod;
   win.MediaShelf.assistantSelection = () => {

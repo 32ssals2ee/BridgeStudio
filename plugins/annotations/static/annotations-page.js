@@ -4,14 +4,21 @@
   const A = window.BridgeAnnotations, $ = id => document.getElementById(id);
   const {el,choice,link,api,request} = A;
   const type = choice({'':'全部来源',...A.names}, '来源');
+  function addSource(id, title = id) {
+    if (!A.sourceId(id) || Object.hasOwn(A.names, id)) return;
+    A.names[id] = title;
+    type.add(new Option(title, id));
+  }
   const mode = choice({'':'全部记录',favorite:'仅收藏',marked:'仅标记',translated:'仅译文'}, '筛选');
   const color = choice({...A.colors,'':'全部颜色'}, '颜色');
   const initial = new URLSearchParams(location.search).get('type');
+  addSource(initial);
   if (Object.hasOwn(A.names,initial)) type.value=initial;
   $('filters').prepend(type,mode,color);
   let offset=0, version=0;
   const size=24;
   function render(item) {
+    addSource(item.type);
     const row=el('article',null,'an-rowitem'), body=el('div'), actions=el('div');
     const id=JSON.parse(item.id);
     const label=item.title || (item.type==='style'?id[0]:item.type==='asset'?'资源 #'+id[1]:id.join(' / '));

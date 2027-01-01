@@ -657,7 +657,7 @@ test('panel broker pins the live source, flushes parked toolflow on close and re
   nodes.panelHost = element();
   nodes.panelFrame = frame();
   let closed = 0, refreshed = 0;
-  const window = {addEventListener:(name,fn)=>{events[name]=fn;},
+  const window = {addEventListener:(name,fn)=>{(events[name] ||= []).push(fn);},
     BridgeSDK:{api:async ()=>({capabilities:[{plugin:'previz',name:'previz.scene.validate'}]})},
     MimiJobs:{restore:async()=>{refreshed++;},beforeClose:async()=>{closed++; return {accepted:true,active:true};}}};
   const document = {readyState:'loading',body:element(),addEventListener:noop,getElementById:id=>nodes[id],
@@ -669,7 +669,10 @@ test('panel broker pins the live source, flushes parked toolflow on close and re
   const panels = window.agentBridgePanels;
   const refresh = (...ids) => panels.refresh({local_admin:true,panels:ids.map(id=>({id,url:'/plugin/'+id+'/'}))});
   await refresh('toolflow','previz','creative_studio');
-  const message = (source,action,fields={})=>events.message({origin,source,data:{type:'mimi.previz',version:1,action,...fields}});
+  const message = (source,action,fields={})=>{
+    const event = {origin,source,data:{type:'mimi.previz',version:1,action,...fields}};
+    events.message.forEach(fn => fn(event));
+  };
   async function ready(id) {
     const node = windows['/plugin/'+id+'/'];
     node.load();

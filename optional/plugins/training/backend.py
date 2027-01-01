@@ -1,9 +1,7 @@
 """Pinned, offline sd-scripts launch and reconciliation against supervisor receipts."""
 from __future__ import annotations
 
-import base64
 from contextvars import copy_context
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +15,7 @@ from agentbridge import pathsafe, permissions, process_tree, sqlite_util, tasks
 from agentbridge.filelock import FileLock, atomic_write_json
 from agentbridge.output import CliError
 from agentbridge.services.storage import fingerprint
-from .store import child, identifier, local, reference, require, _dataset
+from .store import child, identifier, reference, require, _dataset
 
 
 SCRIPTS = {'sd15': 'train_network.py', 'sdxl': 'sdxl_train_network.py'}
@@ -65,7 +63,7 @@ def _inspect_environment(store, enabled):
     else:
         executable = child(venv, 'bin') / 'python'  # POSIX venv normally symlinks the interpreter.
     models = {}
-    if store.comfy:
+    if enabled and store.comfy:
         models = _models(child(child(store.comfy, 'models'), 'checkpoints'))
     available = {arch: child(scripts, file) for arch, file in SCRIPTS.items() if (scripts / file).is_file()}
     reason = ''
@@ -143,6 +141,8 @@ def _reconcile(store, job):
                 return job
             if task and task['status'] == 'cancelled':
                 return dict(job, state='cancelled', cancel_requested=True)
+            if task and task['status'] == 'failed':
+                return dict(job, state='failed', reason='准备失败，请核对运行环境和实例目录权限。')
         if job['state'] in ('preparing', 'submitting') and time.time() - job['_updated'] < 30:
             return job
     except (ValueError, RecursionError):
@@ -180,25 +180,46 @@ def snapshot(store, op):
         return json.loads(row[0])
 
 
-def _prepare(store, job, dataset, handle):
-    folder = _folder(store, job['operation_id'])
+def _export(store, job, dataset):
+    op = job['operation_id']
+    folder = _folder(store, op)
     folder.mkdir(parents=True)
-    atomic_write_json(folder / 'config.json', dict(operation_id=job['operation_id'], instance=store.instance,
+    atomic_write_json(folder / 'config.json', dict(operation_id=op, instance=store.instance,
                       nonce=job['_nonce'], config=dataset['config']), sync=True)
-    inputs = folder / 'input' / '1_mimi'
-    inputs.mkdir(parents=True)
-    total = len(dataset['items'])
-    for index, item in enumerate(dataset['items']):
+    result = store.call('intake', 'asset.export', operation_id=op, instance=store.instance,
+                        items=[reference(item) for item in dataset['items']])
+    require(result.get('operation_id') == op and result.get('count') == len(dataset['items']),
+            '素材导出任务与当前数据集不一致。', 'conflict')
+
+
+def _prepare(store, job, dataset, handle):
+    op = job['operation_id']
+    folder = _folder(store, op)
+    handle.on_cancel(lambda: child(folder, 'cancel').touch())
+    receipt = child(folder, 'export.json')
+    deadline = time.monotonic() + 3600
+    while not receipt.is_file():
         handle.check_cancel()
-        store.current()
-        _, headers, raw = local('GET', '/api/intake/assets/original', {k:[v] for k, v in reference(item).items()})
-        ext = {'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'png'}.get(headers['Content-Type'])
-        require(ext and hashlib.sha256(raw).hexdigest() == item['version'], '图片版本已变化。', 'asset_conflict')
-        with (inputs / f'{index}.{ext}').open('xb') as stream:
-            stream.write(raw)
-        with (inputs / f'{index}.txt').open('x', encoding='utf8', newline='') as stream:
+        require(time.monotonic() < deadline, '等待素材导出超时。', 'timeout')
+        time.sleep(.25)
+    child(folder, 'export.json')
+    require(receipt.stat().st_size <= 1024)
+    try:
+        result = json.loads(receipt.read_bytes())
+    except (ValueError, RecursionError):
+        raise CliError('conflict', '素材导出回执无效。') from None
+    require(result == dict(operation_id=op, ok=True, count=len(dataset['items'])), '原图导出未完成。', 'conflict')
+    source = child(folder, 'input')
+    inputs = child(source, '1_mimi')
+    inputs.mkdir()
+    for position, item in enumerate(dataset['items']):
+        handle.check_cancel()
+        image = next((path for ext in ('png', 'jpg', 'webp')
+                      if (path := child(source, f'{position}.{ext}')).is_file()), None)
+        require(image is not None, '原图已变化。', 'asset_conflict')
+        image.rename(inputs / image.name)
+        with (inputs / f'{position}.txt').open('x', encoding='utf8', newline='') as stream:
             stream.write(item['caption'])
-        handle.update(detail=f'已核对原图 {index+1}/{total}')
     return folder
 
 
@@ -229,7 +250,6 @@ def _monitor(ctx, store, op, handle):
                 raise tasks.CancelledError()
             job.update(state='submitting', _updated=time.time())
             _update(db, job)
-        handle.on_cancel(lambda: child(folder, 'cancel').touch())
         handle.check_cancel()
         store.current()
         handle.update(detail='本机训练中')
@@ -288,10 +308,18 @@ def start(ctx, store, payload):
         db.execute('INSERT INTO jobs VALUES(?,?,?,?)', (op, job['state'], json.dumps(job), json.dumps(dataset)))
     context = copy_context()
     try:
-        task = ctx.run_task('LoRA 本机训练', lambda handle: context.run(_monitor, ctx, store, op, handle),
-                            meta=dict(instance=store.instance, operation_id=op))
-    except RuntimeError:
-        task = None
+        _export(store, job, dataset)
+
+        def run(handle):
+            with ctx.resource_lease():
+                return context.run(_monitor, ctx, store, op, handle)
+
+        task = ctx.run_task('LoRA 本机训练', run, meta=dict(instance=store.instance, operation_id=op))
+    except (RuntimeError, OSError, CliError):
+        with store.db() as db, sqlite_util.immediate_tx(db):
+            job.update(state='failed', reason='原图导出或任务启动失败，请核对素材库和运行环境。')
+            _update(db, job)
+        raise
     with store.db() as db, sqlite_util.immediate_tx(db):
         job = _load(db, op)
         if task and task['status'] != 'failed':
@@ -324,49 +352,11 @@ def control(store, op, *, resolve=False):
     return _public(job)
 
 
-def _hub(store, action, **body):
-    store.current()
-    return local('POST', '/api/lora_hub/' + action, body=body)
-
-
-def _wait(store, ticket):
-    end = time.monotonic() + 100
-    while time.monotonic() < end:
-        result = _hub(store, 'job', job=ticket)
-        if result['state'] == 'done':
-            return result['result']
-        if result['state'] == 'error':
-            raise CliError(result['error']['code'], result['error']['message'])
-        time.sleep(.1)
-    raise CliError('timeout', 'LoRA 中心仍在核对，请稍后刷新并再次登记。')
-
-
 def _install(store, job):
-    op = job['operation_id']
-    path = child(_folder(store, op), 'result.safetensors')
-    require(store.loras and pathsafe.safe_local_file(path, allow_state=True),
-            '请核对当前 LoRA 目录及本次训练产物。', 'not_found')
-    upload = _hub(store, 'begin', name='mimi-' + op + '.safetensors', size=path.stat().st_size)['upload']
-    try:
-        with path.open('rb') as stream:
-            offset = 0
-            while block := stream.read(3 * 1024 * 1024):
-                _hub(store, 'chunk', upload=upload, offset=offset, data=base64.b64encode(block).decode())
-                offset += len(block)
-        info = _wait(store, _hub(store, 'finish', upload=upload)['job'])
-        require(info['id'] == job['sha256'], '产物与回执不符，请核对原文件。', 'conflict')
-        ticket = _hub(store, 'install', upload=upload, id=info['id'], folder='training', confirm=True)['job']
-        installed = _wait(store, ticket)
-        require(installed['id'] == info['id'], '登记结果不一致，请在 LoRA 中心复查。', 'conflict')
-        return installed['rel']
-    except (CliError, OSError):
-        try:
-            _hub(store, 'cancel', upload=upload)
-        except (CliError, OSError) as cleanup:
-            if getattr(cleanup, 'code', '') != 'stale':
-                from agentbridge import plugin_logs
-                plugin_logs.log('training', 'warning', '清理 LoRA 暂存未完成，请检查模型库。')
-        raise
+    receipt = store.call('lora_hub', 'lorahub.import', instance=store.instance,
+                         operation_id=job['operation_id'], version=job['sha256'])
+    require(receipt.get('id') == job['sha256'], '登记结果不一致，请在 LoRA 中心复查。', 'conflict')
+    return receipt['rel']
 
 
 def register(store, op):
@@ -394,11 +384,11 @@ def register(store, op):
         collection = job['collection'] or f"炼制 · {job['name']} · v{job['revision']} · {op}"
         items = [dict(reference(row), confirmed=row['confirmed'], caption=row['caption']) for row in dataset['items']]
         store.current()
-        receipt = local('POST', '/api/intake/assets', body=dict(
-            action='register_collection', instance=store.instance, scope=items[0]['scope'], operation_id=op,
+        receipt = store.call('intake', 'asset.collection',
+            instance=store.instance, scope=items[0]['scope'], operation_id=op,
             collection=collection,
             result=dict(name=job['_installed'], version=job['sha256']), preserve_links=bool(job['registered']),
-            dataset={k: dataset[k] for k in ('id', 'revision', 'name', 'config')}, items=items))
+            dataset={k: dataset[k] for k in ('id', 'revision', 'name', 'config')}, items=items)
         require(receipt.get('operation_id') == op and receipt.get('scope') == items[0]['scope'],
                 '请核对素材库登记回执。', 'conflict')
         job.update(registered=job['_installed'], collection=receipt['collection'], recorded=True, reason='')

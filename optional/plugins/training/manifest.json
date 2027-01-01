@@ -1,0 +1,52 @@
+{
+  "id": "training",
+  "name": "LoRA 炼制与打标",
+  "description": "按版本组织库内图片，复核标签，在已配置的本机环境训练并登记 LoRA。",
+  "api": 2,
+  "version": "1.1.0",
+  "author": "MIMI Studio Community",
+  "sdk": 1,
+  "execution": "process",
+  "worker": {"on_demand": true, "startup_timeout": 15, "timeout": 240},
+  "ui": {},
+  "health": null,
+  "cleanup": null,
+  "requires": [],
+  "optional": [
+    {"provider":"intake", "capability":"asset.references", "version":1},
+    {"provider":"intake", "capability":"asset.export", "version":1},
+    {"provider":"intake", "capability":"asset.collection", "version":1},
+    {"provider":"lora_hub", "capability":"lorahub.import", "version":1}
+  ],
+  "provides": {"training.catalog":1, "training.suggest":1, "training.status":1, "training.usage":1},
+  "panel": {
+    "title":"LoRA 炼制与打标", "icon":"◈", "order":26,
+    "GET": [],
+    "POST": ["state", "read", "save", "suggest", "start", "cancel", "resolve", "snapshot", "register", "usage", "clear", "status"],
+    "large_post":"save", "resource_load":true, "models":true,
+    "agent":{"training.catalog":"catalog", "training.suggest":"suggest"},
+    "storage":{"label":"训练临时文件", "usage":"training.usage", "status":"training.status", "clear":"clear"},
+    "calls": {
+      "POST save":["intake:asset.references"],
+      "POST start":["intake:asset.export"],
+      "POST register":["intake:asset.collection", "lora_hub:lorahub.import"]
+    }
+  },
+  "data_version": 1,
+  "min_framework_version": "0.33.1",
+  "entry": "plugin.py",
+  "group": "extension",
+  "permissions": {"fs": ["read", "write"], "storage": true, "python": true,
+                  "capabilities":["intake:asset.references", "intake:asset.export", "intake:asset.collection", "lora_hub:lorahub.import"]},
+  "uses": [
+    {"provider": "intake", "capability": "asset.references", "operation": "校验入集图片版本"},
+    {"provider": "intake", "capability": "asset.export", "operation": "按确认范围读取原件"},
+    {"provider": "intake", "capability": "asset.collection", "operation": "登记集合与结果"},
+    {"provider": "creative_studio", "operation": "使用本地打标或已配置的视觉模型生成待审建议"},
+    {"provider": "lora_hub", "capability": "lorahub.import", "operation": "复核并登记训练结果"}
+  ],
+  "settings": [
+    {"id": "enabled", "type": "boolean", "default": false, "label": "启用本机训练",
+     "description": "仅在已配置并信任本实例 training/runtime 内的 Python 和 sd-scripts 时启用。在炼制面板核对后逐次启动。"}
+  ]
+}

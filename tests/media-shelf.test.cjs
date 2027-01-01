@@ -17,9 +17,9 @@ const parsed = [...html.matchAll(/<(\w+)\b([^>]*?\bid="([^"]+)"[^>]*)>/g)];
 const plain = value => JSON.parse(JSON.stringify(value));
 const turn = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
-  let resolve;
-  const promise = new Promise(done => {resolve = done;});
-  return {resolve,promise};
+  let resolve, reject;
+  const promise = new Promise((done, fail) => {resolve = done; reject = fail;});
+  return {resolve,reject,promise};
 }
 class Element {
   constructor(tag) {
@@ -1594,7 +1594,7 @@ test('a failed detail preview keeps the original reachable by explicit 1:1', asy
   assert.equal(stage.dataset.unavailable,undefined);
 });
 
-test('training discovery probes cold and restored windows, only rechecks active jobs and ignores stale replies',async () => {
+test('resource load requires local authorization and uses a boolean switch with read-only GET polling',async () => {
   const {shelf, context, $, doc, events, winEvents} = harness();
   const timers = new Map(), requests = [];
   $('instanceSel').value = 'local';
@@ -1607,39 +1607,176 @@ test('training discovery probes cold and restored windows, only rechecks active 
     requests.push({path,options,reply});
     return reply.promise;
   };
-  const status = active => ({instance:'local',active});
-  const signal = active => winEvents['mimi:trainingstatus']({detail:status(active)});
-  shelf.trainingAvailable(true);
+  const signal = detail => winEvents['mimi:resourceload']({detail});
+  shelf.resourceLoad(true);
   assert.equal(requests.length,0);
-  admin = true;
-  shelf.trainingAvailable(false);
-  signal(true);
   assert.equal(shelf.indexLimit(),200);
-  shelf.trainingAvailable(true);
-  assert.equal(shelf.indexLimit(),0);
+  admin = true;
+  shelf.resourceLoad(true);
+  assert.equal(requests.length,1);
   const first = requests[0];
-  assert.deepEqual([first.path,first.options.method,first.options.body],['/api/training/status','POST','{}']);
-  first.reply.resolve(status(true));await turn();
+  assert.equal(first.path,'/api/resource-load');
+  assert.deepEqual(Object.keys(first.options),['signal']);
+  assert.equal(first.options.signal.aborted,false);
+  assert.equal(shelf.indexLimit(),0);
+  assert.equal(shelf.indexLimit(true),1);
+  signal({instance:'other',active:true});
+  signal({instance:'local',active:'true'});
+  assert.equal(first.options.signal.aborted,false);
+  first.reply.resolve({instance:'local',active:true});await turn();
   assert.deepEqual([...timers.values()],[30000]);
+  assert.equal(shelf.indexLimit(),0);
+  assert.equal(shelf.indexLimit(true),1);
   const [next] = timers.keys();
   next();
-  signal(false);
-  assert.ok(requests[1].options.signal.aborted);
-  requests[1].reply.resolve(status(true));await turn();
+  assert.equal(requests.length,2);
+  const second = requests[1];
+  signal({instance:'local',active:false});
+  assert.equal(second.options.signal.aborted,true);
+  second.reply.resolve({instance:'local',active:true});await turn();
   assert.equal(shelf.indexLimit(),200);
   assert.equal(timers.size,0);
-  doc.hidden=true;events.visibilitychange();
-  doc.hidden=false;events.visibilitychange();
-  assert.equal(requests.length,3);
-  requests[2].reply.resolve(status(false));await turn();
-  assert.equal(timers.size,0);
-  signal(true);
-  shelf.trainingAvailable(false);
+  signal({instance:'local',active:true});
+  assert.equal(timers.size,1);
+  assert.equal(shelf.indexLimit(),0);
+  signal({instance:'local',active:false});
   assert.equal(timers.size,0);
   assert.equal(shelf.indexLimit(),200);
 });
 
-test('output changes are distinct from stale pages, failed jobs and training signals', async () => {
+test('resource load handles authorization errors, recoverable failures and missing instances',async () => {
+  for (const status of [401,403,404]) {
+    const h = harness();
+    const requests = [];
+    h.$('instanceSel').value = 'local';
+    h.context.agentBridgePanels = {localAdmin:()=>true};
+    h.context.api = (path,options) => {
+      requests.push({path,options});
+      const error = Error('denied');
+      error.status = status;
+      return Promise.reject(error);
+    };
+    h.shelf.resourceLoad(true);
+    await turn();
+    assert.equal(requests.length,1);
+    assert.equal(h.shelf.indexLimit(),200);
+    h.winEvents['mimi:resourceload']({detail:{instance:'local',active:true}});
+    h.doc.hidden = true; h.events.visibilitychange();
+    h.doc.hidden = false; h.events.visibilitychange();
+    await turn();
+    assert.equal(requests.length,1);
+  }
+
+  const h = harness();
+  const requests = [];
+  h.$('instanceSel').value = '';
+  h.context.agentBridgePanels = {localAdmin:()=>true};
+  h.context.api = (path,options) => {
+    const reply = deferred();
+    requests.push({path,options,reply});
+    return reply.promise;
+  };
+  h.shelf.resourceLoad(true);
+  assert.equal(requests.length,0);
+  h.$('instanceSel').value = 'local';
+  h.shelf.refreshResourceLoad();
+  assert.equal(requests.length,1);
+  requests[0].reply.reject(Object.assign(Error('offline'),{status:503}));
+  await turn();
+  assert.equal(h.shelf.indexLimit(),4);
+  h.doc.hidden = true; h.events.visibilitychange();
+  h.doc.hidden = false; h.events.visibilitychange();
+  assert.equal(requests.length,2);
+  requests[1].reply.resolve({instance:'local',active:false});
+  await turn();
+  assert.equal(h.shelf.indexLimit(),200);
+  assert.equal(h.doc.hidden,false);
+});
+
+test('resource load coalesces refreshes and cancels on hidden, pagehide, disable and instance changes',async () => {
+  const h = harness();
+  const {shelf, context, $, doc, events, winEvents} = h;
+  const timers = new Map(), requests = [];
+  $('instanceSel').value = 'local';
+  context.setTimeout = (fn,ms) => { timers.set(fn,ms); return fn; };
+  context.clearTimeout = fn => timers.delete(fn);
+  context.agentBridgePanels = {localAdmin:()=>true};
+  context.api = (path, options) => {
+    const reply = deferred();
+    requests.push({path,options,reply});
+    return reply.promise;
+  };
+  const signal = detail => winEvents['mimi:resourceload']({detail});
+
+  shelf.resourceLoad(true);
+  shelf.refreshResourceLoad();
+  shelf.refreshResourceLoad();
+  assert.equal(requests.length,1);
+  requests[0].reply.resolve({instance:'local',active:true});
+  await turn();
+  assert.equal(requests.length,2);
+  requests[1].reply.resolve({instance:'local',active:false});
+  await turn();
+  assert.equal(shelf.indexLimit(),200);
+  assert.equal(timers.size,0);
+
+  signal({instance:'local',active:true});
+  shelf.refreshResourceLoad();
+  assert.equal(requests.length,3);
+  doc.hidden = true; events.visibilitychange();
+  assert.equal(requests[2].options.signal.aborted,true);
+  requests[2].reply.resolve({instance:'local',active:true});
+  await turn();
+  doc.hidden = false; events.visibilitychange();
+  assert.equal(requests.length,4);
+  requests[3].reply.resolve({instance:'local',active:true});
+  await turn();
+  assert.equal(shelf.indexLimit(),0);
+  assert.equal(timers.size,1);
+
+  winEvents.pagehide();
+  assert.equal(timers.size,0);
+  winEvents.pageshow();
+  assert.equal(requests.length,5);
+  requests[4].reply.resolve({instance:'local',active:true});
+  await turn();
+  assert.equal(timers.size,1);
+  const [poll] = timers.keys();
+  poll();
+  assert.equal(requests.length,6);
+  shelf.resourceLoad(false);
+  assert.equal(requests[5].options.signal.aborted,true);
+  requests[5].reply.resolve({instance:'local',active:true});
+  await turn();
+  assert.equal(shelf.indexLimit(),200);
+  assert.equal(timers.size,0);
+
+  shelf.resourceLoad(true);
+  assert.equal(requests.length,7);
+  requests[6].reply.resolve({instance:'local',active:true});
+  await turn();
+  assert.equal(timers.size,1);
+  $('instanceSel').value = 'other';
+  events.change({target:$('instanceSel')});
+  assert.equal(timers.size,0);
+  assert.equal(shelf.indexLimit(),200);
+  signal({instance:'local',active:true});
+  assert.equal(timers.size,0);
+
+  shelf.resourceLoad(true);
+  assert.equal(requests.length,8);
+  requests[7].reply.resolve({instance:'local',active:true});
+  await turn();
+  assert.equal(shelf.indexLimit(),4);
+  shelf.refreshResourceLoad();
+  assert.equal(requests.length,9);
+  requests[8].reply.resolve({instance:'other',active:false});
+  await turn();
+  assert.equal(shelf.indexLimit(),200);
+  assert.equal(timers.size,0);
+});
+
+test('output changes are distinct from stale pages, failed jobs and resource signals', async () => {
   const h = harness();
   const {winEvents, shelf, $, context} = h;
   let revision = 'one', changes = 0;
@@ -1654,22 +1791,22 @@ test('output changes are distinct from stale pages, failed jobs and training sig
   assert.equal(changes,1);
   winEvents['mimi:performance']({detail:{visible:true, backgroundConcurrency:1}});
   assert.equal(shelf.indexLimit(),4);
-  const training = (instance,active) => winEvents['mimi:trainingstatus']({detail:{instance,active}});
+  const resource = (instance,active) => winEvents['mimi:resourceload']({detail:{instance,active}});
   context.agentBridgePanels = {localAdmin:()=>true};
   const originalApi = context.api;
   context.api = async () => ({instance:'local',active:false});
-  shelf.trainingAvailable(true);
+  shelf.resourceLoad(true);
   await turn();
   context.api = originalApi;
-  training('other', true);
-  training('local', 'false');
+  resource('other', true);
+  resource('local', 'false');
   assert.equal(shelf.indexLimit(),4);
-  training('local',true);
+  resource('local',true);
   assert.equal(shelf.indexLimit(),0);
   await h.load(true);
   assert.equal(h.log.reads.at(-1).q.index_batch,'1');
-  training('local',false);
-  shelf.trainingAvailable(false);
+  resource('local',false);
+  shelf.resourceLoad(false);
   const task = (active,error=false) => winEvents['mimi:taskstatus']({detail:{active,error}});
   task(true);
   assert.equal(shelf.indexLimit(),0);

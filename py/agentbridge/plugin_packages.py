@@ -208,6 +208,11 @@ def _extract_zip(data: bytes, staging: Path) -> tuple[int, bool]:
     return len(infos), wrapped
 
 
+def verify_panel(directory, manifest):
+    from . import plugin_receipt
+    return plugin_receipt.verify_tree(directory, manifest['id'], plugins.plugins_root().parent, manifest=manifest)
+
+
 def _validate_package_manifest(staging: Path, *, official_id=None) -> dict:
     try:
         manifest = plugins._manifest_info(staging)
@@ -220,7 +225,7 @@ def _validate_package_manifest(staging: Path, *, official_id=None) -> dict:
         raise CliError('forbidden', '核心或保留 ID 禁止安装或替换')
     if pid in permissions.OFFICIAL_PLUGINS and official_id != pid:
         raise CliError('forbidden', '保留 ID 不能通过本地包安装或替换')
-    if official_id and (pid != official_id or pid not in permissions.OFFICIAL_PLUGINS):
+    if official_id and pid != official_id:
         raise CliError('forbidden', '发行收据与官方扩展 ID 不匹配')
     if manifest.get('group') == 'core' or any(manifest.get(key) for key in ('core', 'official', 'trusted')):
         raise _bad('插件包不能自行声明核心或官方身份')
@@ -248,7 +253,13 @@ def _validate_package_manifest(staging: Path, *, official_id=None) -> dict:
     # 清单扩展字段按宿主规则校验（失败即拒绝安装）
     try:
         from . import worker
-        perms = permissions.validate_permissions(manifest.get("permissions"), pid)
+        panel = permissions.is_process_panel(manifest)
+        if panel:
+            verify_panel(staging, manifest)
+        elif official_id and pid not in permissions.OFFICIAL_PLUGINS:
+            from . import plugin_receipt
+            plugin_receipt.verify_tree(staging, pid, plugins.plugins_root().parent, manifest=manifest)
+        perms = permissions.validate_permissions(manifest.get("permissions"), pid, panel=panel)
         plugin_contract.validate(manifest, perms)
         worker.options(manifest)
         plugin_settings.validate_schema(manifest.get("settings"))
@@ -309,9 +320,9 @@ def _safe_folder(folder):
     return folder
 
 
-def _private_archive(state, pid, name, undo, locks):
+def _private_archive(state, pid, name, undo, locks, *, panel=False):
     sources = [('plugins', pid + '.json'), ('plugin_settings', pid + '.json'), ('plugin_data', pid)]
-    if pid in permissions.OFFICIAL_PANELS:
+    if panel:
         sources.append(('', pid))  # 兼容迁移前的实例私有目录。
     destination = _safe_folder(state / 'plugin-data-removed') / name
     destination.mkdir()
@@ -362,7 +373,8 @@ def _removal_record(directory, pid, record, warnings):
         manifest = _validate_package_manifest(directory, official_id=pid if official else None)
         if manifest['id'] != pid:
             raise _bad('插件清单 ID 不一致')
-        entry.update(restorable=True, official=official, version=manifest['version'],
+        entry.update(restorable=True, official=official, reviewed_official=record.get('reviewed_official') is True,
+                     panel=permissions.is_process_panel(manifest), version=manifest['version'],
                      data_version=manifest.get('data_version', 1))
     except CliError:
         # 损坏或来源不明的插件仍可卸载，不能把这次归档变成受信安装源。
@@ -384,7 +396,7 @@ def archive_removed(registry, directory, had_manifest, archive_data):
     name = plugins._unique_name(folder, pid + time.strftime('-%Y%m%d-%H%M%S', time.gmtime()))
     with plugin_settings._lock, ExitStack() as locks, ExitStack() as undo:
         if archive_data:
-            record['data_archive'] = _private_archive(state, pid, name, undo, locks)
+            record['data_archive'] = _private_archive(state, pid, name, undo, locks, panel=record.get('panel', False))
         archive, notes = plugins._move_plugin_directory(directory, folder, name, had_manifest)
         record['archive'] = archive
         try:
@@ -427,14 +439,21 @@ def management_catalog(catalog):
         api_ok = 1 <= item['api'] <= plugins.API_VERSION if item['official'] else item['api'] == plugins.API_VERSION
         compatible = api_ok and (not minimum or bool(_VERSION.fullmatch(minimum)) and
                                  plugins._version_tuple(minimum) <= plugins._version_tuple(__version__))
-        item.update(core=pid in permissions.CORE_PLUGINS, compatible=compatible, sha256=record.get('sha256'),
+        # An active process panel reports its own verified snapshot, which takes
+        # precedence over a receipt for an earlier installation of the same ID.
+        reviewed = record.get('reviewed_official')
+        if (type(reviewed) is bool and record.get('tree_sha256') and pid not in permissions.OFFICIAL_PLUGINS
+                and not (item.get('loaded') and item.get('panels'))):
+            item.update(official=reviewed, optional=True)
+        item.update(core=pid in permissions.CORE_PLUGINS, compatible=item.get('compatible', compatible), sha256=record.get('sha256'),
                     previous_version=previous[-1]['version'] if previous else '',
                     source=record.get('source', 'bundled' if item['official'] else 'local'))
     for pid in sorted(removed):
         row = registry['removed'][pid]
         item = dict(id=pid, name=pid, version=row.get('version', ''), group='extension',
                     status='removed', enabled=False, loaded=False, can_restore=False,
-                    source=row.get('source', 'local'), official=row.get('official') is True,
+                    lifecycle='removed', reason='removed', degraded=False, optional=True,
+                    source=row.get('source', 'local'), official=row.get('official') is True or row.get('reviewed_official') is True,
                     archive=row['archive'], data_archive=row.get('data_archive'), sha256=row.get('sha256'))
         if row.get('restorable'):
             try:
@@ -458,10 +477,15 @@ def adopt_restored(directory):
         if not row.get('tree_sha256') or _digest(directory) != row['tree_sha256']:
             raise _bad('手工移回的目录与卸载归档不匹配')
         if row.get('restorable'):
-            if (row.get('official') is True) != (pid in permissions.OFFICIAL_PLUGINS):
+            official = pid in permissions.OFFICIAL_PLUGINS
+            reviewed = row.get('reviewed_official') is True or row.get('official') is True and not official
+            if reviewed:
+                from . import plugin_receipt
+                reviewed = plugin_receipt.verify_tree(directory, pid, plugins.plugins_root().parent)['official']
+            if official and row.get('official') is not True:
                 raise _bad('归档身份与当前发行版冲突')
             registry['packages'][pid] = dict(version=row['version'], previous=[], source=row.get('source', 'local'),
-                                             official=row.get('official') is True, tree_sha256=row['tree_sha256'],
+                                             official=official, reviewed_official=reviewed, tree_sha256=row['tree_sha256'],
                                              data_version=row.get('data_version', 1), sha256=row.get('sha256'))
         elif pid in permissions.OFFICIAL_PLUGINS:
             record = _bundled_record(directory, [])
@@ -491,9 +515,10 @@ def _stage_package(registry, activate, *, data=None, upgrade=False, pid=None, re
                           source='repository' if selection else 'local')
             if wrapped:
                 from . import plugin_receipt
-                receipt = plugin_receipt.verify(incoming, root.parent)
+                receipt = plugin_receipt.verify(incoming, root.parent, with_origin=True)
                 official_id = receipt['id']
-                if not selection:
+                result['reviewed_official'] = receipt['official'] and official_id not in permissions.OFFICIAL_PLUGINS
+                if not selection and receipt['official']:
                     result['source'] = 'official'
                 # 只发布校验过的载荷，外层收据不会成为插件文件。
                 (incoming / plugin_receipt.RECEIPT).unlink()
@@ -517,10 +542,13 @@ def _stage_package(registry, activate, *, data=None, upgrade=False, pid=None, re
                 if source.resolve().parent != folder or not plugins._path_safe_dir(source):
                     raise CliError('not_found', '历史版本备份目录不可用')
                 result = dict(rolled_back=True)
-            if row.get('official') is True and row.get('tree_sha256'):
+            if (row.get('official') is True or row.get('reviewed_official') is True) and row.get('tree_sha256'):
                 official_id = pid
             result['source'] = row.get('source', 'local')
             _copy_backup(source, incoming, row)
+            if official_id and pid not in permissions.OFFICIAL_PLUGINS:
+                from . import plugin_receipt
+                result['reviewed_official'] = plugin_receipt.verify_tree(incoming, pid, root.parent)['official']
             selection = (pid, row['version'])
         manifest = _validate_package_manifest(incoming, official_id=official_id)
         if selection is not None and (manifest['id'], manifest['version']) != selection:
@@ -552,6 +580,12 @@ def _switch(registry, incoming, manifest, result, upgrade, activate):
         plugins._check_tree_no_links(target)
         if official and not record:
             record = _bundled_record(target, [])
+        if record and not official and record.get('official') is True and record.get('tree_sha256'):
+            # Former bundled versions remain replaceable only through a verified receipt.
+            if 'reviewed_official' not in result:
+                raise _bad('请使用经发行清单核验的插件包升级旧扩展')
+            _verify_digest(target, record)
+            record = dict(record, official=False, reviewed_official=True)
         if not record or official != (record.get('official') is True):
             raise CliError("forbidden", f"插件 {pid} 不受本工具托管，拒绝覆盖。")
         if not rollback and not upgrade and not (removed and official):
@@ -572,7 +606,8 @@ def _switch(registry, incoming, manifest, result, upgrade, activate):
     old = None
     if activate:
         old = next((ctx for ctx in plugins.discover() if ctx.plugin_id == pid), None)
-    enabled = activate and not removed and pid not in plugins._disabled_ids() and not plugin_logs.read_fault(pid)
+    default_enabled = not removed and plugins._enabled_by_default(pid, registry)
+    enabled = activate and default_enabled and not plugin_logs.read_fault(pid)
     previous = record["previous"] if exists else []
     backup = swap = None
     now = time.time()
@@ -584,6 +619,7 @@ def _switch(registry, incoming, manifest, result, upgrade, activate):
         if not rollback:
             previous = [*previous, {"version": record["version"], "backup": str(backup), "archived_at": now,
                                     "tree_sha256": _digest(target), "official": official,
+                                    "reviewed_official": record.get('reviewed_official', False),
                                     "source": record.get('source', 'local'), "sha256": record.get('sha256')}]
     result["backup"] = str(backup) if backup else ""
     if rollback:
@@ -592,6 +628,8 @@ def _switch(registry, incoming, manifest, result, upgrade, activate):
         result["upgraded"] = exists and removed is None
         new = dict(version=manifest["version"], installed_at=now, previous=previous[-3:])
     new['tree_sha256'] = _digest(incoming)
+    new['default_enabled'] = bool(default_enabled)
+    new['reviewed_official'] = result.get('reviewed_official', False)
     new.update(data_version=data_version, official=official, source=result['source'], sha256=result.get('sha256'))
     if rollback:
         new['sha256'] = previous[-1].get('sha256')

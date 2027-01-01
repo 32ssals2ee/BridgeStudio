@@ -1,32 +1,59 @@
 {
+  "anima_tags": {
+    "files": {
+      "manifest.json": "f97d7d1c8f88cbb5ee48ae6f39174143931e47719e22eea8e0d791e52af42436",
+      "plugin.py": "dcd1ca70cf66a004f7ccf9719a26f84a5342d316c41035b959cd4e18a03ad78d"
+    },
+    "official": true
+  },
   "qqcollect": {
-    "README.md": "29a147f428dc404b0df974b8ba6b8694a5dc6bc6aabf32f12fe2f2df4a5b2227",
-    "manifest.json": "4022212ad0d035aaeb84c780a9ccba1f52ed10c2ae0d1659f2feb41af5286a5e",
-    "plugin.py": "f3cfd1b7274ff71903726b02649a4599b278663e1338666522ff857bff589848",
-    "qqcollect_core/__init__.py": "c932a83c2776a6479e84fc84515d66f7c5deabea8cb60043c341fe1b475e47d2",
-    "qqcollect_core/config.py": "e2fc6e6562c8b438c101773a16aefa8ce6fb106c7ca3ceeb5094b44b9bd13deb",
-    "qqcollect_core/file_jobs.py": "b5204c185df8370ded47a779af63fa71224fddef7784c22375a3d7f492420741",
-    "qqcollect_core/groupfiles.py": "81d409db3a1a6eebed551d6db870e70c79f38ed5e66c866042f70be83490eba8",
-    "qqcollect_core/integration.py": "0b8e1fd2d7a90f2179eb4746dd1c15e7086aeab5ab385664ecaac0b303395a1d",
-    "qqcollect_core/qce.py": "97ad529e3892a2019f019993babce98cc462268eb9231ec33886e083bd2ce867",
-    "qqcollect_core/service.py": "d87632930a6744c94d16a2d680cd71ab5eac5ebdceab612209e9b261c72ac7ec",
-    "qqcollect_core/store.py": "4925ba2e7bda10019bb66f945494a278a0a10dab4e17794ce348ea44c6052764",
-    "qqcollect_core/textscan.py": "8732f21689ade451ecfebe4f84d2288cb0d83bd5f739f835439fab2fa03ae134",
-    "qqcollect_core/thumbs.py": "e1bd38c2bc4445c5f90bdf98967f60f911b449b19d88fbb16b0ef2442fa06c20",
-    "qqcollect_core/transfers.py": "9be8d9965fbc7074fcf60edcc72599b77d917dec52158cd4cc8fd35c39b9a62a",
-    "static/app.css": "4fde4df7241e10e016ba113de9333d5df36d4a44a9f6e473de478d55a4f96a53",
-    "static/app.js": "d885a4fdb436e8bda7a675d28e2c16bb044fe17834e83d23c05333f7d12a1b65",
-    "static/index.html": "99e59425c770a0c9fcfe624cac1966f00ff5ee4b7a6f3b122a7ba912feb0df1a",
-    "static/logic.js": "54ba21fb81483f7615da364cc569fa830558e99015fd1a883c93119db5aa9e38"
+    "files": {
+      "README.md": "29a147f428dc404b0df974b8ba6b8694a5dc6bc6aabf32f12fe2f2df4a5b2227",
+      "manifest.json": "4022212ad0d035aaeb84c780a9ccba1f52ed10c2ae0d1659f2feb41af5286a5e",
+      "plugin.py": "f3cfd1b7274ff71903726b02649a4599b278663e1338666522ff857bff589848",
+      "qqcollect_core/__init__.py": "c932a83c2776a6479e84fc84515d66f7c5deabea8cb60043c341fe1b475e47d2",
+      "qqcollect_core/config.py": "e2fc6e6562c8b438c101773a16aefa8ce6fb106c7ca3ceeb5094b44b9bd13deb",
+      "qqcollect_core/file_jobs.py": "b5204c185df8370ded47a779af63fa71224fddef7784c22375a3d7f492420741",
+      "qqcollect_core/groupfiles.py": "81d409db3a1a6eebed551d6db870e70c79f38ed5e66c866042f70be83490eba8",
+      "qqcollect_core/integration.py": "0b8e1fd2d7a90f2179eb4746dd1c15e7086aeab5ab385664ecaac0b303395a1d",
+      "qqcollect_core/qce.py": "97ad529e3892a2019f019993babce98cc462268eb9231ec33886e083bd2ce867",
+      "qqcollect_core/service.py": "d87632930a6744c94d16a2d680cd71ab5eac5ebdceab612209e9b261c72ac7ec",
+      "qqcollect_core/store.py": "4925ba2e7bda10019bb66f945494a278a0a10dab4e17794ce348ea44c6052764",
+      "qqcollect_core/textscan.py": "8732f21689ade451ecfebe4f84d2288cb0d83bd5f739f835439fab2fa03ae134",
+      "qqcollect_core/thumbs.py": "e1bd38c2bc4445c5f90bdf98967f60f911b449b19d88fbb16b0ef2442fa06c20",
+      "qqcollect_core/transfers.py": "9be8d9965fbc7074fcf60edcc72599b77d917dec52158cd4cc8fd35c39b9a62a",
+      "static/app.css": "4fde4df7241e10e016ba113de9333d5df36d4a44a9f6e473de478d55a4f96a53",
+      "static/app.js": "d885a4fdb436e8bda7a675d28e2c16bb044fe17834e83d23c05333f7d12a1b65",
+      "static/index.html": "99e59425c770a0c9fcfe624cac1966f00ff5ee4b7a6f3b122a7ba912feb0df1a",
+      "static/logic.js": "54ba21fb81483f7615da364cc569fa830558e99015fd1a883c93119db5aa9e38"
+    },
+    "official": true
   },
   "qqinbox": {
-    "README.md": "ac4b434014161409c852b30afe403b74680b3843d1776b35caebd9b1632c403c",
-    "inbox.py": "7d94f0099ade45f03214cc5918aa4971a01a482254d3ce385b04e7c10d7da081",
-    "manifest.json": "671ed9ae23d4db9dbed04e4295dfcd9e662debb596cf4c9e3ba3af2664b565af",
-    "plugin.py": "6a79080d50bc0c63261641b42b076a69f3cb8f7c6beacc6bc902efada2e9abc5",
-    "receiver.py": "c252084c8c3a57267f46e135b23bfbef365eaf4ed932887410e28db31e5be3b8",
-    "static/app.css": "5de67b2327b8de42da810d30b8d50887dcd194db749e6942db05b404c50a4519",
-    "static/app.js": "9a94e30164b75bcebfebd278fc5d05420d95c1d698d1ab6d08f5a22b0f250a6e",
-    "static/index.html": "bb580cab156a03aec0b58391d00ee8ffa6401f2b3758beff6985b257e253487b"
+    "files": {
+      "README.md": "ac4b434014161409c852b30afe403b74680b3843d1776b35caebd9b1632c403c",
+      "inbox.py": "7d94f0099ade45f03214cc5918aa4971a01a482254d3ce385b04e7c10d7da081",
+      "manifest.json": "671ed9ae23d4db9dbed04e4295dfcd9e662debb596cf4c9e3ba3af2664b565af",
+      "plugin.py": "6a79080d50bc0c63261641b42b076a69f3cb8f7c6beacc6bc902efada2e9abc5",
+      "receiver.py": "c252084c8c3a57267f46e135b23bfbef365eaf4ed932887410e28db31e5be3b8",
+      "static/app.css": "5de67b2327b8de42da810d30b8d50887dcd194db749e6942db05b404c50a4519",
+      "static/app.js": "9a94e30164b75bcebfebd278fc5d05420d95c1d698d1ab6d08f5a22b0f250a6e",
+      "static/index.html": "bb580cab156a03aec0b58391d00ee8ffa6401f2b3758beff6985b257e253487b"
+    },
+    "official": true
+  },
+  "training": {
+    "files": {
+      "README.md": "67223744454bcd9852c81ed915db1bfabd7049331423728c621fb164004a0653",
+      "backend.py": "59b990b671421d512f230c02c4eb5d303e55a8ddad8b851fd0f31ce33e6673a7",
+      "manifest.json": "a44b47ce1984aaf1493611e02d7ecbd66ecbb07c2933ee7c5f4f919f7241ae29",
+      "plugin.py": "759a175f79cbb657935e62d36c7b6ad72b67587f9fd1daefa9e41d2b6f030c9f",
+      "runner.py": "98125027e5607628ecf861ac4ac9ac6ce5b9be3655bb6e4643af08997c3724cd",
+      "static/app.css": "c4db8c58eeb82bb7506b077c83be997cb1d92863b5abc7044d721d09736d8bb0",
+      "static/app.js": "87906ab2c3623b13121b554c293b9d8c8d02e75909c662630a5cdd2461248727",
+      "static/index.html": "3941afe7046d651a260b870370f0cbe185a0f9ed5d6ea4a7d46109288daacc17",
+      "store.py": "4457633965d4e9c81c499bee7d2a5522e98faca0e99d69e3330a9abd74c60539"
+    },
+    "official": false
   }
 }

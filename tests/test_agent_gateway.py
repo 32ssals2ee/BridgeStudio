@@ -31,7 +31,7 @@ def fixture(app):
                  'services/lora services/studio_edits services/studio_sweep services/workflow_fields '
                  'services/run_api services/workflow services/studio_session').split():
         install('py/agentbridge/' + name + '.py')
-    for plugin, extra in {'agent_gateway': '', 'queue': 'web_api.py', 'gallery': 'web_api.py shelf.py folders.py sharing.py metadata.py reroll.py reroll_map.py extra.py',
+    for plugin, extra in {'agent_gateway': '', 'queue': 'web_api.py', 'gallery': 'web_api.py shelf.py folders.py sharing.py metadata.py reroll.py reroll_map.py extra.py watch.py',
                           'annotations': 'store.py translate.py', 'style': 'service.py',
                           'studio': '', 'meta': ''}.items():
         for name in ['manifest.json', 'plugin.py', *extra.split()]:
@@ -106,7 +106,10 @@ class GatewayTests(unittest.TestCase):
         cls.addClassCleanup(changes.stop)
         sys.path.insert(0, str(cls.app / 'py'))
         cls.addClassCleanup(sys.path.pop, 0)
-        from agentbridge import plugins
+        from agentbridge import config, plugins
+        # This synthetic third-party provider is deliberately loaded to verify
+        # that discovery lists it without granting an unexposed operation.
+        config.update(lambda cfg: cfg.update(enabled_plugins=['foreign']))
         with patch('sys.stdout', io.StringIO()):
             contexts = plugins.discover()
         for ctx in contexts:

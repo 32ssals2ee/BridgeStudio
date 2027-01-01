@@ -135,7 +135,10 @@ def _build_panels(loaded):
     out = []
     for ctx in loaded:
         for panel in ctx._panels:
-            out.append({"plugin_id": ctx.plugin_id, **panel})
+            item = {"plugin_id": ctx.plugin_id, **panel}
+            if permissions.is_process_panel(ctx.manifest):
+                item['local_admin_only'] = True
+            out.append(item)
     out.sort(key=lambda p: (int(p.get("order", 100)), p.get("plugin_id", ""), p.get("id", "")))
     return out
 
@@ -167,6 +170,27 @@ def _dependencies(pid, uses, provided, valid_id, valid_capability):
     return rows
 
 
+def _lifecycle(item, meta, kind, valid_contract):
+    compatible = meta.get('id') == item['id'] and plugin_contract.compatible(meta)
+    item.update(compatible=compatible, optional=not item['official'], core=item['group'] == 'core',
+                degraded=any(dep.get('required') is False and not dep['available'] for dep in item['dependencies']))
+    if kind == 'worker_disabled':
+        item.update(lifecycle='faulted', reason='worker')
+    elif item['loaded']:
+        item.update(lifecycle='running', reason='')
+    elif not compatible or not valid_contract or kind == 'activate':
+        version = meta.get('id') == item['id'] and not compatible
+        reason = 'version' if version else 'manifest'
+        item.update(lifecycle='blocked', reason=reason, error=(
+            '插件 API、SDK 或框架版本不兼容' if version else item['error'] or '请检查插件清单'))
+    elif kind == 'dependency' or any(dep.get('required') and not dep['available'] for dep in item['dependencies']):
+        item.update(lifecycle='blocked', reason='dependency', error='必需服务缺失、版本不匹配或循环依赖')
+    elif item['status'] == 'disabled':
+        item.update(lifecycle='disabled', reason='disabled')
+    else:
+        item.update(lifecycle='blocked', reason='manifest')
+
+
 def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capability, read_manifest):
     loaded_map = {ctx.plugin_id: ctx for ctx in loaded}
     provided = {pid: {cap["name"] for cap in ctx._capabilities} for pid, ctx in loaded_map.items()}
@@ -192,11 +216,15 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
                     manifest_err = "插件 id 与目录名不一致"
         err_entry = errs.get(pid)
         kind = err_entry.get("kind") if isinstance(err_entry, dict) else ""
-        if (pid in disabled or kind == 'worker_disabled') and ctx is None:
+        if manifest_err and kind != 'worker_disabled':
+            status = 'error'
+            fallback = close_failed = False
+            error_text = manifest_err
+        elif (pid in disabled or kind == 'worker_disabled') and ctx is None:
             status = "disabled"
             fallback = False
             close_failed = False
-            error_text = err_entry['error'] if kind == 'worker_disabled' else ""
+            error_text = _public_error(err_entry.get('error')) if err_entry else ''
         elif ctx is not None:
             status = "loaded"
             fallback = kind == "reload_fallback"
@@ -206,9 +234,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             status = "error"
             fallback = False
             close_failed = False
-            if manifest_err:
-                error_text = manifest_err
-            elif isinstance(err_entry, dict):
+            if isinstance(err_entry, dict):
                 error_text = _public_error(err_entry.get("error"))
             else:
                 error_text = "插件尚未加载，请刷新"
@@ -232,7 +258,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             perm_info = permissions.summary(None, trusted)
             if meta.get('id') == pid:
                 try:
-                    declared = permissions.validate_permissions(raw_perms, pid)
+                    declared = permissions.validate_permissions(raw_perms, pid, panel=permissions.is_process_panel(meta))
                     perm_info = permissions.summary(declared, trusted)
                     plugin_contract.validate(meta, declared)
                     valid_contract = True
@@ -251,7 +277,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             "execution": "process" if pid not in permissions.OFFICIAL_PLUGINS or meta.get("execution") == "process" else "inprocess",
             "official": pid in permissions.OFFICIAL_PLUGINS,
             "status": status,
-            "enabled": status != "disabled",
+            "enabled": status != "disabled" and (pid not in disabled or ctx is not None),
             "loaded": ctx is not None,
             "fallback": fallback,
             "close_failed": close_failed,
@@ -279,14 +305,20 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             item["dependencies"] = _dependencies(pid, meta.get("uses"), provided, valid_id, valid_capability)
             for key in ('requires', 'optional'):
                 for ref in meta.get(key, ()):
-                    if pid in permissions.OFFICIAL_PANELS:
+                    if permissions.is_process_panel(meta):
                         existing = next((d for d in item["dependencies"] if d['provider'] == ref['provider']
                                          and d['capability'] == ref['capability']), None)
                         if existing is not None:
-                            existing['available'] = plugin_contract.available(ref, loaded)
+                            existing.update(required=key == 'requires', version=ref['version'],
+                                            available=plugin_contract.available(ref, loaded))
                             continue
                     item["dependencies"].append(dict(ref, required=key == 'requires', operation=ref['capability'],
                                                      available=plugin_contract.available(ref, loaded)))
+        _lifecycle(item, meta, kind, valid_contract)
+        if item['optional'] and permissions.is_process_panel(meta):
+            # Execution policy is independent of display provenance. Only the
+            # verified snapshot or management's installation receipt can attest it.
+            item['official'] = ctx._worker.reviewed_official if ctx is not None else None
         if ctx is not None:
             for dep in item["dependencies"]:
                 if dep["available"]:

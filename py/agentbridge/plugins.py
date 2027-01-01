@@ -299,6 +299,41 @@ def _disabled_ids():
                   - permissions.CORE_PLUGINS)
 
 
+def _enabled_by_default(pid, registry, cfg=None):
+    """Old installations have a package receipt and only a negative preference.
+
+    New receipts record their initial state. A loose external directory without
+    an explicit choice is metadata only, including on the first discovery.
+    """
+    if pid in permissions.CORE_PLUGINS:
+        return True
+    if cfg is None:
+        cfg = config.load()
+    disabled = cfg.get('disabled_plugins')
+    if isinstance(disabled, list) and pid in disabled:
+        return False
+    enabled = cfg.get('enabled_plugins')
+    if isinstance(enabled, list) and pid in enabled:
+        return True
+    record = registry['packages'].get(pid)
+    if record is not None:
+        return record.get('default_enabled', True) is True
+    return pid in permissions.OFFICIAL_PLUGINS
+
+
+def _save_enabled(pid):
+    def mutate(cfg):
+        for key in ('disabled_plugins', 'enabled_plugins'):
+            values = cfg.get(key)
+            ids = ({item for item in values if isinstance(item, str) and _PLUGIN_ID.fullmatch(item)}
+                   if isinstance(values, list) else set())
+            ids.discard(pid)
+            if key == 'enabled_plugins':
+                ids.add(pid)
+            cfg[key] = sorted(ids)
+    config.update(mutate)
+
+
 def _write_disabled(ids):
     clean = sorted({x for x in ids if isinstance(x, str) and _PLUGIN_ID.match(x)})
     config.update(lambda cfg: cfg.__setitem__("disabled_plugins", clean))
@@ -785,8 +820,13 @@ class PluginContext:
         raw = Path(subdir)
         if raw.is_absolute() or any(part in ("..", "") for part in raw.parts) or ":" in subdir:
             raise ValueError(f"插件静态子目录越界：{subdir}")
-        base = (self.root / raw).resolve()
-        if not pathsafe.is_within(Path(self.root).resolve(), base):
+        # Reviewed panels must serve the same verified generation as their
+        # worker, even when an update replaces the original directory.
+        root = self.root
+        if self._worker is not None and self._worker.panel:
+            root = Path(self._worker.init['root'])
+        base = (root / raw).resolve()
+        if not pathsafe.is_within(root.resolve(), base):
             raise ValueError(f"插件静态子目录越界：{subdir}")
         self._statics.append((prefix, base))
 
@@ -1114,6 +1154,8 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
         raise ValueError(
             f"插件要求框架 >= {required}，当前 {__version__}；请先升级 agent-bridge"
         )
+    if not plugin_contract.compatible(manifest):
+        raise ValueError('插件 API、SDK 或框架版本不兼容')
 
     entry_name = manifest.get("entry", "plugin.py")
     if not isinstance(entry_name, str) or not entry_name.endswith(".py") or Path(entry_name).anchor or ".." in entry_name:
@@ -1137,10 +1179,6 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
     elif not installing and pid not in permissions.CORE_PLUGINS:
         if registry is None:
             registry = _registry_load()
-        if (pid in permissions.OFFICIAL_PANELS and pid not in registry['packages']
-                and (directory.parent.parent / 'MANIFEST.json').exists()):
-            from . import plugin_receipt
-            plugin_receipt.verify_tree(directory, pid, directory.parent.parent)
         if pid in registry['removed'] or pid in registry['packages']:
             from . import plugin_packages
             plugin_packages.verify_official(directory, registry)
@@ -1149,7 +1187,11 @@ def _prepare(directory: Path, manifest: dict | None = None, *, installing=False,
     if mode == "process" and manifest.get("api") != API_VERSION:
         raise ValueError("execution=process 要求 API 版本 2")
     try:
-        perms = permissions.validate_permissions(manifest.get("permissions"), pid)
+        panel = permissions.is_process_panel(manifest)
+        if panel:
+            from . import plugin_packages
+            plugin_packages.verify_panel(directory, manifest)
+        perms = permissions.validate_permissions(manifest.get("permissions"), pid, panel=panel)
         plugin_contract.validate(manifest, perms)
         for row in manifest.get('draw', ()):
             if 'data' in row:
@@ -1302,7 +1344,8 @@ def _publish_loaded(loaded):
     _capability_index = (loaded, by_name)
     _loaded = loaded
     for ctx in loaded:
-        if ctx.plugin_id in permissions.OFFICIAL_PANELS and ctx not in previous:
+        if (ctx not in previous and ctx._worker is not None and permissions.is_process_panel(ctx.manifest)
+                and ctx.manifest['panel'].get('resume')):
             ctx._worker.resume()
 
 
@@ -1325,6 +1368,7 @@ def _scan(previous, errors):
         errors.append(_entry_error('', exc.message, 'scan_failed'))
         registry = None
     candidates = []
+    cfg = config.load()
     core_only = os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1'
     with os.scandir(base) as it:
         for entry in sorted(it, key=lambda e: e.name):
@@ -1332,15 +1376,25 @@ def _scan(previous, errors):
                 continue
             if (core_only or registry is None) and entry.name not in permissions.CORE_PLUGINS:
                 continue
-            if _PLUGIN_ID.fullmatch(entry.name) and (entry.name not in permissions.OFFICIAL_PLUGINS
-                                                      or entry.name in permissions.OFFICIAL_PANELS):
-                fault = plugin_logs.read_fault(entry.name)
+            if not _PLUGIN_ID.fullmatch(entry.name):
+                continue
+            if entry.name not in permissions.OFFICIAL_PLUGINS:
+                fault = _error_for(entry.name)
+                if not fault or fault.get('kind') != 'worker_disabled':
+                    fault = plugin_logs.read_fault(entry.name)
                 if fault:
                     errors.append(fault)
                     continue
+            if not _enabled_by_default(entry.name, registry, cfg):
+                continue
             directory = Path(entry.path)
             try:
                 manifest = _manifest_info(directory, scanning=True)
+            except OSError:
+                if entry.name in permissions.OFFICIAL_PLUGINS:
+                    raise
+                errors.append(_entry_error(entry.name, '外部插件清单暂时无法读取', 'activate'))
+                continue
             except ValueError as exc:
                 errors.append(dict(_entry_error(entry.name, str(exc), "activate"), category="manifest"))
                 continue
@@ -1426,12 +1480,12 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
         if os.environ.get('AGENT_BRIDGE_CORE_ONLY') == '1' and pid not in permissions.CORE_PLUGINS:
             return None, _entry_error(pid, '仅核心诊断模式', 'core_only')
         ctx, entry = _prepare(directory, manifest, installing=installing, registry=registry)
+        if plugin_contract.missing(ctx.manifest, loaded) or plugin_contract.creates_cycle(ctx.manifest, loaded):
+            return None, _entry_error(pid, '强依赖缺失、版本不匹配或循环依赖', 'dependency')
         if ctx.manifest.get("execution") == "process":
             from . import plugin_packages, worker
             worker.options(ctx.manifest)
             ctx._managed = installing or plugin_packages.verify_installed(directory, registry)
-            if plugin_contract.missing(ctx.manifest, loaded) or plugin_contract.creates_cycle(ctx.manifest, loaded):
-                return None, _entry_error(pid, '强依赖缺失、版本不匹配或循环依赖', 'dependency')
             started = True
             worker.attach(ctx, entry, loaded, probe=installing or probe)
             if not installing:
@@ -1448,7 +1502,7 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
         process = getattr(ctx, "_worker", None)
         if getattr(process, "_children", None):
             _retiring_failed.add(ctx)
-        if external or (started and pid in permissions.OFFICIAL_PANELS):
+        if external or started:
             if started:
                 if process is not None and not process.closed:
                     _retire_context(ctx)
@@ -1456,7 +1510,8 @@ def _activate_context(directory: Path, *, manifest=None, publish: bool = True, p
                 return None, plugin_logs.fault_entry(pid, 'start', code)
             message = ('清单或插件包校验失败。第三方插件需要 API 版本 2 和独立进程入口。'
                        '请核对 entry、依赖、settings、permissions 和 worker 配置，旧插件迁移见手册「插件开发」。')
-            plugin_logs.log(pid, 'error', message, category='manifest')
+            if (_error_for(pid) or {}).get('error') != message:
+                plugin_logs.log(pid, 'error', message, category='manifest')
             return None, dict(_entry_error(pid, message, 'activate'), category='manifest')
         try:
             error_text = f"{type(exc).__name__}: {exc}"
@@ -1550,10 +1605,10 @@ def _worker_fault(ctx, code, stage):
         if ctx not in (_loaded or ()):
             return  # 并发卸载或替换后，旧请求不能停用新版本。
         entry = plugin_logs.fault_entry(ctx.plugin_id, stage, code)
+        _publish_change(ctx.plugin_id)
         if _retire_context(ctx):
             entry['error'] += ' 回收未完成，已排入重试。'
         _persist_fault(entry)
-        _publish_change(ctx.plugin_id)
         _errors = _replace_error(entry)
 
 
@@ -1662,7 +1717,7 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         if any(c.plugin_id == plugin_id for c in _retiring_failed):
             raise CliError('worker_close_failed', '旧进程回收未完成，请重试关闭')
         probe = target is not None or old_err.get('kind') == 'worker_disabled'
-        if not probe and (plugin_id not in permissions.OFFICIAL_PLUGINS or plugin_id in permissions.OFFICIAL_PANELS):
+        if not probe and plugin_id not in permissions.OFFICIAL_PLUGINS:
             probe = bool(plugin_logs.read_fault(plugin_id))
         candidate, err = _activate_context(directory, manifest=manifest, publish=target is None, probe=probe)
         if candidate is None:
@@ -1672,7 +1727,8 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
                 elif old_err.get('kind') == 'worker_disabled':
                     err = dict(old_err, error=err['error'])
                 _errors = _replace_error(err or _entry_error(plugin_id, "插件加载失败", "activate"))
-                enabled = plugin_id not in disabled and (err or {}).get('kind') != 'worker_disabled'
+                enabled = (_enabled_by_default(plugin_id, _registry_load())
+                           and (err or {}).get('kind') != 'worker_disabled')
                 return {"id": plugin_id, "enabled": enabled, "loaded": False, "fallback": False}
             error = _entry_error(plugin_id, (err or {}).get("error") or old_err.get("error", ""),
                                  "reload_fallback", (err or {}).get("trace") or old_err.get("trace", ""))
@@ -1681,8 +1737,10 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict:
         if target is not None:
             _retire_before_change(target, candidate)
         try:
-            if plugin_id in disabled:
-                _write_disabled([pid for pid in disabled if pid != plugin_id])
+            # A restored package can have default_enabled=False regardless of
+            # its origin. Persist the explicit choice across refresh and upgrade.
+            if target is None and plugin_id not in permissions.CORE_PLUGINS:
+                _save_enabled(plugin_id)
             if candidate._worker is not None:
                 plugin_logs.clear_fault(plugin_id)
         except (OSError, ValueError, RuntimeError):
@@ -1728,39 +1786,58 @@ def uninstall(plugin_id: str, *, archive_data=False) -> dict:
         return result
 
 
-def _catalog_locked(loaded, errors):
+def _catalog_locked(errors):
+    loaded = _loaded or ()
     try:
         state, base = _plugins_root_state()
         if state != "ok":
             if state == "unsafe":
                 print("[plugins] 插件目录不可信，快照为空", file=sys.stderr)
-            return None
-        with os.scandir(base) as it:
-            directories = {e.name: e.path for e in it if _PLUGIN_ID.match(e.name) and _dir_entry_safe(e)}
+            directories = {}
+        else:
+            with os.scandir(base) as it:
+                directories = {e.name: e.path for e in it if _PLUGIN_ID.match(e.name) and _dir_entry_safe(e)}
     except OSError as exc:
         directories = {ctx.plugin_id: ctx.root for ctx in loaded}
         if not any(e.get("kind") == "scan_failed" for e in errors):
             errors.append(_entry_error("", f"插件目录读取失败：{type(exc).__name__}", "scan_failed"))
+    else:
+        # Only a complete inventory may retire a removed extension. Reuse the
+        # management read, without a watcher or a scan on each capability call.
+        if not _loading:
+            for ctx in loaded:
+                if (ctx.plugin_id not in permissions.OFFICIAL_PLUGINS and ctx.plugin_id not in directories
+                        and ctx in (_loaded or ())):
+                    _publish_change(ctx.plugin_id)
+                    _retire_context(ctx)
+            loaded = _loaded or ()
+            errors[:] = _errors
+        if state != 'ok':
+            return None
     # 外部更新器可能补回已卸载目录。全量加载时直接复用当前能力快照。
     inactive = directories.keys() - {ctx.plugin_id for ctx in loaded}
+    disabled = set(_disabled_ids())
     if inactive:
         try:
-            removed = _registry_load()['removed']
+            registry = _registry_load()
+            removed = registry['removed']
+            cfg = config.load()
+            disabled.update(pid for pid in inactive if not _enabled_by_default(pid, registry, cfg))
             for pid in inactive.intersection(removed) - permissions.CORE_PLUGINS:
                 directories.pop(pid)
         except CliError as exc:
             if not any(e.get('kind') == 'scan_failed' for e in errors):
                 errors.append(_entry_error('', exc.message, 'scan_failed'))
-    return build_catalog(directories, loaded, errors, set(_disabled_ids()), valid_id=_PLUGIN_ID.match,
+    return build_catalog(directories, loaded, errors, disabled, valid_id=_PLUGIN_ID.match,
                          valid_capability=CAP_NAME_RE.fullmatch, read_manifest=_manifest_info)
 
 
 def snapshot() -> dict:
     discover()
     with _discover_lock:
-        loaded = _loaded or ()
         errors = list(_errors)
-        catalog = _catalog_locked(loaded, errors)
+        catalog = _catalog_locked(errors)
+        loaded = _loaded or ()
         if catalog is None:
             return {"plugins": [], "panels": [], "errors": [], "catalog": []}
         errors_out = []
@@ -1796,12 +1873,46 @@ def snapshot() -> dict:
 def catalog() -> list[dict]:
     discover()
     with _discover_lock:
-        return _catalog_locked(_loaded or (), list(_errors)) or []
+        return _catalog_locked(list(_errors)) or []
 
 
 def is_local_admin_context() -> bool:
     remote = current_remote()
     return current_role() == "admin" and isinstance(remote, str) and bool(remote) and is_loopback(remote)
+
+
+def resource_load(*, available_only=False):
+    """Read published providers' bounded status without importing or starting a worker."""
+    if not is_local_admin_context():
+        raise CliError('forbidden', '仅本机管理员可查看资源负载')
+    cfg = config.load()
+    root = config.state_root(cfg=cfg)
+    providers = []
+    with _discover_lock:
+        for ctx in _loaded or ():
+            worker = ctx._worker
+            if not permissions.is_process_panel(ctx.manifest) or not worker or worker.closed or worker.instance != root:
+                continue
+            from . import worker_panel
+            if worker_panel.supports_resource_load(ctx.manifest):
+                providers.append(ctx)
+    if available_only:
+        return bool(providers)
+    if not providers:
+        return None
+    active = False
+    for ctx in providers:
+        private = root / ctx.plugin_id
+        if private.resolve() != private:
+            raise CliError('permission_denied', '插件私有目录不可用')
+        if worker_panel.resource_load(ctx.manifest, private):
+            active = True
+            break
+    with _discover_lock:
+        if (config.load()['active_instance'] != cfg['active_instance'] or
+                any(ctx not in (_loaded or ()) or ctx._worker.closed for ctx in providers)):
+            return None
+    return dict(instance=cfg['active_instance'], active=active)
 
 
 def restart_worker(plugin_id: str) -> None:
@@ -1838,9 +1949,11 @@ def all_routes() -> list[tuple[str, str, Callable]]:
     return out
 
 
-def all_statics() -> list[tuple[str, Path]]:
+def all_statics(*, include_private=True) -> list[tuple[str, Path]]:
     out = []
     for ctx in discover():
+        if not include_private and permissions.is_process_panel(ctx.manifest):
+            continue
         out.extend(ctx._statics)
     return out
 
@@ -2086,7 +2199,7 @@ def reload_plugin(plugin_id: str) -> dict:
     """重新加载单个已启用插件：先激活新候选，成功后再退役旧上下文；失败保留旧版。"""
     global _errors
     with _manage_plugin(plugin_id) as old:
-        if plugin_id in _disabled_ids() or plugin_logs.read_fault(plugin_id):
+        if not _enabled_by_default(plugin_id, _registry_load()) or plugin_logs.read_fault(plugin_id):
             raise CliError("bad_param", "插件已关闭，请先启用再重新加载")
         directory, manifest = _plugin_dir(plugin_id)
         # 旧上下文在候选成功前保持可用（与 discover(refresh=True) 的 reload_fallback 一致）。

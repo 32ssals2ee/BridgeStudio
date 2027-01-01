@@ -117,6 +117,11 @@ class WorkerTests(unittest.TestCase):
         (d / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
         if code is not None:
             (d / 'plugin.py').write_text(code, encoding='utf-8')
+        # These are normal feature tests for an installed external plugin. New
+        # external directories are metadata-only until the user enables them.
+        config.update(lambda cfg: cfg.update(enabled_plugins=sorted(
+            set(cfg.get('enabled_plugins') or ()) | {name}
+        )))
         return d
 
     def load(self, *failed):
@@ -375,6 +380,7 @@ def setup(ctx):
         from agentbridge import worker
         folder = shutil.copytree(ROOT / 'examples/plugins/draw_outfits', self.base / 'draw_outfits')
         pid = folder.name
+        self.assertTrue(plugins.set_enabled(pid, True)['loaded'])
         initial = self.load()[pid]._worker
         self.assertFalse(initial._children)
         entered, release = threading.Event(), threading.Event()
@@ -484,6 +490,7 @@ def setup(ctx):
         src = ROOT / 'plugins/hello'
         shutil.copytree(src, self.base / 'hello')
         shutil.copytree(src / 'wordstats', self.base / 'wordstats')
+        self.assertTrue(plugins.set_enabled('wordstats', True)['loaded'])
         contexts = self.load()
         self.assertIsNone(contexts['hello']._worker)
         self.assertEqual(len(contexts['hello']._commands), 1)
