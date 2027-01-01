@@ -141,6 +141,8 @@ def _reconcile(store, job):
                 return job
             if task and task['status'] == 'cancelled':
                 return dict(job, state='cancelled', cancel_requested=True)
+            if task and task['status'] == 'failed':
+                return dict(job, state='failed', reason='准备失败，请核对运行环境和实例目录权限。')
         if job['state'] in ('preparing', 'submitting') and time.time() - job['_updated'] < 30:
             return job
     except (ValueError, RecursionError):
