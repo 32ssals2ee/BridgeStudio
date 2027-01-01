@@ -456,10 +456,16 @@ def _local_admin_route(fn):
     return wrapped
 
 
+def _style_advice(query, body):
+    from . import style_advice
+    return style_advice.post(query, body)
+
+
 def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     from . import recipes
     ctx.register_route('GET', '/api/intake/recipes', local_route(recipes.get))
     ctx.register_route('POST', '/api/intake/recipes', local_route(recipes.post))
+    ctx.register_route('POST', '/api/intake/style-advice', local_route(_style_advice))
     ctx.register_route('GET', '/api/intake/locate', local_route(lambda q: locate(q, ctx)))
     ctx.register_route('GET', '/api/intake/assets/scope', local_route(_local_scope))
     ctx.register_route('GET', '/api/intake/assets', local_route(lambda query: get(query, records=True)))

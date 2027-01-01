@@ -21,10 +21,10 @@ def schema(db):
     ''')
 
 
-def output_scope():
+def output_scope(root=None):
     # Same resolved output root identity as gallery.web_api.output_scope, even without Gallery.
     try:
-        root = os.path.normcase(str(config.output_dir().resolve()))
+        root = os.path.normcase(str((root or config.output_dir()).resolve()))
     except (OSError, RuntimeError):
         return None
     return hashlib.sha256(root.encode('utf-8', 'replace')).hexdigest()[:24]

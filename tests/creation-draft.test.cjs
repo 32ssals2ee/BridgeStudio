@@ -1285,3 +1285,71 @@ test('workbench has no cross-frame write listener for retired fragment messages'
   if(listener)listener({origin:'http://localhost',source:{},data:{type:'mimi.prompt-fragment',version:1,text:'越权写入'}});
   assert.equal(h.el('#positive').value,'原值');
 });
+
+test('character LoRA rows append once, keep existing stack metadata and survive undo and reopen',async()=>{
+  const store=service(),h=await open(store,'dual');
+  await h.draft.ready();
+  const moss=sourceGroup('MOSS',1,true),k2=sourceGroup('K2',0,false);
+  moss.source={scope:'style',recipe_id:'hero',resource_id:'style-hero',version:'v1'};
+  h.draft.apply({loraDrafts:{moss,k2}},h.draft.snapshot());
+  h.context.activateLoraField('moss',h.state.detail);
+  h.context.StudioEdits.seed(h.state.loraStack[0],['hero'],true);
+  const before=h.draft.snapshot(),oldMoss=structuredClone(before.content.loraDrafts.moss);
+  const oldK2=structuredClone(before.content.loraDrafts.k2);
+  const rows=[
+    {name:'set/a.safetensors',strength:0.85,clipStrength:-0.1,active:true},
+    {name:'set/b.safetensors',strength:0.35,clipStrength:0.65,active:true}];
+  const append=patch=>h.draft.apply(
+    {loraDrafts:{moss:{append:patch}}},h.draft.snapshot());
+  const saved=append(structuredClone(rows));
+  const group=saved.content.loraDrafts.moss;
+  assert.deepEqual(structuredClone(group.stack.slice(0,oldMoss.stack.length)),oldMoss.stack);
+  assert.deepEqual(structuredClone(group.stack.slice(-rows.length)),rows);
+  for(const key of ['active','stage','order','version','source','target'])
+    assert.deepEqual(structuredClone(group[key]),oldMoss[key]);
+  assert.deepEqual(structuredClone(saved.content.loraDrafts.k2),oldK2);
+  assert.deepEqual(structuredClone(h.context.collectParams(true).k2),
+    oldK2.stack.map(({version,trigger,...row})=>({...row,active:false})));
+  assert.deepEqual(structuredClone(h.context.collectParams(true).moss.slice(-rows.length)),rows);
+  h.el('#undoDraft').onclick();
+  assert.deepEqual(h.draft.snapshot(),before);
+  const replay=append(rows);
+  await h.draft.save();
+  const reopened=await open(store,'dual');
+  await reopened.draft.ready();
+  assert.deepEqual(reopened.draft.snapshot().content,replay.content);
+});
+
+test('character LoRA append rejects unusable targets and invalid rows without partial edits',async()=>{
+  const row=name=>({name,strength:0.85,clipStrength:-0.1,active:true});
+  async function prepare({disabled=false,full=false,modelOnly=false,hidden=false}={}){
+    const store=service(),h=await open(store,'dual');
+    await h.draft.ready();
+    const moss=full?{stage:'MOSS',order:1,active:true,stack:Array.from({length:128},(_,i)=>({
+      name:'old/'+i+'.safetensors',strength:i/128,clipStrength:-i/128,active:true}))}:
+      sourceGroup('MOSS',1,!disabled);
+    h.draft.apply({loraDrafts:{moss,k2:sourceGroup('K2',0,false)}},h.draft.snapshot());
+    const field=h.state.detail.fields.find(item=>item.key==='moss');
+    if(modelOnly)field.lora_model_only=true;
+    if(hidden)field.hidden=true;
+    return {h,before:h.draft.snapshot(),store};
+  }
+  const cases=[
+    [{}, {nope:{append:[row('ok.safetensors')]}}],
+    [{disabled:true},{moss:{append:[row('ok.safetensors')]}}],
+    [{modelOnly:true},{moss:{append:[row('ok.safetensors')]}}],
+    [{hidden:true},{moss:{append:[row('ok.safetensors')]}}],
+    [{full:true},{moss:{append:[row('ok.safetensors')]}}],
+    [{},{moss:{append:[row('../escape.safetensors')]}}],
+    [{},{moss:{append:[{...row('ok.safetensors'),strength:Infinity}]}}],
+    [{},{moss:{append:row('ok.safetensors')}}],
+    [{},{moss:{append:[row('ok.safetensors')],stack:[]}}],
+  ];
+  for(const [options,groups] of cases){
+    const {h,before,store}=await prepare(options);
+    assert.throws(()=>h.draft.apply(
+      {params:{text:'must-not-stick'},loraDrafts:groups},before),/LoRA/);
+    assert.deepEqual(h.draft.snapshot(),before);
+    assert.equal(store.writes.length,0);
+  }
+});
