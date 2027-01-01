@@ -268,6 +268,8 @@
     }
     if(!local)options=options.filter(x=>x.key!=='activity');
     const ids=new Set(panels.map(p=>p.id));
+    const wardrobe=document.getElementById('wardrobeOpen');
+    if(wardrobe)wardrobe.hidden=!local||!ids.has('creative_studio');
     document.getElementById('toolEdit').hidden=!local||!ids.has('toolflow');
     document.getElementById('feOpenToolflow').hidden=!ids.has('toolflow');
     for(const button of document.querySelectorAll('#loraCard [data-panel-open], #logQuestion [data-panel-open]')){

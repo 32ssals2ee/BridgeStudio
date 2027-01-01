@@ -448,15 +448,20 @@ async function materialPage(kind,q,position,signal){
     next:data.next_cursor?{...current,cursor:data.next_cursor}:null};
 }
 function galleryView(){return materialPicker(true);}
-function materialPicker(images){
+function materialPicker(images,onReference){
   const page=S.pageRequest,root=el('div','unified'),content=div(),status=hint('');
   const sources=images?[['gallery','图库 · 全部来源'],['index','已索引图片']]:[['recipe','画风配方'],['archive','画风档案']];
+  if(onReference)sources.splice(0,1);
   const source=select(sources,sources[0][0],search,'资料来源');
   const query=field('',images?'搜索文件名或提示词':'搜索名称或画风词',()=>{},'search');
   query.className='grow';query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)search();};
   status.setAttribute('role','status');
   root.append(row(source,query,btn('搜索',search)),status,content);
-  dialog(images?'图库选图':'画风配方与档案',root);
+  if(onReference)onReference.root.replaceChildren(btn('返回服装编辑',()=>{
+    request?.abort();
+    onReference.back();
+  }),root);
+  else dialog(images?'图库选图':'画风配方与档案',root);
   let request,term;
   // A queued close event may arrive after the next picker has already opened.
   modal.addEventListener('close',()=>{
@@ -495,6 +500,11 @@ function materialPicker(images){
         });
       }
       function choose(choice){
+        if(onReference){
+          if(!modal.open||!root.isConnected||page!==S.pageRequest)return;
+          request.abort();
+          return onReference.back(choice.ref);
+        }
         return load(async(signal,active)=>{
           const before=S.inspectRequest;
           const selected=await originalImage(choice,signal);

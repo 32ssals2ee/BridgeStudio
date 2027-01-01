@@ -1,15 +1,19 @@
 // Loaded by the classic creative studio scripts when the character tab opens.
 const variantLabels = {hair:'发型', age:'年龄状态', accessories:'装饰', other:'其他特征'};
 const undoByProject = new WeakMap();
+const tagsOf = value=>[...new Set(value.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean))];
 
 export function mountCharacters(root) {
   const doc = S.doc, page = S.p;
   const actors = el('div','list'), faces = el('div','list');
   const query = field('','搜索角色或表情',draw,'search');
+  const categories = [...new Set(doc.characters.map(actor=>actor.category).filter(Boolean))];
+  const category = categories.length ? select([['','全部角色分类'],...categories],'',draw,'角色分类') : null;
   const undo = undoByProject.get(doc);
   const available = undo && (!undo.page || undo.page === page);
   root.replaceChildren(
     row(query,btn('＋',()=>editCharacter(),'','新建角色')),
+    ...(category ? [category] : []),
     ...(available ? [btn('撤销'+undo.label,()=>undoAction(doc,undo))] : []),
     actors,
     el('div','row expressionHeader',el('strong','grow','表情库'),btn('新建表情',()=>editExpression())),
@@ -22,12 +26,15 @@ export function mountCharacters(root) {
     actors.replaceChildren();
     faces.replaceChildren();
     for(const actor of doc.characters) {
-      if(!matches([actor.title,actor.alias,actor.ip,actor.traits,actor.info]))continue;
+      if(category?.value && category.value!==actor.category)continue;
+      if(!matches([actor.title,actor.alias,actor.ip,actor.traits,actor.info,actor.category,...(actor.tags || [])]))continue;
       const entry = btn(actor.title,()=>{
         if(root.isConnected && page===S.p && doc===S.doc)useCharacter(actor);
       },'line grow');
       if(actor.ip)entry.append(hint(actor.ip));
-      actors.append(row(entry,btn('⋯',()=>editCharacter(actor),'','编辑'+actor.title)));
+      if(actor.category || actor.tags?.length)entry.append(hint([actor.category,...(actor.tags || [])].filter(Boolean).join(' · ')));
+      actors.append(row(entry,actor.oc ? btn('服装',()=>openCloset(actor),'','服装 · '+actor.title) : null,
+        btn('⋯',()=>editCharacter(actor),'','编辑'+actor.title)));
     }
     for(const face of doc.expressions || []) {
       if(!matches([face.title,face.text]))continue;
@@ -79,6 +86,7 @@ function recordActions(key,original,build,extra=[]) {
     if(deleting) {
       if(!confirm('删除'+kind+'「'+original.title+'」？已插入的正文将保留。'))return;
       items.splice(index,1);
+      if(key==='characters')syncForms(items,original.id,new Set());
       label = '删除'+kind;
     } else {
       const draft = build();
@@ -96,6 +104,7 @@ function recordActions(key,original,build,extra=[]) {
       }
       if(index<0)items.push(draft);
       else items[index] = draft;
+      if(key==='characters' && draft.oc)syncForms(items,draft.id,new Set(draft.formIds));
       label = (index<0?'新增':'更新')+kind;
     }
     save.disabled = remove.disabled = true;
@@ -122,8 +131,34 @@ function editExpression(face) {
   dialog(face?'编辑表情':'新建表情',name,body,actions);
 }
 
+function syncForms(items,id,selected) {
+  for(const [index,other] of items.entries()) {
+    if(other.id===id || !!other.formIds?.includes(id)===selected.has(other.id))continue;
+    const forms=new Set(other.formIds);
+    if(selected.has(other.id))forms.add(id);
+    else forms.delete(id);
+    items[index]={...other,formIds:[...forms]};
+  }
+}
+
 function editCharacter(actor) {
   const draft = structuredClone(actor || {id:M.id(),clothes:[]});
+  const category = field(draft.category,'自定义角色分类',()=>{});
+  const tags = field(draft.tags?.join('、'),'多标签，用逗号或顿号分隔',()=>{});
+  const formIds = new Set(draft.formIds || []);
+  for(const other of S.doc.characters)if(other.formIds?.includes(draft.id))formIds.add(other.id);
+  const forms = el('details','',el('summary','','关联形态'));
+  forms.ontoggle=()=>{
+    if(!forms.open || forms.children.length>1)return;
+    const others = S.doc.characters.filter(other=>other.oc && other.id!==draft.id);
+    for(const other of others)forms.append(check(other.title,formIds.has(other.id),on=>{
+      if(on)formIds.add(other.id);
+      else formIds.delete(other.id);
+    }));
+    if(!others.length)forms.append(hint('先为其他形态各建一张原创角色卡。'));
+  };
+  forms.hidden = !draft.oc;
+  const oc = check('原创角色（OC）',draft.oc,on=>{draft.oc=on;forms.hidden=!on;});
   const fields = [['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','固定特征'],['lora','LoRA 名称与权重']];
   const inputs = fields.map(([key,label])=>el('label','characterField',label,
     field(draft[key],label,value=>draft[key]=value,key==='title'?'text':'area')));
@@ -156,11 +191,23 @@ function editCharacter(actor) {
     }
     // An imported Penna outfit can itself span several lines.
     const clothes = outfits.value===originalOutfits ? draft.clothes : outfits.value.split(/\r?\n/).filter(Boolean);
-    return {...draft,clothes,variants};
+    const next = {...draft,clothes,variants};
+    if(category.value || actor?.category)next.category = category.value.trim();
+    if(tags.value || actor?.tags)next.tags = tagsOf(tags.value);
+    if(formIds.size || actor?.formIds)next.formIds = [...formIds];
+    if(next.oc && !next.wardrobe && clothes.length) {
+      // Older imports sometimes combine a name and a multiline prompt in one entry.
+      const sets = clothes.map(text=>{
+        const name = text.split(/\r?\n| · /,1)[0].trim() || '旧版服装';
+        return {id:M.id(),title:[...name].slice(0,256).join(''),positive:text};
+      });
+      next.wardrobe = {sets};
+    }
+    return next;
   },[attach]);
-  dialog('角色资料',el('div','characterOptions',...inputs.slice(0,4)),inputs[4],
+  dialog('角色资料',el('div','characterOptions',...inputs.slice(0,4),el('label','','角色分类',category),el('label','','标签',tags)),oc,forms,inputs[4],
     el('strong','','可变特征'),hint('每行一个选项，调用角色时按需选择。'),variants,
-    el('label','characterField','服装',outfits),inputs[5],actions);
+    el('label','characterField','文字服装',outfits),inputs[5],actions);
 }
 
 function insertSection(rowData,target,previousText,label) {
@@ -168,6 +215,10 @@ function insertSection(rowData,target,previousText,label) {
   if(conflict)throw Error('请先解决工程版本冲突');
   if(!M.validPrompt(rowData.text) || !rowData.text.trim())throw Error('请检查角色或表情提示词');
   const sections = page.sections;
+  if(rowData.characterUse?.look) {
+    const remaining = sections.filter(item=>item!==target);
+    if(!M.validPrompt(M.negative({...page,sections:[...remaining,rowData]})))throw Error('本页反向提示词总长度超限');
+  }
   let applied;
   if(target) {
     const index = sections.indexOf(target);
@@ -189,6 +240,8 @@ function insertSection(rowData,target,previousText,label) {
     if(index<0 || current[index].locked || JSON.stringify(current[index])!==snapshot)
       throw Error('段落已变化或锁定，请在历史版本中查看原稿');
     if(target) {
+      if(target.characterUse?.look && !M.validPrompt(M.negative({...page,sections:current.map(s=>s.id===applied.id?target:s)})))
+        throw Error('本页反向提示词总长度超限');
       M.checkProjectSize(doc,target,applied);
       current[index] = target;
     } else {
@@ -306,10 +359,51 @@ function useCharacter(actor,selected) {
     '第 '+(page.sections.indexOf(section)+1)+' 段 · '+section.title]),target?.id,
     id=>useCharacter(actor,targets.find(section=>section.id===id)),'本页角色段落') : null;
   const summary = [actor.ip,actor.info].filter(Boolean).join(' · ');
-  const actions = row(target?btn('更新本页角色',()=>apply(true),'primary'):null,
+  const actions = row(actor.oc?btn('服装',()=>openCloset(actor,target)):null,
+    target?btn('更新本页角色',()=>apply(true),'primary'):null,
     btn(target?'另插一段':'插入本页',()=>apply(false),target?'':'primary'),
     btn('加入系列设定',addNotes),btn('编辑',()=>editCharacter(actor)));
-  const details = [picture.src && picture,summary && hint(summary),choose,inputs,status,
+  const details = [picture.src && picture,summary && hint(summary),choose,
+    previous.look && hint('此段已穿戴服装。点「服装」调整搭配，更新下方文字组合会卸下该套装。'),inputs,status,
     hint('本页提示词'),preview,actor.lora && hint(actor.lora),actions];
   dialog(actor.title,...details.filter(Boolean));
+}
+
+async function openCloset(actor,target,initial) {
+  const {doc,p:page,s:series} = S;
+  const previous = doc.characters, expressions = doc.expressions;
+  const root = div(hint('正在打开衣柜…'));
+  dialog('服装',root);
+  modal.addEventListener('close',()=>{
+    if(!modal.open && root.isConnected)root.remove();
+  },{once:true});
+  let editor;
+  try {editor = await import('./wardrobe-editor.js');}
+  catch(error) {
+    if(root.isConnected && modal.open)root.replaceChildren(hint(error.message),btn('重试',()=>openCloset(actor,target,initial)));
+    return;
+  }
+  if(!root.isConnected || !modal.open)return;
+  function current() {
+    if(doc!==S.doc || page!==S.p || series!==S.s || doc.characters!==previous || expressions!==doc.expressions ||
+       !modal.open || !root.isConnected || !previous.includes(actor))throw Error('页面或角色库已变化，请重新选衣');
+    if(conflict)throw Error('请先解决工程版本冲突');
+  }
+  current();
+  async function save(original,wardrobe,label,selection) {
+    current();
+    const index = previous.indexOf(original);
+    if(index<0 || !original.oc)throw Error('请选择当前工程的原创角色');
+    const items = [...previous];
+    const saved = {...original,wardrobe};
+    items[index] = saved;
+    await saveProjectList(doc,'characters',previous,items,label);
+    undoByProject.set(doc,{label,restore:()=>saveProjectList(doc,'characters',items,previous,'撤销'+label)});
+    render();
+    if(root.isConnected && modal.open && S.p===page && S.doc===doc) {
+      await openCloset(saved,target,selection);
+      notify('已保存 · '+label);
+    }
+  }
+  editor.openWardrobe(root,{doc,page,actor,target,initial,current,save,insertSection,tagsOf});
 }

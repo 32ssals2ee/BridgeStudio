@@ -13,6 +13,10 @@ const CreativeModel=(()=>{
     return rows;
   }
   const positive=(s,p)=>[s.style,...paragraphs(p.sections)].map(x=>x?.trim()).filter(Boolean).join('\n');
+  function negative(page){
+    const outfits=(page.sections || []).map(s=>s.characterUse?.look && s.characterUse.negative);
+    return [page.negative,...outfits].filter(Boolean).join('\n');
+  }
   function validPrompt(text){
     if(typeof text!=='string'||text.includes('\0'))return false;
     if(text.length<=1000000)return true;
@@ -192,6 +196,6 @@ const CreativeModel=(()=>{
     }
     return out;
   }
-  return {id,section,page,series,paragraphs,positive,validPrompt,checkProjectSize,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
+  return {id,section,page,series,paragraphs,positive,negative,validPrompt,checkProjectSize,importPrompts,duplicate,splitSections,apply,rect,clamp,layout,spatialNotes,importLayout,penna,sceneText};
 })();
 if(typeof module!=='undefined') module.exports=CreativeModel;

@@ -43,7 +43,7 @@ def setup(ctx):
         return dict(store.state(p), previzAvailable=previz, **availability())
 
     for name, fn in {
-        'state':state, 'availability':availability,
+        'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,
