@@ -92,7 +92,7 @@ def trial(args):
 
 def run(args, temp):
     os.environ.update(AGENT_BRIDGE_ROOT=str(temp), AGENT_BRIDGE_HOME=str(temp / 'state'))
-    from agentbridge import plugins
+    from agentbridge import config, plugins
     if args.action == 'index':
         from agentbridge import plugin_packages, plugin_repository
         data = plugin_repository._read(args.archive.absolute(), plugin_packages.MAX_ARCHIVE_BYTES)
@@ -108,6 +108,8 @@ def run(args, temp):
         folders.append(args.strategy)
     for folder in folders:
         shutil.copytree(folder, temp / 'plugins' / folder.name)
+    # Only the explicitly selected providers run in this disposable author workspace.
+    config.update(lambda cfg: cfg.update(enabled_plugins=[folder.name for folder in folders]))
     contexts = plugins.discover()
     try:
         if plugins.errors():
