@@ -167,11 +167,21 @@
   function mount(host, {key, toolbar, items}) {
     const previous = mounted.get(host);
     let editing = previous?.key === key && previous.editing;
+    let focused = previous?.key === key ? previous.focused : '';
     previous?.destroy();
     const storageKey = 'bridge.workbench.v1/' + key;
     const tiles = new Map();
     const toggle = button('wb-edit', '', '调整布局');
-    const help = window.BridgeHelp.button('点「调整布局」后，拖动模块标题移动位置，拖动左下角或右下角调整宽高，双击手柄恢复自动高度。' +
+    const focusPicker = element('select', 'wb-focus');
+    focusPicker.setAttribute('aria-label', '专注模式');
+    focusPicker.title = '选择一个模块临时铺满工作台';
+    const prompt = element('option', '', '专注模式');
+    prompt.value = '';
+    prompt.disabled = true;
+    focusPicker.append(prompt);
+    const exitFocus = button('wb-exit-focus', '退出专注', '退出专注');
+    const help = window.BridgeHelp.button('在「专注模式」里选择一个模块，临时隐藏其他模块。点「退出专注」恢复原布局。' +
+      '点「调整布局」后，拖动模块标题移动位置，拖动左下角或右下角调整宽高，双击手柄恢复自动高度。' +
       '也可聚焦手柄后按方向键调整。按 Esc 取消本次拖动。点工具栏中的模块名称可恢复隐藏项。' +
       '输入名称另存当前工作流在各屏宽下的布局。选取预设即可切换，修改后再次另存才会更新预设。重置布局会保留预设。', '布局调整');
     const reset = button('wb-reset', '重置布局', '恢复所有屏幕尺寸的默认布局，并显示隐藏的模块');
@@ -294,6 +304,9 @@
 
     function makeTile(item) {
       const {id, label, node} = item;
+      const option = element('option', '', label);
+      option.value = id;
+      focusPicker.append(option);
       const tile = element('div', 'wb-tile');
       tile.dataset.wbId = id;
       const bar = element('div', 'wb-bar');
@@ -309,7 +322,7 @@
       body.append(node);
       footer.append(left, size, right);
       tile.append(bar, body, footer);
-      tiles.set(id, {...item, tile, body, bar, footer, size});
+      tiles.set(id, {...item, tile, body, bar, footer, size, option});
       hide.onclick = () => {
         state.hidden.push(id);
         changed();
@@ -324,6 +337,12 @@
 
     function reveal(id) {
       if (!tiles.has(id) || signal.aborted) return;
+      // Shortcuts and validation can target a card hidden in the saved layout.
+      if (focused) {
+        focused = id;
+        refresh();
+        return;
+      }
       if (state.hidden.includes(id)) {
         state.hidden = state.hidden.filter(key => key !== id);
         changed();
@@ -335,14 +354,28 @@
     function controls() {
       const chips = [];
       const visible = [];
+      let available = false;
       for (const item of tiles.values()) {
-        const {id, label, tile, node} = item;
-        item.inactive = node.hidden || node.style.display === 'none';
-        const hidden = state.hidden.includes(id);
+        item.inactive = item.node.hidden || item.node.style.display === 'none';
+        item.option.hidden = item.option.disabled = item.inactive;
+        if (!item.inactive) available = true;
+      }
+      if (!tiles.has(focused) || tiles.get(focused).inactive) focused = '';
+      focusPicker.disabled = !available;
+      focusPicker.hidden = editing;
+      focusPicker.value = focused;
+      toggle.hidden = Boolean(focused);
+      exitFocus.hidden = !focused;
+      host.classList.toggle('wb-focused', Boolean(focused));
+      if (host.dataset.wbFocus !== focused) host.dataset.wbFocus = focused;
+      for (const item of tiles.values()) {
+        const {id, label, tile} = item;
+        const hidden = focused ? id !== focused : state.hidden.includes(id);
         // Workflow fields use closest('[hidden]') to decide which values to submit.
         tile.classList.toggle('wb-hidden', hidden || item.inactive);
         if (item.inactive) continue;
         if (!hidden) { visible.push(item); continue; }
+        if (focused) continue;
         const chip = button('wb-chip', label, '恢复' + label);
         chip.onclick = () => {
           reveal(id);
@@ -401,7 +434,8 @@
       count = columns(width);
       stride = (width + GAP) / count;
       host.style.setProperty('--wb-step', stride + 'px');
-      rows = project(visible, state.views[count] || [], width);
+      // The temporary projection never enters the per-breakpoint geometry or presets.
+      rows = focused ? [{id:focused, x:0, w:count, height:null}] : project(visible, state.views[count] || [], width);
       paint(rows);
     }
 
@@ -559,7 +593,8 @@
       host.replaceChildren();
       host.style.height = '';
       host.style.removeProperty('--wb-step');
-      host.classList.remove('wb-grid', 'wb-editing');
+      host.classList.remove('wb-grid', 'wb-editing', 'wb-focused');
+      delete host.dataset.wbFocus;
       toolbar.replaceChildren();
       toolbar.classList.remove('wb-tools');
       mounted.delete(host);
@@ -567,9 +602,23 @@
 
     host.classList.add('wb-grid');
     toolbar.classList.add('wb-tools');
-    toolbar.replaceChildren(toggle, help, reset, presets, shelf, notice);
+    toolbar.replaceChildren(toggle, help, reset, presets, focusPicker, exitFocus, shelf, notice);
     updatePresets();
     host.replaceChildren(...items.map(makeTile), preview, ruler);
+    // Layout-only actions must not schedule the editor's delegated draft saves.
+    for (const type of ['click', 'input', 'change']) {
+      focusPicker.addEventListener(type, event => event.stopPropagation());
+    }
+    exitFocus.addEventListener('click', event => event.stopPropagation());
+    focusPicker.onchange = () => {
+      focused = focusPicker.value;
+      refresh();
+    };
+    exitFocus.onclick = () => {
+      focused = '';
+      refresh();
+      focusPicker.focus();
+    };
     toggle.onclick = () => { editing = !editing; refresh(); };
     reset.onclick = () => {
       state.hidden = [];
@@ -605,7 +654,7 @@
       observer.observe(node, {box: 'border-box'});
       visibility.observe(node, {attributes: true, attributeFilter: ['hidden', 'style', 'open']});
     }
-    mounted.set(host, {key, get editing() { return editing; }, destroy});
+    mounted.set(host, {key, get editing() { return editing; }, get focused() { return focused; }, destroy});
     refresh();
     return {destroy, reveal, refresh};
   }

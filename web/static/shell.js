@@ -39,9 +39,12 @@ function performanceSettings(){
   // WorkbenchGrid replaces the toolbar chips on hide, restore and workflow changes.
   const syncLayout = () => {
     jobPerformance.update();
+    syncMonitorVisibility();
     if(!showMonitorImages()) $('#monitor .mon-imgs')?.replaceChildren();
   };
-  new MutationObserver(syncLayout).observe($('#composerTools'),{childList:true,subtree:true});
+  const layoutObserver = new MutationObserver(syncLayout);
+  layoutObserver.observe($('#composerTools'),{childList:true,subtree:true});
+  layoutObserver.observe($('#composerGrid'),{attributes:true,attributeFilter:['data-wb-focus']});
   syncLayout();
   $('#panelHost').addEventListener('load',event=>{
     if(event.target.matches('iframe.panel-frame')) jobPerformance.notifyPanel(event.target);
