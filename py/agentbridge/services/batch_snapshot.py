@@ -42,6 +42,12 @@ def freeze_spec(prepared):
     return _mapping(spec, registry.variant_id(spec, prepared['params']))
 
 
+def template_digest(spec, params, graph):
+    """Bind a series to its registered template before per-page values and hooks are applied."""
+    mapping = _mapping(spec, registry.variant_id(spec, params))
+    return hashlib.sha256(encode([mapping, spec.get('defaults') or {}, graph])).hexdigest()
+
+
 def template_changed(work):
     """Compare the effective graph and field mapping. Standalone graphs have no registered base."""
     if work['mode'] != 'template':

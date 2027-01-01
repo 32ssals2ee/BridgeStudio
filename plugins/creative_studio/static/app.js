@@ -286,17 +286,19 @@ function planPanel(plan){
   const summary='已接收 '+received+' · 待核对 '+unknown+' · 未发 '+unsent+(failed?' · 提交失败 '+failed:'');
   const controls=row(btn('刷新回执',()=>reviewPlan(plan.id)));
   if(unknown)controls.append(btn('打开任务中心',()=>bridge.request('creative.jobs',{})));
-  else if(unsent&&plan.rev===S.rev){
+  else if(unsent&&plan.rev===S.rev&&plan.instance!==null){
     const resume=btn('续提未发 '+unsent+' 页',()=>confirmedSubmission(resume,()=>resumePlan(plan.id,resume)),'primary');
     controls.prepend(resume);
   }
   if(plan.older)controls.append(btn('上一组',()=>reviewPlan(plan.older)));
-  return div(el('strong','',plan.workflow+' · '+plan.mode+' · 工程 #'+plan.rev),div(summary),
+  const instance=plan.instance?' · 实例 '+plan.instance:'';
+  return div(el('strong','',plan.workflow+' · '+plan.mode+' · 工程 #'+plan.rev+instance),div(summary),
     el('details','',el('summary','','查看页序与回执'),...plan.items.map((item,i)=>
       div((i+1)+' · '+item.title+' · '+(item.status==='unsent'?'未发':jobLabel(item.status))+' · '+(item.prompt_id||item.id)))),
-    unsent&&plan.rev!==S.rev?hint('工程已变化，请先从历史切回版本 #'+plan.rev+' 再续提。'):null,
+    unsent&&plan.instance!==null&&plan.rev!==S.rev?hint('工程已变化，请先从历史切回版本 #'+plan.rev+' 再续提。'):null,
     unknown?hint('请先到任务中心核对未知任务，再刷新回执。'):null,
-    unsent?hint('续提沿用确认时的参数，只发送未发页。'):null,controls);
+    plan.instance===null?hint('旧计划缺少原实例和工作流版本。请先核对已发页，再单独选择未发页重新预览。'):
+      unsent?hint('续提沿用确认时的实例、工作流和参数，只发送未发页。'):null,controls);
 }
 async function reviewPlan(id){
   const {plan}=await api('plan',{id});
