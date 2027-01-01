@@ -574,3 +574,53 @@ test('mountWardrobe calls actions with the resolved snapshot, gates invalid choi
   api.mountWardrobe(empty, {characters: [{id: 'nc', title: '非原创', oc: false}], actions: () => []});
   assert.match(textOf(empty), /原创角色（OC）/);
 });
+
+test('mountWardrobe starts from a saved default outfit and keeps its LoRA opt-in across restore', () => {
+  const {api, document} = loadWardrobe();
+  const link = {name: 'set/oc-default.safetensors', strength: 0.65, clipStrength: 0.15};
+  const actors = uiActors();
+  Object.assign(actors[0], {
+    loraLinks: [link],
+    defaultChoice: {
+      look: {setId: 'set-oc-a-01', styleId: 'style-oc-a-01', viewId: 'view-oc-a-01'},
+      includeLoras: true,
+    },
+  });
+  const selections = [];
+  const root = document.createElement('div');
+  api.mountWardrobe(root, {characters: actors, actions: selection => {
+    selections.push(selection);
+    return [];
+  }});
+  let current = selections.at(-1);
+  assert.equal(current.look.setId, 'set-oc-a-01');
+  assert.equal(current.look.styleId, 'style-oc-a-01');
+  assert.equal(current.look.viewId, 'view-oc-a-01');
+  assert.deepEqual(JSON.parse(JSON.stringify(current.loraLinks)), [link]);
+  assert.ok(findButton(root, '恢复默认搭配'));
+
+  findButton(root, '恢复默认展示').onclick();
+  current = selections.at(-1);
+  assert.equal(current.look.setId, 'set-oc-a-02');
+  assert.equal(current.look.styleId, 'style-oc-a-02');
+  assert.ok(current.loraLinks, 'another page action does not silently drop LoRA links');
+  findButton(root, '恢复默认搭配').onclick();
+  current = selections.at(-1);
+  assert.equal(current.look.setId, 'set-oc-a-01');
+  assert.equal(current.look.styleId, 'style-oc-a-01');
+  assert.deepEqual(JSON.parse(JSON.stringify(current.loraLinks)), [link]);
+
+  const optedOut = uiActors();
+  Object.assign(optedOut[0], {
+    loraLinks: [link],
+    defaultChoice: {look: {setId: 'set-oc-a-01', styleId: 'style-oc-a-01'}, includeLoras: false},
+  });
+  const second = [];
+  const other = document.createElement('div');
+  api.mountWardrobe(other, {characters: optedOut, actions: selection => {
+    second.push(selection);
+    return [];
+  }});
+  assert.equal(second.at(-1).look.setId, 'set-oc-a-01');
+  assert.equal(second.at(-1).loraLinks, undefined, 'a saved opt-out is respected on first use');
+});
