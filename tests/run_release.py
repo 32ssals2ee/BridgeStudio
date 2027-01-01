@@ -17,17 +17,6 @@ import source_release
 
 DESKTOP = 'tests/test_desktop_lifecycle.py'
 PLUGIN_CHECKS = ('--plugin-discovery', '--plugin-reverse')
-OPTIONAL_SUITES = frozenset({
-    'optional/tests/test_astrbridge.py',
-    'optional/tests/test_group_files.py',
-    'optional/tests/test_qq_process.py',
-    'optional/tests/test_qqcollect.py',
-    'optional/tests/test_qqcollect_http.py',
-    'optional/tests/test_qqinbox.py',
-    'optional/tests/test_qqreceiver.py',
-    'optional/tests/qqcollect.test.cjs',
-    'optional/tests/qqinbox.test.cjs',
-})
 
 
 def check(cmd, cwd, env, timeout=150):
@@ -42,6 +31,9 @@ def main():
     if len(sys.argv) > 1:
         raise SystemExit('run_release.py runs the core release profile and accepts no optional arguments')
     version, files = source_release.release_source()
+    leaked = sorted(name for name in files if name.startswith('optional/'))
+    if leaked:
+        raise SystemExit('Optional payload leaked into core release profile: ' + leaked[0])
     if DESKTOP not in files:
         raise SystemExit('Missing desktop test suite in the release profile')
     # Reuse the standalone suite's input checks. Never silently downgrade a partial setup.
@@ -59,10 +51,9 @@ def main():
         ('AGENT_BRIDGE_', 'INTAKE_', 'EXTRACTOR_', 'TAG_LIBRARY_', 'PREVIZ_', 'COMFY', 'PYTHON', 'NODE_', 'BRIDGE_DESKTOP_', 'PM_TEST_'))}
     env['NO_PROXY'] = '127.0.0.1,localhost'
     suites = sorted(p for p in files if (p.startswith('tests/test_') or '/tests/test_' in p)
-                    and p.endswith('.py') and p not in OPTIONAL_SUITES)
+                    and p.endswith('.py'))
     scripts = sorted(p for p in files if p.endswith('.js'))
-    js_suites = sorted(p for p in files if p.startswith('tests/') and p.endswith('.test.cjs')
-                       and p not in OPTIONAL_SUITES)
+    js_suites = sorted(p for p in files if p.startswith('tests/') and p.endswith('.test.cjs'))
 
     def run(suite):
         # 避免深层检出目录叠加测试副本和对象摘要，超出 Windows 清理工具的路径限制。
