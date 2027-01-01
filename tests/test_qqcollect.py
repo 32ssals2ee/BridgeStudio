@@ -46,6 +46,7 @@ def setUpModule():
     global app, home, plugins, permissions, registry, config, worker_panel, CliError, _scope
     scope = ExitStack()
     unittest.addModuleCleanup(scope.close)
+    unittest.addModuleCleanup(_wait_qqcollect_threads, 35.0)
     _scope = scope
     app = Path(scope.enter_context(tempfile.TemporaryDirectory(dir=ROOT / "tests", prefix="qa-qqcollect-")))
     (app / "py/agentbridge").mkdir(parents=True)
@@ -151,6 +152,16 @@ def _qqcollect_thread_stacks():
         sections.append(f"--- {thread.name} ({thread.ident}) ---")
         sections.extend(line.rstrip("\n") for line in traceback.format_stack(frame))
     return "\n".join(sections) if sections else "(no active qqcollect-* threads)"
+
+
+def _wait_qqcollect_threads(timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not any(t.name.startswith("qqcollect-") and t.is_alive()
+                   for t in threading.enumerate()):
+            return True
+        time.sleep(0.02)
+    return False
 
 
 def pic_element(md5, size=len(b""), w=1024, h=1024, origin="/img/cat.png", subtype=0, source_path="",
@@ -397,9 +408,8 @@ class Isolated(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        state_dir = home / ".state"
-        if state_dir.exists():
-            shutil.rmtree(state_dir)
+        self.root = Path(tempfile.mkdtemp(prefix="case-", dir=home)) / "qqcollect"
+        self.root.mkdir(parents=True)
         for key in list(sys.modules):
             if key == "agentbridge_plugin_qqcollect" or key.startswith("agentbridge_plugin_qqcollect."):
                 del sys.modules[key]
@@ -423,8 +433,7 @@ class Isolated(unittest.TestCase):
                 return str(config.load().get("default_workflow") or "")
 
         self.ctx = _PanelContext(manifest["id"], source, manifest, permissions_decl=declared)
-        self.ctx._private_root = home / ".state" / "qqcollect"
-        self.ctx._private_root.mkdir(parents=True, exist_ok=True)
+        self.ctx._private_root = self.root
         self.ctx.register_retire = retire.append
         self.ctx.capability_providers = lambda name: plugins.capability_providers(name)
         self.ctx.call_capability = lambda name, payload=None, *, plugin: plugins.call_capability(
@@ -455,7 +464,6 @@ class Isolated(unittest.TestCase):
             if path.startswith("/api/qqcollect/"):
                 self.api[path[len("/api/qqcollect/"):]] = fn
                 self.route_methods[path[len("/api/qqcollect/"):]] = method
-        self.root = home / ".state" / "qqcollect"
         self.token_file = home / "qq-token.json"
         self.token_file.write_text(json.dumps({"accessToken": TOKEN}), encoding="utf-8")
         self.no_threads = [t.name for t in threading.enumerate() if t.name.startswith("qqcollect-")]
@@ -463,6 +471,7 @@ class Isolated(unittest.TestCase):
     def tearDown(self):
         for callback in reversed(self.retire):
             callback()
+        _wait_qqcollect_threads()
         for key in list(sys.modules):
             if key == "agentbridge_plugin_qqcollect" or key.startswith("agentbridge_plugin_qqcollect."):
                 del sys.modules[key]
