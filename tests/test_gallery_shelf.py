@@ -450,6 +450,50 @@ class GalleryShelfTests(unittest.TestCase):
             self.assertEqual(clean.getpixel((60,25)), (120,130,140,0))
             self.assertTrue(all(clean.getpixel((i//32,i%32))[-1] == 255 for i in range(120)))
 
+    def test_missing_metadata_distinguishes_pending_auto_and_manual(self):
+        plain = self.src.with_name('plain.png')
+        Image.new('RGB', (40, 40), 'pink').save(plain)
+        page = self.get('list', kind='image', missing='pending')
+        self.assertEqual((page['count'], page['pending']), (2, 2))
+        opts = dict(kind='image', index_batch=0, snapshot=page['snapshot'])
+        for missing in ('positive', 'unrecognized'):
+            self.assertEqual(self.get('list', missing=missing, **opts)['count'], 0)
+        self.assertEqual(self.get('list', missing='pending', index_batch=2, kind='image')['count'], 0)
+        no_source, = self.get('list', missing='unrecognized', **opts)['items']
+        self.assertEqual(no_source['name'], plain.name)
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 1)
+        self.post('edit', **ref(no_source), positive='sky', negative='')
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 0)
+        self.assertEqual(self.get('list', missing='unrecognized', q='sky', **opts)['count'], 1)
+        known, = self.get('list', meta=1, **opts)['items']
+        for value in ('', ' 　\n', ' ' * 325 + 'text', None):
+            self.post('edit', **ref(known), positive=value)
+            count = self.get('list', meta=1, missing='positive', **opts)['count']
+            self.assertEqual(count, int(value is not None and not value.strip()))
+        with self.assertRaises(CliError):
+            self.get('list', missing='negative')
+
+    def test_missing_filter_scopes_paging_and_replacement(self):
+        for folder in ('night', 'night/deep', 'nightfall'):
+            (self.output / folder).mkdir(exist_ok=True)
+            for i in range(3):
+                Image.new('RGB', (32, 32), 'red').save(self.output / folder / f'sun-{i}.png')
+        scope = self.first()['scope']
+        opts = dict(scope=scope, folder='night', missing='unrecognized', limit=2, sort='folder')
+        first = self.get('list', **opts)
+        self.assertEqual(first['count'], 6)
+        pages = [first] + [self.get('list', **opts, offset=i, snapshot=first['snapshot']) for i in (2, 4)]
+        self.assertEqual([(p['count'], p['more']) for p in pages], [(6, True), (6, True), (6, False)])
+        names = {r['relative'] for p in pages for r in p['items']}
+        self.assertEqual(len(names), 6)
+        self.assertTrue(all(name.startswith('night/') for name in names))
+        item = first['items'][0]
+        self.post('batch', action='favorite', items=[ref(item)], enabled=True)
+        self.assertEqual(self.get('list', **opts, fav=1, q='sun')['count'], 1)
+        picture(self.output / item['relative'], 'new version')
+        self.assertEqual(self.get('list', **opts, index_batch=0)['count'], 5)
+        self.assertEqual(self.get('list', scope=scope, folder='night', missing='pending')['count'], 1)
+
     def test_folder_and_json_filters(self):
         obj = dict(positive='云'*1_000_000, negative='雾'*1_000_000, model='krea_2.safetensors', settings={'seed':123})
         (self.output/'night'/'prompt.json').write_text(json.dumps(obj))
@@ -867,6 +911,84 @@ class GalleryShelfTests(unittest.TestCase):
             self.get('thumb', **ref(row))
         with self.assertRaises(CliError):
             self.get('list', limit=0)
+
+    def test_batch_prompts_keeps_inheritance_and_explicit_empty_after_reopen(self):
+        raw = self.src.read_bytes()
+        picture(self.output / 'second.png', 'sunset')
+        items = [ref(item) for item in self.get('list', kind='image', sort='folder')['items']]
+        self.post('edit', **items[1], negative='keep')
+        payload = dict(action='prompts', items=items, positive='batch sky')
+        for _ in range(2):
+            result = self.post('batch', **payload)
+            self.assertEqual(result, dict(success=2, failed=0, results=[{'ok': True}, {'ok': True}]))
+        self.assertEqual(self.get('list', q='batch sky')['count'], 2)
+        first, second = [self.get('detail', **item) for item in items]
+        self.assertEqual(first['manual'], {'positive': 'batch sky'})
+        self.assertEqual(first['negative'], 'dust')
+        self.assertEqual(second['manual'], {'positive': 'batch sky', 'negative': 'keep'})
+        self.post('batch', action='prompts', items=items, negative='')
+        self.assertEqual(self.get('list', kind='image', missing='positive')['count'], 0)
+        self.post('batch', action='prompts', items=items, positive='')
+        self.assertEqual(self.get('list', kind='image', missing='positive')['count'], 2)
+        self.assertEqual(self.get('list', kind='image', missing='unrecognized')['count'], 0)
+        self.assertEqual(self.get('detail', **items[0])['manual'], dict(positive='', negative=''))
+        self.assertEqual(self.post('edit', **items[0], positive=None)['positive'], 'orchard')
+        self.assertEqual(self.get('detail', **items[0])['negative'], '')
+        self.assertEqual(self.src.read_bytes(), raw)
+
+    def test_batch_prompts_preserves_pending_state_and_concurrent_field_edits(self):
+        page = self.get('list', kind='image', missing='pending')
+        item = ref(page['items'][0])
+        start = threading.Barrier(2, timeout=10)
+        results = []
+
+        def update(fields):
+            with plugins.request_context('admin', '127.0.0.1'):
+                start.wait()
+                results.append(self.post('batch', action='prompts', items=[item], **fields)['success'])
+
+        worker = threading.Thread(target=update, args=({'positive': ''},))
+        worker.start()
+        update({'negative': 'keep'})
+        worker.join(10)
+        self.assertEqual(results, [1, 1])
+        opts = dict(kind='image', snapshot=page['snapshot'], index_batch=0)
+        self.assertEqual(self.get('list', missing='pending', **opts)['count'], 1)
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 0)
+        self.assertEqual(self.get('detail', **item)['manual'], {'positive': '', 'negative': 'keep'})
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 1)
+
+    def test_batch_prompts_fences_replaced_absent_and_unregistered_files_individually(self):
+        self.post('source', action='add', path=str(self.other))
+        missing = self.output / 'missing.png'
+        picture(missing, 'missing')
+        rows = self.get('list')['items']
+        other, = [ref(row) for row in rows if not row['default']]
+        local = {row['name']: ref(row) for row in rows if row['default']}
+        self.post('source', action='remove', scope=other['scope'])
+        missing.unlink()
+        picture(self.src, 'replacement with the same name')
+        valid = local['test.mp4']
+        items = [local['a.png'], valid, other, local['missing.png'], dict(valid, version=''), dict(valid, trash_id='t')]
+        result = self.post('batch', action='prompts', items=items, positive='night', negative='')
+        self.assertEqual((result['success'], result['failed']), (1, 5))
+        self.assertEqual([r.get('code') for r in result['results']],
+                         ['version_conflict', None, 'source_stale', 'not_found', 'bad_param', 'bad_param'])
+        self.assertEqual(self.get('detail', **valid)['manual'], dict(positive='night', negative=''))
+        self.assertEqual(self.first()['positive'], 'replacement with the same name')
+        self.post('source', action='add', path=str(self.other))
+        self.assertEqual(self.get('detail', **other)['manual'], {})
+
+    def test_batch_prompts_rejects_invalid_plan_before_writes(self):
+        item = ref(self.first())
+        for fields in ({}, {'negative': None}, {'positive': 'x', 'negative': False}, {'positive': 'x' * 1_000_001},
+                       {'positive': 'x', 'unexpected': True}):
+            with self.assertRaises(CliError):
+                self.post('batch', action='prompts', items=[item], **fields)
+        for items in ([], [item] * 101):
+            with self.assertRaises(CliError):
+                self.post('batch', action='prompts', items=items, positive='x')
+        self.assertEqual(self.get('detail', **item)['manual'], {})
 
     def test_stale_version_is_not_a_write_target(self):
         stale = ref(self.first())

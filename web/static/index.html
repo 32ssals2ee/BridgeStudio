@@ -397,6 +397,10 @@ try{
               <label>标记颜色<select id="shelfColor"><option value="">全部标记色</option><option value="red">红色</option><option value="orange">橙色</option><option value="green">绿色</option><option value="blue">蓝色</option><option value="purple">紫色</option></select></label>
               <select id="shelfFamily" class="ms-only" aria-label="模型家族"><option value="">全部模型</option><option>MOSS</option><option>K2</option><option>Anima</option><option>NAI</option><option>NAI 4.5</option><option>NAI 5</option></select>
               <button id="shelfMeta" class="ms-only" aria-pressed="false">带元数据</button>
+              <label>缺失信息<select id="shelfMissing">
+                <option value="">不限</option><option value="pending">待解析</option>
+                <option value="unrecognized">已解析但未识别元数据</option><option value="positive">缺有效正向词</option>
+              </select></label>
               <button id="shelfNoted" aria-pressed="false">有备注</button>
             </div>
             <div class="ms-line">
@@ -429,6 +433,7 @@ try{
               <input id="shelfTags" aria-label="批量标签" placeholder="多个标签用逗号分隔">
               <button id="shelfBatchTags">应用标签</button>
             </div>
+            <button id="shelfBatchPrompts" type="button">补录正负词</button>
             <button id="shelfBatchRecycle" class="danger">移入回收站</button>
           </div>
           <div id="shelfFileTools" class="ms-line">

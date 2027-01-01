@@ -132,7 +132,13 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
   vm.createContext(context);
   const files = withoutShelf ? ['gallery.js'] : [...(shortcuts ? ['shelf-keys.js'] : []),
     'creation-stats.js','gallery.js','media-shelf.js'];
-  for (const f of files) vm.runInContext(src(f),context,{filename:f});
+  // Run the on-demand dialog in the same DOM without requiring experimental VM modules.
+  context.loadPrompts = async () => vm.runInContext(
+    src('shelf-prompts.js').replace('export function', 'function') + '\n({choosePrompts})', context);
+  for (const f of files) {
+    const code = src(f).replace("import('/static/shelf-prompts.js')", 'loadPrompts()');
+    vm.runInContext(code,context,{filename:f});
+  }
   return Object.assign(h,{doc,events,winEvents,context,storage:store,shortcuts:context.GalleryShortcuts,
     load:context.loadGallery,shelf:context.MediaShelf,
     card:i => $('gal').children[i], frame:i => $('gal').children[i].firstElementChild,
@@ -272,6 +278,65 @@ test('late responses cannot replace a new source, and retrieval failures hide ol
   await h.stats();
   assert.ok($('activityData').hidden && $('activityView').disabled);
   assert.match($('activityStatus').textContent,/刷新/);
+});
+
+test('missing metadata uses the current snapshot, explicit indexing and stable paging', async () => {
+  const h = harness(), {$,log} = h;
+  let snapshot = 'current';
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    const next = q.limit === '49';
+    const items = (next ? h.items : [h.items[0]]).map(item => ({...item, scope:q.scope}));
+    return {items, count:2, pending:2, snapshot, more:!next};
+  };
+  await h.load(true);
+  await $('shelfMeta').click();
+  $('shelfMissing').value='pending'; await $('shelfMissing').onchange();
+  assert.equal($('shelfMeta').ariaPressed,'false');
+  const first=log.reads.at(-1).q;
+  assert.deepEqual([first.snapshot,first.index_batch,first.missing],['current','0','pending']);
+  await h.load(false);
+  assert.equal(log.reads.at(-1).q.index_batch,'0');
+  assert.equal($('galMeta').textContent,'作品  2 / 2');
+  snapshot = 'rebuilt';
+  const beforeBuild = log.reads.length;
+  await $('shelfPendingBuild').click();
+  assert.deepEqual(log.reads.slice(beforeBuild).map(entry => entry.name),['sources','list']);
+  const build = log.reads.at(-1).q;
+  assert.deepEqual([build.snapshot,build.index_batch,build.missing],[undefined,'64','pending']);
+  await h.load(false);
+  assert.equal(log.reads.at(-1).q.snapshot,'rebuilt');
+  $('shelfSource').value = 'B';
+  await $('shelfSource').onchange();
+  const switched = log.reads.at(-1).q;
+  assert.deepEqual([switched.scope,switched.snapshot,switched.index_batch],['B',undefined,'0']);
+  $('shelfMissing').value='unrecognized'; await $('shelfMissing').onchange();
+  await $('shelfMeta').click();
+  assert.equal(log.reads.at(-1).q.missing,undefined);
+  $('shelfMissing').value='positive'; await $('shelfMissing').onchange();
+  assert.equal(log.reads.at(-1).q.meta,'1');
+  assert.equal(log.reads.at(-1).q.missing,'positive');
+  await $('shelfReset').click();
+  assert.equal(log.reads.at(-1).q.missing,undefined);
+});
+
+test('single save updates missing positive membership without closing the detail or parsing unrelated rows', async () => {
+  const h=harness({items:[row('one.png',{positive:'',manual:{positive:''}})]}), {$,log}=h;
+  $('shelfMissing').value='positive';
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    const items=h.items.filter(item=>!item.positive);
+    return {items,count:items.length,snapshot:'current'};
+  };
+  await h.load(true); await h.frame(0).click();
+  h.post = (name,body) => Object.assign(h.items[0],{positive:body.positive,manual:{positive:body.positive}});
+  $('shelf-manual-positive').value='blue sky';
+  await $('shelfDetailSave').click();
+  assert.equal(log.reads.at(-1).q.snapshot,'current');
+  assert.equal(log.reads.at(-1).q.index_batch,'0');
+  assert.equal($('galMeta').textContent,'作品  0 / 0');
+  assert.ok($('shelfLightbox').open);
+  assert.equal($('shelf-positive').textContent,'blue sky');
 });
 
 test('filters, continuation, pagination and source add/remove use only documented payloads', async () => {
@@ -495,6 +560,124 @@ test('null vs empty overrides, copy, default reference and decimal seed transfer
   $('shelfDetailTransfer').click(); assert.equal(log.drafts[0].positive,'sky');
   assert.equal(log.drafts[0].settings.seed,'18446744073709551615'); assert.equal($('shelfLightbox').open,false);
   await h.frame(0).click(); $('shelfDetailReference').click(); assert.deepEqual(log.refs,[h.items[0].relative]);
+});
+
+async function openPrompts(h) {
+  const done = h.$('shelfBatchPrompts').click();
+  await turn();
+  const dialog = h.doc.body.querySelectorAll('dialog').at(-1);
+  assert.ok(dialog?.open);
+  const [cancel, apply] = dialog.querySelectorAll('button');
+  return {dialog, done, cancel, apply, checks:dialog.querySelectorAll('input'), fields:dialog.querySelectorAll('textarea'),
+    submit() { dialog.firstElementChild.onsubmit({preventDefault(){}}); return done; }};
+}
+
+test('batch prompts preview complete references only, cancel, guard stale intent and retry a failed import', async () => {
+  const h = harness({items:[row('a.png'),row('unavailable.png',{version:''}),row('notes.json',{kind:'json'})]});
+  const {$,log,context} = h;
+  await h.load(true); $('shelfSelectMode').click(); $('shelfSelectAll').click(); $('shelfBatchToggle').click();
+  const load = context.loadPrompts;
+  context.loadPrompts = async () => {throw Error('offline');};
+  await $('shelfBatchPrompts').click();
+  assert.match($('shelfNotice').textContent,/offline/);
+  context.loadPrompts = load;
+  const first = await openPrompts(h);
+  assert.deepEqual(first.dialog.querySelectorAll('li').map(node => node.textContent),['Output / a.png']);
+  assert.ok(first.apply.disabled && first.fields.every(input => input.disabled));
+  first.checks[0].toggle(true);
+  assert.match(first.apply.textContent,/清空正向词/);
+  first.cancel.click(); await first.done;
+  assert.equal(h.doc.body.querySelectorAll('dialog').length,0);
+  const next = await openPrompts(h);
+  next.checks[1].toggle(true);
+  $('shelfClearSelection').click();
+  await next.submit();
+  assert.match($('shelfNotice').textContent,/重新核对/);
+  assert.equal(log.writes.length,0);
+});
+
+test('mixed prompt receipts refresh the filter and retry only the original failed versions', async () => {
+  const h = harness({items:[row('a.png'),row('b.png'),row('c.png',{scope:'B'}),row('d.png')]}), {$,log} = h;
+  $('shelfMissing').value = 'positive'; $('shelfSource').value = '*';
+  let snapshot = 's1';
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    if (q.snapshot && q.snapshot !== snapshot) throw Error('快照已失效');
+    return {items:h.items,count:h.items.length,snapshot};
+  };
+  await h.load(true); $('shelfSelectMode').click(); $('shelfSelectAll').click();
+  const first = await openPrompts(h);
+  first.checks[0].toggle(true); first.fields[0].value = 'evening'; first.fields[0].oninput();
+  first.checks[1].toggle(true); first.checks[1].toggle(false);
+  assert.doesNotMatch(first.apply.textContent,/清空/);
+  h.post = () => {
+    h.items = [row('b.png',{version:'v-2'})]; snapshot = 's2'; h.sources.pop();
+    return {results:[{ok:true},{ok:false,error:'版本已变化'},{ok:false,error:'来源已移除'},{ok:false,error:'文件缺失'}]};
+  };
+  await first.submit();
+  assert.equal(log.writes[0].action,'prompts');
+  assert.equal(log.writes[0].positive,'evening');
+  assert.ok(!('negative' in log.writes[0]));
+  assert.equal(log.reads.at(-2).name,'sources');
+  assert.equal(log.reads.at(-1).q.index_batch,'0');
+  assert.equal($('galMeta').textContent,'作品  1 / 1');
+  assert.equal(h.card(0).children[1].checked,false);
+  assert.match(h.card(0).children[2].children.at(-1).textContent,/换版/);
+  assert.match($('shelfSelectedCount').textContent,/3 \/ 100/);
+  assert.match($('shelfNotice').textContent,/1 项完成，3 项失败/);
+  assert.match($('shelfNotice').title,/b.png · 版本已变化\nc.png · 来源已移除\nd.png · 文件缺失/);
+  const retry = await openPrompts(h);
+  assert.equal(retry.dialog.querySelectorAll('li').length,3);
+  assert.match(retry.dialog.querySelectorAll('li')[1].textContent,/来源已移除/);
+  retry.checks[1].toggle(true);
+  h.post = () => {throw Error('offline');};
+  await retry.submit();
+  assert.deepEqual(log.writes[1],{name:'batch',action:'prompts',items:log.writes[0].items.slice(1),negative:''});
+  h.frame(0).click();
+  assert.equal(h.card(0).children[1].checked,true);
+  assert.equal(log.drag.at(-1).getItems()[0].version,'v-2');
+});
+
+test('a failed filter reload reports the committed edit without repeating it or losing failed selections', async () => {
+  const h = harness(), {$,log} = h;
+  $('galQuery').value = 'sky';
+  await h.load(true); $('shelfSelectAll').click();
+  const edit = await openPrompts(h);
+  edit.checks[1].toggle(true);
+  const reload = deferred();
+  h.post = () => ({results:[{ok:true},{ok:false,error:'文件缺失'}]});
+  h.get = name => name === 'list' ? reload.promise : undefined;
+  const done = edit.submit();
+  await turn();
+  await $('shelfBatchPrompts').click();
+  assert.equal(h.doc.body.querySelectorAll('dialog').length,0);
+  reload.resolve(Promise.reject(Error('offline')));
+  await done;
+  assert.equal(log.writes.length,1);
+  assert.match($('shelfNotice').textContent,/1 项完成，1 项失败.*筛选刷新失败.*offline/);
+  assert.equal(h.card(0).children[1].checked,false);
+  assert.equal(h.card(1).children[1].checked,true);
+});
+
+test('batch prompt success updates card, detail and transfer, keeping the other unsaved field', async () => {
+  const h = harness({items:[row('one.png')]}), {$,log} = h;
+  await h.load(true); await h.frame(0).click();
+  $('shelf-override-positive').toggle(true); $('shelf-manual-positive').value = 'old draft';
+  $('shelf-override-negative').toggle(true); $('shelf-manual-negative').value = 'other draft';
+  $('shelf-manual-negative').oninput();
+  $('shelfSelectMode').click(); $('shelfSelectAll').click();
+  const edit = await openPrompts(h);
+  edit.checks[0].toggle(true); edit.fields[0].value = 'new value';
+  await edit.submit();
+  assert.match(h.card(0).children[2].firstElementChild.title,/new value/);
+  assert.equal($('shelf-manual-positive').value,'new value');
+  assert.equal($('shelf-manual-negative').value,'other draft');
+  assert.equal($('shelf-positive').textContent,'new value');
+  assert.equal($('shelf-auto-positive').textContent,'sky');
+  assert.equal(log.reads.filter(r=>r.name === 'list').length,1);
+  $('shelfDetailTransfer').click();
+  assert.equal(log.drafts[0].positive,'new value');
+  assert.equal(log.drafts[0].negative,'noise');
 });
 
 test('partial recycle/restore preserves failures with original versions and distinguishes duplicate trash names', async () => {
