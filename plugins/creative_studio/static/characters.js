@@ -4,6 +4,132 @@ const undoByProject = new WeakMap();
 const tagsOf = value=>[...new Set(value.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean))];
 const searchable = actor=>[actor.title,actor.alias,actor.ip,actor.traits,actor.info,actor.category,...(actor.tags || [])];
 const linkedModels = actor=>actor.loraLinks?.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n');
+const CHARACTER_PACK_FORMAT='mimi-character-pack',CHARACTER_PACK_LIMIT=12*1024*1024;
+const CHARACTER_PACK_ASSET_LIMIT=1024,CHARACTER_PACK_MISSING_LIMIT=1000;
+
+function packLocalURL(path) {
+  return typeof globalThis.withToken==='function' ? globalThis.withToken(path) : path;
+}
+
+function packPreviewURL(photo) {
+  if(photo.ref) {
+    const {scope,resource_id,version}=photo.ref;
+    if(![scope,resource_id,version].every(value=>typeof value==='string'&&value))return null;
+    return '/api/intake/assets/preview?'+new URLSearchParams({scope,resource_id,version,size:'640'});
+  }
+  if(photo.workRef) {
+    const {work_id,role,sha256}=photo.workRef;
+    if(![work_id,role,sha256].every(value=>typeof value==='string'&&value))return null;
+    return '/api/creative_studio/preview-file?'+new URLSearchParams({work_id,role,sha256});
+  }
+  return null;
+}
+
+function packImageInfo(buffer) {
+  const bytes=new Uint8Array(buffer);
+  if(bytes.length>=8 && bytes[0]===0x89 && bytes[1]===0x50 && bytes[2]===0x4e && bytes[3]===0x47)
+    return {type:'image/png',ext:'png'};
+  if(bytes.length>=3 && bytes[0]===0xff && bytes[1]===0xd8 && bytes[2]===0xff)
+    return {type:'image/jpeg',ext:'jpg'};
+  if(bytes.length>=12 && bytes[0]===0x52 && bytes[1]===0x49 && bytes[2]===0x46 && bytes[3]===0x46 &&
+     bytes[8]===0x57 && bytes[9]===0x45 && bytes[10]===0x42 && bytes[11]===0x50)
+    return {type:'image/webp',ext:'webp'};
+  return null;
+}
+
+function packBase64(buffer) {
+  const bytes=new Uint8Array(buffer),parts=[];
+  for(let at=0; at<bytes.length; at+=0x8000)
+    parts.push(String.fromCharCode(...bytes.subarray(at,at+0x8000)));
+  return btoa(parts.join(''));
+}
+
+async function packDigest(buffer) {
+  const subtle=globalThis.crypto?.subtle;
+  if(!subtle)throw Error('当前环境无法校验角色包例图，请更新工作台后重试');
+  const digest=await subtle.digest('SHA-256',buffer);
+  return [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');
+}
+
+async function hydrateCharacterPackage(pack) {
+  const assets=new Map((pack.assets || []).map(asset=>[asset.path,asset]));
+  const missing=[...(pack.missing || [])];
+  async function convert(photo,caption) {
+    if(!photo || typeof photo!=='object')
+      return {missing:{kind:'preview',label:caption,reason:'例图格式无效'}};
+    if(typeof photo.asset==='string') {
+      if(assets.has(photo.asset))return {photo};
+      return {missing:{kind:'preview',label:caption,reason:'角色包内缺少例图文件'}};
+    }
+    if(typeof photo.image==='string')return {photo};
+    const source=packPreviewURL(photo);
+    if(!source)return {missing:{kind:'preview',label:caption,reason:'例图来源缺失'}};
+    try {
+      const response=await fetch(packLocalURL(source),{credentials:'same-origin',cache:'no-store'});
+      if(!response.ok)throw Error();
+      const buffer=await response.arrayBuffer(),declared=(response.headers?.get?.('content-type') || '')
+        .split(';')[0].trim();
+      const info=packImageInfo(buffer) || ({
+        'image/png':{type:'image/png',ext:'png'},
+        'image/jpeg':{type:'image/jpeg',ext:'jpg'},
+        'image/webp':{type:'image/webp',ext:'webp'}
+      })[declared];
+      if(!info || buffer.byteLength>749000)throw Error();
+      const sha256=await packDigest(buffer),path='previews/'+sha256+'.'+info.ext;
+      if(!assets.has(path))
+        assets.set(path,{path,type:info.type,size:buffer.byteLength,sha256,data:packBase64(buffer)});
+      const next={...photo,asset:path};
+      delete next.ref;delete next.workRef;delete next.image;
+      return {photo:next};
+    } catch(error) {
+      return {missing:{kind:'preview',label:caption,reason:'例图来源不可读或已移除'}};
+    }
+  }
+  async function walk(value,path) {
+    if(Array.isArray(value)) {
+      for(const item of value)await walk(item,path);
+      return;
+    }
+    if(!value || typeof value!=='object')return;
+    const label=[...path];
+    if(typeof value.title==='string' && value.title.trim())label.push(value.title.trim().slice(0,120));
+    if(Array.isArray(value.previews)) {
+      const converted=[];
+      for(let at=0; at<value.previews.length; at+=4) {
+        const batch=await Promise.all(value.previews.slice(at,at+4).map((photo,index)=>
+          convert(photo,(label.join(' · ')||'角色例图')+' · 例图 '+(at+index+1))));
+        converted.push(...batch);
+      }
+      value.previews=converted.filter(row=>row.photo).map(row=>row.photo);
+      for(const row of converted)if(row.missing)missing.push(row.missing);
+    }
+    for(const [key,child] of Object.entries(value))if(key!=='previews')await walk(child,label);
+  }
+  await walk(pack.character,[]);
+  for(const shared of pack.sharedWardrobe || [])await walk(shared,[]);
+  const retained=new Set();
+  (function collect(value) {
+    if(Array.isArray(value)){for(const item of value)collect(item);return;}
+    if(!value || typeof value!=='object')return;
+    if(Array.isArray(value.previews))
+      for(const photo of value.previews)if(typeof photo?.id==='string')retained.add(photo.id);
+    for(const [key,child] of Object.entries(value))if(key!=='previews')collect(child);
+  })(pack.character?.wardrobe);
+  const preset=pack.character?.wardrobe?.preset;
+  if(preset && typeof preset==='object' && !retained.has(preset.previewId))delete preset.previewId;
+  pack.assets=[...assets.values()].sort((left,right)=>left.path.localeCompare(right.path));
+  const unique=[],seen=new Set();
+  for(const item of missing) {
+    const key=(item.kind || '')+'\n'+(item.label || '');
+    if(!seen.has(key)){seen.add(key);unique.push(item);}
+  }
+  pack.missing=unique;
+  if(pack.assets.length>CHARACTER_PACK_ASSET_LIMIT)
+    throw Error('角色包例图超过 '+CHARACTER_PACK_ASSET_LIMIT+' 张上限，请减少例图后重试');
+  if(pack.missing.length>CHARACTER_PACK_MISSING_LIMIT)
+    throw Error('角色包缺失资源超过 '+CHARACTER_PACK_MISSING_LIMIT+' 条上限，请整理角色资料后重试');
+  return pack;
+}
 
 function portrait(actor,large=false) {
   const frame=btn('',async()=>{
@@ -325,9 +451,12 @@ function syncForms(items,id,selected) {
 }
 
 function editCharacter(actor) {
+  const doc = S.doc;
   const draft = structuredClone(actor || {id:M.id(),clothes:[]});
-  const category = field(draft.category,'自定义角色分类',()=>{});
-  const tags = field(draft.tags?.join('、'),'多标签，用逗号或顿号分隔',()=>{});
+  let draftDirty = false;
+  const markDirty = ()=>{draftDirty = true;};
+  const category = field(draft.category,'自定义角色分类',markDirty);
+  const tags = field(draft.tags?.join('、'),'多标签，用逗号或顿号分隔',markDirty);
   const formIds = new Set(draft.formIds || []);
   for(const other of S.doc.characters)if(other.formIds?.includes(draft.id))formIds.add(other.id);
   const forms = el('details','',el('summary','','关联形态'));
@@ -337,22 +466,23 @@ function editCharacter(actor) {
     for(const other of others)forms.append(check(other.title,formIds.has(other.id),on=>{
       if(on)formIds.add(other.id);
       else formIds.delete(other.id);
+      markDirty();
     }));
     if(!others.length)forms.append(hint('先为其他形态各建一张原创角色卡。'));
   };
   forms.hidden = !draft.oc;
-  const oc = check('原创角色（OC）',draft.oc,on=>{draft.oc=on;forms.hidden=!on;});
+  const oc = check('原创角色（OC）',draft.oc,on=>{draft.oc=on;forms.hidden=!on;markDirty();});
   const fields = [['title','名称'],['alias','别名'],['ip','所属作品'],['info','简介'],['traits','固定特征'],['lora','LoRA 备注（仅记录文字）']];
   const inputs = fields.map(([key,label])=>el('label','characterField',label,
-    field(draft[key],label,value=>draft[key]=value,key==='title'?'text':'area')));
+    field(draft[key],label,value=>{draft[key]=value;markDirty();},key==='title'?'text':'area')));
   const choices = {};
   const variants = el('div','characterOptions');
   for(const [key,label] of Object.entries(variantLabels)) {
-    const input = area((draft.variants?.[key] || []).join('\n'),label+'，每行一项');
+    const input = area((draft.variants?.[key] || []).join('\n'),label+'，每行一项',markDirty);
     choices[key] = input;
     variants.append(el('label','',label,input));
   }
-  const outfits = area(draft.clothes.join('\n'),'服装，每行一套');
+  const outfits = area(draft.clothes.join('\n'),'服装，每行一套',markDirty);
   const originalOutfits = outfits.value;
   let loading = false;
   const thumbnail = el('img','actorThumb');
@@ -364,6 +494,7 @@ function editCharacter(actor) {
     loading = true;
     try {
       draft.image = await previewImage(file,320);
+      markDirty();
       if(attach.isConnected && modal.open) {
         thumbnail.src=draft.image;
         thumbnail.hidden=false;
@@ -375,11 +506,17 @@ function editCharacter(actor) {
   }));
   const modelBox = el('div','characterLoras');
   let prepareLinks;
+  modelBox.addEventListener?.('input',markDirty);
+  modelBox.addEventListener?.('change',markDirty);
+  modelBox.addEventListener?.('click',markDirty);
   async function loadModels() {
     const {editLinks}=await import('./character-loras.js');
     if(modelBox.isConnected && modal.open)prepareLinks=editLinks(modelBox,draft);
   }
   modelBox.append(btn('关联 LoRA',loadModels));
+  const historyAction=actor?btn('版本记录',openCharacterHistory,'','角色版本记录'):null;
+  const exportAction=actor?btn('导出角色包',exportCharacterPackage,'','导出角色包'):null;
+  const importAction=btn('导入角色包',chooseCharacterPackage,'','导入角色包');
   const actions = recordActions('characters',actor,()=>{
     if(loading)throw Error('请等待参考图读取完成');
     const variants = {};
@@ -402,15 +539,186 @@ function editCharacter(actor) {
       next.wardrobe = {sets};
     }
     return next;
-  },[thumbnail,attach],async()=>{
+  },[thumbnail,attach,historyAction,exportAction,importAction],async()=>{
     if(!prepareLinks)return;
     modelBox.inert=true;
     try {await prepareLinks();}
     finally {modelBox.inert=false;}
   });
-  dialog('角色资料',el('div','characterOptions',...inputs.slice(0,4),el('label','','角色分类',category),el('label','','标签',tags)),oc,forms,inputs[4],
+  const editorNodes=[el('div','characterOptions',...inputs.slice(0,4),el('label','','角色分类',category),el('label','','标签',tags)),oc,forms,inputs[4],
     el('strong','','可变特征'),hint('每行一个选项，调用角色时按需选择。'),variants,
-    el('label','characterField','文字服装',outfits),modelBox,inputs[5],actions);
+    el('label','characterField','文字服装',outfits),modelBox,inputs[5],actions];
+  let restoring=false;
+  function showEditor() {
+    dialog('角色资料',...editorNodes);
+  }
+  function renderCharacterHistory(items) {
+    const list=el('div','list');
+    for(const item of items) {
+      const entry=btn('',()=>previewCharacterVersion(item),item.current?'line active':'line',
+        '查看版本 #'+item.rev);
+      entry.append(el('strong','','#'+item.rev+' · '+item.name),hint(item.summary || ''),
+        hint((item.title || '修订')+' · '+new Date(item.stamp*1000).toLocaleString()));
+      list.append(entry);
+    }
+    dialog('角色版本 · '+actor.title,
+      hint(draftDirty?'当前表单有未保存修改，未计入版本；恢复版本前会再次确认。'
+        :'按角色编号保留各阶段设定，恢复只替换此角色并生成新修订。'),
+      ...(items.length?[list]:[hint('尚无其他角色版本。')]),
+      row(btn('返回编辑',showEditor),btn('关闭',()=>modal.close())));
+  }
+  async function openCharacterHistory() {
+    if(!actor)return;
+    if(conflict)throw Error('请先解决工程版本冲突');
+    await flush();
+    if(S.doc!==doc || !doc.characters.includes(actor))throw Error('角色库已变化，请重新打开');
+    const expected=S.rev;
+    const data=await api('character-history',{id:actor.id,rev:expected});
+    if(S.doc!==doc || S.rev!==expected || data.rev!==expected)
+      throw Error('工程已变化，请重新打开角色版本');
+    renderCharacterHistory(data.items || []);
+  }
+  async function previewCharacterVersion(item) {
+    if(conflict)throw Error('请先解决工程版本冲突');
+    await flush();
+    if(S.doc!==doc || !doc.characters.includes(actor))throw Error('角色库已变化，请重新打开');
+    const expected=S.rev;
+    const data=await api('character-version',{id:actor.id,version:item.rev,rev:expected});
+    if(S.doc!==doc || S.rev!==expected || data.rev!==expected)
+      throw Error('工程已变化，请重新打开版本差异');
+    const changes=data.changes || [],nodes=[hint('比较版本 #'+item.rev+' 与当前已保存角色。')];
+    if(!changes.length)nodes.push(hint('该版本与当前角色设定一致。'));
+    for(const change of changes) {
+      const detail=el('details','');
+      detail.open=true;
+      detail.append(el('summary','',change.label),hint('该版本'),el('pre','',change.before || '未设置'),
+        hint('当前'),el('pre','',change.after || '未设置'));
+      nodes.push(detail);
+    }
+    dialog('版本差异 · #'+item.rev,...nodes,row(btn('返回版本列表',openCharacterHistory),
+      data.same?null:btn('恢复此版本',()=>restoreCharacterVersion(item,data),'primary'),
+      btn('关闭',()=>modal.close())));
+  }
+  async function restoreCharacterVersion(item,detail) {
+    if(restoring)return;
+    if(draftDirty && !confirm('恢复版本会放弃当前表单中未保存的修改。继续？'))return;
+    if(!confirm('恢复角色「'+actor.title+'」到版本 #'+item.rev+'？将只替换此角色并生成新修订，其他角色和页面保持不变。'))return;
+    if(conflict)throw Error('请先解决工程版本冲突');
+    if(S.doc!==doc || !doc.characters.includes(actor))throw Error('角色库已变化，请重新打开');
+    restoring=true;
+    try {
+      await flush();
+      if(S.rev!==detail.rev)throw Error('工程已变化，请重新打开版本差异');
+      const previous=doc.characters,index=previous.indexOf(actor);
+      if(index<0)throw Error('角色不存在或已移除，请重新打开');
+      const result=await api('character-restore',{id:actor.id,version:item.rev,rev:S.rev,confirm:true});
+      if(S.doc!==doc || S.rev!==detail.rev)
+        throw Error('工程已变化，恢复结果未写入当前窗口，请重新载入');
+      const restored=structuredClone(result.actor);
+      if(!restored || restored.id!==actor.id)throw Error('恢复结果中的角色编号不匹配');
+      const items=[...previous];
+      items[index]=restored;
+      doc.characters=items;S.rev=result.rev;
+      status('已保存 · '+S.rev);
+      undoByProject.set(doc,{label:'恢复角色版本',
+        restore:()=>saveProjectList(doc,'characters',items,previous,'撤销恢复角色版本')});
+      modal.close();render();notify('已恢复角色版本 #'+item.rev);
+    } finally {
+      restoring=false;
+    }
+  }
+  function chooseCharacterPackage() {
+    if(draftDirty && !confirm('导入角色包会离开当前表单，尚未保存的修改不会写入。继续？'))return;
+    pick('.character.json,.json,application/json',async file=>{
+      if(file.size>CHARACTER_PACK_LIMIT)throw Error('角色包超过 12 MiB 上限');
+      let pack;
+      try {pack=JSON.parse(await file.text());}
+      catch(error) {throw Error('角色包不是有效的 JSON 文件');}
+      if(!pack || typeof pack!=='object' || pack.format!==CHARACTER_PACK_FORMAT || pack.version!==1)
+        throw Error('角色包格式或版本不受支持');
+      if(conflict)throw Error('请先解决工程版本冲突');
+      await flush();
+      const sourceDoc=S.doc,rev=S.rev;
+      const preview=await api('character-import',{package:pack,rev,confirm:false});
+      if(S.doc!==sourceDoc || S.rev!==rev)throw Error('工程已变化，请重新选择角色包');
+      showImportReview(pack,preview.report,sourceDoc,rev);
+    });
+  }
+  function showImportReview(pack,report,sourceDoc,rev) {
+    const add=report.additions || {};
+    const nodes=[
+      el('div','',el('strong','','将导入角色「'+report.character.title+'」'),
+        hint('原编号 '+(report.source.id || '—')+' · 导入时生成新编号，不覆盖现有角色'),
+        hint('新增：'+(add.privateSets || 0)+' 套专属服装 · '+(add.sharedCopies || 0)+' 套独立副本 · '+
+          (add.publicSets || 0)+' 个公共款 · '+(add.expressions || 0)+' 个表情 · '+
+          (add.previews || 0)+' 张例图'))
+    ];
+    function notes(title,rows) {
+      if(!rows?.length)return;
+      const detail=el('details','');
+      detail.open=true;
+      detail.append(el('summary','',title+' · '+rows.length));
+      for(const item of rows)
+        detail.append(el('div','',(item.label || '资源')+(item.reason?' · '+item.reason:'')));
+      nodes.push(detail);
+    }
+    notes('缺失或未随包携带的资源',report.missing);
+    notes('导入提示',report.warnings);
+    let busy=false;
+    const accept=btn('确认导入',async()=>{
+      if(busy)return;
+      busy=true;accept.disabled=true;
+      try {
+        if(conflict)throw Error('请先解决工程版本冲突');
+        await flush();
+        if(S.doc!==sourceDoc || S.rev!==rev)throw Error('工程已变化，请重新选择角色包');
+        const result=await api('character-import',{package:pack,rev,confirm:true});
+        if(S.doc!==sourceDoc || S.rev!==rev)
+          throw Error('工程已变化，导入结果未写入当前窗口，请重新载入');
+        if(result.sharedWardrobe?.length) {
+          sourceDoc.sharedWardrobe=sourceDoc.sharedWardrobe || {sets:[]};
+          sourceDoc.sharedWardrobe.sets=sourceDoc.sharedWardrobe.sets || [];
+          sourceDoc.sharedWardrobe.sets.push(...result.sharedWardrobe);
+        }
+        if(result.expressions?.length) {
+          sourceDoc.expressions=sourceDoc.expressions || [];
+          sourceDoc.expressions.push(...result.expressions);
+        }
+        sourceDoc.characters.push(result.character);
+        S.rev=result.rev;dirty=false;status('已保存 · '+S.rev);
+        modal.close();render();notify('已导入角色「'+result.character.title+'」');
+        editCharacter(result.character);
+      } finally {
+        busy=false;accept.disabled=false;
+      }
+    },'primary');
+    dialog('导入角色包预检',...nodes,row(btn('返回编辑',showEditor),accept));
+  }
+  async function exportCharacterPackage() {
+    if(!actor)return;
+    if(draftDirty && !confirm('当前表单有未保存修改，角色包将导出最近已保存版本。继续？'))return;
+    if(conflict)throw Error('请先解决工程版本冲突');
+    await flush();
+    const sourceDoc=S.doc,rev=S.rev;
+    const pack=await api('character-export',{id:actor.id,rev});
+    if(S.doc!==sourceDoc || S.rev!==rev)throw Error('工程已变化，请重新导出角色包');
+    await hydrateCharacterPackage(pack);
+    if(S.doc!==sourceDoc || S.rev!==rev)throw Error('工程已变化，请重新导出角色包');
+    if(pack.missing?.length) {
+      const sample=pack.missing.slice(0,6).map(item=>
+        '· '+(item.label || '资源')+(item.reason?'：'+item.reason:'')).join('\n');
+      if(!confirm('有 '+pack.missing.length+' 项资源无法打包，将保留设定和衣柜并写入缺失清单：\n'+
+        sample+(pack.missing.length>6?'\n…':'')+'\n继续导出？'))return;
+    }
+    const text=JSON.stringify(pack,null,2);
+    if(new TextEncoder().encode(text).byteLength>CHARACTER_PACK_LIMIT)
+      throw Error('角色包超过 12 MiB 上限，请减少例图后重试');
+    const name=(actor.title || '角色').replaceAll('\\','_').replaceAll('/','_')
+      .replace(/[<>:"|?*\x00-\x1f]/g,'_').slice(0,100) || '角色';
+    download(name+'.character.json',text);
+    notify('角色包已导出'+(pack.missing?.length?' · 缺资源 '+pack.missing.length+' 项':''));
+  }
+  showEditor();
   if(draft.loraLinks?.length)run(loadModels)();
 }
 

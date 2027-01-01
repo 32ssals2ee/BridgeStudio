@@ -1,4 +1,5 @@
 """Local, versioned projects. Private preferences are never part of project history."""
+import copy
 import json
 import math
 import re
@@ -389,6 +390,95 @@ def positive(series, page):
     return '\n'.join(filter(None, parts))
 
 
+CHARACTER_FIELDS = (
+    ('title', '名称'),
+    ('oc', '角色类型'),
+    ('category', '分类'),
+    ('tags', '标签'),
+    ('alias', '别名'),
+    ('ip', '所属作品'),
+    ('info', '简介'),
+    ('traits', '固定特征'),
+    ('formIds', '关联形态'),
+    ('clothes', '文字服装'),
+    ('variants', '可变特征'),
+    ('image', '参考图'),
+    ('lora', 'LoRA 备注'),
+    ('loraLinks', '关联 LoRA'),
+    ('wardrobe', '专属衣柜'),
+    ('sharedWardrobe', '公共搭配'),
+)
+
+
+def find_character(doc, key):
+    return next((actor for actor in doc.get('characters', []) if actor.get('id') == key), None)
+
+
+def _count_previews(value):
+    if isinstance(value, dict):
+        total = len(value.get('previews', [])) if isinstance(value.get('previews'), list) else 0
+        return total + sum(_count_previews(item) for item in value.values())
+    if isinstance(value, list):
+        return sum(_count_previews(item) for item in value)
+    return 0
+
+
+def _character_summary(actor):
+    sets = len((actor.get('wardrobe') or {}).get('sets', [])) if isinstance(actor.get('wardrobe'), dict) else 0
+    previews = _count_previews(actor.get('wardrobe', {})) + _count_previews(actor.get('sharedWardrobe', {}))
+    loras = len(actor.get('loraLinks', [])) if isinstance(actor.get('loraLinks'), list) else 0
+    return '%d 套专属服装 · %d 张例图 · %d 条关联 LoRA' % (sets, previews, loras)
+
+
+def _diff_view(value):
+    def clip(rendered):
+        return rendered if len(rendered) <= 4000 else rendered[:3997] + '...'
+
+    def clean(node):
+        if isinstance(node, dict):
+            return {key: ('[图片]' if key == 'image' and isinstance(item, str) else clean(item))
+                    for key, item in node.items()}
+        if isinstance(node, list):
+            return [clean(item) for item in node]
+        if isinstance(node, str) and len(node) > 1000:
+            return node[:997] + '...'
+        return node
+
+    if value is None:
+        return '未设置'
+    if isinstance(value, bool):
+        return '是' if value else '否'
+    if isinstance(value, str):
+        return clip(value or '未设置')
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return clip('\n'.join(value) or '未设置')
+    rendered = json.dumps(clean(value), ensure_ascii=False, indent=2)
+    return clip(rendered)
+
+
+def character_changes(before, after):
+    labels = dict(CHARACTER_FIELDS)
+    for key in dict.fromkeys([*before, *after]):
+        if key == 'id' or key in labels:
+            continue
+        labels[key] = key
+    ordered = [(key, label) for key, label in CHARACTER_FIELDS if key in before or key in after]
+    ordered += [(key, labels[key]) for key in sorted(set(labels) - {key for key, _ in CHARACTER_FIELDS})]
+    changes = []
+    for key, label in ordered:
+        old_present, new_present = key in before, key in after
+        old_value, new_value = before.get(key), after.get(key)
+        if old_present == new_present and encode(old_value) == encode(new_value):
+            continue
+        if key == 'image':
+            old_view = '已设置参考图' if isinstance(old_value, str) and old_value else '未设置'
+            new_view = '已设置参考图' if isinstance(new_value, str) and new_value else '未设置'
+        else:
+            old_view, new_view = _diff_view(old_value), _diff_view(new_value)
+        changes.append(dict(field=key, label=label, before=old_view, after=new_view))
+    return changes
+
+
 class Store:
     def __init__(self, base):
         self.base = base
@@ -498,6 +588,95 @@ class Store:
         with self.db() as con:
             return dict(items=[dict(id=i, parent=p, stamp=t, title=s) for i,p,t,s in
                         con.execute('SELECT id,parent,stamp,title FROM revisions ORDER BY id DESC LIMIT 500')])
+
+    def character_history(self, payload):
+        key = ident(payload.get('id'))
+        limit = payload.get('limit', 60)
+        require(type(limit) is int and 1 <= limit <= 100, '请指定有效的版本数量')
+        with self.db() as con:
+            head, current = self.read(con)
+            if 'rev' in payload:
+                expected = payload['rev']
+                require(type(expected) is int and expected == head,
+                        '工程已由其他窗口更新，请重新打开角色版本', 'conflict')
+            current_actor = find_character(current, key)
+            require(current_actor, '角色不在当前版本', 'not_found')
+            current_signature = encode(current_actor)
+            entries = []
+            seen_signatures = set()
+            active_signature = None
+            rows = con.execute(
+                'SELECT id,parent,stamp,title FROM revisions ORDER BY id DESC LIMIT 500').fetchall()
+            for revision, parent, stamp, label in rows:
+                snapshot_rev, doc = self.read(con, revision)
+                actor = find_character(doc, key)
+                if actor is None:
+                    active_signature = None
+                    continue
+                signature = encode(actor)
+                if active_signature == signature:
+                    entries[-1].update(rev=snapshot_rev, parent=parent, stamp=stamp,
+                                       title=label, name=actor.get('title', ''))
+                    continue
+                if len(entries) >= limit:
+                    break
+                if signature in seen_signatures:
+                    active_signature = None
+                    continue
+                seen_signatures.add(signature)
+                active_signature = signature
+                entries.append(dict(rev=snapshot_rev, parent=parent, stamp=stamp, title=label,
+                                    name=actor.get('title', ''),
+                                    current=not entries and signature == current_signature,
+                                    summary=_character_summary(actor), _signature=signature))
+            for entry in entries:
+                entry.pop('_signature')
+            return dict(rev=head, id=key, items=entries)
+
+    def character_version(self, payload):
+        key = ident(payload.get('id'))
+        version = payload.get('version')
+        require(type(version) is int and version > 0, '请选择角色版本')
+        with self.db() as con:
+            head, current = self.read(con)
+            if 'rev' in payload:
+                expected = payload['rev']
+                require(type(expected) is int and expected == head,
+                        '工程已由其他窗口更新，请重新打开角色版本', 'conflict')
+            current_actor = find_character(current, key)
+            require(current_actor, '角色不在当前版本', 'not_found')
+            _, snapshot = self.read(con, version)
+            actor = find_character(snapshot, key)
+            require(actor, '该版本中找不到当前角色', 'not_found')
+            return dict(rev=head, version=version, actor=actor,
+                        changes=character_changes(actor, current_actor),
+                        same=encode(actor) == encode(current_actor))
+
+    def character_restore(self, payload):
+        key = ident(payload.get('id'))
+        version = payload.get('version')
+        expected = payload.get('rev')
+        require(type(version) is int and version > 0, '请选择角色版本')
+        require(type(expected) is int, '缺少当前工程版本')
+        require(payload.get('confirm') is True, '请确认恢复角色版本')
+        with self.db() as con:
+            head, current = self.read(con)
+            require(expected == head, '工程已由其他窗口更新，请重新打开角色版本', 'conflict')
+            current_actor = find_character(current, key)
+            require(current_actor, '角色不在当前版本', 'not_found')
+            _, snapshot = self.read(con, version)
+            restored = find_character(snapshot, key)
+            require(restored, '该版本中找不到当前角色', 'not_found')
+            if encode(restored) == encode(current_actor):
+                return dict(rev=head, actor=current_actor, unchanged=True)
+            restored = copy.deepcopy(restored)
+            characters = list(current['characters'])
+            index = next(i for i, item in enumerate(characters) if item is current_actor)
+            characters[index] = restored
+            candidate = dict(current, characters=characters)
+            validate(candidate, current)
+            revision = self._insert(con, candidate, head, ('恢复角色版本 #%d' % version)[:128])
+            return dict(rev=revision, actor=restored, unchanged=False)
 
     def save(self, p):
         with self.db() as con:
