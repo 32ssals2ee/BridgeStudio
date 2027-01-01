@@ -37,6 +37,109 @@ class Jobs:
     def put(con, job):
         con.execute("UPDATE jobs SET data=? WHERE id=?", (encode(job), job['id']))
 
+    @staticmethod
+    def _latest(con):
+        row = con.execute('SELECT id FROM plans ORDER BY rowid DESC LIMIT 1').fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _summary(con, key):
+        if key is None:
+            return None
+        row = con.execute('SELECT rev,workflow,mode,rowid FROM plans WHERE id=?', (key,)).fetchone()
+        require(row, '出图计划不存在', 'not_found')
+        rows = con.execute('''SELECT p.id,p.page,p.title,
+                                     CASE WHEN j.id IS NULL THEN 'unsent' ELSE json_extract(j.data,'$.status') END,
+                                     json_extract(j.data,'$.prompt_id')
+                              FROM plan_pages p LEFT JOIN jobs j ON j.id=p.id
+                              WHERE p.plan=? ORDER BY p.position''', (key,))
+        items = [dict(id=token, page=page, title=title, status=status or 'uncertain', prompt_id=pid)
+                 for token, page, title, status, pid in rows]
+        older = con.execute('SELECT id FROM plans WHERE rowid<? ORDER BY rowid DESC LIMIT 1', (row[3],)).fetchone()
+        return dict(id=key, rev=row[0], workflow=row[1], mode=row[2], items=items,
+                    older=older[0] if older else None)
+
+    def plan(self, p):
+        with self.store.db() as con:
+            latest = self._latest(con)
+            key = ident(p['id']) if 'id' in p else latest
+            if 'pages' in p:
+                require(isinstance(p['pages'], list) and 2 <= len(p['pages']) <= 500)
+                selection = encode(sorted(ident(page) for page in p['pages']))
+                row = con.execute('SELECT id FROM plans WHERE selection=? ORDER BY rowid DESC LIMIT 1',
+                                  (selection,)).fetchone()
+                key = row[0] if row else None
+            return dict(plan=self._summary(con, key), latest=latest)
+
+    def prepare(self, p):
+        """Commit the whole ordered selection before any page can reach run.submit."""
+        key = ident(p.get('id'))
+        require(p.get('confirm') is True, '尚未确认出图')
+        workflow = text(p.get('workflow'), 256)
+        require(workflow.strip() and type(p.get('rev')) is int)
+        mode = p.get('mode')
+        require(mode in ('写词', '区域', '分镜', '构图', '反推'))
+        params = p.get('params')
+        require(isinstance(params, dict) and len(encode(params).encode()) <= 8 * 1024 * 1024)
+        # 旧计划直接存参数字典。新计划把预览落点一同冻结，避免混入工作流参数。
+        target = p.get('negative_target')
+        snapshot = [params, target] if target is not None else params
+        items = p.get('items')
+        require(isinstance(items, list) and 2 <= len(items) <= 500)
+        require(all(isinstance(item, dict) for item in items))
+        pairs = [(ident(item.get('id')), ident(item.get('page'))) for item in items]
+        require(len({token for token, _ in pairs}) == len(items), '提交编号重复')
+        with self.store.db() as con:
+            existing = con.execute('SELECT rev,workflow,mode,params FROM plans WHERE id=?', (key,)).fetchone()
+            if existing:
+                summary = self._summary(con, key)
+                require(existing[:3] == (p.get('rev'), workflow, mode) and json.loads(existing[3]) == snapshot
+                        and pairs == [(item['id'], item['page']) for item in summary['items']],
+                        '计划编号已被使用，请核对出图记录', 'conflict')
+                return summary
+            require(self._latest(con) == p.get('previous'), '出图计划已变化，请先核对出图记录', 'conflict')
+            rev, doc = self.store.read(con)
+            require(rev == p.get('rev'), '工程已变化，请重新预览', 'conflict')
+            series, _ = find_page(doc, pairs[0][1])
+            selected = {page for _, page in pairs}
+            pages = [page for page in series['pages'] if page['id'] in selected]
+            require([page['id'] for page in pages] == [page for _, page in pairs], '请按同一系列的页序提交')
+            if target is not None:
+                spec = registry.get(workflow)
+                require(target == negative_target(spec, registry.variant_id(spec, params)),
+                        '反向提示词映射已变化，请重新预览')
+            con.execute('INSERT INTO plans VALUES(?,?,?,?,?,?)',
+                        (key, rev, workflow, mode, encode(snapshot), encode(sorted(selected))))
+            for position, ((token, page), entry) in enumerate(zip(pairs, pages)):
+                used = con.execute('SELECT id FROM jobs WHERE id=? UNION ALL SELECT id FROM plan_pages WHERE id=?',
+                                   (token, token)).fetchone()
+                require(not used, '提交编号已被使用', 'conflict')
+                con.execute('INSERT INTO plan_pages VALUES(?,?,?,?,?)', (token, key, position, page, entry['title']))
+            return self._summary(con, key)
+
+    @staticmethod
+    def _planned_page(con, token, p):
+        row = con.execute('''SELECT plan,position,page FROM plan_pages WHERE id=?''', (token,)).fetchone()
+        if not row and 'plan' not in p:
+            return p
+        require(row and row[0] == p.get('plan') and row[2] == p.get('page') and not p.get('retry'),
+                '页面与出图计划不匹配', 'conflict')
+        group, position, _ = row
+        if position:
+            previous = con.execute('''SELECT json_extract(j.data,'$.status') FROM plan_pages p
+                                      JOIN jobs j ON j.id=p.id WHERE p.plan=? AND p.position=?''',
+                                   (group, position - 1)).fetchone()
+            require(previous and previous[0] and previous[0] != 'uncertain', '请先核对上一页的出图记录', 'conflict')
+        rev, workflow, mode, params = con.execute('SELECT rev,workflow,mode,params FROM plans WHERE id=?',
+                                                  (group,)).fetchone()
+        require(p.get('rev') == rev and p.get('workflow') == workflow, '出图计划已变化，请核对', 'conflict')
+        require(bool(p.get('layout')) == (mode == '区域') and bool(p.get('prompt')) == (mode == '分镜'),
+                '出图模式与计划不匹配')
+        snapshot = json.loads(params)
+        if isinstance(snapshot, list):
+            return dict(p, params=snapshot[0], negative_target=snapshot[1])
+        return dict(p, params=snapshot)
+
     def submit(self, p):
         token = ident(p.get('id'))
         require(p.get('confirm') is True, '尚未确认出图')
@@ -44,6 +147,7 @@ class Jobs:
             old = con.execute("SELECT data FROM jobs WHERE id=?", (token,)).fetchone()
             if old:
                 return json.loads(old[0])
+            p = self._planned_page(con, token, p)
             if p.get('retry'):
                 row = con.execute('SELECT data FROM jobs WHERE id=?', (ident(p['retry']),)).fetchone()
                 require(row, '未找到原任务')
@@ -74,7 +178,7 @@ class Jobs:
                         '请先清空外部质量前缀，避免破坏布局 JSON')
             params[slot] = value
             target = negative_target(spec, variant)
-            if 'negative_target' in p:
+            if p.get('negative_target') is not None:
                 require(p['negative_target'] == target, '反向提示词映射已变化，请重新预览')
             negative = page.get('negative', '')
             if negative.strip():
@@ -125,10 +229,11 @@ class Jobs:
         offset = max(0, int(p.get('offset', 0)))
         items, remaining = [], 8 * 1024 * 1024
         with self.store.db() as con:
+            plan = self._summary(con, self._latest(con)) if not offset else None
             for data, in con.execute("SELECT data FROM jobs ORDER BY rowid DESC LIMIT 101 OFFSET ?", (offset,)):
                 remaining -= len(data.encode())
                 if items and (remaining < 0 or len(items) == 100):
-                    return dict(items=items, next=offset + len(items))
+                    return dict(items=items, next=offset + len(items), plan=plan)
                 job = json.loads(data)
                 # 早期回执只有实际提交参数。工作流已移除时仍能查看标准键的记录。
                 if 'negative_target' not in job:
@@ -140,7 +245,7 @@ class Jobs:
                     else:
                         job['negative_slot'] = spec.get('negative_slot') or 'negative'
                 items.append(job)
-        return dict(items=items, next=None)
+        return dict(items=items, next=None, plan=plan)
 
     def refresh(self, p):
         with self.store.db() as con:

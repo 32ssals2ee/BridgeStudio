@@ -181,8 +181,20 @@ async function studioHarness(state={},workflow,host={}){
         if(op==='save')return {rev:JSON.parse(opts.body).rev+1};
         if(path==='/api/plugins')return {plugins:[{panels:[{id:'previz'}]}]};
         if(op==='availability')return {runAvailable:h.available};
-        if(op==='jobs')return h.jobs ? h.jobs(JSON.parse(opts.body)) : {items:h.items};
-        if(op==='submit'){h.payloads.push(JSON.parse(opts.body));return h.result||{status:'queued'};}
+        if(op==='plan')return {plan:structuredClone(h.plan),latest:h.plan?.id};
+        if(op==='prepare'){
+          h.plan=JSON.parse(opts.body);
+          for(const item of h.plan.items)item.status='unsent';
+          return structuredClone(h.plan);
+        }
+        if(op==='jobs')return h.jobs ? h.jobs(JSON.parse(opts.body)) : {items:h.items,plan:structuredClone(h.plan)};
+        if(op==='submit'){
+          const body=JSON.parse(opts.body);
+          h.payloads.push(body);
+          const result=await (h.result||{status:'queued'});
+          if(body.plan)h.plan.items.find(item=>item.id===body.id).status=result.status;
+          return result;
+        }
         throw Error('unexpected call '+op);
       }
     }
@@ -463,6 +475,12 @@ test('workshop previews each mapped negative, inherits blanks and rejects stale 
   await h.button('body','确认提交 1 页').onclick();
   assert.deepEqual(h.payloads[0].params,{caption:'sky',avoid:'first',negative:'unrelated'});
   assert.deepEqual(h.payloads[0].negative_target,info.negativeTarget);
+  for(const page of h.S.s.pages)h.S.selection.add(page.id);
+  await h.ctx.send(true);
+  await h.button('body','确认提交 3 页').onclick();
+  assert.deepEqual(h.plan.negative_target,info.negativeTarget);
+  assert.deepEqual(h.plan.params,info.params);
+  assert.deepEqual(h.payloads.slice(1).map(item=>item.id),h.plan.items.map(item=>item.id));
 });
 
 test('restoring a workshop receipt follows its own mapping, including legacy receipts',async()=>{
@@ -476,6 +494,73 @@ test('restoring a workshop receipt follows its own mapping, including legacy rec
     assert.equal(h.S.p.negative,expected);
     assert.equal(h.S.p.sections[0].text,'scene');
   }
+});
+
+function resumeButton(h){
+  function find(node){
+    if(node.tag==='button'&&node.title.startsWith('续提未发'))return node;
+    for(const child of node.children||[]){
+      const match=find(child);
+      if(match)return match;
+    }
+  }
+  return find(h.get('body'));
+}
+
+for(const lost of [0,1,2])test('reopening after losing receipt '+lost+' keeps the original three page IDs',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  h.S.s.pages.push(m.duplicate(h.S.p),m.duplicate(h.S.p));
+  for(const pg of h.S.s.pages)h.S.selection.add(pg.id);
+  const api=h.ctx.BridgeSDK.api;
+  h.ctx.BridgeSDK.api=async(path,opts)=>{
+    const result=await api(path,opts);
+    if(path.endsWith(lost?'/submit':'/prepare')&&h.payloads.length===lost)throw Error('lost receipt');
+    return result;
+  };
+  await h.ctx.send(true);
+  const commit=h.button('body','确认提交 3 页');
+  await Promise.all([commit.onclick(),commit.onclick()]);
+  assert.equal(h.payloads.length,lost);
+  assert.ok(h.button('body','核对出图记录'));
+  const original=h.plan.items.map(item=>item.id);
+  const reopened=await studioHarness({doc:h.S.doc,rev:h.S.rev,runAvailable:true});
+  reopened.plan=structuredClone(h.plan);
+  await reopened.ctx.jobsView();
+  assert.equal(resumeButton(reopened).title,'续提未发 '+(3-lost)+' 页');
+  for(const pg of reopened.S.s.pages)reopened.S.selection.add(pg.id);
+  await reopened.ctx.send(true);
+  assert.equal(reopened.button('body','确认提交 3 页'),undefined);
+  const resume=resumeButton(reopened);
+  await Promise.all([resume.onclick(),resume.onclick()]);
+  const sent=h.payloads.concat(reopened.payloads);
+  assert.deepEqual(sent.map(item=>item.id),original);
+  assert.deepEqual(sent.map(item=>item.page),Array.from(h.S.selection));
+  assert.equal(resumeButton(reopened),undefined);
+  await reopened.ctx.send(true);
+  await reopened.button('body','另画一组').onclick();
+  assert.equal(reopened.plan.previous,h.plan.id);
+  assert.equal(new Set(sent.concat(reopened.payloads.slice(-3)).map(item=>item.id)).size,6);
+});
+
+test('an unknown claim blocks continuation and an old revision directs the user to history',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  h.S.s.pages.push(m.duplicate(h.S.p));
+  for(const pg of h.S.s.pages)h.S.selection.add(pg.id);
+  h.result={status:'uncertain'};
+  await h.ctx.send(true);
+  await h.button('body','确认提交 2 页').onclick();
+  assert.match(h.text(h.get('body')),/待核对 1 · 未发 1/);
+  assert.equal(resumeButton(h),undefined);
+  h.plan.items[0].status='queued';
+  await h.ctx.jobsView();
+  const resume=resumeButton(h);
+  h.plan.items[0].status='uncertain';
+  await resume.onclick();
+  assert.equal(h.payloads.length,1);
+  h.S.rev++;
+  await h.ctx.jobsView();
+  assert.match(h.text(h.get('body')),/工程已变化/);
+  assert.equal(resumeButton(h),undefined);
 });
 
 test('long job pages return to the previous offset after a short page',async()=>{

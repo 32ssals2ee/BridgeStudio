@@ -72,10 +72,17 @@ class WorkTests(unittest.TestCase):
         saved = self.http(route + 'save', dict(doc=state['doc'], rev=state['rev']))
         info = {'Draw': {'input': {'required': {'text': ['STRING'], 'seed': ['INT'], 'exclude': ['STRING']}}}}
         target = ['avoid', '1', 'exclude']
+        items = [dict(id=f'token{i}', page=page['id']) for i, page in enumerate(pages)]
+        plan = dict(id='group', workflow='moss', mode='写词', rev=saved['rev'], confirm=True,
+                    items=items, params={'caption': 'old', 'avoid': 'inherited'}, negative_target=target)
+        self.http(route + 'prepare', plan)
         with patch.object(ledger.ComfyClient, 'object_info_for', return_value=info):
-            for page in pages:
-                body = dict(id=page['id'], page=page['id'], workflow='moss', rev=saved['rev'], confirm=True,
-                            params={'caption': 'old', 'avoid': 'inherited'}, negative_target=target)
+            for i, item in enumerate(items):
+                current = self.http(route + 'plan', {})['plan']
+                self.assertEqual([entry['status'] for entry in current['items']], ['queued']*i + ['unsent']*(3-i))
+                pending = current['items'][i]
+                self.assertEqual((pending['id'], pending['page']), (item['id'], item['page']))
+                body = dict(item, plan=current['id'], workflow='moss', rev=saved['rev'], confirm=True)
                 result = self.http(route + 'submit', body)
                 self.assertEqual(result['status'], 'queued')
                 self.assertEqual(result, self.http(route + 'submit', body))
