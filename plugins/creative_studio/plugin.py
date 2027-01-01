@@ -4,6 +4,7 @@ from agentbridge.output import CliError
 from .assistant import Assistant
 from .workspace import Store, require
 from .jobs import Jobs
+from . import character_packages
 from . import vision, skill_library
 
 
@@ -52,6 +53,10 @@ def setup(ctx):
     for name, fn in {
         'state':state, 'availability':availability, 'wardrobe':store.wardrobe,
         'character-loras':character_loras,
+        'character-history':store.character_history, 'character-version':store.character_version,
+        'character-restore':store.character_restore,
+        'character-export':character_packages.export_package,
+        'character-import':character_packages.import_package,
         'save':store.save, 'history':store.history, 'dismiss':store.dismiss,
         'skill-preview':skill_library.preview, 'global-skills':store.save_skills, 'estimate':ai.estimate,
         'settings':ai.settings, 'agents':ai.agents, 'configure':ai.configure, 'start':ai.start, 'poll':ai.poll,

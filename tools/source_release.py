@@ -163,6 +163,7 @@ GROUPS['plugins/toolflow/static'] += ' previz-mapping.js previz.js scene-draft.j
 GROUPS['plugins/intake/intake_core'] += ' register_png.py'
 GROUPS['plugins/creative_studio/static'] += ' workflow.js'
 GROUPS['plugins/creative_studio'] += ' character_loras.py'
+GROUPS['plugins/creative_studio'] += ' character_packages.py'
 GROUPS['plugins/creative_studio/static'] += ' character-loras.js'
 GROUPS['tests'] += ' help.test.cjs workbench-grid.test.cjs workflow-inputs.test.cjs'
 GROUPS['py/agentbridge'] += ' bridge_share.py'
