@@ -383,6 +383,47 @@ class RecentHTTP(unittest.TestCase):
             self.assertEqual(headers.get_content_type(), 'application/x-ndjson')
             self.assertEqual(packets[-1]['data']['page']['count'], 12)
 
+    def test_auto_snapshot_expiry_during_scan_returns_fresh_http_list(self):
+        query = '/api/gallery/list?kind=image&index_batch=0&limit=50'
+        status, _, initial = self.request_json(query, cookie=self.admin)
+        self.assertEqual(status, 200)
+        old_snapshot = initial['data']['snapshot']
+        with self.folders._store() as (db, _):
+            expires = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?',
+                                 (old_snapshot,)).fetchone()[0]
+        clock = {
+            'now': expires - self.folders._SNAPSHOT_TTL_NS + 1_000_000_000,
+            'advanced': False,
+        }
+        if os.name == 'nt':
+            original = self.folders._windows_signature
+
+            def scan(*args, **kwargs):
+                result = original(*args, **kwargs)
+                if not clock['advanced']:
+                    clock['advanced'] = True
+                    clock['now'] = expires + 1
+                return result
+            method = '_windows_signature'
+        else:
+            original = self.folders._tree_entries
+
+            def scan(*args, **kwargs):
+                yield from original(*args, **kwargs)
+                if not clock['advanced']:
+                    clock['advanced'] = True
+                    clock['now'] = expires + 1
+            method = '_tree_entries'
+
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                patch.object(self.folders, method, scan):
+            status, _, result = self.request_json(query, cookie=self.admin)
+        self.assertTrue(clock['advanced'])
+        self.assertEqual(status, 200, result)
+        self.assertIs(result['ok'], True)
+        self.assertNotEqual(result['data']['snapshot'], old_snapshot)
+        self.assertEqual((result['data']['count'], len(result['data']['items'])), (12, 12))
+
     def consume_stream(self, body, cookie):
         conn, response = self.stream_request(body, cookie)
         try:

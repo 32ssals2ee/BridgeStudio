@@ -713,6 +713,192 @@ class GalleryRecentTests(unittest.TestCase):
             if outside.exists():
                 outside.unlink()
 
+    def _snapshot_expiry(self, snapshot):
+        with self.folders._store() as (db, _):
+            row = db.execute('SELECT expires_ns FROM gallery_snapshots WHERE snapshot_id=?',
+                             (snapshot,)).fetchone()
+        self.assertIsNotNone(row)
+        # Start one second into the 120 s lifetime, then cross expiry inside the
+        # operation so pre-existing remaining-TTL headroom does not hide the case.
+        return row[0], {
+            'now': row[0] - self.folders._SNAPSHOT_TTL_NS + 1_000_000_000,
+            'advanced': False,
+        }
+
+    def _scan_expiring(self, expiry, clock):
+        if os.name == 'nt':
+            original = self.folders._windows_signature
+
+            def scan(*args, **kwargs):
+                result = original(*args, **kwargs)
+                if not clock['advanced']:
+                    clock['advanced'] = True
+                    clock['now'] = expiry + 1
+                return result
+
+            return patch.object(self.folders, '_windows_signature', scan)
+        original = self.folders._tree_entries
+
+        def scan(*args, **kwargs):
+            yield from original(*args, **kwargs)
+            if not clock['advanced']:
+                clock['advanced'] = True
+                clock['now'] = expiry + 1
+
+        return patch.object(self.folders, '_tree_entries', scan)
+
+    def test_auto_snapshot_expiry_during_quick_tree_scan_rebuilds(self):
+        self.make_images(3)
+        first = self.get('list', kind='image', index_batch=0, limit=50)
+        expiry, clock = self._snapshot_expiry(first['snapshot'])
+        if os.name != 'nt':
+            self.skipTest('Windows quick directory signature')
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                self._scan_expiring(expiry, clock):
+            data = self.get('list', kind='image', index_batch=0, limit=50)
+        self.assertTrue(clock['advanced'])
+        self.assertNotEqual(data['snapshot'], first['snapshot'])
+        self.assertEqual((data['count'], len(data['items'])), (3, 3))
+
+    def test_auto_snapshot_expiry_during_exact_tree_scan_rebuilds(self):
+        self.make_images(3)
+        first = self.get('list', kind='image', index_batch=0, limit=50)
+        expiry, clock = self._snapshot_expiry(first['snapshot'])
+        original = self.folders._tree_entries
+
+        def scan(*args, **kwargs):
+            yield from original(*args, **kwargs)
+            if not clock['advanced']:
+                clock['advanced'] = True
+                clock['now'] = expiry + 1
+
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                patch.object(self.folders, '_tree_entries', scan):
+            data = self.get('list', kind='image', refresh='1', index_batch=0, limit=50)
+        self.assertTrue(clock['advanced'])
+        self.assertNotEqual(data['snapshot'], first['snapshot'])
+        self.assertEqual((data['count'], len(data['items'])), (3, 3))
+
+    def test_auto_snapshot_expiry_during_page_read_retries_once(self):
+        self.make_images(3)
+        first = self.get('list', kind='image', index_batch=0, limit=50)
+        expiry, clock = self._snapshot_expiry(first['snapshot'])
+        original = self.shelf._read_page
+        calls = [0]
+
+        def read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls[0] += 1
+            if calls[0] == 1:
+                clock['now'] = expiry + 1
+            return result
+
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                patch.object(self.shelf, '_read_page', read):
+            data = self.get('list', kind='image', index_batch=0, limit=50)
+        self.assertEqual(calls[0], 2)
+        self.assertNotEqual(data['snapshot'], first['snapshot'])
+        self.assertEqual((data['count'], len(data['items'])), (3, 3))
+
+    def test_explicit_snapshot_expiring_during_read_still_rejects(self):
+        self.make_images(2)
+        first = self.get('list', kind='image', index_batch=0, limit=50)
+        expiry, clock = self._snapshot_expiry(first['snapshot'])
+        original = self.shelf._read_page
+        calls = [0]
+
+        def read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls[0] += 1
+            if calls[0] == 1:
+                clock['now'] = expiry + 1
+            return result
+
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                patch.object(self.shelf, '_read_page', read):
+            with self.assertRaises(CliError) as found:
+                self.get('list', kind='image', snapshot=first['snapshot'], index_batch=0, limit=50)
+        self.assertEqual(found.exception.code, 'stale')
+        self.assertEqual(calls[0], 1, 'explicit snapshots must not retry or rebuild')
+
+    def test_registry_change_during_read_is_not_retried(self):
+        self.make_images(3)
+        self.get('list', kind='image', index_batch=0, limit=50)
+        other = self.base / 'registered-later'
+        other.mkdir()
+        original = self.shelf._read_page
+        calls = [0]
+
+        def read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls[0] += 1
+            if calls[0] == 1:
+                self.folders.add_source(str(other))
+            return result
+
+        with patch.object(self.shelf, '_read_page', read):
+            with self.assertRaises(CliError) as found:
+                self.get('list', kind='image', index_batch=0, limit=50)
+        self.assertEqual(found.exception.code, 'stale')
+        self.assertEqual(calls[0], 1, 'registry changes must not trigger a TTL retry')
+
+    def test_registry_change_during_scan_is_not_retried(self):
+        self.make_images(2)
+        self.get('list', kind='image', index_batch=0, limit=50)
+        other = self.base / 'registered-during-scan'
+        other.mkdir()
+        calls = [0]
+        if os.name == 'nt':
+            original = self.folders._windows_signature
+
+            def scan(*args, **kwargs):
+                result = original(*args, **kwargs)
+                calls[0] += 1
+                self.folders.add_source(str(other))
+                return result
+            method = '_windows_signature'
+        else:
+            original = self.folders._tree_entries
+
+            def scan(*args, **kwargs):
+                yield from original(*args, **kwargs)
+                calls[0] += 1
+                self.folders.add_source(str(other))
+            method = '_tree_entries'
+        with patch.object(self.folders, method, scan):
+            with self.assertRaises(CliError) as found:
+                self.get('list', kind='image', index_batch=0, limit=50)
+        self.assertEqual(found.exception.code, 'stale')
+        self.assertEqual(calls[0], 1, 'a registration change during scan must not be retried')
+
+    def test_complex_filter_recovers_when_auto_snapshot_expires_during_scan(self):
+        novel_picture(self.output / 'known.png', 'known positive')
+        picture(self.output / 'plain.png', 'orange')
+        first = self.get('list', kind='image', index_batch=64, limit=50)
+        self.assertEqual(self.get('list', kind='image', snapshot=first['snapshot'],
+                                  index_batch=0, missing='positive', limit=50)['count'], 1)
+        expiry, clock = self._snapshot_expiry(first['snapshot'])
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                self._scan_expiring(expiry, clock):
+            data = self.get('list', kind='image', index_batch=0, missing='positive', limit=50)
+        self.assertTrue(clock['advanced'])
+        self.assertNotEqual(data['snapshot'], first['snapshot'])
+        self.assertEqual(data['count'], 1)
+        self.assertEqual([item['relative'] for item in data['items']], ['plain.png'])
+
+    def test_stream_recovers_when_auto_snapshot_expires_during_scan(self):
+        self.make_images(4)
+        first = self.get('list', kind='image', index_batch=0, limit=50)
+        expiry, clock = self._snapshot_expiry(first['snapshot'])
+        with patch.object(self.folders.time, 'time_ns', lambda: clock['now']), \
+                self._scan_expiring(expiry, clock):
+            events = self.stream_sync(limit='4')
+        self.assertTrue(clock['advanced'])
+        page = events[-1]['page']
+        self.assertNotEqual(page['snapshot'], first['snapshot'])
+        self.assertEqual(page['count'], 4)
+        self.assertEqual(page['offset'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
