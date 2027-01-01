@@ -41,6 +41,12 @@
     return {prev: '小键盘 ←', next: '小键盘 →', zoomIn: '小键盘 ↑', zoomOut: '小键盘 ↓', delete: 'Delete'}[id] || '';
   }
   function applyShortcutTitles() {
+    if (tab) for (const choice of el('shelfScores').children) {
+      if (choice.value === '0') continue;
+      const shortcut = shortcutLabel('rate' + choice.value);
+      choice.title = '评 ' + choice.value + ' 分' + (shortcut ? '（' + shortcut + '）' : '');
+      choice.setAttribute('aria-label', choice.title);
+    }
     for (const [id, action, base] of [
       ['shelfPrev', 'prev', '上一项'], ['shelfNext', 'next', '下一项'],
       ['shelfZoomIn', 'zoomIn', '放大'], ['shelfZoomOut', 'zoomOut', '缩小'],
@@ -363,6 +369,38 @@
     const ok = await runBatch('recycle', [item], {confirmed: true});
     if (!ok && current === item) detailStatus(errors.get(key(item)) || '移入回收站未完成', true);
   }
+  function paintRating(item) {
+    const score = item.rating || 0;
+    const card = cards.get(key(item));
+    if (card?.score && sameVersion(item, card.item)) {
+      card.score.textContent = score ? score + ' 分' : '';
+      card.score.hidden = !score;
+    }
+    if (!sameVersion(item, current) || session?.external) return;
+    el('shelfScore').textContent = score ? score + ' 分' : '未评分';
+    el('shelfPosition').dataset.rating = el('shelfScore').textContent;
+    for (const choice of el('shelfScores').children) {
+      choice.setAttribute('aria-pressed', String(Number(choice.value) === score));
+    }
+  }
+  async function rateCurrent(rating) {
+    const item = current, visit = session, request = detailRequest;
+    if (!tab || !item || !visit || visit.external || pair || item.previewOnly || !versioned(item) || visit.instance !== instance.value ||
+        item.trash_id != null || busy || listRequest || !el('shelfReroll').hidden) return;
+    const advance = rating && el('shelfAutoNext').checked;
+    const next = advance && visit.items[visit.index + 1];
+    const ok = await runBatch('rate', [item], {rating, instance:visit.instance});
+    if (!ok || visit !== session || current !== item || request !== detailRequest || visit.instance !== instance.value) return;
+    if (next && visit.items[visit.index + 1] === next) await show(visit.index + 1);
+    else if (advance && !next) detailStatus('已评 ' + rating + ' 分 · 已到本组最后一项');
+    else detailStatus(rating ? '已评 ' + rating + ' 分' : '已清除评分');
+  }
+  if (tab) for (const score of [1, 2, 3, 4, 5, 0]) {
+    const title = score ? '评 ' + score + ' 分' : '清除评分';
+    const choice = button(score || '清除', title, () => rateCurrent(score));
+    choice.value = String(score);
+    el('shelfScores').append(choice);
+  }
   function runShortcut(id) {
     if (!session) return false;
     if (id === 'fullscreen') { fullscreen(!immersive); return true; }
@@ -375,6 +413,7 @@
       return true;
     }
     if (current?.previewOnly && ['favorite','delete'].includes(id)) return false;
+    if (/^rate[1-5]$/.test(id)) { void rateCurrent(Number(id.at(-1))); return true; }
     if (id === 'favorite') { toggleFavoriteCurrent(); return true; }
     if (id === 'delete') { void recycleCurrent(); return true; }
     if (id === 'close') { escape(); return true; }
@@ -568,6 +607,7 @@
     el('shelfBatchTags').hidden = !annotations;
     el('shelfTagControls').hidden = !annotations;
     el('shelfDetailRecycle').disabled = busy || !!listRequest;
+    el('shelfRate').disabled = busy || !!listRequest;
     el('shelfFilters').disabled = busy;
     el('shelfDateReset').disabled = busy;
     el('shelfSourceRemove').disabled = !sources.some(s => s.scope === el('shelfSource').value && !s.default);
@@ -675,6 +715,11 @@
     const data = node('span','ms-data',trash ? item.relative : info(item)); data.title = item.relative;
     meta.append(data);
     if (!trash) {
+      if (versioned(item)) {
+        card.score = node('span', 'ms-rating', item.rating ? item.rating + ' 分' : '');
+        card.score.hidden = !item.rating;
+        meta.append(card.score);
+      }
       const mark = node('span','ms-mark'); mountNotes(mark, item, true); meta.append(mark);
       if (versioned(item)) { card.star = favoriteButton(item); meta.append(card.star); }
     } else if (versioned(item) && item.trash_id != null) {
@@ -863,7 +908,8 @@
     catch(e) { status(message(e),true); }
   };
   const markSwitches = {marked:'shelfMarked', tagged:'shelfTagged', noted:'shelfNoted'};
-  const choices = {color:'shelfColor', tone:'shelfTone', match:'shelfMatch', sort:'shelfSort', missing:'shelfMissing'};
+  const choices = {color:'shelfColor', tone:'shelfTone', match:'shelfMatch', sort:'shelfSort',
+    missing:'shelfMissing', rating:'shelfRating'};
   const pressed = id => el(id).getAttribute('aria-pressed') === 'true';
   if (tab) for (const id of ['shelfMeta', ...Object.values(markSwitches)]) {
     el(id).onclick = () => {
@@ -895,6 +941,8 @@
   };
   function classification() {
     const active = {};
+    el('shelfRating').disabled = el('galKind').value === 'json';
+    if (el('shelfRating').disabled) el('shelfRating').value = '';
     el('shelfTone').disabled = ['video','json'].includes(el('galKind').value);
     if (el('shelfTone').disabled) el('shelfTone').value = '';
     for (const [name,id] of Object.entries(markSwitches)) if (pressed(id)) active[name] = '1';
@@ -968,10 +1016,10 @@
   function planFilters(plan, available) {
     if ((plan.scope && typeof plan.folder !== 'string') || (!plan.scope && plan.folder != null) ||
         typeof plan.kind !== 'string' || typeof plan.tag !== 'string' || !['0','1'].includes(plan.fav)) {
-      throw Error('筛选方案已损坏，请重新保存。');
+      throw Error('智能收藏夹已损坏，请重新保存。');
     }
     if (plan.scope && !available.some(src => src.scope === plan.scope && src.available !== false)) {
-      throw Error('方案来源已移除或离线，已保留当前视图。');
+      throw Error('智能收藏夹来源已移除或离线，已保留当前视图。');
     }
     const filter = {scope:plan.scope};
     const names = ['folder','date_from','date_to','q','tag','exclude_tag', ...Object.keys(planChoices), ...Object.keys(planSwitches)];
@@ -980,7 +1028,7 @@
       if (value == null) continue;
       const options = planChoices[name] && el(planChoices[name]).options;
       if (typeof value !== 'string' || (options && !Array.from(options).some(opt => opt.value === value)) ||
-          (planSwitches[name] && !['0','1'].includes(value))) throw Error('筛选方案已损坏，请重新保存。');
+          (planSwitches[name] && !['0','1'].includes(value))) throw Error('智能收藏夹已损坏，请重新保存。');
       filter[name] = value;
     }
     return filter;
@@ -1152,7 +1200,8 @@
         previous.batch_id = item.batch_id;
         return previous;
       }
-      return Object.assign(previous, item, {favorite:previous.favorite, tags:previous.tags, annotation:previous.annotation});
+      return Object.assign(previous, item, {favorite:previous.favorite, tags:previous.tags,
+        annotation:previous.annotation, rating:previous.rating});
     });
     if (retained) {
       const valid = new Set([...retained, ...rows.map(item => [item.scope, item.relative, item.version])]
@@ -1287,11 +1336,12 @@
         simpleRecent(filter) && simpleRecent(previousFilter);
       if (switchKind) args.snapshot = previousSnapshot;
       if (!trash && budget < 64) args.index_batch = budget;
+      if (args.rating && !(args.q || args.family || args.meta || args.tone || args.missing)) args.index_batch = 0;
       // Keep membership stable between pages. Only a deliberate build drains the pending view.
       if (!trash && (switchKind || refresh.edited || (args.missing && (!reset || args.missing === 'pending')))) args.index_batch = 0;
       if (!trash && refresh.build) args.index_batch = Math.min(64, budget);
       // Another request can change membership between pages of a metadata or color filter.
-      const overlap = !reset && !prepend && (args.tone || args.missing) && args.offset > 0;
+      const overlap = !reset && !prepend && (args.tone || args.missing || args.rating) && args.offset > 0;
       const query = overlap ? {...args, offset:offset - 1, limit:limit + 1} : args;
       const stream = streamInstance && !trash && !target && !plan && !args.snapshot && !refresh.build &&
         simpleRecent(filter) && active() && !doc.hidden && !away;
@@ -1384,7 +1434,7 @@
         if (session === oldFocus && session?.refreshPending) session.refreshPending = false;
       }
       annotations = !trash && data.annotations !== false;
-      const criteria = ['tag','meta','missing','noted','color','tone','sort','family'].filter(key => filter[key]);
+      const criteria = ['tag','meta','missing','noted','color','tone','sort','family','rating'].filter(key => filter[key]);
       if (annotations && filter.exclude_tag) criteria.push('exclude_tag');
       el('shelfClassify').textContent = '分类与筛选' + (criteria.length ? ' · ' + criteria.length : '') + ' ▾';
       el('shelfNotes').hidden = !annotations;
@@ -1469,6 +1519,14 @@
   }
   function applySuccess(item, action, options) {
     const card = cards.get(key(item));
+    if (action === 'rate') {
+      for (const target of [item, loaded.get(key(item)), current]) {
+        if (sameVersion(item, target) && !target.external) target.rating = options.rating;
+      }
+      paintRating(item);
+      if (el('shelfRating').value && session) session.refreshRating = true;
+      return;
+    }
     if (action === 'prompts') {
       const draft = manualDrafts.get(manualKey(item));
       if (draft) {
@@ -1516,6 +1574,7 @@
       let result, problem;
       try { result = await post(base + 'batch', {action, items:items.map(ref), ...payload}); }
       catch (err) { problem = message(err); }
+      if (action === 'rate' && origin !== instance.value) return false;
       if (action === 'prompts' && (!selecting || !active() || origin !== instance.value)) {
         refreshDue = active();
         return false;
@@ -1540,10 +1599,12 @@
       const text = failed ? `${items.length - failed} 项完成，${failed} 项失败 · ${hint}` : `已完成 ${items.length} 项`;
       const notice = el('shelfNotice');
       let refreshError = '';
-      if (action === 'prompts' && active() && selecting && failed < items.length && (filters().missing || filters().q)) {
+      const refreshPrompts = action === 'prompts' && selecting && (filters().missing || filters().q);
+      const refreshRatings = action === 'rate' && !session && el('shelfRating').value;
+      if ((refreshPrompts || refreshRatings) && active() && failed < items.length) {
         status('正在更新筛选结果…');
         await refreshMetadata({edited:true, keepFailures:true});
-        if (!active() || !selecting || listRequest) return !failed;
+        if (!active() || (refreshPrompts && !selecting) || listRequest || instance.value !== origin) return !failed;
         if (notice.classList.contains('ms-error')) refreshError = ' · 筛选刷新失败：' + notice.textContent;
       }
       const feedback = action === 'prompts' && failed ? ' · ' + failures[0] : '';
@@ -1805,6 +1866,8 @@
     var diffBox = el('shelfCompareDiff'); if (diffBox) { diffBox.hidden = true; diffBox.replaceChildren(); }
     el('shelfRerollOpen').onclick = null;
     const stage = el('shelfLightboxStage');
+    if (tab) el('shelfRate').hidden = true;
+    delete el('shelfPosition').dataset.rating;
     release(stage.firstElementChild); stage.replaceChildren(); delete stage.dataset.unavailable;
     el('shelfExtraActions').replaceChildren(); el('shelfDetailNotes').replaceChildren();
     el('shelfLoras').replaceChildren();
@@ -2324,6 +2387,10 @@
     }
     if (request.signal.aborted) return false;
     current = item;
+    if (tab && !session.external && !item.previewOnly && versioned(item)) {
+      el('shelfRate').hidden = false;
+      paintRating(item);
+    }
     win.StudioCopilot?.contextChanged('gal');
     if (viewer) viewer.render();
     else if (!item.previewOnly) renderFields(item);
@@ -2349,6 +2416,7 @@
   }
   function close() {
     const refreshPending = session?.refreshPending;
+    const refreshRating = session?.refreshRating;
     const trigger = session?.trigger;
     if (viewer) win.StudioUI?.viewer.close();
     detailRequest?.abort(); session = null;
@@ -2363,7 +2431,8 @@
     if (box.open) box.close();
     if (trigger?.isConnected) trigger.focus?.({preventScroll:true});
     // Opening a detail (or comparing parameters) can resolve several pending files in one visit.
-    if (refreshPending && !busy && !listRequest && active() && !doc.hidden && !away && filters().missing === 'pending') {
+    if ((refreshRating || refreshPending) && !busy && !listRequest && active() && !doc.hidden && !away &&
+        (refreshRating || filters().missing === 'pending')) {
       return refreshMetadata({edited:true, keepFailures:true});
     }
     if (outputDue) scheduleOutput();
@@ -2434,6 +2503,12 @@
     };
     el('shelfBatchFavorite').onclick = () => runBatch('favorite', selection(), {enabled:true});
     el('shelfBatchUnfavorite').onclick = () => runBatch('favorite', selection(), {enabled:false});
+    el('shelfAutoNext').onchange = () => stageView.focus({preventScroll:true});
+    el('shelfBatchRating').onchange = event => {
+      const value = event.target.value;
+      event.target.value = '';
+      if (value !== '') return runBatch('rate', selection(), {rating:Number(value), instance:instance.value});
+    };
     el('shelfBatchTags').onclick = tagSelected;
     const promptButton = el('shelfBatchPrompts');
     promptButton.onclick = async () => {

@@ -120,6 +120,9 @@ _SHELF_SCHEMA = (
         manual TEXT, PRIMARY KEY(scope, relative, version))''',
     '''CREATE TABLE IF NOT EXISTS stars (
         scope TEXT, relative TEXT, PRIMARY KEY(scope, relative))''',
+    '''CREATE TABLE IF NOT EXISTS ratings (
+        scope TEXT, relative TEXT, version TEXT, score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),
+        PRIMARY KEY(scope, relative, version)) WITHOUT ROWID''',
 )
 
 
@@ -135,12 +138,26 @@ def database(home=None):
     path = folders._database_path(home or folders._home(), 'shelf.sqlite3')
     with closing(sqlite_util.connect(path, timeout=10.0, create_parent=False)) as db:
         db.row_factory = sqlite3.Row
-        _ensure_schema(db, path, 'gallery.shelf.v2', _SHELF_SCHEMA)
+        _ensure_schema(db, path, 'gallery.shelf.v3', _SHELF_SCHEMA)
         yield db
 
 
 def _cached(db, keys):
     return db.execute('SELECT * FROM media WHERE scope=? AND relative=? AND version=?', keys).fetchone()
+
+
+def _attach_ratings(db, rows):
+    # Drive the join from the visible page (at most 200 keys), including
+    # provisional streaming blocks. Never walk the full ratings table here.
+    items = {(row['scope'], row['relative'], row['version']): row for row in rows if row['kind'] != 'json'}
+    if not items:
+        return
+    values = ','.join(['(?,?,?)'] * len(items))
+    sql = f'''WITH page(scope,relative,version) AS (VALUES {values})
+              SELECT p.scope,p.relative,p.version,coalesce(r.score,0)
+              FROM page p LEFT JOIN ratings r USING(scope,relative,version)'''
+    for row in db.execute(sql, [value for key in items for value in key]):
+        items[row[:3]]['rating'] = row[3]
 
 
 def _family(auto):
@@ -359,6 +376,8 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
     note = marks.get(key, {})
     query = urlencode(dict(scope=scope, relative=rel, version=version))
     data = {k: row[k] for k in ('scope', 'relative', 'version', 'kind', 'name', 'mtime', 'size')}
+    if 'rating' in row:
+        data['rating'] = row['rating']
     if 'metadata_pending' in row:
         data.update(metadata_pending=row['metadata_pending'], missing_positive=row['missing_positive'])
     data.update(default=default, favorite=favorite, tags=note.get('tags', []), annotation=note,
@@ -400,6 +419,8 @@ _PAGE = ' LIMIT :limit OFFSET :offset'
 _CATALOG = 'FROM catalog.media_index i'
 _MEDIA = _CATALOG + ' LEFT JOIN media m USING(scope,relative,version)'
 _PARSED = 'FROM media m CROSS JOIN catalog.media_index i USING(scope,relative,version)'
+_RATED = ('FROM ratings r CROSS JOIN catalog.media_index i USING(scope,relative,version) '
+          'LEFT JOIN media m USING(scope,relative,version)')
 
 
 def _page_source(db, candidates, args):
@@ -472,6 +493,14 @@ def _sparse_counts(db, where, args, condition):
     if totals:
         media = {'image': totals[0], 'video': totals[1], '': totals[0] + totals[1]}[args['kind']]
         total = media if args['kind'] else media + totals[2]
+        if args.get('rating') == '0':
+            # Unrated media excludes sidecars. Subtract only scores belonging
+            # to the same snapshot and file generation, never all past ratings.
+            rated = db.execute('''SELECT COUNT(*) FROM ratings r CROSS JOIN catalog.media_index i
+                USING(scope,relative,version) WHERE i.snapshot_id=:storage AND i.kind!='json'
+                AND (:kind='' OR i.kind=:kind)''',
+                args).fetchone()[0]
+            total = media = media - rated
     else:  # Snapshots from an older host have no precomputed kind counts.
         total, media = db.execute("SELECT COUNT(*), COUNT(CASE WHEN i.kind!='json' THEN 1 END) "
                                   + _CATALOG + where, args).fetchone()
@@ -561,6 +590,7 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
         item = folders._snapshot_row(row)
         auto, manual = _preview_fields(item, row)
         page.append((item, bool(row['favorite']), auto, manual))
+    _attach_ratings(db, (item for item, *_ in page))
     return page, count, pending
 
 
@@ -677,12 +707,17 @@ def _list_page(q, *, streaming, verify_hint):
     meta_only = q.get('meta') == '1'
     missing = q.get('missing', '')
     require(missing in ('', 'pending', 'unrecognized', 'positive'))
+    rating = q.get('rating', '')
+    require(rating in ('', '0', '1', '2', '3', '4', '5'))
     limit = number(q.get('limit', '48'), 1, 200)
     offset = number(q.get('offset', '0'), 0, 1000000)
     # Do not consume the pending view or move matches across a page boundary.
     if missing and (missing == 'pending' or offset) and 'index_batch' not in q:
         batch = 0
     term = text(q.get('q', ''), 256).strip().casefold()
+    if rating and 'index_batch' not in q and not (term or family or meta_only or tone or missing
+                                                   or q.get('lora') or 'members' in q):
+        batch = 0
     excluded = _filter_tags(q.get('exclude_tag', ''))
     tag = _mark_filter(q, excluded)
     sort = q.get('sort', 'recent')
@@ -715,10 +750,19 @@ def _list_page(q, *, streaming, verify_hint):
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
         star = '''CASE WHEN i.scope=:default_scope THEN output_star(i.relative)
                   ELSE EXISTS(SELECT 1 FROM stars s WHERE s.scope=i.scope AND s.relative=i.relative) END'''
-        candidates = _MEDIA
+        # Drive rated searches from the sparse user selections. Unrated is the
+        # complement and uses the ordered catalog with exact version probes.
+        candidates = _RATED if rating and rating != '0' else _MEDIA
         if tone:
             candidates += ' LEFT JOIN tones t USING(scope,relative,version)'
         candidates += ' WHERE i.snapshot_id=:storage'
+        if rating == '0':
+            args['rating'] = rating
+            candidates += """ AND i.kind!='json' AND NOT EXISTS (SELECT 1 FROM ratings r
+                WHERE r.scope=i.scope AND r.relative=i.relative AND r.version=i.version)"""
+        elif rating:
+            candidates += " AND i.kind!='json' AND r.score>=:rating"
+            args['rating'] = int(rating)
         if tone:
             candidates += " AND i.kind='image'"
         if dates:
@@ -742,7 +786,7 @@ def _list_page(q, *, streaming, verify_hint):
                     folder_media_count += media_count
                     if child:
                         children.append(dict(name=child, count=count))
-            if not (dates or term or tag or favorite_only or family or meta_only or kind or tone or missing):
+            if not (dates or term or tag or favorite_only or family or meta_only or kind or tone or missing or rating):
                 candidates += f" AND instr({tail},'/')=0"
         if kind:
             candidates += ' AND i.kind=:kind'
@@ -759,7 +803,7 @@ def _list_page(q, *, streaming, verify_hint):
         args['sort'] = sort
         args['simple'] = kind != 'json' and not (
             tone or dates or 'prefix' in args or image_pool or exact or favorite_only or tag or term or
-            args['lora'] or members or family or meta_only)
+            args['lora'] or members or family or meta_only or rating not in ('', '0'))
         if sort in ('name', 'reverse'):
             db.create_function('filename', 1, lambda rel: rel.rsplit('/', 1)[-1])
 
@@ -811,8 +855,10 @@ def detail(q):
     with folders._store() as (catalog, home):
         source, path, st = folders._target(catalog, home, *keys, metadata=True)
         _readable(path, keys[2])
+        row = folders._row(*keys, st.st_size, st.st_mtime)
         with database(home) as db:
             cached = _cached(db, keys)
+            _attach_ratings(db, [row])
             previous = cached['auto'] if cached else None
             auto = None
             pending = not previous or cached['parser'] != PARSER_VERSION
@@ -831,7 +877,6 @@ def detail(q):
         marks, enabled = annotations(note_key(*keys[:2]))
         if config.state_dir('gallery') != home or folders._target(catalog, home, *keys, metadata=True)[0] != source:
             raise CliError('stale_root', '目录已切换。')
-    row = folders._row(*keys, st.st_size, st.st_mtime)
     row.update(_metadata_state(auto, manual, pending))
     _resolve_workflows([auto])
     return dict(_decorate(row, source.default, fav, marks, auto, manual, full=True), annotations=enabled)
@@ -882,14 +927,56 @@ def change_source(body):
     return {'items': folders.sources()}
 
 
+def _rate_batch(items, instance, rating):
+    # A single write transaction per selection, with per-file access checks
+    # before taking the shelf writer. Never read pixels to record a score.
+    results, valid = [], []
+    with _WRITE, folders._store() as (catalog, home):
+        sources = folders._catalog(catalog)
+        checked = {}
+        for item in items:
+            try:
+                keys = identity(item)
+                require(set(item) == {'scope', 'relative', 'version'}, '请选择原版本的图库作品。')
+                scope, relative, version = keys
+                if scope not in checked:
+                    checked[scope] = folders._validate(folders._lookup(sources, scope), sources, home)
+                _, path, _ = folders._source_file(checked[scope], relative, version)
+                _readable(path, version)
+            except CliError as exc:
+                results.append(dict(ok=False, code=exc.code, error=exc.message))
+            except OSError:
+                results.append(dict(ok=False, code='io_error', error='文件不可用，请刷新并检查目录权限。'))
+            else:
+                valid.append(keys)
+                results.append(dict(ok=True, rating=rating))
+        if valid:
+            with database(home) as db, sqlite_util.immediate_tx(db):
+                if rating:
+                    db.executemany('INSERT OR REPLACE INTO ratings VALUES(?,?,?,?)',
+                                   ((*keys, rating) for keys in valid))
+                else:
+                    db.executemany('DELETE FROM ratings WHERE scope=? AND relative=? AND version=?', valid)
+                if folders._catalog(catalog) != sources:
+                    raise CliError('source_stale', '来源目录已变化，请刷新图库。')
+                cfg = config.load()
+                if cfg['active_instance'] != instance or config.state_root(cfg=cfg) / 'gallery' != home:
+                    raise CliError('stale_root', '实例已切换，请刷新图库。')
+    return dict(results=results, success=len(valid), failed=len(items) - len(valid))
+
+
 def _change_one(action, body, item):
     keys = identity(item)
     if action == 'restore':
+        home = folders._home()
         new = folders.restore(text(item.get('trash_id'), 128, empty=False), *keys)
         if new['version'] != keys[2]:
-            with database() as db:
+            with database(home) as db, sqlite_util.immediate_tx(db):
                 db.execute('''INSERT OR IGNORE INTO media(scope,relative,version,manual)
                               SELECT scope,relative,?,manual FROM media WHERE scope=? AND relative=? AND version=?''',
+                           (new['version'], *keys))
+                db.execute('''INSERT OR IGNORE INTO ratings(scope,relative,version,score)
+                              SELECT scope,relative,?,score FROM ratings WHERE scope=? AND relative=? AND version=?''',
                            (new['version'], *keys))
         return {}
     if action == 'recycle':
@@ -937,11 +1024,18 @@ def _change_one(action, body, item):
 
 def batch(body):
     action, items = body.get('action'), body.get('items')
-    require(action in ('favorite', 'recycle', 'restore', 'tags', 'prompts'))
+    require(action in ('favorite', 'recycle', 'restore', 'tags', 'prompts', 'rate'))
     require(isinstance(items, list) and 1 <= len(items) <= 100, '一次请选择 1 到 100 个文件。')
     if action == 'prompts':
         require(set(body) <= {'action', 'items', 'positive', 'negative'})
         body = _prompt_updates(body)
+    if action == 'rate':
+        require(set(body) == {'action', 'items', 'rating', 'instance'})
+        require(type(body['rating']) is int and 0 <= body['rating'] <= 5, '评分必须为 1 到 5 分，0 表示清除。')
+        require(isinstance(body['instance'], str) and body['instance'])
+        if config.load()['active_instance'] != body['instance']:
+            raise CliError('stale_root', '实例已切换，请刷新图库。')
+        return _rate_batch(items, body['instance'], body['rating'])
     results = []
     for item in items:
         try:

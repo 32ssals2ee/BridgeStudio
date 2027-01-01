@@ -152,6 +152,7 @@ def _search(db, args, port, model, body):
                 heapq.heappush(best, candidate)
             else:
                 heapq.heapreplace(best, candidate)
+    shelf._attach_ratings(db, (row for _, _, row in best))
     items = []
     for score, _, row in sorted(best, reverse=True):
         item = shelf._decorate(row, False, False, marks, {}, {})

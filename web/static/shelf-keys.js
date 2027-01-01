@@ -135,7 +135,7 @@
       const combo = next[id];
       if (!combo) continue;
       if (used.has(combo)) next[id] = used.has(DEFAULT_KEYS[id]) ? '' : DEFAULT_KEYS[id];
-      else used.add(combo);
+      if (next[id]) used.add(next[id]);
     }
     bindings = next;
   }
