@@ -13,7 +13,7 @@
 
   var PANEL_PREFIX = '/plugin/';
   var generation = 0; // 关闭再打开同一个 iframe 时，Window 和 URL 都可能不变。
-  var state = { panels: [], id: '', lastTab: 'gen', ready: false, localAdmin: false, host: null, frame: null, nav: null, main: null, genbar: null };
+  var state = { panels: [], services: [], id: '', lastTab: 'gen', ready: false, localAdmin: false, host: null, frame: null, nav: null, main: null, genbar: null };
   var panelsSeq = 0;
   let transfer, centerDraft;
 
@@ -285,10 +285,20 @@
     };
   }
 
+  function availablePlugin(item, localAdmin) {
+    return !item.hidden && !item.fault && !item.worker?.disabled && item.loaded !== false &&
+      item.enabled !== false && item.compatible !== false && (!item.status || item.status === 'loaded') &&
+      (!item.lifecycle || ['running','loaded'].includes(item.lifecycle)) &&
+      (localAdmin || (!item.local_admin_only && item.execution !== 'process'));
+  }
+
   function readPanels(data) {
-    const catalog = new Map((Array.isArray(data.catalog) ? data.catalog : []).filter(item => item?.id).map(item => [item.id, item]));
+    const localAdmin = data.local_admin === true;
+    const summaries = Array.isArray(data.plugins) ? data.plugins : [];
+    const rows = Array.isArray(data.catalog) ? data.catalog : summaries;
+    const catalog = new Map(rows.filter(item => item?.id).map(item => [item.id, item]));
     // An explicitly empty authorized list must win over legacy plugin summaries.
-    const src = Array.isArray(data.panels) ? data.panels : data.plugins.flatMap(plugin =>
+    const src = Array.isArray(data.panels) ? data.panels : summaries.flatMap(plugin =>
       (Array.isArray(plugin?.panels) ? plugin.panels : []).map(panel => ({...panel, plugin_id:plugin.id})));
     var out = [];
     var seen = Object.create(null);
@@ -298,11 +308,10 @@
       const owner = raw.plugin_id || panel.id;
       if (owner !== panel.id && !panel.id.startsWith(owner + '.')) return;
       const item = catalog.get(owner);
-      if (item && (item.hidden || item.fault || item.worker?.disabled || item.loaded === false || item.enabled === false ||
-          item.compatible === false || (item.status && item.status !== 'loaded') ||
-          (item.lifecycle && !['running','loaded'].includes(item.lifecycle)))) return;
-      panel.local_admin_only = raw.local_admin_only === true || item?.execution === 'process';
-      if (panel.local_admin_only && data.local_admin !== true) return;
+      if (item && !availablePlugin(item, localAdmin)) return;
+      panel.plugin_id = owner;
+      panel.local_admin_only = raw.local_admin_only === true || item?.local_admin_only === true || item?.execution === 'process';
+      if (panel.local_admin_only && !localAdmin) return;
       panel.optional = item?.optional === true;
       panel.official = item?.official;
       panel.keywords = [item?.name, item?.summary, text(raw.keywords, 200)].filter(Boolean).join(' ');
@@ -310,7 +319,15 @@
       out.push(panel);
     });
     out.sort(function (a, b) { return a.order - b.order || (a.id < b.id ? -1 : 1); });
-    return out;
+    // A filtered or rejected panel must not resurface as a headless service.
+    const owners = new Set(src.map(panel => panel?.plugin_id || panel?.id));
+    const services = [];
+    for (const item of catalog.values()) {
+      if (owners.has(item.id) || !Array.isArray(item.panels) || item.panels.length) continue;
+      if (Array.isArray(data.catalog) && item.loaded !== true && item.status !== 'loaded') continue;
+      if (availablePlugin(item, localAdmin)) services.push({id:item.id, title:text(item.name, 60) || item.id});
+    }
+    return {ok:true, panels:out, services, catalog:rows, localAdmin, resourceLoad:data.resource_load === true};
   }
 
   function loadPanelsState() {
@@ -321,7 +338,7 @@
           if (!j || typeof j !== 'object' || Array.isArray(j) || j.ok === false) return { ok: false };
           var data = (j.ok === true && j.data && typeof j.data === 'object') ? j.data : j;
           if (!Array.isArray(data.panels) && !Array.isArray(data.plugins)) return { ok: false };
-          return { ok: true, panels: readPanels(data), localAdmin: data.local_admin === true, resourceLoad:data.resource_load === true };
+          return readPanels(data);
         }, function () { return { ok: false }; });
       }, function () { return { ok: false }; });
   }
@@ -544,7 +561,7 @@
     document.body.classList.add('panel-open');
     markPanelButton(view);
     syncScenes();
-    window.BridgeDirectory?.(state.panels, view, state.localAdmin);
+    window.BridgeDirectory?.(state.panels, view, state.localAdmin, state.services);
     if (!replace) deliver();
     if (!replace && switching && view !== 'characters') {
       const frame = state.frame;
@@ -579,7 +596,7 @@
     document.body.classList.remove('panel-open');
     markPanelButton('');
     markTab(tab);
-    window.BridgeDirectory?.(state.panels, tab, state.localAdmin);
+    window.BridgeDirectory?.(state.panels, tab, state.localAdmin, state.services);
     var mode = (opts || {}).history || 'push';
     if (mode !== 'none') {
       var url = new URL(location.href);
@@ -652,7 +669,7 @@
     });
     byId('panelGroup').hidden = !listed.length;
     const selected = state.id && state.frame.dataset.libraryView || state.id;
-    window.BridgeDirectory?.(state.panels, selected || currentTab(), state.localAdmin);
+    window.BridgeDirectory?.(state.panels, selected || currentTab(), state.localAdmin, state.services);
   }
 
   function renderStatusCard() {
@@ -718,6 +735,8 @@
     const lostAdmin = state.localAdmin && result.localAdmin !== true;
     state.localAdmin = result.localAdmin === true;
     state.panels = result.panels;
+    state.services = result.services;
+    window.StudioUI?.pluginStatus?.sync?.(result.catalog);
     const enabled = new Set(state.panels.map(panel => panel.url));
     for (const [url, frame] of parked) {
       if (!state.localAdmin || !enabled.has(url)) {
@@ -763,9 +782,7 @@
   function refresh(snapshot) {
     var seq = ++panelsSeq;
     if (snapshot && Array.isArray(snapshot.panels) && typeof snapshot.local_admin === 'boolean') {
-      return Promise.resolve(applyPanels({
-        ok: true, panels: readPanels(snapshot), localAdmin: snapshot.local_admin, resourceLoad:snapshot.resource_load === true
-      }, seq));
+      return Promise.resolve(applyPanels(readPanels(snapshot), seq));
     }
     return loadPanelsState().then(function (result) {
       if (seq !== panelsSeq) return false;
@@ -842,7 +859,7 @@
       state.frame.dataset.libraryView = view;
       state.frame.setAttribute('title', view === 'prompts' ? '提示词库' : '画风库');
       history.replaceState({panel:view}, '', '#panel=' + view);
-      window.BridgeDirectory?.(state.panels, view, state.localAdmin);
+      window.BridgeDirectory?.(state.panels, view, state.localAdmin, state.services);
     },
     openTab: openTab,
     close: function () { closePanel({ history: 'replace' }); },
