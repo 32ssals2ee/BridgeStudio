@@ -802,22 +802,47 @@ class HttpCliTests(Base):
         finally:
             conn.close()
 
-    def test_optional_composition_lifecycle(self):
-        plugin = 'illustration_compose'
-        page = '/plugin/illustration_compose/index.html'
-        self.assertEqual(self.request('GET', page)[0], 200)
+    def test_builtin_composition_lifecycle(self):
+        # The observation page moved from the retired optional plugin into previz itself.
+        plugin = 'previz'
+        page = '/plugin/previz/composition/index.html'
+        resources = [
+            (page, 'text/html'),
+            ('/plugin/previz/composition/view.js', 'text/javascript'),
+            ('/plugin/previz/composition/view.css', 'text/css'),
+        ]
+        status, headers, body = self.request('GET', page)
+        self.assertEqual(status, 200)
+        self.assertTrue(headers['Content-Type'].startswith('text/html'))
+        self.assertIn("default-src 'none'", headers['Content-Security-Policy'])
+        self.assertIn("frame-src 'self'", headers['Content-Security-Policy'])
+        self.assertIn('<title>平面构成与观察</title>'.encode(), body)
+        self.assertIn(b'Content-Security-Policy', body)
+        for path, mime in resources[1:]:
+            status, headers, _ = self.request('GET', path)
+            self.assertEqual(status, 200, path)
+            self.assertTrue(headers['Content-Type'].startswith(mime), path)
+        self.assertEqual(self.request('GET', '/plugin/illustration_compose/index.html')[0], 404)
+        code, _, raw = self.request('GET', '/api/plugins')
+        self.assertEqual(code, 200)
+        catalog = json.loads(raw)['data']['catalog']
+        self.assertTrue(any(item['id'] == plugin and item['loaded'] for item in catalog))
+        self.assertFalse(any(item['id'] == 'illustration_compose' for item in catalog))
+
         self.addCleanup(plugins.set_enabled, plugin, True)
         for enabled in (False, True):
-            plugins.set_enabled(plugin, enabled)
+            result = plugins.set_enabled(plugin, enabled)
+            self.assertEqual(result['loaded'], enabled)
             code, _, body = self.request('GET', '/api/plugins')
             self.assertEqual(code, 200)
             entry = next(p for p in json.loads(body)['data']['catalog'] if p['id'] == plugin)
-            self.assertEqual(entry['group'], 'extension')
             self.assertEqual(entry['loaded'], enabled)
             self.assertEqual(entry['status'], 'loaded' if enabled else 'disabled')
-            self.assertEqual(self.request('GET', page)[0], 200 if enabled else 404)
-            self.assertEqual(self.request('GET', '/plugin/previz/index.html')[0], 200)
-            self.assertEqual(self.request('GET', '/api/previz/v1/catalog')[0], 200)
+            for path, _mime in resources:
+                self.assertEqual(self.request('GET', path)[0], 200 if enabled else 404, path)
+            self.assertEqual(self.request('GET', '/plugin/previz/index.html')[0], 200 if enabled else 404)
+            self.assertEqual(self.request('GET', '/api/previz/v1/catalog')[0], 200 if enabled else 404)
+            self.assertEqual(self.request('GET', '/api/me')[0], 200)
 
     def test_http_roles_and_ref_flow(self):
         status, _, raw = self.request("GET", "/api/previz/v1/status", role="viewer")
