@@ -16,9 +16,24 @@ function details(pid){return {prompt_id:pid,source:'queue',status:'queued',summa
          {node_id:'4',class_type:'RandomNoise',values:{noise_seed:'9007199254740993'}}]
 }};}
 class Element {
-  constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.dataset={};this._text='';this.classList={toggle(){},remove(){},contains(){return false;}};}
+  constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.dataset={};this._text='';this.open=false;this.listeners={};
+    this.classList={toggle(){},remove(){},contains(){return false;}};}
   closest(){return null;}
-  click(){return this.onclick();}
+  focus(){}
+  addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
+  emit(type,event={}){
+    const detail={type,target:this,...event};
+    if(typeof this['on'+type]==='function')this['on'+type](detail);
+    for(const fn of this.listeners[type]||[])fn(detail);
+  }
+  click(){
+    const event={type:'click',target:this}, results=[];
+    if(this.onclick)results.push(this.onclick(event));
+    for(const fn of this.listeners.click||[])results.push(fn(event));
+    return results.find(value=>value&&typeof value.then==='function')??results[0];
+  }
+  showModal(){this.open=true;}
+  close(){this.open=false;this.emit('close');}
   set innerHTML(_){throw Error('task detail must not use innerHTML');}
   get textContent(){return this._text+this.children.map(e=>e.textContent).join('');}
   set textContent(text){this.children=[];this._text=String(text);}
@@ -35,7 +50,10 @@ function harness(){
   const elements=new Map(),events={},timers=new Map();let seq=0;
   const $=key=>{if(!elements.has(key))elements.set(key,new Element('div'));return elements.get(key);};
   const calls=[],writes=[],copied=[],toasts=[],questions=[],statuses=[];
+  const later=(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;};
+  const cancelLater=key=>timers.delete(key);
   const window={
+    Intl,Date,URL,structuredClone,crypto:require('node:crypto').webcrypto,setTimeout:later,clearTimeout:cancelLater,
     addEventListener(key,fn){(events[key] ??= []).push(fn);},
     CustomEvent:class {constructor(type,{detail}){this.type=type;this.detail=detail;}},
     dispatchEvent(event){
@@ -45,7 +63,8 @@ function harness(){
   };
   const state={};
   const document={hidden:false,createElement:tag=>new Element(tag),addEventListener:window.addEventListener,
-    defaultView:window,querySelectorAll:()=>[],getElementById:id=>$('#'+id)};
+    defaultView:window,querySelectorAll:()=>[],querySelector:sel=>sel.startsWith('#')?$('#'+sel.slice(1)):null,
+    getElementById:id=>$('#'+id)};
   const h={live:pending(),history:[{prompt_id:'past',status:'success',outputs:[]}],confirm:true,
     memory:{enabled:true,limit:100,count:0,unfinished:0,statuses:{},items:[],watcher:{comfy_up:true}},
     detail:async pid=>details(pid),remove:async pid=>({prompt_id:pid,state:'removed',cancelled:true})};
@@ -54,7 +73,7 @@ function harness(){
   const context=vm.createContext({$,state,document,AbortController,URL,esc,safeMediaURL,window,structuredClone,crypto:require('node:crypto').webcrypto,
     navigator:{clipboard:{writeText:async text=>copied.push(text)}},toast:s=>toasts.push(s),
     confirm:q=>{questions.push(q);return h.confirm;},
-    setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;},clearTimeout:key=>timers.delete(key),
+    setTimeout:later,clearTimeout:cancelLater,
     studio:async op=>{calls.push(op);if(op==='queue')return h.live;if(op==='history')return {items:h.history};throw Error('unexpected '+op);},
     api:async(path,opts)=>{calls.push(path);const url=new URL(path,'https://offline.invalid');
       if(h.apiImpl)return h.apiImpl(path,url,opts);
@@ -84,6 +103,11 @@ function receipt(request){
   return {operation_id,target,batch_id:'batch-'+operation_id,status:'accepted',
     items:items.map((_,i)=>({job_id:operation_id+'-'+i,status:'accepted',prompt_id:null}))};
 }
+function plannedReceipt(request,overrides={}){
+  return Object.assign(receipt(request),{paused:false,cancel_requested:false,
+    priority:request.priority||'normal',scheduled_at:request.scheduled_at??null,
+    schedule_version:0,queue_position:null},overrides);
+}
 function generation(){
   const h=harness(), {$,context}=h;
   $('#copies').value='20';$('#seedPlan').value='step';$('#instanceSel').value='local';
@@ -103,6 +127,44 @@ function generation(){
   h.click=()=>$('#go').onclick();
   h.section=()=>$('#queueNotice').nextElementSibling;
   return h;
+}
+
+function planGeneration(){
+  const h=generation(), source=readFileSync(join(__dirname,'../web/static/batch-schedule.js'),'utf8');
+  vm.runInContext(source,h.context);
+  h.jobs=h.context.window.MimiJobs;
+  h.$('#batchPriority').value='normal';
+  h.$('#batchStart').value='';
+  return h;
+}
+
+function batchFixture(operation_id,overrides={}){
+  const batch={operation_id,target:'local',batch_id:'batch-'+operation_id,status:'accepted',
+    paused:false,cancel_requested:false,priority:'normal',scheduled_at:null,
+    schedule_version:1,queue_position:1,
+    items:[{job_id:operation_id+'-0',status:'accepted',prompt_id:null,cancel_requested:false}]};
+  return {...batch,...overrides};
+}
+
+function batchRow(h,operation_id){
+  const row=h.section().all().find(el=>el.tag==='article'&&el.textContent.includes(operation_id));
+  assert.ok(row,'missing batch row '+operation_id);
+  return row;
+}
+
+function localInput(date){
+  const pad=n=>String(n).padStart(2,'0');
+  return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function futureMinute(hours=2){
+  const date=new Date(Date.now()+hours*3600000);
+  date.setSeconds(0,0);return date;
+}
+
+function assertIsoInstant(value,milliseconds){
+  assert.match(value,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$/);
+  assert.equal(Date.parse(value),milliseconds);
 }
 
 test('generate saves once before a single ordered 20-item accept, freezing inputs across double clicks',async()=>{
@@ -840,4 +902,313 @@ test('task memory lists unfinished tasks, opens saved params and reruns once',as
   h.rerun=async body=>({reran:[{prompt_id:'new-2',previous_prompt_id:body.prompt_id}],skipped:0,failed:[],unfinished:0});
   await lostRow.button('重跑').onclick();
   assert.deepEqual(h.writes.at(-1),['/api/queue/memory/rerun',{prompt_id:lost}]);
+});
+
+test('batch planning mounts before jobs and provides a native plan dialog with every priority',()=>{
+  const html=readFileSync(join(__dirname,'../web/static/index.html'),'utf8');
+  const schedule=html.indexOf('/static/batch-schedule.js');
+  const jobs=html.indexOf('/static/jobs.js');
+  assert.ok(schedule>=0&&jobs>schedule,'batch-schedule.js must load before jobs.js');
+  for(const id of ['batchPlan','batchPlanDialog','batchPriority','batchStart','batchPlanSubmit']){
+    assert.notEqual(html.indexOf(`id="${id}"`),-1,id);
+  }
+  const dialog=html.match(/<dialog\b[^>]*id="batchPlanDialog"[^>]*>|<dialog\b[^>]*>[^<]*[^]*?id="batchPlanDialog"/);
+  assert.ok(dialog,'batchPlanDialog must be a native dialog');
+  const select=html.match(/<select\b[^>]*id="batchPriority"[^>]*>([\s\S]*?)<\/select>/)?.[1];
+  assert.ok(select,'batchPriority select is missing');
+  for(const priority of ['normal','high','low','front']){
+    assert.match(select,new RegExp(`<option\\b[^>]*value="${priority}"`),priority);
+  }
+  const start=html.match(/<input\b[^>]*id="batchStart"[^>]*>/)?.[0];
+  assert.ok(start&&/\btype="datetime-local"/.test(start),'batchStart must be a datetime-local input');
+});
+
+test('planning-aware creator adds normal priority locally and never adds fields to /api/run',async()=>{
+  const h=planGeneration();let sent;
+  h.$('#copies').value='1';h.$('#seedPlan').value='fixed';
+  h.postImpl=async(path,body)=>{sent=structuredClone(body);return plannedReceipt(body);};
+  await h.jobs.restore();
+  await h.$('#go').click();await flush();
+  assert.equal(h.saves,1);assert.equal(h.writes.length,1);
+  assert.deepEqual(sent,{operation_id:'op1',target:'local',draft_id:'main',revision:1,
+    priority:'normal',items:[{workflow:'moss',params:{seed:'9223372036854775807',
+      fixed:'9007199254740993',stack:[{weight:0.25}]}}]});
+
+  const remote=planGeneration();let single;
+  await remote.jobs.restore();
+  remote.$('#copies').value='1';remote.$('#seedPlan').value='fixed';
+  remote.$('#batchPriority').value='high';remote.$('#batchStart').value=localInput(futureMinute());
+  remote.context.window.agentBridgePanels.localAdmin=()=>false;
+  remote.postImpl=async(path,body)=>{single=structuredClone(body);return {prompt_id:'single'};};
+  remote.apiImpl=async path=>path.startsWith('/api/job')?{status:'queued'}:{batches:[]};
+  await remote.$('#go').click();await flush();
+  assert.equal(remote.writes.length,1);
+  assert.deepEqual(remote.writes[0],['/api/run',{workflow:'moss',params:{seed:'9223372036854775807',
+    fixed:'9007199254740993',stack:[{weight:0.25}]}}]);
+  assert.equal(single.operation_id,undefined);assert.equal(single.priority,undefined);
+  assert.equal(single.scheduled_at,undefined);
+});
+
+test('plan dialog freezes chosen priority and an explicit future instant through draft save and double click',async()=>{
+  const h=planGeneration();await h.jobs.restore();
+  h.$('#copies').value='2';h.$('#seedPlan').value='fixed';
+  h.$('#batchPlan').click();assert.equal(h.$('#batchPlanDialog').open,true);
+  const chosen=futureMinute(), input=localInput(chosen),expected=new Date(input).getTime();
+  h.$('#batchPriority').value='high';h.$('#batchStart').value=input;
+  const gate=deferred();let sent;
+  h.context.window.MimiDraft.save=()=>{h.saves++;return gate.promise;};
+  h.postImpl=async(path,body)=>{sent=structuredClone(body);return plannedReceipt(body);};
+  const first=h.$('#batchPlanSubmit').click();await flush();
+  await h.$('#batchPlanSubmit').click();
+  h.$('#batchPriority').value='low';h.$('#batchStart').value='';h.params.seed='7';
+  gate.resolve({draft_id:'main',revision:1});
+  if(first&&typeof first.then==='function')await first;
+  for(let i=0;i<4;i++)await flush();
+  assert.equal(h.saves,1);assert.equal(h.writes.length,1);
+  assert.ok(sent);
+  assert.deepEqual(Object.keys(sent).sort(),
+    ['draft_id','items','operation_id','priority','revision','scheduled_at','target']);
+  assert.equal(sent.priority,'high');assertIsoInstant(sent.scheduled_at,expected);
+  assert.equal(sent.items.length,2);
+  assert.equal(sent.items[0].params.seed,'9223372036854775807');
+  assert.equal(sent.items[1].params.seed,'9223372036854775807');
+});
+
+test('past and malformed scheduled times are rejected before draft save or batch commit',async()=>{
+  const h=planGeneration();await h.jobs.restore();
+  h.$('#copies').value='1';h.$('#seedPlan').value='fixed';
+  h.$('#batchPlan').click();
+  h.$('#batchPriority').value='high';
+  for(const value of ['2000-01-01T00:00','not-a-date','2027-13-40T25:61']){
+    const input=h.$('#batchStart');
+    input.value=value;input.emit('input');input.emit('change');await flush();
+    const submit=h.$('#batchPlanSubmit');
+    if(!submit.disabled)await submit.click();
+    await flush();
+  }
+  assert.equal(h.saves,0);assert.equal(h.writes.length,0);
+  const feedback=[...h.toasts,h.$('#batchPlanDialog').textContent,h.$('#queueNotice').textContent].join(' ');
+  assert.match(feedback,/时间|过去|定时/);
+});
+
+test('task rows show local scheduled time with timezone and only offer planning controls for waiting remainder',async()=>{
+  const h=planGeneration(),scheduled=futureMinute(3),iso=scheduled.toISOString();
+  const batches=[
+    batchFixture('op-scheduled',{priority:'high',scheduled_at:iso,schedule_version:4,queue_position:null}),
+    batchFixture('op-ready',{priority:'normal',scheduled_at:null,schedule_version:1,queue_position:1}),
+    batchFixture('op-running',{priority:'normal',status:'submitted',
+      items:[{job_id:'r1',status:'submitted',prompt_id:'prompt-r1',cancel_requested:false}]}),
+    batchFixture('op-mixed',{priority:'high',status:'submitted',queue_position:2,
+      items:[{job_id:'m1',status:'submitted',prompt_id:'prompt-m1',cancel_requested:false},
+             {job_id:'m2',status:'accepted',prompt_id:null,cancel_requested:false}]}),
+    batchFixture('op-preview',{priority:'preview',scheduled_at:iso,schedule_version:4,queue_position:null})
+  ];
+  h.apiImpl=async path=>path==='/api/batches'?{batches:structuredClone(batches)}:path.startsWith('/api/job')?{status:'queued'}:{};
+  await h.jobs.restore();await flush();
+
+  const scheduledRow=batchRow(h,'op-scheduled');
+  const localTime=`${String(scheduled.getHours()).padStart(2,'0')}:${String(scheduled.getMinutes()).padStart(2,'0')}`;
+  assert.match(scheduledRow.textContent,new RegExp(localTime));
+  assert.match(scheduledRow.textContent,/(?:UTC|GMT)\s*[+-]?\s*\d{1,2}(?::?\d{2})?|Asia\/Shanghai|[+-]\d{2}:\d{2}/);
+  assert.equal(scheduledRow.buttons('修改定时').length,1);
+  assert.equal(scheduledRow.buttons('插队').length,1);
+
+  const readyRow=batchRow(h,'op-ready');
+  assert.match(readyRow.textContent,/(?:队列|排队)[^\d]*1|第\s*1\s*位/);
+  assert.equal(readyRow.buttons('定时开始').length,1);
+
+  const mixed=batchRow(h,'op-mixed');
+  assert.equal(mixed.buttons('插队').length,1);
+  assert.equal(mixed.buttons('定时开始').length,1);
+  for(const op of ['op-running','op-preview']){
+    const row=batchRow(h,op);
+    assert.equal(row.buttons('插队').length,0,op);
+    assert.equal(row.buttons('定时开始').length,0,op);
+    assert.equal(row.buttons('修改定时').length,0,op);
+  }
+});
+
+test('priority control sends schedule_version once and refreshes the authoritative list',async()=>{
+  const h=planGeneration();
+  let current=batchFixture('op-priority',{priority:'high',schedule_version:3,queue_position:2}),reads=0;
+  h.apiImpl=async path=>{
+    if(path!=='/api/batches')return {};
+    reads++;return {batches:[structuredClone(current)]};
+  };
+  const gate=deferred();let sent;
+  h.postImpl=async(path,body)=>{
+    sent=structuredClone(body);await gate.promise;
+    current={...current,priority:'front',schedule_version:4,queue_position:1};
+    return structuredClone(current);
+  };
+  await h.jobs.restore();await flush();
+  const before=reads,row=batchRow(h,'op-priority'),button=row.button('插队');
+  const first=button.click();await flush();await button.click();await flush();
+  assert.equal(h.writes.length,1);
+  gate.resolve();if(first&&typeof first.then==='function')await first;
+  for(let i=0;i<5;i++)await flush();
+  assert.deepEqual(sent,{operation_id:'op-priority',action:'priority',priority:'front',schedule_version:3});
+  assert.equal(h.writes.length,1);
+  assert.ok(reads>before,'successful control must refresh /api/batches');
+  assert.equal(batchRow(h,'op-priority').buttons('插队').length,1);
+});
+
+test('schedule control prefills local time, writes a new instant and clears with null and next version',async()=>{
+  const h=planGeneration();
+  const initial=futureMinute(2),initialIso=initial.toISOString();
+  let current=batchFixture('op-timing',{priority:'normal',scheduled_at:initialIso,schedule_version:5,queue_position:null}),reads=0;
+  const controls=[];
+  h.apiImpl=async path=>{
+    if(path!=='/api/batches')return {};
+    reads++;return {batches:[structuredClone(current)]};
+  };
+  h.postImpl=async(path,body)=>{
+    assert.equal(path,'/api/batches/control');
+    controls.push(structuredClone(body));
+    current={...current,scheduled_at:body.scheduled_at,schedule_version:body.schedule_version+1};
+    return structuredClone(current);
+  };
+  await h.jobs.restore();await flush();
+  let row=batchRow(h,'op-timing');
+  const edit=row.button('修改定时').click();
+  if(edit&&typeof edit.then==='function')await edit;
+  await flush();
+  assert.equal(h.$('#batchPlanDialog').open,true);
+  assert.equal(h.$('#batchStart').value,localInput(initial));
+
+  const later=futureMinute(4),laterInput=localInput(later),laterExpect=new Date(laterInput).getTime();
+  h.$('#batchStart').value=laterInput;
+  const before=reads,first=h.$('#batchPlanSubmit').click();
+  if(first&&typeof first.then==='function')await first;
+  for(let i=0;i<4;i++)await flush();
+  assert.deepEqual(controls[0],{operation_id:'op-timing',action:'schedule',
+    scheduled_at:controls[0].scheduled_at,schedule_version:5});
+  assertIsoInstant(controls[0].scheduled_at,laterExpect);assert.ok(reads>before);
+
+  row=batchRow(h,'op-timing');
+  const reopen=row.button('修改定时').click();
+  if(reopen&&typeof reopen.then==='function')await reopen;
+  await flush();
+  assert.equal(h.$('#batchPlanDialog').open,true);
+  h.$('#batchStart').value='';
+  const clear=h.$('#batchPlanSubmit').click();
+  if(clear&&typeof clear.then==='function')await clear;
+  for(let i=0;i<4;i++)await flush();
+  assert.deepEqual(controls[1],{operation_id:'op-timing',action:'schedule',scheduled_at:null,schedule_version:6});
+  assert.equal(current.scheduled_at,null);assert.equal(current.schedule_version,7);
+  row=batchRow(h,'op-timing');
+  assert.equal(row.buttons('定时开始').length,1);
+  assert.equal(row.buttons('修改定时').length,0);
+});
+
+test('a failed stale-version control reports failure, keeps the row, and can be retried',async()=>{
+  const h=planGeneration();
+  const original=batchFixture('op-stale',{priority:'low',schedule_version:9,queue_position:2});
+  let reads=0;
+  h.apiImpl=async path=>{
+    if(path!=='/api/batches')return {};
+    reads++;return {batches:[structuredClone(original)]};
+  };
+  h.postImpl=async()=>{throw Object.assign(Error('计划版本已过期'),{code:'schedule_conflict',status:409});};
+  await h.jobs.restore();await flush();
+  const before=reads,row=batchRow(h,'op-stale');
+  const pending=row.button('插队').click();
+  if(pending&&typeof pending.then==='function')await pending;
+  for(let i=0;i<3;i++)await flush();
+  assert.equal(h.writes.length,1);
+  assert.deepEqual(h.writes[0],['/api/batches/control',
+    {operation_id:'op-stale',action:'priority',priority:'front',schedule_version:9}]);
+  assert.equal(reads,before,'failed control must not pretend a refresh succeeded');
+  const feedback=[h.section().textContent,...h.toasts].join(' ');
+  assert.match(feedback,/过期|冲突|失败|未确认/);
+  const retry=batchRow(h,'op-stale').button('插队');
+  assert.equal(retry.disabled,false);
+  const again=retry.click();
+  if(again&&typeof again.then==='function')await again;
+  for(let i=0;i<3;i++)await flush();
+  assert.equal(h.writes.length,2);
+});
+
+test('scheduled batches add no frontend dispatch timer and reuse the existing seven-second queue refresh',async()=>{
+  const h=planGeneration(),iso=futureMinute(2).toISOString();
+  const batch=batchFixture('op-wait',{scheduled_at:iso,schedule_version:2,queue_position:null});
+  h.apiImpl=async path=>{
+    if(path==='/api/batches')return {batches:[structuredClone(batch)]};
+    if(path==='/api/queue/memory')return h.memory;
+    return {status:'cancelled'};
+  };
+  await h.jobs.restore();await flush();
+  assert.equal(h.timers.size,0);assert.equal(h.writes.length,0);
+  h.show();
+  for(let i=0;i<6;i++)await flush();
+  assert.equal(h.timers.size,1);
+  const [timer]=h.timers.values();
+  assert.equal(timer.ms,7000);
+  assert.equal(h.writes.length,0);
+  h.hide();
+  assert.equal(h.timers.size,0);
+  assert.equal(h.writes.length,0);
+});
+
+test('cached pages without batch-schedule keep the legacy request and tolerate new batch fields',async()=>{
+  const h=generation();let sent;
+  h.$('#copies').value='1';h.$('#seedPlan').value='fixed';
+  h.postImpl=async(path,body)=>{sent=structuredClone(body);return plannedReceipt(body);};
+  await h.jobs.restore();
+  await h.$('#go').click();await flush();
+  assert.equal(sent.priority,undefined);assert.equal(sent.scheduled_at,undefined);
+  assert.deepEqual(Object.keys(sent).sort(),['draft_id','items','operation_id','revision','target']);
+
+  const legacy=generation();
+  const batch=batchFixture('op-new-fields',{priority:'front',scheduled_at:futureMinute().toISOString(),
+    schedule_version:8,queue_position:1});
+  legacy.apiImpl=async path=>path==='/api/batches'?{batches:[structuredClone(batch)]}:{};
+  await legacy.jobs.restore();await flush();
+  const row=batchRow(legacy,'op-new-fields');
+  assert.doesNotMatch(row.textContent,/undefined|NaN/);
+  assert.equal(row.buttons('暂停派发').length,1);
+  assert.equal(row.buttons('取消批次').length,1);
+  assert.equal(row.buttons('插队').length,0);
+  assert.equal(row.buttons('定时开始').length,0);
+});
+
+test('narrow layouts keep the plan control and dialog within the viewport',()=>{
+  const jobsCss=readFileSync(join(__dirname,'../web/static/jobs.css'),'utf8');
+  const workspaceCss=readFileSync(join(__dirname,'../web/static/workspaces.css'),'utf8');
+  const dialog=jobsCss.match(/#batchPlanDialog\s*\{([^}]*)\}/)?.[1]||'';
+  assert.match(dialog,/width\s*:\s*min\([^;]*vw[^;]*\)/);
+  assert.match(dialog,/max-height\s*:[^;]*(?:dvh|vh)[^;]*/);
+  assert.match(dialog,/overflow\s*:\s*auto/);
+  assert.match(jobsCss,/#batchPlanDialog\s+:is\(input,select\)\s*\{[^}]*width\s*:\s*100%[^}]*min-width\s*:\s*0/);
+  assert.match(jobsCss,/#batchPlanDialog\s+\.row\s*\{[^}]*flex-wrap\s*:\s*wrap/);
+  assert.match(jobsCss,/@media\(max-width:1100px\)\s*\{[\s\S]*?#batchPlan span\s*\{[^}]*display\s*:\s*none/);
+  assert.match(jobsCss,/@media\(min-width:631px\) and \(max-width:780px\)\s*\{[\s\S]*?#genbar\s*\{[^}]*flex-wrap\s*:\s*wrap/);
+  assert.match(workspaceCss,/@media\(max-width:630px\)\s*\{[\s\S]*?#genbar\s*\{[^}]*flex-wrap\s*:\s*wrap/);
+});
+
+test('DST local gaps and duplicate wall-clock instants are rejected before dispatch',async()=>{
+  const testName='DST local gaps and duplicate wall-clock instants are rejected before dispatch';
+  if(process.env.BATCH_DST_CHILD==='1'){
+    const h=planGeneration();await h.jobs.restore();
+    h.$('#batchPlan').click();
+    for(const value of ['2030-03-10T02:30','2030-11-03T01:30']){
+      const input=h.$('#batchStart');
+      input.value=value;input.emit('input');input.emit('change');await flush();
+      await h.$('#batchPlanSubmit').click();await flush();
+    }
+    assert.equal(h.saves,0);assert.equal(h.writes.length,0);
+    assert.match(h.$('#batchPlanError').textContent,/有效的本地|切换时出现两次/);
+    const valid='2030-03-10T03:30';
+    h.$('#batchStart').value=valid;h.$('#batchStart').emit('input');await flush();
+    await h.$('#batchPlanSubmit').click();await flush();
+    assert.equal(h.saves,1);assert.equal(h.writes.length,1);
+    assertIsoInstant(h.writes[0][1].scheduled_at,new Date(valid).getTime());
+    return;
+  }
+  const {execFileSync}=require('node:child_process');
+  execFileSync(process.execPath,['--test','--test-name-pattern='+testName,__filename],{
+    cwd:join(__dirname,'..'),
+    env:{...process.env,TZ:'America/New_York',BATCH_DST_CHILD:'1'},
+    stdio:'pipe'
+  });
 });
