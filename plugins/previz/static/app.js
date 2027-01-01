@@ -1195,6 +1195,7 @@
   }
 
   function onKeyDown(e) {
+    if ($('compositionPanel')?.open) return;
     const s = engine.state;
     if (e.key === 'Escape') {
       if (activeGizmoAxis && draggingObj && dragStartObjPos) { Object.assign(draggingObj, dragStartObjPos); activeGizmoAxis = null; engine.ui.activeGizmoAxis = null; draggingObj = null; pointerDown = false; syncSceneObjectUI(); render(); }
@@ -1733,6 +1734,7 @@
       return;
     }
     if (!engine) return start();
+    refreshComposition();
     creativeVisibility?.(true);
     if (refs.pendingFilter && !$('pvRefsModal').hidden) loadRefsGroups(true);
     render();
@@ -1877,6 +1879,7 @@
       window.BridgeSDK.onUnauthorized(() => {
         role = { admin: false, localAdmin: false, viewer: true };
         disableWorkflow?.();
+        hideComposition();
         applyRole();
         notice('会话已过期或登录失效：写操作已禁用，请重新登录。');
       });
@@ -1884,6 +1887,7 @@
     if (window.parent !== window) document.body.classList.add('embedded');
     renderModules();
     render();
+    refreshComposition();
     const ticket = new URLSearchParams(location.search).get('creative');
     if (role.localAdmin && window.parent !== window) {
       const creative = /^[a-f0-9]{32}$/.test(ticket || '');
@@ -1921,6 +1925,84 @@
     const scene = { layout, camera: renderer.buildAiCameraPrompt() };
     if (output) scene.output = output;
     return { scene, renderer, options: { ...options, width, height }, rendering: new Set() };
+  }
+
+  // Optional bundled extension. Only share a detached render and compiled rectangles.
+  let compositionCheck = 0;
+  function hideComposition() {
+    compositionCheck++;
+    $('compositionBtn')?.remove();
+    $('compositionPanel')?.close();
+  }
+  async function refreshComposition() {
+    const check = ++compositionCheck;
+    try {
+      const { catalog: plugins } = await api('/api/plugins');
+      if (check !== compositionCheck) return;
+      if (!plugins.some(p => p.id === 'illustration_compose' && p.loaded && p.status === 'loaded')) {
+        hideComposition();
+        return;
+      }
+      if ($('compositionBtn')) return;
+      const button = h('button', 'btn', '构成观察');
+      button.id = 'compositionBtn';
+      button.type = 'button';
+      button.title = '平面构成与成图对照 · 额外可选插件';
+      button.addEventListener('click', async () => {
+        const pending = refreshComposition();
+        const request = compositionCheck;
+        await pending;
+        if (!button.isConnected) toast('构成观察不可用，请检查插件状态');
+        else if (request === compositionCheck && visible) openComposition();
+      });
+      $('openMossBtn').before(button);
+    } catch {
+      if (check !== compositionCheck) return;
+      hideComposition();
+      console.warn('构成观察：无法检查插件状态');
+    }
+  }
+  function openComposition() {
+    if ($('compositionPanel')) return;
+    const panel = h('dialog', 'composition-panel');
+    panel.id = 'compositionPanel';
+    panel.setAttribute('aria-label', '构成观察');
+    const bar = h('div', 'composition-bar');
+    const back = h('button', 'btn', '← 返回三维');
+    const info = h('span', '', '正在读取预演快照…');
+    const view = document.createElement('iframe');
+    view.title = '平面构成与成图对照';
+    const fail = () => {
+      if (!panel.open) return;
+      clearTimeout(timer);
+      view.remove();
+      info.textContent = '构成观察加载失败，请返回三维并检查插件状态。';
+    };
+    const timer = setTimeout(fail, 12000);
+    back.onclick = () => panel.close();
+    panel.onclose = () => { clearTimeout(timer); panel.remove(); };
+    bar.append(back, info);
+    panel.append(bar);
+    document.body.append(panel);
+    panel.showModal();
+    view.addEventListener('load', () => {
+      if (!panel.open || !view.isConnected) return;
+      clearTimeout(timer);
+      try {
+        const { scene, renderer, options } = freezeWorkflowScene('layout');
+        const image = exportCanvas(renderer, { ...options, transparent: false, renderMode: 'standard', bboxOverlay: false });
+        const { width, height, items } = scene.layout;
+        // A thin object at the right/bottom edge can collapse after snap16 + clamp.
+        const boxes = items.filter(({ bbox: [x, y, r, b] }) => x < r && y < b)
+          .map(({ sourceId, name, label, bbox }) => ({ sourceId, name, type: label, bbox }));
+        view.contentWindow.show({ image, layout: { width, height, items: boxes } });
+        const skipped = items.length - boxes.length;
+        const warning = skipped ? ` · 已跳过 ${skipped} 个无面积编译框` : '';
+        info.textContent = `构成观察 · ${width} × ${height} · MOSS 画幅快照${warning} · 返回即清除试色和对照，不写回工程`;
+      } catch { fail(); }
+    }, { once: true });
+    view.src = '/plugin/illustration_compose/index.html';
+    panel.append(view);
   }
 
   async function workflowPng({ renderer, options }, mode) {

@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ('agent_gateway annotations batch civitai_hub extractor gallery hello image intake lora lora_hub meta models preset prompt '
-           'creative_studio previz qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
+           'creative_studio previz illustration_compose qqcollect qqinbox queue run setup status studio style tag_library toolflow web workflow '
            'console webui node_manager model_hub env_manager training anima_tags').split()
 GROUPS = {
     'plugins/creative_studio': 'README.md workspace.py assistant.py assistant_tools.py jobs.py vision.py prompt_craft.py skill_library.py',
@@ -61,6 +61,8 @@ GROUPS = {
     'plugins/toolflow': 'README.md',
     'plugins/style/static': 'index.html style.css style-page.js',
     'plugins/previz': 'README.md',
+    'plugins/illustration_compose': 'README.md',
+    'plugins/illustration_compose/static': 'index.html view.js view.css',
     'plugins/previz/previz_core': '__init__.py errors.py catalog.py schema.py store.py checks.py cdp.py headless.py refs.py service.py',
     'plugins/previz/data': 'projections.json poses.json views.json scenes.json modules.json render_modes.json sample_spec.json',
     'plugins/previz/static': 'index.html app.css projections.js engine.js app.js headless.html headless.js',

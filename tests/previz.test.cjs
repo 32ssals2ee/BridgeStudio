@@ -106,6 +106,7 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
     BridgeSDK: {
       api: async url => {
         requests.push(url);
+        if (url === '/api/plugins') return { catalog: [] };
         if (url === '/api/me') return { role: 'admin', local_admin: local };
         assert.equal(url, '/api/previz/v1/catalog');
         return getCatalog();
@@ -152,7 +153,8 @@ test('a hidden panel starts once and redraws only for edits, visible morphs or r
   assert.equal(p.window.Previz, undefined);
   await Promise.all([p.policy(true),p.policy(true)]);
   assert.deepEqual(p.scripts, ['projections.js','engine.js']);
-  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog']);
+  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog','/api/plugins']);
+  assert.equal(p.nodes.compositionBtn, undefined);
   const {engine} = p.window.Previz;
   const state = engine.state;
   p.tick();
@@ -200,7 +202,8 @@ test('a hidden panel starts once and redraws only for edits, visible morphs or r
   p.tick();
   assert.equal(p.frames.size,0);
   assert.equal(p.window.Previz.engine,engine);
-  assert.equal(p.requests.length,2);
+  // One optional extension check per actual resume, never per animation frame.
+  assert.deepEqual(p.requests, ['/api/me','/api/previz/v1/catalog', ...Array(7).fill('/api/plugins')]);
 });
 
 test('standalone visibility and page cache resume retain the scene and engine API invalidation', async () => {

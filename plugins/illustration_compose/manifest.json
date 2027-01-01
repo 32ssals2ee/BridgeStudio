@@ -1,0 +1,9 @@
+{
+  "id": "illustration_compose",
+  "name": "插画构图辅助",
+  "version": "0.1.1",
+  "api": 2,
+  "entry": "plugin.py",
+  "description": "构图预演内的额外可选插件，提供平面构成与美学观察。关闭后不影响原有三维预演。",
+  "permissions": {}
+}
