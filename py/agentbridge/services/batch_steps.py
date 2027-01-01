@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
-from .. import plugins, registry
+from .. import plugins, registry, sqlite_util
 from ..output import CliError
 from . import batch, batch_flow, batch_ledger, batch_schedule, batch_snapshot, run_api
 from .studio_edits import require
 
 
 def _generation(step, prompt):
+    require(not set(step) - {'kind', 'workflow', 'params', 'file_slot', 'template'}, '生成步骤只接受注册工作流和参数')
     workflow = batch_ledger._identifier(step.get('workflow'))
     params = step.get('params')
     require(isinstance(params, dict), '请从出图页读取工作流参数')
@@ -70,7 +72,8 @@ def _current(db, run, stopping):
     batch_ledger._target(run['target'], run['url'])
 
 
-def _generate(db, run, step, data, token, stopping):
+def _prepare(run, step, data):
+    from . import lora
     workflow = step['workflow']
     params = step['params'].copy()
     image_slot = step.get('file_slot')
@@ -81,27 +84,64 @@ def _generate(db, run, step, data, token, stopping):
         slot = registry.get(workflow).get('prompt_slot')
         require(slot, '工作流没有正向提示词映射')
         params[slot] = data['caption']
-    prepared = run_api.prepare_submission(workflow, params, dry_run=True, include_defaults=True,
-                                          expected_template=step['template'])
+    with lora.literal_names():
+        prepared = run_api.prepare_submission(workflow, params, dry_run=True, include_defaults=True,
+                                              expected_template=step['template'])
     if image_slot:
         spec = prepared['spec']
         field = registry.field_map(spec)[image_slot]
         node, port = registry.field_target(field, registry.variant_id(spec, params))
-        require(prepared['graph'].get(node, {}).get('inputs', {}).get(port) == params[image_slot],
+        require(prepared['params'].get(image_slot) == params[image_slot]
+                and prepared['graph'].get(node, {}).get('inputs', {}).get(port) == params[image_slot],
                 '监听图片槽被其他参数覆盖')
     # Reusable runs reference instance inputs only. Never reinterpret a relative input as a local upload.
     for field in prepared['spec']['fields']:
         value = prepared['params'].get(field['key'])
         if field.get('type') == 'image' and value:
             require(registry.valid_input_ref(value), '请先上传工作流所用的图片')
+    return prepared
+
+
+def _generate(db, run, step, data, token, stopping):
+    from . import automation_resources
+    bound = dict(instance_id=run['target'], url=run['url'])
+    pending = db.execute('SELECT * FROM flow_proposals WHERE run_id=?', (run['run_id'],)).fetchone()
+    if pending:
+        # A human confirmed this exact frozen graph. Do not rerun hooks or redraw inputs.
+        proposal = json.loads(pending['proposal'])
+        choices = json.loads(pending['replacements'])
+        prepared = automation_resources.confirm(json.loads(pending['prepared']), **bound,
+                                                proposal_id=proposal['proposal_id'], replacements=choices,
+                                                confirm=True)
+        data['replacements'] = [dict(slot=item['slot_key'], original=item['name'],
+                                     selected=choices[item['slot_key']]) for item in proposal['missing']]
+    else:
+        prepared = _prepare(run, step, data)
+        proposal = automation_resources.prepare(prepared, **bound)
+        if proposal:
+            raw = batch_snapshot.encode(prepared).decode()
+            with sqlite_util.immediate_tx(db):
+                _current(db, run, stopping)
+                db.execute('INSERT INTO flow_proposals(run_id,proposal,prepared) VALUES(?,?,?)',
+                           (run['run_id'], batch_snapshot.encode(proposal).decode(), raw))
+                batch_flow.update(db, run, 'confirm')
+            return
+    _generation(step, 'caption' in data)
+    if pending and step.get('file_slot'):
+        from . import automation_files
+        name = automation_files.freeze(run['target'], data['root'], data['event'])
+        require(prepared['params'][step['file_slot']] == name, '监听图片已变化')
+    item = dict(workflow=step['workflow'], params=prepared['params'])
     request = dict(operation_id='flow-' + token, target=run['target'], priority='normal',
-                   draft_id=run['flow_id'], revision=0, items=[dict(workflow=workflow, params=params)])
+                   draft_id=run['flow_id'], revision=0, items=[item])
 
     def accepted(connection, operation, url):
         if url != run['url']:
             raise CliError('target_changed', '执行实例已变更')
         _current(connection, run, stopping)
-        batch_flow.update(connection, run, 'waiting', operation=operation)
+        if pending:
+            connection.execute('DELETE FROM flow_proposals WHERE run_id=?', (run['run_id'],))
+        batch_flow.update(connection, run, 'waiting', operation=operation, data=data)
 
     _current(db, run, stopping)
     batch.accept_prepared(request, prepared, on_accept=accepted)

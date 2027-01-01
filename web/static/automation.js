@@ -2,15 +2,16 @@
 window.MimiAutomation = (() => {
   'use strict';
   const labels = {generate:'生成 · 当前工作流', idle:'等待队列空闲', prompt:'提示词池 · 随机抽词',
-    tags:'词频插件 · 检查词数', upscale:'放大 2 倍 · PNG', organize:'按流程整理副本', favorite:'图库 · 收藏上一步图片'};
+    tags:'词频插件 wordstats · 检查词数', upscale:'放大 2 倍 · PNG', organize:'按流程整理副本', favorite:'图库 · 收藏上一步图片'};
   const states = {ready:'待执行', waiting:'等待批次', failed:'失败', skipped:'已跳过',
-    completed:'已完成', cancelled:'已停止'};
+    completed:'已完成', cancelled:'已停止', confirm:'缺少模型 · 等待确认'};
   const reasons = {target_changed:'请切回原实例并核对地址', queue_busy:'等待队列空闲',
     capability_not_found:'请启用对应插件', capability_failed:'插件调用失败',
     image_missing:'没有正式图片', stale_preview:'工作流已变化，请重新加入生成步骤',
     receipt_unknown:'回执待核对', submitted:'已投递', running:'运行中', accepted:'待派发',
-    not_local:'需要本机实例', too_large:'请检查图片大小和像素上限', version_conflict:'原文件或目录已变化',
+    not_local:'需要本机实例', too_large:'请检查图片大小和像素上限', version_conflict:'原文件、目录或资源清单已变化',
     path_denied:'请核对文件夹位置和权限', too_many_files:'监听目录最多支持一万张图片',
+    bad_param:'请核对流程参数和模型清单', comfy_down:'无法连接原实例',
     paused:'已暂停', workflow_validation_failed:'工作流预检未通过'};
   const panel = $('#automation'), saved = $('#savedFlows'), kind = $('#flowKind');
   const target = () => $('#instanceSel')?.value;
@@ -58,6 +59,31 @@ window.MimiAutomation = (() => {
       return row;
     }));
   }
+  function resourceChoices(run){
+    const section = taskElement('fieldset','');
+    section.append(taskElement('legend','','仅替换本次运行的模型'),
+      taskElement('p','hint','候选来自原实例同一加载器，按文件名相似度排序。请核对模型版本和兼容性。'));
+    const controls = [];
+    for(const item of run.proposal.missing){
+      const label = taskElement('label','row',item.class_type + ' · ' + item.slot_key + ' · ' + item.name + ' → ');
+      const select = taskElement('select','');
+      select.append(choice('',item.candidates.length ? '请选择同一加载器的候选' : '没有候选，请先补齐模型'));
+      for(const name of item.candidates) select.append(choice(name,name));
+      controls.push({key:item.slot_key,select});
+      label.append(select);
+      section.append(label);
+    }
+    const button = taskButton('确认替换并继续','primary',()=>{
+      if(run.target !== target()) return message('请先切回原实例');
+      const replacements = Object.fromEntries(controls.map(({key,select})=>[key,select.value]));
+      send({action:'confirm',run_id:run.run_id,version:run.version,confirm:true,
+        proposal_id:run.proposal.proposal_id,replacements});
+    });
+    button.disabled = true;
+    section.onchange = ()=>{ button.disabled = controls.some(({select})=>!select.value); };
+    section.append(button,taskButton('重新检查原资源','',()=>send({action:'recheck',run_id:run.run_id,version:run.version})));
+    return section;
+  }
   function showRun(run){
     const row = taskElement('article','batch-row');
     const info = [run.name,run.target,run.file,states[run.state],
@@ -67,12 +93,16 @@ window.MimiAutomation = (() => {
     details.append(taskElement('summary','batch-info','运行记录 · ' + run.run_id.slice(0,8)));
     for(const item of run.history){
       details.append(taskElement('p','batch-info',[labels[item.kind],item.result,item.operation_id].filter(Boolean).join(' · ')));
+      for(const change of item.replacements || []){
+        details.append(taskElement('p','batch-info',change.slot + ' · ' + change.original + ' → ' + change.selected));
+      }
     }
     if(run.operation_id) details.append(taskElement('code','batch-info',run.operation_id));
     row.append(details);
     const control = action=>send({action,run_id:run.run_id,version:run.version});
+    if(run.state === 'confirm') row.append(resourceChoices(run));
     if(run.state === 'failed') row.append(taskButton('重试当前步骤','',()=>control('retry')));
-    if(['failed','ready','waiting'].includes(run.state)){
+    if(['failed','ready','waiting','confirm'].includes(run.state)){
       row.append(taskButton('停止流程','danger',()=>control('cancel')));
     }
     return row;
@@ -110,7 +140,18 @@ window.MimiAutomation = (() => {
       saved.replaceChildren(...flows.map(flow=>choice(flow.flow_id,flow.name+' · '+flow.target)));
       if(flows.some(flow=>flow.flow_id === previous)) saved.value = previous;
       summary();
-      $('#flowRuns').replaceChildren(...data.runs.map(showRun));
+      const container = $('#flowRuns');
+      const existing = new Map([...container.children].map(node=>[node.dataset.key,node]));
+      const nodes = data.runs.map(run=>{
+        const key = JSON.stringify([run.run_id,run.version,run.reason]);
+        if(existing.has(key)) return existing.get(key);
+        const node = showRun(run);
+        node.dataset.key = key;
+        return node;
+      });
+      if(nodes.length !== container.children.length || nodes.some((node,i)=>node !== container.children[i])){
+        container.replaceChildren(...nodes);
+      }
       last = key;
     }catch(error){if(reading === request) message(error.message);}
     finally{if(reading === request) reading = null;}

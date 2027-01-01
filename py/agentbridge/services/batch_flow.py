@@ -32,6 +32,10 @@ def schema(db):
             root TEXT NOT NULL, reason TEXT, next_scan REAL NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS flow_scan ON flow_watch(next_scan);
+        CREATE TABLE IF NOT EXISTS flow_proposals (
+            run_id TEXT PRIMARY KEY REFERENCES flow_runs(run_id),
+            proposal TEXT NOT NULL, prepared TEXT NOT NULL, replacements TEXT
+        );
     ''')
 
 
@@ -61,13 +65,16 @@ def _describe(db):
         SELECT run_id FROM (SELECT run_id FROM flow_runs ORDER BY updated DESC LIMIT 20)
         UNION SELECT run_id FROM flow_runs WHERE state NOT IN ('completed','cancelled','skipped'))
         SELECT r.*, f.name, f.target, json_extract(f.steps, '$[' || r.position || '].kind') AS kind,
-               json_array_length(f.steps) AS total
-        FROM visible JOIN flow_runs r USING(run_id) JOIN flows f USING(flow_id) ORDER BY r.updated DESC''')
+               json_array_length(f.steps) AS total, p.proposal
+        FROM visible JOIN flow_runs r USING(run_id) JOIN flows f USING(flow_id)
+        LEFT JOIN flow_proposals p USING(run_id) ORDER BY r.updated DESC''')
     for row in rows:
         data = json.loads(row['data'])
         run = {k: row[k] for k in ('run_id', 'name', 'target', 'position', 'kind', 'state', 'total',
                                   'version', 'operation_id', 'reason')}
         run.update(history=data.get('history', []), file=data.get('event', {}).get('relative_path'))
+        if row['state'] == 'confirm':
+            run['proposal'] = json.loads(row['proposal'])
         runs.append(run)
     return dict(flows=flows, runs=runs)
 
@@ -186,6 +193,22 @@ def update(db, run, state, *, data=None, operation=None, reason=None, advance=Fa
         raise CliError('version_conflict', '运行进度已变化，请刷新后核对')
 
 
+def _confirm(db, run, body):
+    record = db.execute('SELECT proposal FROM flow_proposals WHERE run_id=?', (run['run_id'],)).fetchone()
+    proposal = json.loads(record['proposal'])
+    if body.get('confirm') is not True or body.get('proposal_id') != proposal['proposal_id']:
+        raise CliError('version_conflict', '请重新核对并明确确认本次替换')
+    choices = body.get('replacements')
+    slots = {item['slot_key']: item['candidates'] for item in proposal['missing']}
+    if (not isinstance(choices, dict) or choices.keys() != slots.keys()
+            or any(value not in slots[key] for key, value in choices.items())):
+        raise CliError('bad_param', '请逐项选择本次建议的资源')
+    flow = db.execute('SELECT target,url FROM flows WHERE flow_id=?', (run['flow_id'],)).fetchone()
+    batch_ledger._target(flow['target'], flow['url'])
+    db.execute('UPDATE flow_proposals SET replacements=? WHERE run_id=?', (encode(choices).decode(), run['run_id']))
+    update(db, run, 'ready')
+
+
 def _control(db, body):
     run_id = batch_ledger._identifier(body.get('run_id'))
     run = db.execute('SELECT * FROM flow_runs WHERE run_id=?', (run_id,)).fetchone()
@@ -194,9 +217,21 @@ def _control(db, body):
     if body['action'] == 'cancel' and run['state'] not in ('completed', 'cancelled', 'skipped'):
         if run['state'] == 'waiting':
             batch_ledger.request_cancel(db, run['operation_id'])
+        db.execute('DELETE FROM flow_proposals WHERE run_id=?', (run_id,))
         update(db, run, 'cancelled', operation=run['operation_id'])
+    elif body['action'] == 'confirm' and run['state'] == 'confirm':
+        _confirm(db, run, body)
+    elif body['action'] == 'recheck' and run['state'] == 'confirm':
+        db.execute('DELETE FROM flow_proposals WHERE run_id=?', (run_id,))
+        update(db, run, 'ready')
     elif body['action'] == 'retry' and run['state'] == 'failed':
-        update(db, run, 'ready', retry=True)
+        db.execute('DELETE FROM flow_proposals WHERE run_id=?', (run_id,))
+        data = json.loads(run['data'])
+        if run['operation_id']:
+            data.setdefault('history', []).append(dict(kind='generate', result='失败',
+                                                       operation_id=run['operation_id'],
+                                                       replacements=data.pop('replacements', [])))
+        update(db, run, 'ready', retry=True, data=data)
     else:
         raise CliError('bad_param', '请核对流程状态与操作')
 
@@ -204,7 +239,7 @@ def _control(db, body):
 def execute(body):
     if not plugins.is_local_admin_context() or plugins.browser_session_revoked():
         raise CliError('forbidden', '请从本机管理员面板管理自动化')
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or not isinstance(body.get('action'), str):
         raise CliError('bad_param', '请提供流程操作')
     registry.validate_workflow_value(body)
     action = body.get('action')
@@ -224,6 +259,8 @@ def execute(body):
             _watch(db, body)
         else:
             with sqlite_util.immediate_tx(db):
+                if plugins.browser_session_revoked():
+                    raise CliError('forbidden', '管理员身份已变化')
                 if action == 'run':
                     start(db, _flow(db, body.get('flow_id')), body.get('run_id'), {})
                 elif action == 'archive':
@@ -268,7 +305,8 @@ def _step(db, run, stopping):
         if result is False:
             _wait(db, run, 'queue_busy')
             return
-    data.setdefault('history', []).append(dict(kind=step['kind'], result=result, operation_id=run['operation_id']))
+    data.setdefault('history', []).append(dict(kind=step['kind'], result=result, operation_id=run['operation_id'],
+                                               replacements=data.pop('replacements', [])))
     state = 'completed' if run['position'] + 1 == len(steps) else 'ready'
     update(db, run, state, data=data, advance=True)
 
