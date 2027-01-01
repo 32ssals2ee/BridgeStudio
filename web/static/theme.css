@@ -2,6 +2,9 @@
 :root {
   --r:15px;
   --r-sm:9px;
+  --ui-size:14px;
+  --ui-gap:8px;
+  --ui-pad:9px;
   --glass:color-mix(in srgb,var(--card) 88%,transparent);
   --frost:color-mix(in srgb,var(--panel) 92%,transparent);
   --rim:color-mix(in srgb,var(--line) 78%,transparent);
@@ -215,3 +218,41 @@ header .brand .mimi-mark {width:2.18em; height:1.55em}
   .mimi-sizes {gap:4px}
   .mimi-sizes span + svg {margin-left:4px}
 }
+
+/* Leave fixed-height navigation and virtual media rows on their measured geometry. */
+:root:is([data-appearance=custom],[data-appearance=preview]) body {
+  font-family:var(--ui-font); font-size:var(--ui-size);
+}
+:root:is([data-appearance=custom],[data-appearance=preview]) :is(.card,dialog,.panel) {
+  border-radius:var(--r);
+}
+:root:is([data-appearance=custom],[data-appearance=preview]) :is(.card,dialog,.panel) :is(.row,.chips,.actions) {
+  gap:var(--ui-gap);
+}
+:root:is([data-appearance=custom],[data-appearance=preview]) :is(.card,dialog,.panel) :is(.hint,label.f) {
+  font-size:var(--ui-size);
+}
+:root:is([data-appearance=custom],[data-appearance=preview]) :is(.card,dialog,.panel) :is(h2,summary) {
+  font-size:calc(var(--ui-size) + 2px);
+}
+:root:is([data-appearance=custom],[data-appearance=preview]) :is(.card,dialog,.panel) :where(button:not(.fieldHelp,.ico,.x),
+  input:not([type=radio],[type=checkbox],[type=range],[type=color]),select,textarea) {
+  font-family:var(--ui-font); font-size:var(--ui-size); padding-block:var(--ui-pad); border-radius:var(--r-sm);
+}
+#themeEditor {margin-top:20px; border-top:1px solid var(--line); padding-block:14px 0; min-width:0}
+#themeEditor .appearance-grid {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));
+  align-items:end; gap:var(--ui-gap); min-width:0; margin:0; padding:0; border:0;
+}
+#themeEditor label {display:grid; gap:5px; min-width:0; color:var(--fg)}
+#themeEditor .appearance-palette {grid-template-columns:repeat(auto-fit,minmax(min(128px,100%),1fr)); margin-top:18px}
+#themeEditor legend {padding:0; font-size:calc(var(--ui-size) + 1px); font-weight:600; margin-bottom:8px}
+#themeEditor .appearance-palette label {
+  display:flex; align-items:center; justify-content:space-between; border-radius:var(--r-sm); background:var(--field);
+  border:1px solid var(--line); padding:5px 6px 5px 10px; gap:4px; cursor:pointer; font-size:var(--ui-size);
+}
+#themeEditor input[type=color] {width:36px; height:30px; flex:none; cursor:pointer; padding:1px 3px}
+#themeEditor .appearance-actions {margin-top:14px; border-top:1px solid var(--line); padding-top:10px}
+#themeResult {color:var(--dim); margin-bottom:8px}
+#themeResult:empty {display:none}
+#themeResult.appearance-warning {color:var(--err)}
