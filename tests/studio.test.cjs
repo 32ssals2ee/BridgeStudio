@@ -96,11 +96,84 @@ test('test center uses the workflow negative slot and keeps an omitted positive 
   const custom=h.el('avoid');custom.dataset.k='avoid';custom.value='old';h.fields.push(custom);
   h.context.state.detail.negative_slot='avoid';
   h.context.state.detail.fields=[{key:'positive',type:'textarea'},{key:'avoid',type:'text'}];
+  Object.assign(h.context.state.detail.fields[1],{node:'1',input:'exclude'});
   h.context.document.querySelectorAll=s=>s==='#params [data-k]'?[custom]:[];
   h.deliver(ticket,{data:{type:'bridge.edit',ticket,negative:''}});
   assert.deepEqual(structuredClone(h.run('collectParams(true)')),{positive:'A',avoid:''});
   h.el('undoDraft').onclick();
   assert.equal(h.run('collectParams(true).avoid'),'old');
+});
+
+test('gallery fills the active custom or standard negative field and undoes the whole edit',()=>{
+  for(const key of ['avoid','negative']){
+    const h=editHarness(),detail=h.context.state.detail;
+    detail.prompt_slot='caption';
+    detail.fields=[{key:'caption',type:'text',node:'1',input:'text'},
+      {key,node:'1',input:'negative',type:'text'}];
+    if(key==='avoid')detail.negative_slot=key;
+    const target=h.el(key),seed=h.el('seed');
+    seed.dataset.k='seed';seed.value='777';h.fields.push(seed);
+    if(key==='avoid'){
+      target.dataset.k=key;h.fields.push(target);
+      h.el('negative').hidden=true;
+    }
+    target.value='previous';
+    h.context.document.querySelectorAll=s=>s==='#params [data-k]'?h.fields:[];
+    const params=()=>structuredClone(h.context.collectParams(true));
+    const before=params();
+    h.context.transferEdit({positive:'new words',negative:'new avoid',settings:{seed:'987'}});
+    assert.deepEqual(params(),{caption:'new words',[key]:'new avoid',seed:'987'});
+    assert.equal(h.nav.clicks,1);
+    h.el('undoDraft').onclick();
+    assert.deepEqual(params(),before);
+    h.context.transferEdit({positive:'new words',negative:''});
+    assert.deepEqual(params(),{...before,caption:'new words'});
+    h.context.transferEdit({positive:'',negative:'only negative'});
+    assert.deepEqual(params(),{...before,caption:'new words',[key]:'only negative'});
+  }
+});
+
+test('gallery validates the live variant and negative control before changing any other field or undo',()=>{
+  const h=editHarness(),detail=h.context.state.detail;
+  const mode=h.el('mode'),avoid=h.el('avoid'),seed=h.el('seed');
+  mode.dataset.k='mode';mode.value='dual';
+  avoid.dataset.k='avoid';avoid.value='before';
+  seed.dataset.k='seed';seed.value='777';
+  const field={key:'avoid',type:'textarea',node:'1',input:'exclude',variants:['dual'],targets:{dual:{node:'2'}}};
+  Object.assign(detail,{variant_field:'mode',negative_slot:'avoid'});
+  detail.fields.push(field,{key:'mode',type:'select'});
+  const controls=[avoid];
+  h.context.document.querySelectorAll=s=>s==='#params [data-k]'?[mode,seed]:s==='#promptParts [data-k]'?controls:[];
+  const send=()=>h.context.transferEdit({positive:'new',negative:'new avoid'});
+  let notice;
+  h.context.toast=text=>notice=text;
+  function rejected(){
+    notice='';send();
+    assert.match(notice,/反向/);
+    assert.equal(h.nav.clicks,0);
+    assert.equal(h.el('positive').value,'A');
+    assert.equal(h.el('negative').value,'old');
+    assert.equal(avoid.value,'before');
+    assert.equal(seed.value,'777');
+    assert.equal(h.el('undoDraft').disabled,true);
+  }
+  mode.value='solo';rejected();mode.value='dual';
+  avoid.hidden=true;rejected();avoid.hidden=false;
+  avoid.closest=()=>({});rejected();avoid.closest=()=>null;
+  avoid.disabled=true;rejected();avoid.disabled=false;
+  avoid.dataset.fixed='1';rejected();delete avoid.dataset.fixed;
+  controls.pop();rejected();controls.push(avoid);
+  for(const change of [{hidden:true},{virtual:true},{type:'seed'},{input:''}]){
+    const saved={...field};Object.assign(field,change);rejected();
+    for(const key of Object.keys(change))field[key]=saved[key];
+  }
+  for(const duplicate of [{...field,key:'other'},{...field,input:'different'}]){
+    detail.fields.push(duplicate);rejected();detail.fields.pop();
+  }
+  send();
+  assert.equal(h.nav.clicks,1);
+  assert.equal(h.context.collectParams().avoid,'new avoid');
+  assert.equal(h.el('negative').value,'old');
 });
 
 test('hidden, switched, navigated and expired edit messages cannot change draft, undo or tab',()=>{
