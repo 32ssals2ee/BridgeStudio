@@ -7,7 +7,7 @@
     ['素材','lora',['presets','prompts','tag_library','characters','intake','style','lora_hub','lora']],
     ['成品','gal',['gal','activity']],
     ['管理','gear',['set','stat','gallery','model_hub','civitai_hub','env_manager','node_manager','console']],
-    ['插件','panel',['$plugins','training','qqcollect','qqinbox']]
+    ['插件','panel',['$plugins']]
   ];
   const categories=new Map();
   for(const [title,,keys] of sets){
@@ -18,38 +18,36 @@
     gen:'创作台',creative_studio:'创作中心',previz:'构图预演',workflow:'工作流列表',toolflow:'工作流工具台',
     style:'参数配方',gal:'本地图库',tag_library:'素材中心',extractor:'测试中心',intake:'画风库',prompts:'提示词库',
     annotations:'收藏与标记',lora:'工作流默认 LoRA',lora_hub:'LoRA 模型库',civitai_hub:'Civitai',
-    qqcollect:'群聊采集器',qqinbox:'AstrBot 收件箱',queue:'任务中心',stat:'运行状态'
+    queue:'任务中心',stat:'运行状态'
   }));
-  const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',intake:'画风档案 参数配方 导入',prompts:'收藏提示词 例图 随机 重跑',gal:'收藏与标记 标签 筛选 排序 图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',qqcollect:'独立采集 QCE QQ',tag_library:'画师与图鉴 服装 姿势 场景 角色',extractor:'提示词工作台 抽取器 提示词提取 智能搭配 随机跑图 画风 衣橱 LoRA 底模 参数对照 AI 迭代 实验档案',lora:'默认 LoRA 与预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
+  const words={gen:'创作台 生成 参数 预设 拖入 导入 LoRA 权重',toolflow:'导入 预检 JSON 联动',intake:'画风档案 参数配方 导入',prompts:'收藏提示词 例图 随机 重跑',gal:'收藏与标记 标签 筛选 排序 图片 文件夹 对比 分享 全屏 快捷键',stat:'ComfyUI 日志 显存 启动',queue:'任务记忆 进度 中断',tag_library:'画师与图鉴 服装 姿势 场景 角色',extractor:'提示词工作台 抽取器 提示词提取 智能搭配 随机跑图 画风 衣橱 LoRA 底模 参数对照 AI 迭代 实验档案',lora:'默认 LoRA 与预设 权重',creative_studio:'AI 对话 小说 分镜 漫画'};
   words.set='开发者 主题 动效 联动 渲染 界面 插件 实例';
   words.$plugins='插件与账号 安装 启用 停用 卸载 第三方扩展';
-  words.qqinbox='QQ 群聊 AstrBot';
   words.workflow='登记 导入 配置';
   words.intake+=' 画风族 图片 例图 组合筛选 变种 对照生成';
   words.activity='创作日历 热力图 作品趋势 创作时段';
   words.characters='原创角色 OC 角色卡 人物 表情 服装 衣柜 形态';
-  const isTraining=cap=>cap?.plugin && /^training[.].+/.test(cap.name);
   const groupTitle=key=>categories.get(key)?.title||'插件';
-  function directory(records,query='',{capabilities=[],localAdmin=false}={}){
+  function pluginKind(item){
+    if(!item.optional)return '';
+    if(item.official===true)return '官方可选插件';
+    if(item.official===false)return '第三方可选插件';
+    return '可选插件';
+  }
+  function directory(records,query='',{localAdmin=false}={}){
     const ids=new Set(records.filter(x=>!x.hidden&&!x.button?.hidden).map(x=>x.key));
     const search=query.trim().toLowerCase();
-    const providers=new Set();
-    if(localAdmin===true){
-      for(const cap of capabilities)if(isTraining(cap))providers.add(cap.plugin);
-    }
     const groups=new Map(sets.map(([title,icon])=>[title,{title,icon,list:[]}]));
     for(const item of records){
       const {key}=item;
       if(item.hidden||key==='annotations'||(key==='style'&&ids.has('intake')))continue;
-      if(localAdmin!==true&&['characters','qqcollect','qqinbox','$plugins'].includes(key))continue;
+      if(localAdmin!==true&&(item.local_admin_only || ['characters','$plugins'].includes(key)))continue;
       // The workflow default remains searchable when no editable LoRA is selected.
       if(item.button?.hidden&&!(search&&key==='lora'))continue;
       if(!search&&key==='previz'&&ids.has('creative_studio'))continue;
-      const training=providers.has(key.split('.')[0]);
-      if(key==='training'&&!training)continue;
       const title=groupTitle(key);
       if(search){
-        const terms=[title,item.title,names.get(key),key,words[key],training&&title==='插件'?'LoRA 炼制 打标 第三方可选插件':''].join(' ');
+        const terms=[title,item.title,names.get(key),key,words[key],item.keywords,pluginKind(item)].join(' ');
         if(!terms.toLowerCase().includes(search))continue;
       }
       groups.get(title).list.push(item);
@@ -66,8 +64,8 @@
     svg.setAttribute('class','ico');svg.setAttribute('aria-hidden','true');use.setAttribute('href',name==='search'?'#st-search':'#bi-'+name);svg.append(use);return svg;
   };
   let nav,list,search,menu,phone,expanded='',searchOpen=false,options=[],current;
-  let snapshot, localAdmin=false, capabilities=[];
-  const groups=query=>directory(options,query,{capabilities,localAdmin});
+  let snapshot, localAdmin=false;
+  const groups=query=>directory(options,query,{localAdmin});
   const compactNav=root.matchMedia('(max-width:900px)');
   const small=()=>compactNav.matches;
   const expandable=group=>group.list.length>1||group.title==='插件';
@@ -217,7 +215,7 @@
       for(const x of group.list){
         const b=node('button','toolEntry',names.get(x.key)||x.title);
         b.title=x.title;b.dataset.key=x.key;
-        if(x.key==='training')b.append(node('small','toolKind','第三方可选插件'));
+        if(x.optional)b.append(node('small','toolKind',pluginKind(x)));
         if(x.key===current){b.classList.add('chosen');b.setAttribute('aria-current','page');}
         b.onclick=()=>choose(x);
         content.append(b);
@@ -251,22 +249,8 @@
       (target||fallback)?.focus();
     }
   }
-  async function discover(panels){
-    try{
-      const result=await api('/api/capabilities');
-      if(panels!==snapshot||!localAdmin)return;
-      if(!Array.isArray(result.capabilities))throw Error('能力列表格式错误');
-      capabilities=result.capabilities.filter(isTraining);
-      root.MediaShelf?.trainingAvailable?.(capabilities.some(cap=>cap.plugin==='training'&&cap.name==='training.status'));
-    }catch(error){
-      if(panels===snapshot&&localAdmin)toast('插件能力读取失败：'+error.message);
-      return;
-    }
-    if(capabilities.length)refreshTabs();
-  }
   function updateOptions(panels,local){
-    snapshot=panels;localAdmin=local;capabilities=[];
-    root.MediaShelf?.trainingAvailable?.(false);
+    snapshot=panels;localAdmin=local;
     root.dispatchEvent?.(new CustomEvent('shelf:access'));
     nav.querySelector('button[data-tab="activity"]').hidden=!local;
     options=Array.from(nav.querySelectorAll('button[data-tab]'),b=>({key:b.dataset.tab,tab:b.dataset.tab,title:b.textContent.trim(),button:b}));
@@ -276,7 +260,7 @@
     }
     for(const p of panels){
       if(p.hidden||((p.id==='creative_studio'||p.id==='gallery')&&!local))continue;
-      options.push({key:p.id,title:p.title});
+      options.push({key:p.id,title:p.title,keywords:p.keywords,optional:p.optional,official:p.official,local_admin_only:p.local_admin_only});
       if(p.id==='creative_studio' && local)options.push({key:'characters',title:'角色库'});
       if(p.id==='intake')options.push({key:'prompts',title:'提示词库'});
     }
@@ -294,7 +278,6 @@
       const id=button.dataset.panelOpen;
       button.hidden=!ids.has(id)||(id==='creative_studio'&&!local);
     }
-    if(local&&panels.length)discover(panels);
   }
   function selectRoute(active){
     const previous=current;

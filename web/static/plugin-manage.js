@@ -18,6 +18,7 @@
     diagnosticError: '',
     loading: false,
     busy: false,
+    stopping: null,
     lastFocus: null,
     pendingFocus: null
   };
@@ -82,26 +83,50 @@
     return lines;
   }
 
+  const labels = {
+    running:'运行中', loaded:'已加载', disabled:'已禁用', stopping:'停止中', removed:'已卸载',
+    faulted:'故障', quarantined:'已隔离', waiting:'等待服务', blocked:'依赖阻塞', rejected:'包被拒',
+    incompatible:'不兼容', fallback:'旧版运行中（重载失败）', close_failed:'停止失败'
+  };
+  function lifecycle(item) {
+    if (state.stopping === item || item.lifecycle === 'stopping') return 'stopping';
+    if (item.status === 'removed') return 'removed';
+    if (item.close_failed) return 'close_failed';
+    if (item.fallback) return 'fallback';
+    if (item.fault || item.worker?.disabled || item.reason === 'worker') return 'quarantined';
+    if (item.reason === 'version' || item.compatible === false) return 'incompatible';
+    if (item.reason === 'manifest') return 'rejected';
+    if (item.reason === 'dependency') return 'blocked';
+    if (item.reason === 'service') return 'waiting';
+    if (item.lifecycle === 'running' || item.lifecycle === 'loaded') return item.worker?.active > 0 ? 'running' : 'loaded';
+    if (item.lifecycle && Object.hasOwn(labels,item.lifecycle)) return item.lifecycle;
+    if (item.status === 'disabled') return 'disabled';
+    if (item.status === 'loaded') return item.worker?.active > 0 ? 'running' : 'loaded';
+    return 'faulted';
+  }
+  function reasonText(item) {
+    const missing = (item.dependencies || []).filter(dep => dep.available === false);
+    const reasons = missing.map(dep => (dep.required === false ? '可选服务不可用' : '缺少必需服务') + ' · ' +
+      [dep.provider,dep.capability,dep.version].filter(Boolean).join(' / '));
+    if (item.error) reasons.unshift(item.error);
+    if (item.fault) reasons.push([item.fault.stage,item.fault.code].filter(Boolean).join(' · '));
+    if (reasons.length) return reasons.join('；');
+    return {
+      rejected:'请核对插件包来源、文件完整性和清单', incompatible:'请更换与当前宿主兼容的版本',
+      waiting:'服务尚未就绪，恢复后可手动重试', blocked:'请先恢复必需依赖',
+      quarantined:'插件进程异常，修复后可手动重试', faulted:'请查看插件日志，修复后重试',
+      stopping:'正在回收插件资源', disabled:'手动启用后可用'
+    }[lifecycle(item)] || '';
+  }
   function needsAttention(item) {
-    return item.status === 'error' || item.error || item.fault || item.fallback || item.close_failed ||
-      item.compatible === false || item.dependencies?.some(dep => dep.required && !dep.available);
+    return item.error || item.degraded || !['running','loaded','disabled','removed','stopping'].includes(lifecycle(item)) ||
+      item.dependencies?.some(dep => dep.required && !dep.available);
   }
-
-  function statusLabel(item) {
-    if (item.status === 'removed') return '已卸载';
-    if (item.fault) return '故障停用';
-    if (item.status === 'disabled') return '已关闭';
-    if (item.status === 'loaded') {
-      if (item.close_failed) return '停止失败';
-      if (item.fallback) return '旧版运行中（重载失败）';
-      return '已加载';
-    }
-    return '加载失败';
-  }
+  function statusLabel(item) { return labels[lifecycle(item)]; }
 
   function statusClass(item) {
     if (needsAttention(item)) return 'pm-error';
-    return item.status === 'loaded' ? 'pm-loaded' : 'pm-disabled';
+    return ['running','loaded'].includes(lifecycle(item)) ? 'pm-loaded' : 'pm-disabled';
   }
 
   function openExternal(url) {
@@ -122,6 +147,7 @@
       if (btn.disabled) return;
       if (action === 'view') return showDetail(item, btn);
       if (action === 'homepage') return openExternal(item.homepage);
+      if (action === 'settings') return showSettings(item);
       runAction(action, item);
     };
     return btn;
@@ -195,7 +221,7 @@
         ? state.missingCore.filter(id => !state.catalog.some(item => item.id === id)) : [];
       if (!state.localAdmin) {
         state.diagnosticError = '';
-        for (var id of ['pluginLogBox', 'pluginDiagHint']) {
+        for (var id of ['pluginLogBox', 'pluginDiagHint', 'pluginSettingsBox']) {
           var element = byId(id);
           if (element) element.textContent = '';
         }
@@ -218,12 +244,13 @@
 
   function load() {
     if (state.busy || state.loading) return Promise.resolve(false);
-    return reloadCatalog().then(function (ok) {
-      if (ok) {
+    return refreshCatalog().then(function (snapshot) {
+      if (snapshot) {
+        if (Array.isArray(snapshot.panels)) window.agentBridgePanels?.refresh?.(snapshot);
         try { refreshPluginLogs(); } catch (e) { /* 日志面板可选 */ }
         try { loadPluginSettings(); } catch (e) { /* 设置面板可选 */ }
       }
-      return ok;
+      return !!snapshot;
     });
   }
 
@@ -234,9 +261,10 @@
   async function refreshAfterChange(packageChanged) {
     // 启停后只取一次目录。共享本轮结果，独立刷新仍会重新查询。
     var snapshot = await refreshCatalog();
-    if (snapshot && packageChanged) {
-      loadPluginSettings();
-      refreshPluginLogs();
+    if (snapshot) {
+      if (packageChanged || state.catalog.some(item => item.settings_count)) loadPluginSettings();
+      else if (byId('pluginSettingsBox')) byId('pluginSettingsBox').textContent = '';
+      if (packageChanged) refreshPluginLogs();
     }
     // 两个视图互相独立，任一个刷新失败都不影响管理结果。
     await Promise.allSettled([
@@ -274,6 +302,7 @@
       body.sha256 = item.sha256;
       body.upgrade = item.update === true;
     }
+    if (action === 'disable' || action === 'uninstall') state.stopping = item;
     setBusy(true);
     try {
       var res = await api('/api/plugins/' + action, { method: 'POST', body: JSON.stringify(body) });
@@ -294,8 +323,9 @@
       await refreshAfterChange(!!packageAction);
     } catch (e) {
       toast(e && e.message ? e.message : String(e));
-      await reloadCatalog();
+      await refreshAfterChange(false);
     } finally {
+      state.stopping = null;
       state.pendingFocus = { itemId: item.id, action: action };
       setBusy(false);
     }
@@ -342,6 +372,7 @@
     appendKV(body, '兼容性', compatibility(item));
     if (item.previous_version) appendKV(body, '上个版本', item.previous_version);
     appendKV(body, '状态', statusLabel(item));
+    if (reasonText(item)) appendKV(body, '原因', reasonText(item));
     appendKV(body, '简介', item.description || item.summary || '（无简介）');
     appendKV(body, '作者', item.author || '—');
     appendKV(body, '分组', isCore(item) ? '核心底座模块' : '扩展工作台');
@@ -372,14 +403,13 @@
         (w.disabled ? '已停用' : '活跃 ' + w.active + '/' + w.max_concurrency) + ' · 连续失败 ' + (w.failures || 0) + ' 次');
     }
     if (item.fault) appendKV(body, '故障阶段与代码', item.fault.stage + ' · ' + item.fault.code);
-    if (item.error) appendKV(body, '错误', item.error);
     var perm = item.permissions;
     if (perm && typeof perm === 'object') {
       appendKV(body, '权限', permissionText(perm));
     }
     if (item.permission_warning) appendKV(body, '权限提醒', item.permission_warning);
     if (item.settings_count) appendKV(body, '声明式设置', item.settings_count + ' 项');
-    if (!isCore(item) && item.status !== 'removed' && state.localAdmin) {
+    if (!isCore(item) && !['removed','stopping'].includes(lifecycle(item)) && state.localAdmin) {
       var archive = '卸载并归档私有数据';
       body.appendChild(actionButton(archive, archive + ' ' + nameOf(item), 'danger expert-only', 'archive', item));
     }
@@ -407,7 +437,8 @@
     main.appendChild(badge);
     row.appendChild(main);
     if (item.summary) row.appendChild(node('div', 'plugin-manage-desc hint', item.summary));
-    if (item.error) row.appendChild(node('div', 'plugin-manage-error', item.error));
+    const phase = lifecycle(item), reason = reasonText(item);
+    if (reason) row.appendChild(node('div', needsAttention(item) ? 'plugin-manage-error' : 'hint', reason));
     if (isCore(item) && item.status === 'error') {
       row.appendChild(node('div', 'hint', '请查看错误，排除故障后点「重试」。缺少程序文件时，请备份资料并修复主程序。'));
     }
@@ -417,15 +448,20 @@
     var actions = node('div', 'plugin-manage-actions');
     var nm = nameOf(item);
     actions.appendChild(actionButton('查看', '查看 ' + nm, '', 'view', item));
-    if (item.status === 'removed') {
+    if (phase === 'stopping') {
+      row.appendChild(actions);
+      return row;
+    }
+    if (item.settings_count && item.status === 'loaded') actions.appendChild(actionButton('设置', '设置 ' + nm, '', 'settings', item));
+    if (phase === 'removed') {
       if (item.can_restore && !isCore(item)) actions.appendChild(actionButton('装回', '装回 ' + nm, 'primary', 'restore', item));
-    } else if (item.status === 'disabled' && !item.fault) {
+    } else if (phase === 'disabled') {
       actions.appendChild(actionButton('启用', '启用 ' + nm, 'primary', 'enable', item));
-    } else if (item.status === 'loaded') {
+    } else if (['loaded','running','fallback','close_failed'].includes(phase)) {
       if (item.close_failed && !isCore(item)) actions.appendChild(actionButton('重试关闭', '重试关闭 ' + nm, 'danger', 'disable', item));
       else if (item.fallback) actions.appendChild(actionButton('重试加载', '重试加载 ' + nm, 'primary', 'enable', item));
       else actions.appendChild(actionButton('重载', '重载 ' + nm, '', 'reload', item));
-    } else {
+    } else if (!['rejected','incompatible'].includes(phase)) {
       actions.appendChild(actionButton('重试', '重试 ' + nm, 'primary', 'enable', item));
     }
     if (!isCore(item) && item.status !== 'removed') {
@@ -447,7 +483,8 @@
     var versions = 'v' + item.version;
     if (item.update && installed?.version) versions = 'v' + installed.version + ' → ' + versions;
     main.appendChild(node('span', 'plugin-manage-name', item.id));
-    main.appendChild(node('span', 'hint', versions + ' · ' + (item.official ? '官方扩展 ID' : '社区扩展')));
+    const origin = item.official === true ? '官方扩展 ID' : item.official === false ? '社区扩展' : '来源未记录';
+    main.appendChild(node('span', 'hint', versions + ' · ' + origin));
     main.appendChild(node('span', item.compatible ? 'pm-badge pm-loaded' : 'pm-badge pm-error', compatibility(item)));
     row.appendChild(main);
     if (item.metadata_error) row.appendChild(node('div', 'plugin-manage-error', item.metadata_error));
@@ -511,11 +548,12 @@
       } else {
         var loaded = 0, disabled = 0, error = 0;
         state.catalog.forEach(function (it) {
-          if (it.status === 'loaded') loaded += 1;
-          else if (it.status === 'disabled') disabled += 1;
-          else if (it.status !== 'removed') error += 1;
+          const phase = lifecycle(it);
+          if (['loaded','running','fallback'].includes(phase)) loaded += 1;
+          else if (phase === 'disabled') disabled += 1;
+          else if (phase !== 'removed' && phase !== 'stopping') error += 1;
         });
-        var base = '已加载 ' + loaded + ' · 已关闭 ' + disabled + ' · 加载失败 ' + error;
+        var base = '已加载 ' + loaded + ' · 已禁用 ' + disabled + ' · 加载失败 ' + error;
         if (!state.localAdmin) base += '。当前会话只读，仅本机管理员可管理插件。';
         hint.textContent = base;
       }
@@ -548,7 +586,7 @@
     }
     var items = entries.filter(function (item) {
       if (!term) return true;
-      return [item.name, item.id, item.summary, item.description].join(' ').toLowerCase().indexOf(term) >= 0;
+      return [item.name, item.id, item.summary, item.description, statusLabel(item), reasonText(item)].join(' ').toLowerCase().indexOf(term) >= 0;
     });
     if (!items.length) {
       state.pendingFocus = null;
@@ -654,18 +692,35 @@
     });
   }
 
+  let settingsRead;
+  async function showSettings(item) {
+    if (writesBlocked() || !state.catalog.includes(item)) return;
+    await settingsRead;
+    if (writesBlocked() || !state.catalog.includes(item)) return;
+    const entry = Array.from(byId('pluginSettingsBox')?.children || []).find(row => row.dataset.pluginId === item.id);
+    if (!entry) return toast('设置暂不可用，请刷新插件列表');
+    entry.scrollIntoView?.({block:'center'});
+    entry.focus({preventScroll:true});
+  }
+
   function loadPluginSettings() {
     var box = byId('pluginSettingsBox');
     if (!box || !state.localAdmin) return;
-    api('/api/plugin-settings', { timeout: 6000 }).then(function (data) {
-      if (!data || !Array.isArray(data.plugins)) return;
-      while (box.firstChild) box.removeChild(box.firstChild);
+    const catalog = state.catalog;
+    const current = () => state.localAdmin && catalog === state.catalog;
+    box.textContent = '读取设置中…';
+    settingsRead = api('/api/plugin-settings', { timeout: 6000 }).then(function (data) {
+      if (!current()) return;
+      if (!Array.isArray(data?.plugins)) throw Error('设置列表格式无效');
+      box.textContent = '';
       if (!data.plugins.length) {
         box.appendChild(node('div', 'hint', '当前没有插件声明 settings。'));
         return;
       }
       data.plugins.forEach(function (plugin) {
         var wrap = node('div', 'plugin-settings-item');
+        wrap.dataset.pluginId = plugin.id;
+        wrap.tabIndex = -1;
         wrap.appendChild(node('strong', '', (plugin.name || plugin.id) + '（' + plugin.id + '）'));
         var inputs = {};
         (plugin.schema || []).forEach(function (field) {
@@ -693,6 +748,7 @@
             }
             input.value = plugin.values[field.id] != null ? String(plugin.values[field.id]) : '';
           }
+          input.setAttribute('aria-label', field.label || field.id);
           line.appendChild(input);
           if (field.description) line.appendChild(node('div', 'hint', field.description));
           if (field.warning) line.appendChild(node('div', 'ps-warning', field.warning));
@@ -701,6 +757,7 @@
         });
         var save = node('button', 'primary', '保存设置'); save.type = 'button';
         save.onclick = async function () {
+          if (!current() || writesBlocked() || save.disabled) return;
           save.disabled = true;
           var values = {};
           Object.keys(inputs).forEach(function (key) {
@@ -721,7 +778,7 @@
         box.appendChild(wrap);
       });
     }).catch(function (e) {
-      box.textContent = '读取插件设置失败：' + (e && e.message ? e.message : String(e));
+      if (current()) box.textContent = '读取插件设置失败：' + (e && e.message ? e.message : String(e));
     });
   }
 
