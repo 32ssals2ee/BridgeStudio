@@ -51,7 +51,7 @@ def _begin(ctx, request):
     ctx.store.values = request['store']
     ctx.store.changes = {}
     ctx.settings.values = request['settings']
-    if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+    if permissions.is_process_panel(ctx.manifest):
         ctx._sdk.update(request['panel'])
 
 
@@ -67,19 +67,17 @@ def load(init):
         if not private.resolve().is_relative_to(root):
             raise ValueError('deps 不能指向插件目录外')
         sys.path.insert(0, str(private))
-    perms = permissions.validate_permissions(init['manifest'].get('permissions'), root.name)
+    panel = permissions.is_process_panel(init['manifest'])
+    perms = permissions.validate_permissions(init['manifest'].get('permissions'), root.name, panel=panel)
     ctx = plugins.PluginContext(root.name, root, init['manifest'], permissions_decl=perms)
     ctx._private_root = Path(init['private'])
     ctx.store = PendingStore(ctx)
     ctx.settings = Settings()
-    if root.name in permissions.OFFICIAL_PANELS:
-        from agentbridge.worker_panel import PanelContext
-        ctx._sdk = PanelContext(ctx)
+    if panel:
+        from agentbridge import worker_panel
+        ctx._sdk = worker_panel.PanelContext(ctx)
         os.environ['USERPROFILE' if os.name == 'nt' else 'HOME'] = init['home']
-        # 只复用内置的无状态解析器，私有数据、接收器与第三方依赖留在面板进程。
-        intake = Path(init['host_root']) / 'plugins' / 'intake'
-        if intake.is_dir() and intake.resolve() == intake:
-            sys.path.append(str(intake))
+        worker_panel.init_dependencies(ctx, Path(init['host_root']))
     else:
         ctx._sdk = sdk.Context(ctx)
     _begin(ctx, init)
@@ -127,7 +125,7 @@ def handle(ctx, routes, request, reader, writer):
             ctx._sdk._temp = Path(scratch)
             ctx._sdk._request = call_host
             result = dispatch(ctx, routes, request)
-            if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+            if permissions.is_process_panel(ctx.manifest):
                 from agentbridge import worker_panel
                 if worker_panel.media_route(ctx.manifest, request['target']):
                     result = worker_panel.pack_image(result)
@@ -171,7 +169,7 @@ def main():
         writer.write(ready)
         writer.flush()
         ctx._frame_limit = MAX_FRAME
-        if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+        if permissions.is_process_panel(ctx.manifest):
             from agentbridge import worker_panel
             ctx._frame_limit = worker_panel.MAX_FRAME
         try:
@@ -187,7 +185,7 @@ def main():
                 writer.flush()
                 del request, line, frame
         finally:
-            if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+            if permissions.is_process_panel(ctx.manifest):
                 plugins._retire(ctx)
 
 
