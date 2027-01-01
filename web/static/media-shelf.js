@@ -727,15 +727,20 @@
     catch(e) { status(message(e),true); }
   };
   const markSwitches = {marked:'shelfMarked', tagged:'shelfTagged', noted:'shelfNoted'};
-  const choices = {color:'shelfColor', tone:'shelfTone', match:'shelfMatch', sort:'shelfSort'};
+  const choices = {color:'shelfColor', tone:'shelfTone', match:'shelfMatch', sort:'shelfSort', missing:'shelfMissing'};
   const pressed = id => el(id).getAttribute('aria-pressed') === 'true';
   for (const id of ['shelfMeta', ...Object.values(markSwitches)]) {
     el(id).onclick = () => {
+      if (id === 'shelfMeta' && !pressed(id) && el('shelfMissing').value !== 'positive') el('shelfMissing').value = '';
       el(id).setAttribute('aria-pressed', String(!pressed(id)));
       return load(true);
     };
   }
-  for (const id of Object.values(choices)) el(id).onchange = () => load(true);
+  for (const id of Object.values(choices)) el(id).onchange = () => {
+    if (id !== 'shelfMissing') return load(true);
+    if (['pending','unrecognized'].includes(el(id).value)) el('shelfMeta').setAttribute('aria-pressed','false');
+    return refreshMetadata();
+  };
   el('shelfClassify').onclick = () => {
     const panel = el('shelfCriteria');
     panel.hidden = !panel.hidden;
@@ -800,7 +805,10 @@
   function endPage() {
     snapshot = ''; more = false; el('more').hidden = true;
   }
-  async function load(reset = true, preferred, prepend = false) {
+  function refreshMetadata(options = {}) {
+    return load(true, undefined, false, {snapshot, ...options});
+  }
+  async function load(reset = true, preferred, prepend = false, refresh = {}) {
     if (legacy) return false;
     // A filter can change before its debounced search fires.
     if (!reset && filterKey !== JSON.stringify([trash, filters()])) reset = true;
@@ -859,9 +867,13 @@
         {...filter, offset:reset ? start : pageStart,
           limit:anchor?.index >= limit ? limit * 3 : pageSize, ...(!reset && snapshot ? {snapshot} : {})};
       const budget = indexLimit(true);
+      if (!trash && !target && refresh.snapshot && original === (filter.scope || '*')) args.snapshot = refresh.snapshot;
       if (!trash && budget < 64) args.index_batch = budget;
-      // Recheck the page boundary when another batch may have filled gaps in the color index.
-      const overlap = !reset && !prepend && args.tone && args.offset > 0;
+      // Keep membership stable between pages. Only a deliberate build drains the pending view.
+      if (refresh.edited || (args.missing && (!reset || args.missing === 'pending'))) args.index_batch = 0;
+      if (!trash && refresh.build) args.index_batch = Math.min(64, budget);
+      // Another request can change membership between pages of a metadata or color filter.
+      const overlap = !reset && !prepend && (args.tone || args.missing) && args.offset > 0;
       const query = overlap ? {...args, offset:offset - 1, limit:limit + 1} : args;
       let data = await read(trash ? 'trash' : 'list', query, signal);
       if (start && !signal.aborted && data?.count <= start && data.snapshot) {
@@ -870,7 +882,7 @@
       }
       // Bound the wait even when a rare color is missing from a large catalog.
       let previous = Infinity;
-      for (let batches = 1; batches < 4 && reset && !trash && args.tone && data.snapshot; batches++) {
+      for (let batches = 1; batches < 4 && reset && !trash && args.tone && !args.missing && data.snapshot; batches++) {
         if (indexLimit() < 64 || data.count >= limit || !(data.pending > 0 && data.pending < previous) || signal.aborted || !active()) break;
         previous = data.pending;
         status('正在分析画面主色 · 剩余 ' + previous + ' 张');
@@ -904,7 +916,7 @@
         snapshot = !trash && !target && typeof data.snapshot === 'string' ? data.snapshot : '';
       }
       annotations = !trash && data.annotations !== false;
-      const criteria = ['tag','meta','noted','color','tone','sort','family'].filter(key => filter[key]);
+      const criteria = ['tag','meta','missing','noted','color','tone','sort','family'].filter(key => filter[key]);
       el('shelfClassify').textContent = '分类与筛选' + (criteria.length ? ' · ' + criteria.length : '') + ' ▾';
       el('shelfNotes').hidden = !annotations;
       for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch']) {
@@ -944,6 +956,7 @@
     } catch (err) {
       if (signal.aborted) return true;
       if (!trash && /快照|snapshot|stale|重新加载|已过期/i.test(message(err))) {
+        if (refresh.snapshot) return load(true, undefined, false, {...refresh, snapshot:''});
         endPage(); status('图库快照已失效，请刷新图库后再继续。', true); return true;
       }
       if (!initialized && !locating && (!sources.length || /not.found|404|不可用|没有这个路由|forbidden|权限|只读|管理员/i.test(message(err)))) {
@@ -1212,12 +1225,14 @@
     const body = ref(item);
     for (const k of ['positive','negative']) body[k] = !clear && el('shelf-override-' + k).checked ? el('shelf-manual-' + k).value : null;
     const turn = session;
+    let saved = false;
     busy = true; syncSelection(); el('shelfEditFields').disabled = true;
     try {
       const data = await post(base + 'edit', body);
       if (!versioned(data) || key(data) !== key(item)) throw Error('返回的作品不匹配，请刷新后核对。');
       manualDrafts.delete(manualKey(item));
       Object.assign(item, data);
+      saved = true;
       if (session === turn && current === item) {
         renderFields(item); detailStatus(clear ? '已恢复自动值' : '补录已保存');
       }
@@ -1226,7 +1241,8 @@
       else status(message(err), true);
     } finally {
       busy = false; syncSelection(); el('shelfEditFields').disabled = false;
-      if (refreshDue && active()) load(true);
+      if (active() && refreshDue) await load(true);
+      else if (active() && saved && (filters().missing || filters().q)) await refreshMetadata({edited:true});
     }
   }
   async function copy(value) {
@@ -1753,7 +1769,7 @@
   el('shelfSourceRemove').onclick = () => changeSource('remove');
   el('shelfTag').oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
   el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
-  el('shelfPendingBuild').onclick = () => load(true);
+  el('shelfPendingBuild').onclick = () => refreshMetadata({build:true});
   let densityFrame;
   el('shelfDensity').oninput = e => {
     const width = e.target.value + 'px';

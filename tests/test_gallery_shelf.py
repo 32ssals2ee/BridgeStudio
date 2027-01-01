@@ -450,6 +450,50 @@ class GalleryShelfTests(unittest.TestCase):
             self.assertEqual(clean.getpixel((60,25)), (120,130,140,0))
             self.assertTrue(all(clean.getpixel((i//32,i%32))[-1] == 255 for i in range(120)))
 
+    def test_missing_metadata_distinguishes_pending_auto_and_manual(self):
+        plain = self.src.with_name('plain.png')
+        Image.new('RGB', (40, 40), 'pink').save(plain)
+        page = self.get('list', kind='image', missing='pending')
+        self.assertEqual((page['count'], page['pending']), (2, 2))
+        opts = dict(kind='image', index_batch=0, snapshot=page['snapshot'])
+        for missing in ('positive', 'unrecognized'):
+            self.assertEqual(self.get('list', missing=missing, **opts)['count'], 0)
+        self.assertEqual(self.get('list', missing='pending', index_batch=2, kind='image')['count'], 0)
+        no_source, = self.get('list', missing='unrecognized', **opts)['items']
+        self.assertEqual(no_source['name'], plain.name)
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 1)
+        self.post('edit', **ref(no_source), positive='sky', negative='')
+        self.assertEqual(self.get('list', missing='positive', **opts)['count'], 0)
+        self.assertEqual(self.get('list', missing='unrecognized', q='sky', **opts)['count'], 1)
+        known, = self.get('list', meta=1, **opts)['items']
+        for value in ('', ' 　\n', ' ' * 325 + 'text', None):
+            self.post('edit', **ref(known), positive=value)
+            count = self.get('list', meta=1, missing='positive', **opts)['count']
+            self.assertEqual(count, int(value is not None and not value.strip()))
+        with self.assertRaises(CliError):
+            self.get('list', missing='negative')
+
+    def test_missing_filter_scopes_paging_and_replacement(self):
+        for folder in ('night', 'night/deep', 'nightfall'):
+            (self.output / folder).mkdir(exist_ok=True)
+            for i in range(3):
+                Image.new('RGB', (32, 32), 'red').save(self.output / folder / f'sun-{i}.png')
+        scope = self.first()['scope']
+        opts = dict(scope=scope, folder='night', missing='unrecognized', limit=2, sort='folder')
+        first = self.get('list', **opts)
+        self.assertEqual(first['count'], 6)
+        pages = [first] + [self.get('list', **opts, offset=i, snapshot=first['snapshot']) for i in (2, 4)]
+        self.assertEqual([(p['count'], p['more']) for p in pages], [(6, True), (6, True), (6, False)])
+        names = {r['relative'] for p in pages for r in p['items']}
+        self.assertEqual(len(names), 6)
+        self.assertTrue(all(name.startswith('night/') for name in names))
+        item = first['items'][0]
+        self.post('batch', action='favorite', items=[ref(item)], enabled=True)
+        self.assertEqual(self.get('list', **opts, fav=1, q='sun')['count'], 1)
+        picture(self.output / item['relative'], 'new version')
+        self.assertEqual(self.get('list', **opts, index_batch=0)['count'], 5)
+        self.assertEqual(self.get('list', scope=scope, folder='night', missing='pending')['count'], 1)
+
     def test_folder_and_json_filters(self):
         obj = dict(positive='云'*1_000_000, negative='雾'*1_000_000, model='krea_2.safetensors', settings={'seed':123})
         (self.output/'night'/'prompt.json').write_text(json.dumps(obj))

@@ -353,6 +353,7 @@ def _decorate(row, default, favorite, marks, auto, manual, *, full=False):
 # Cache identity includes the file generation. A manual-only row is not parsed.
 _PENDING = "(m.parser IS NOT :parser OR m.auto IS NULL OR m.auto = '')"
 _TONE_PENDING = f"({_PENDING} OR NULLIF(t.tone, '') IS NULL)"
+_HAS_SOURCE = "coalesce(json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END,'$.source'),'')<>''"
 _SORTS = {
     'recent': ' ORDER BY i.mtime DESC, i.scope, i.relative',
     'oldest': ' ORDER BY i.mtime, i.scope, i.relative',
@@ -427,8 +428,19 @@ def _read_page(db, candidates, args, star, marks, family, meta_only):
         db.create_function('family_matches', 1, matches)
         visible.append('family_matches(m.auto)')
     if meta_only or args['kind'] not in ('image', 'video'):
-        known = "coalesce(json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END,'$.source'),'')<>''"
-        visible.append(known if meta_only else "(i.kind!='json' OR " + known + ")")
+        visible.append(_HAS_SOURCE if meta_only else "(i.kind!='json' OR " + _HAS_SOURCE + ")")
+    if args['missing'] == 'pending':
+        visible.append(_PENDING)
+    elif args['missing']:
+        visible.append('NOT ' + _PENDING)
+        if args['missing'] == 'unrecognized':
+            visible.append('NOT (' + _HAS_SOURCE + ')')
+        else:
+            # Only null inherits. Check the complete value before truncating the page preview.
+            db.create_function('blank_prompt', 1, lambda value: not str(value or '').strip())
+            visible.append("""blank_prompt(coalesce(
+                json_extract(CASE WHEN json_valid(m.manual) THEN m.manual END, '$.positive'),
+                json_extract(CASE WHEN json_valid(m.auto) THEN m.auto END, '$.positive')))""")
     term = args['term']
     condition = ' AND '.join(visible)
     total = 'COUNT(*)' if term or not condition else f'COUNT(CASE WHEN {condition} THEN 1 END)'
@@ -512,8 +524,13 @@ def listing(q):
     require(tone in ('', 'gray', 'black', 'white', *_HUES))
     require(family in ('', 'NAI', 'NAI 4.5', 'NAI 5', 'Anima', 'MOSS', 'K2'))
     meta_only = q.get('meta') == '1'
+    missing = q.get('missing', '')
+    require(missing in ('', 'pending', 'unrecognized', 'positive'))
     limit = number(q.get('limit', '48'), 1, 200)
     offset = number(q.get('offset', '0'), 0, 1000000)
+    # Do not consume the pending view or move matches across a page boundary.
+    if missing and (missing == 'pending' or offset) and 'index_batch' not in q:
+        batch = 0
     term = text(q.get('q', ''), 256).strip().casefold()
     tag = _mark_filter(q)
     sort = q.get('sort', 'recent')
@@ -536,7 +553,7 @@ def listing(q):
         default = next(src for src in sources.values() if src.default)
         favorites = gallery.load_fav() if not scope or scope == default.scope else set()
         args = dict(snapshot=snapshot_id, scope=scope, kind=kind, tone=tone, file=exact, parser=PARSER_VERSION,
-                    offset=offset, limit=limit, index_batch=batch, term=term, default_scope=default.scope,
+                    offset=offset, limit=limit, index_batch=batch, term=term, missing=missing, default_scope=default.scope,
                     lora=text(q.get('lora', ''), 512).casefold(), members=members)
         db.execute('ATTACH DATABASE ? AS catalog', (str(index),))
         db.create_function('output_star', 1, lambda rel: bool(favorites) and str(default.root / rel) in favorites)
@@ -569,7 +586,7 @@ def listing(q):
                 folder_media_count += media_count
                 if child:
                     children.append(dict(name=child, count=count))
-            if not (dates or term or tag or favorite_only or family or meta_only or kind or tone):
+            if not (dates or term or tag or favorite_only or family or meta_only or kind or tone or missing):
                 candidates += f" AND instr({tail},'/')=0"
         if kind:
             candidates += ' AND i.kind=:kind'

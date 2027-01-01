@@ -274,6 +274,53 @@ test('late responses cannot replace a new source, and retrieval failures hide ol
   assert.match($('activityStatus').textContent,/刷新/);
 });
 
+test('missing metadata uses the current snapshot, explicit indexing and stable paging', async () => {
+  const h = harness(), {$,log} = h;
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    const next = q.limit === '49';
+    return {items:next ? h.items : [h.items[0]], count:2, pending:2, snapshot:'current', more:!next};
+  };
+  await h.load(true);
+  await $('shelfMeta').click();
+  $('shelfMissing').value='pending'; await $('shelfMissing').onchange();
+  assert.equal($('shelfMeta').ariaPressed,'false');
+  const first=log.reads.at(-1).q;
+  assert.deepEqual([first.snapshot,first.index_batch,first.missing],['current','0','pending']);
+  await h.load(false);
+  assert.equal(log.reads.at(-1).q.index_batch,'0');
+  assert.equal($('galMeta').textContent,'作品  2 / 2');
+  await $('shelfPendingBuild').click();
+  assert.equal(log.reads.at(-1).q.index_batch,'64');
+  $('shelfMissing').value='unrecognized'; await $('shelfMissing').onchange();
+  await $('shelfMeta').click();
+  assert.equal(log.reads.at(-1).q.missing,undefined);
+  $('shelfMissing').value='positive'; await $('shelfMissing').onchange();
+  assert.equal(log.reads.at(-1).q.meta,'1');
+  assert.equal(log.reads.at(-1).q.missing,'positive');
+  await $('shelfReset').click();
+  assert.equal(log.reads.at(-1).q.missing,undefined);
+});
+
+test('single save updates missing positive membership without closing the detail or parsing unrelated rows', async () => {
+  const h=harness({items:[row('one.png',{positive:'',manual:{positive:''}})]}), {$,log}=h;
+  $('shelfMissing').value='positive';
+  h.get = (name,q) => {
+    if (name !== 'list') return;
+    const items=h.items.filter(item=>!item.positive);
+    return {items,count:items.length,snapshot:'current'};
+  };
+  await h.load(true); await h.frame(0).click();
+  h.post = (name,body) => Object.assign(h.items[0],{positive:body.positive,manual:{positive:body.positive}});
+  $('shelf-manual-positive').value='blue sky';
+  await $('shelfDetailSave').click();
+  assert.equal(log.reads.at(-1).q.snapshot,'current');
+  assert.equal(log.reads.at(-1).q.index_batch,'0');
+  assert.equal($('galMeta').textContent,'作品  0 / 0');
+  assert.ok($('shelfLightbox').open);
+  assert.equal($('shelf-positive').textContent,'blue sky');
+});
+
 test('filters, continuation, pagination and source add/remove use only documented payloads', async () => {
   const h = harness(), {$,log} = h;
   h.get = (name,q) => name === 'list' ? {items:[row(q.offset+'.png',{scope:q.scope})],count:2,
