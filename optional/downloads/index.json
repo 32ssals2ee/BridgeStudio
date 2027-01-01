@@ -1,0 +1,37 @@
+{
+  "packages": [
+    {
+      "api": 2,
+      "file": "anima_tags.zip",
+      "id": "anima_tags",
+      "min_framework_version": "0.33.1",
+      "sha256": "0db04304d4d20af9d072f0665ffb388cc7ad9f45e61e80fc1aa50e0b3d6461f4",
+      "version": "1.1.0"
+    },
+    {
+      "api": 2,
+      "file": "qqcollect.zip",
+      "id": "qqcollect",
+      "min_framework_version": "0.33.1",
+      "sha256": "45fa8e04d548a5dbaf2b9954961a9e9b3c3e69e871275d151fe0bc6fedd606f9",
+      "version": "1.3.0"
+    },
+    {
+      "api": 2,
+      "file": "qqinbox.zip",
+      "id": "qqinbox",
+      "min_framework_version": "0.33.1",
+      "sha256": "e703c0bba2dd2c7bbf0ab5aae5433e50efdbfff2a405a1e52ee6de2bd425d0ff",
+      "version": "1.2.0"
+    },
+    {
+      "api": 2,
+      "file": "training.zip",
+      "id": "training",
+      "min_framework_version": "0.33.1",
+      "sha256": "dc26e5995cb737111cda4938883ee492942a0a7f7c1f9d1cd919f38a25857130",
+      "version": "1.1.0"
+    }
+  ],
+  "version": 1
+}
