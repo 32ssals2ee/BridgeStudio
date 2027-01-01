@@ -72,6 +72,11 @@
       panels.list().some(panel => panel.id === 'intake');
   }
 
+  function galleryMatches(term) {
+    const matches = root.MediaShelf?.filenameMatches?.(term) || [];
+    return matches.map(({label, run}) => ({group:'当前图库', label, run}));
+  }
+
   function clearSearch() {
     request?.abort();
     request = search = null;
@@ -92,7 +97,7 @@
     }
     const read = request = new AbortController();
     ui.status.textContent = '正在检索已索引图片…';
-    filtered = [];
+    filtered = page ? [] : galleryMatches(term);
     index = 0;
     renderList();
     try {
@@ -103,16 +108,21 @@
           !Array.isArray(result.items) || result.items.length > 12 || !Number.isInteger(result.scanned) ||
           result.scanned < result.items.length || result.scanned > limit) throw Error('索引结果已变化，请重新搜索。');
       const current = search = {instance, scope:result.scope, cursor:result.next_cursor, scanned:(page?.scanned || 0)+result.scanned};
-      filtered = result.items.map(row => ({group:'已索引图片', label:row.slug || row.caption || row.resource_id,
-        run() {
+      filtered = page ? [] : galleryMatches(term);
+      for (const row of result.items) {
+        filtered.push({group:'已索引图片', label:row.slug || row.caption || row.resource_id, run() {
           if (canSearch() && instance === doc.getElementById('instanceSel')?.value) root.openIndexedImage(row, current.scope);
-        }}));
+        }});
+      }
       if (current.cursor) filtered.push({group:'索引', label:'继续查找更早的图片', keepOpen:true, run:()=>searchIndex(term, current)});
-      ui.status.textContent = '从新到旧已检索 ' + current.scanned + ' 张 · 本页匹配 ' + result.items.length + ' 张';
+      ui.status.textContent = current.scanned ? '从新到旧已检索 ' + current.scanned + ' 张 · 本页匹配 ' + result.items.length + ' 张' :
+        '图片索引中暂无图片，请到图库 → 索引管理 → 增量扫描 / 续扫。';
     } catch (error) {
       if (read.signal.aborted) return;
+      if (!canSearch() || instance !== doc.getElementById('instanceSel')?.value) return refilter();
       ui.status.textContent = error.message || '无法读取图片索引';
-      filtered = [{group:'索引', label:'重新搜索', keepOpen:true, run:()=>searchIndex(term)}];
+      filtered = galleryMatches(term);
+      filtered.push({group:'索引', label:'重新搜索', keepOpen:true, run:()=>searchIndex(term)});
     } finally {
       if (read === request) {
         request = null;
@@ -125,6 +135,8 @@
     if (!ui || ui.overlay.style.display === 'none') return;
     clearSearch();
     ui.overlay.style.display = 'none';
+    filtered = [];
+    ui.list.replaceChildren();
     ui.input.value = '';
     ui.previousFocus?.focus({preventScroll:true});
     ui.previousFocus = null;
@@ -150,7 +162,7 @@
       var label = doc.createElement('span');
       label.textContent = cmd.label || cmd.id;
       row.append(group, label);
-      row.onclick = function () { runCommand(i); };
+      row.onclick = function () { if (filtered[i] === cmd) runCommand(i); };
       ui.list.append(row);
       if (i === index) row.scrollIntoView?.({block:'nearest'});
     });
@@ -160,11 +172,12 @@
     clearSearch();
     const term = ui.input.value.trim();
     filtered = filterCommands(commands, term).slice(0, 40);
+    if (term) filtered.unshift(...galleryMatches(term));
     if (term && canSearch()) {
       filtered.splice(Math.min(3, filtered.length), 0, {group:'索引', label:'搜索已索引图片中的“' + term + '”',
         keepOpen:true, run:()=>searchIndex(term)});
-      filtered = filtered.slice(0,40);
     }
+    filtered = filtered.slice(0,40);
     index = 0;
     renderList();
   }
@@ -186,7 +199,7 @@
     var input = doc.createElement('input');
     input.type = 'search';
     input.className = 'cp-input';
-    input.placeholder = '搜索命令、工作流或已索引图片…';
+    input.placeholder = '搜索命令、工作流、当前图库文件名或已索引图片…';
     input.maxLength = 256;
     input.setAttribute('aria-label', '搜索命令');
     var list = doc.createElement('div');

@@ -239,6 +239,104 @@ class CatalogQueryTests(unittest.TestCase):
                 catalog.quick_search(self.index.database, payload, 'test-scope')
             self.assertEqual(bad.exception.code, 'bad_param')
 
+    def test_quick_search_rejects_initialized_empty_or_text_only_projection(self):
+        self.page()
+        for limit in (24, 160):
+            with self.subTest(limit=limit), self.assertRaises(CliError) as error:
+                catalog.quick_search(
+                    self.index.database,
+                    {'view': 'image', 'filters': {'q': 'needle'}, 'limit': limit},
+                    'test-scope',
+                )
+            self.assertEqual(error.exception.code, 'index_pending')
+            if catalog.HAS_FRAMEWORK:
+                self.assertIn('暂无图片', error.exception.message)
+            self.assertIn('增量扫描', error.exception.message)
+
+        self.index.import_text(prompt={'positive': 'needle', 'source': 'test'})
+        self.page()
+        with self.assertRaises(CliError) as error:
+            catalog.quick_search(
+                self.index.database,
+                {'view': 'image', 'filters': {'q': 'needle'}, 'limit': 160},
+                'test-scope',
+            )
+        self.assertEqual(error.exception.code, 'index_pending')
+        if catalog.HAS_FRAMEWORK:
+            self.assertIn('暂无图片', error.exception.message)
+
+    def test_quick_page_matches_external_leaf_filename_casefold_without_parent_or_denied(self):
+        volume = self.root / 'external-volume'
+        parent = volume / 'OnlyParentMarker'
+        parent.mkdir(parents=True)
+        named = parent / 'g5roll_scroll_067_Cobalt_HALO.PNG'
+        named.write_bytes(png(4, 4, 71))
+        plain = parent / 'plain.png'
+        plain.write_bytes(png(4, 4, 72))
+        external = self.index.import_image(
+            named, external_root=volume,
+            style={'slug': 'stored-slug', 'source': 'probe'},
+        )
+        self.index.import_image(
+            plain, external_root=volume,
+            style={'slug': 'plain-slug', 'source': 'probe'},
+        )
+        self.page()
+
+        first = self.quick('cobalt_halo', limit=24)
+        self.assertEqual((first['scanned'], len(first['items'])), (2, 1))
+        item = first['items'][0]
+        self.assertEqual(set(item), {'scope', 'resource_id', 'version', 'kind',
+                                     'slug', 'caption', 'last_status'})
+        self.assertEqual(
+            (item['resource_id'], item['version'], item['kind'], item['slug'],
+             item['caption'], item['last_status']),
+            (external['resource_id'], external['version'], 'image', named.name, '', 'available'),
+        )
+        self.assertEqual(self.quick('067')['items'][0]['resource_id'], external['resource_id'])
+        self.assertEqual(self.quick('onlyparentmarker')['items'], [])
+        self.assertEqual(self.quick('stored-slug')['items'][0]['slug'], 'stored-slug')
+
+        with self.index._transaction(write=True) as db:
+            self.index._touch(db, external['id'], 'denied')
+        self.page()
+        denied = self.quick('cobalt_halo', limit=24)
+        self.assertEqual((denied['scanned'], denied['items']), (2, []))
+        self.assertEqual(self.quick('stored-slug')['items'][0]['slug'], 'stored-slug')
+
+    def test_quick_page_external_filename_join_uses_dedupe_primary_key(self):
+        volume = self.root / 'indexed-volume'
+        volume.mkdir()
+        image = volume / 'target-067.png'
+        image.write_bytes(png(4, 4, 73))
+        self.index.import_image(image, external_root=volume)
+        self.page()
+
+        class Trace:
+            def __init__(self, db):
+                self.db = db
+                self.calls = []
+
+            def execute(self, sql, params=()):
+                self.calls.append((sql, params))
+                return self.db.execute(sql, params)
+
+        prepared = catalog_query.prepare(
+            {'view': 'image', 'filters': {'q': 'target-067'}, 'limit': 24},
+            'quick:test-scope',
+        )
+        with closing(sqlite3.connect(self.index.database)) as db:
+            db.row_factory = sqlite3.Row
+            trace = Trace(db)
+            checkpoint = db.execute('SELECT after_seq FROM catalog_progress').fetchone()[0]
+            result = catalog_query.quick_page(trace, prepared, 'test-scope', checkpoint)
+            sql, params = next(call for call in trace.calls if 'SELECT c.resource_id' in call[0])
+            plan = [row['detail'] for row in db.execute('EXPLAIN QUERY PLAN ' + sql, params)]
+        self.assertEqual(len(result['items']), 1)
+        self.assertTrue(any('SEARCH d USING' in line and 'sqlite_autoindex_dedupe_1' in line
+                            and 'sha256=?' in line for line in plan), plan)
+        self.assertFalse(any(line.startswith('SCAN d') for line in plan), plan)
+
 
 if __name__ == '__main__':
     unittest.main()

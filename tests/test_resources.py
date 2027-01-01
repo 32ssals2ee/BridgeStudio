@@ -528,6 +528,65 @@ class Resources(unittest.TestCase):
             self.assertEqual(wrapped({}), {})
             self.assertEqual(seen, [self.state])
 
+    def test_indexed_only_ready_empty_or_text_only_projection_requires_scan(self):
+        database = self.state / 'index' / 'empty-ready.sqlite3'
+        api.update_settings({'asset_index': str(database)})
+        index = resources.open_index()
+        self.assertEqual(catalog.sync(index, limit=200), {'processed': 0, 'after': 0, 'done': True})
+        before = database.read_bytes()
+        with self.assertRaises(CliError) as error:
+            self.indexed()
+        self.assertEqual(error.exception.code, 'index_pending')
+        self.assertIn('暂无图片', error.exception.message)
+        self.assertIn('增量扫描', error.exception.message)
+        self.assertEqual(database.read_bytes(), before)
+
+        index.import_text(prompt={'positive': 'needle', 'source': 'test'})
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+        with self.assertRaises(CliError) as error:
+            self.indexed()
+        self.assertEqual(error.exception.code, 'index_pending')
+        self.assertIn('暂无图片', error.exception.message)
+
+    def test_indexed_only_external_filename_leaf_casefold_permissions_and_denied(self):
+        folder = self.output / 'OnlyParentMarker'
+        folder.mkdir()
+        path = folder / 'g5roll_scroll_067_Cobalt_HALO.PNG'
+        path.write_bytes(picture(41))
+        index = resources.open_index()
+        saved = index.import_image(
+            path.resolve(), external_root=self.output.resolve(),
+            style={'slug': 'stored-slug', 'source': 'probe'},
+        )
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+
+        first = self.indexed(q='cobalt_halo', limit=24)
+        self.assertIs(first['indexed_only'], True)
+        self.assertEqual((first['scanned'], len(first['items'])), (1, 1))
+        item = first['items'][0]
+        self.assertEqual(set(item), {'scope', 'resource_id', 'version', 'kind',
+                                     'slug', 'caption', 'last_status'})
+        self.assertEqual(
+            (item['resource_id'], item['version'], item['kind'], item['slug'],
+             item['caption'], item['last_status']),
+            (saved['resource_id'], saved['version'], 'image', path.name, '', 'available'),
+        )
+        self.assertEqual(self.indexed(q='onlyparentmarker')['items'], [])
+        self.assertEqual(self.indexed(q='stored-slug')['items'][0]['slug'], 'stored-slug')
+
+        for role, remote in (('viewer', '127.0.0.1'), ('admin', '203.0.113.9')):
+            with self.subTest(role=role, remote=remote), \
+                    plugins.request_context(role, remote), self.assertRaises(CliError) as error:
+                self.indexed(q='cobalt_halo')
+            self.assertEqual(error.exception.code, 'forbidden')
+
+        with patch.object(api, '_OUTPUT_DIR', self.home / 'other'):
+            self.assertEqual(self.post('status', **ref(saved))['status'], 'denied')
+        self.assertTrue(catalog.sync(index, limit=200)['done'])
+        denied = self.indexed(q='cobalt_halo', limit=24)
+        self.assertEqual((denied['scanned'], denied['items']), (1, []))
+        self.assertEqual(self.indexed(q='stored-slug')['items'][0]['last_status'], 'denied')
+
     def legacy(self):
         db_path = self.state / 'legacy.sqlite3'
         raw = picture(9)

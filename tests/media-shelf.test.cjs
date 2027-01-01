@@ -188,6 +188,22 @@ function harness({items = [row(),row('video.mp4')], target, noNotes, withoutShel
     key:(k,extra={}) => $('shelfLightbox').onkeydown({target:$('shelfClose'), key:k, preventDefault(){}, ...extra})});
 }
 
+function filenameHarness(items) {
+  const h = harness({items}), {$} = h;
+  $('instanceSel').value = 'local';
+  $('shelfSource').value = 'A';
+  $('shelfResults').clientHeight = 180;
+  h.context.getComputedStyle = element => element === $('gal')
+    ? {gridTemplateColumns:'90px 90px 90px 90px', rowGap:'10px'} : {height:'90px'};
+  h.panels = {localAdmin:true, gallery:true};
+  h.context.agentBridgePanels = {
+    localAdmin:() => h.panels.localAdmin,
+    list:() => h.panels.gallery ? [{id:'gallery'}] : [],
+  };
+  h.context.BridgeSDK = {isAuthLost:() => false};
+  return h;
+}
+
 test('markup exposes both stable extension slots; classic scripts ordered; shelf uses only host requests', () => {
   const names = parsed.map(m => m[3]); assert.equal(names.length, new Set(names).size);
   const scripts = [...html.matchAll(/<script src="([^']+?)" defer>/g)].map(m => m[1]);
@@ -3897,4 +3913,111 @@ test('gallery graded cards stay hidden with intact labels until load and hide af
   assert.match(failedImage.alt, /067/, 'the accessible image label survives the final failure');
   assert.match(failedFrame.getAttribute('aria-label'), /067/);
   clearFailedTimers();
+});
+
+test('filenameMatches wraps from the viewport over loaded names and rechecks version and authorization', async () => {
+  const items = Array.from({length:78}, (_, index) => row(`roll-${100 + index}.png`));
+  items[2] = row('older-067.png');
+  items[77] = row('newest-067.png');
+  const h = filenameHarness(items);
+  await h.load(true);
+  h.$('shelfResults').scrollTop = 1900; // 4 columns x 100px rows: viewport begins at index 76
+
+  const matches = h.shelf.filenameMatches('067');
+  assert.deepEqual(Array.from(matches, match => match.label), ['newest-067.png', 'older-067.png']);
+  await matches[0].run();
+  assert.equal(h.$('shelfLightbox').open, true);
+  assert.equal(h.$('shelfDetailName').textContent, 'newest-067.png');
+  assert.equal(h.shelf.filenameMatches('067').length, 0, 'an open viewer hides local matches');
+  h.$('shelfClose').click();
+
+  const stale = h.shelf.filenameMatches('067')[0];
+  items[77] = {...items[77], version:'changed-version'};
+  await h.load(true);
+  await stale.run();
+  assert.equal(h.$('shelfLightbox').open, false, 'a stale version must not open');
+  items[77] = {...items[77], version:'v-1'};
+  await h.load(true);
+
+  const denied = h.shelf.filenameMatches('067')[0];
+  h.panels.localAdmin = false;
+  assert.equal(h.shelf.filenameMatches('067').length, 0);
+  await denied.run();
+  assert.equal(h.$('shelfLightbox').open, false, 'revoked admin must not open');
+  h.panels.localAdmin = true;
+
+  h.$('instanceSel').value = 'other';
+  assert.equal(h.shelf.filenameMatches('067').length, 0, 'another instance cannot reuse loaded names');
+  h.$('instanceSel').value = 'local';
+  h.panels.gallery = false;
+  assert.equal(h.shelf.filenameMatches('067').length, 0, 'gallery must be enabled');
+  h.panels.gallery = true;
+  h.context.BridgeSDK.isAuthLost = () => true;
+  assert.equal(h.shelf.filenameMatches('067').length, 0, 'lost authorization removes local matches');
+  h.context.BridgeSDK.isAuthLost = () => false;
+
+  h.$('tab-gal').classList.remove('active');
+  assert.equal(h.shelf.filenameMatches('067').length, 0, 'leaving the gallery removes local matches');
+  h.$('tab-gal').classList.add('active');
+  h.trash = [row('hidden-067.png', {trash_id:'t1'})];
+  await h.$('shelfTrash').click();
+  assert.equal(h.shelf.filenameMatches('067').length, 0, 'trash mode never matches filenames');
+});
+
+test('filenameMatches uses leaf names casefold, caps at twelve and scans no more than 160 wrapped entries', async () => {
+  const names = [
+    row('OnlyParentMarker/Child-067.PNG', {name:'Parent label ignored'}),
+    row('folder\\Mixed-067.PNG', {name:'Backslash leaf'}),
+    row('folder/Other.PNG'),
+  ];
+  const h = filenameHarness(names);
+  await h.load(true);
+  assert.equal(h.shelf.filenameMatches('onlyparentmarker').length, 0, 'parent path must not match');
+  assert.deepEqual(Array.from(h.shelf.filenameMatches('child-067'), match => match.label), ['Child-067.PNG']);
+  assert.deepEqual(Array.from(h.shelf.filenameMatches('MIXED-067'), match => match.label), ['Mixed-067.PNG']);
+
+  const many = filenameHarness(Array.from({length:20}, (_, index) =>
+    row(`match-067-${String(index).padStart(2, '0')}.png`)));
+  await many.load(true);
+  assert.deepEqual(
+    Array.from(many.shelf.filenameMatches('067'), match => match.label),
+    Array.from({length:12}, (_, index) => `match-067-${String(index).padStart(2, '0')}.png`),
+  );
+
+  const windowed = Array.from({length:170}, (_, index) => row(`plain-${100 + index}.png`));
+  windowed[5] = row('before-window-067.png');
+  windowed[165] = row('after-window-067.png');
+  const wide = filenameHarness(windowed);
+  await wide.load(true);
+  assert.deepEqual(Array.from(wide.shelf.filenameMatches('067'), match => match.label), ['before-window-067.png']);
+  wide.$('shelfResults').scrollTop = 200; // viewport begins at index 8
+  assert.deepEqual(Array.from(wide.shelf.filenameMatches('067'), match => match.label), ['after-window-067.png']);
+});
+
+test('filenameMatches works after a streaming recent page finishes', async () => {
+  const finalItems = [
+    row('stream-067.png', streamItemPatch({mtime:50})),
+    row('stream-other.png', streamItemPatch({mtime:49})),
+  ];
+  const h = filenameHarness(finalItems);
+  h.get = name => name === 'sources'
+    ? {items:h.sources, recent_stream:1, instance:'local'} : undefined;
+  const requests = [];
+  h.fetch = async (url, options) => {
+    const response = controlledStream(options.signal);
+    requests.push({url, options, response});
+    return response.response;
+  };
+  const loading = h.load(true);
+  await waitFor(() => requests.length === 1, 'recent stream request');
+  assert.equal(requests[0].url, '/api/gallery/recent');
+  requests[0].response.push(streamPage(finalItems));
+  requests[0].response.close();
+  await loading;
+
+  const matches = h.shelf.filenameMatches('067');
+  assert.deepEqual(Array.from(matches, match => match.label), ['stream-067.png']);
+  await matches[0].run();
+  assert.equal(h.$('shelfLightbox').open, true);
+  assert.equal(h.$('shelfDetailName').textContent, 'stream-067.png');
 });

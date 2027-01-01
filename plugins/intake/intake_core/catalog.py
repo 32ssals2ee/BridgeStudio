@@ -170,6 +170,9 @@ def quick_search(database, payload, scope):
             checkpoint = _checkpoint(db)
             if checkpoint is None or checkpoint != _latest(db):
                 raise CliError('index_pending', pending)
-            return catalog_query.quick_page(db, prepared, scope, checkpoint)
+            result = catalog_query.quick_page(db, prepared, scope, checkpoint)
+            if not prepared.anchor and not result['scanned']:
+                raise CliError('index_pending', '图片索引中暂无图片，请到图库 → 索引管理 → 增量扫描 / 续扫。')
+            return result
     except sqlite3.Error:
         raise CliError('index_unavailable', '无法读取图片索引，请在图库的索引管理中核对。') from None
