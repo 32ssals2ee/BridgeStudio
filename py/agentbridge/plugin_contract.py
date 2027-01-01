@@ -45,6 +45,13 @@ def validate(manifest, perms):
     if pid == "viewer":
         raise ManifestError("清单使用保留 ID")
     official = pid in permissions.OFFICIAL_PLUGINS
+    if pid in permissions.OFFICIAL_PANELS:
+        if (manifest.get('execution') != 'process' or manifest.get('sdk') != 1
+                or manifest.get('api') != 2 or manifest.get('provides') != {}
+                or not isinstance(manifest.get('panel'), dict)):
+            raise ManifestError('官方进程面板需要 API 2、SDK 1 和固定路由')
+    elif 'panel' in manifest:
+        raise ManifestError('仅官方进程面板支持 panel 声明')
     if not official and manifest.get("api") != 2:
         raise ManifestError("第三方插件需要 API 版本 2")
     for key in ("version", "min_framework_version"):

@@ -248,7 +248,7 @@ def _validate_package_manifest(staging: Path, *, official_id=None) -> dict:
     # 清单扩展字段按宿主规则校验（失败即拒绝安装）
     try:
         from . import worker
-        perms = permissions.validate_permissions(manifest.get("permissions"))
+        perms = permissions.validate_permissions(manifest.get("permissions"), pid)
         plugin_contract.validate(manifest, perms)
         worker.options(manifest)
         plugin_settings.validate_schema(manifest.get("settings"))
@@ -311,6 +311,8 @@ def _safe_folder(folder):
 
 def _private_archive(state, pid, name, undo, locks):
     sources = [('plugins', pid + '.json'), ('plugin_settings', pid + '.json'), ('plugin_data', pid)]
+    if pid in permissions.OFFICIAL_PANELS:
+        sources.append(('', pid))  # 兼容迁移前的实例私有目录。
     destination = _safe_folder(state / 'plugin-data-removed') / name
     destination.mkdir()
     undo.callback(destination.rmdir)
@@ -328,15 +330,16 @@ def _private_archive(state, pid, name, undo, locks):
         info = path.lstat()
         if pathsafe.is_reparse_info(info):
             raise _bad('插件私有资料不能为链接')
-        if category == 'plugin_data':
+        if category in ('plugin_data', ''):
             if not stat.S_ISDIR(info.st_mode):
                 raise _bad('插件私有数据目录类型错误')
             plugins._check_tree_no_links(path)
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise _bad('插件设置文件类型错误')
         saved = destination / path.relative_to(state)
-        saved.parent.mkdir()
-        undo.callback(saved.parent.rmdir)
+        if category:
+            saved.parent.mkdir()
+            undo.callback(saved.parent.rmdir)
         os.replace(path, saved)
         undo.callback(os.replace, saved, path)
     return name

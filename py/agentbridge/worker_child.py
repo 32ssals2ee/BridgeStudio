@@ -65,7 +65,7 @@ def load(init):
         if not private.resolve().is_relative_to(root):
             raise ValueError('deps 不能指向插件目录外')
         sys.path.insert(0, str(private))
-    perms = permissions.validate_permissions(init['manifest'].get('permissions'))
+    perms = permissions.validate_permissions(init['manifest'].get('permissions'), root.name)
     ctx = plugins.PluginContext(root.name, root, init['manifest'], permissions_decl=perms)
     ctx._private_root = Path(init['private'])
     ctx.store = PendingStore(ctx)
