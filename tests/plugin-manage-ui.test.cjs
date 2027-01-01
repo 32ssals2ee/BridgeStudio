@@ -120,10 +120,31 @@ function manageHarness() {
   };
 }
 
+function usePluginData(h, catalog, settings = []) {
+  const get = value => typeof value === 'function' ? value() : value;
+  h.setHandler(path => {
+    if (path === '/api/plugins') {
+      const snapshot = get(catalog);
+      return {catalog:snapshot, local_admin:true, panels:[], resource_load:false};
+    }
+    if (path.startsWith('/api/plugins/logs')) return {items:[]};
+    if (path === '/api/plugins/diagnostics') return {missing_core:[], packages:{}};
+    if (path === '/api/plugin-settings') return {plugins:get(settings)};
+    return {};
+  });
+}
+
 function allButtons(node) {
   let out = [];
   if (node.tagName === 'BUTTON') out.push(node);
   for (const child of node.children) out = out.concat(allButtons(child));
+  return out;
+}
+
+function allByClass(node, name) {
+  let out = [];
+  if (String(node.className || '').split(/\s+/).includes(name)) out.push(node);
+  for (const child of node.children) out = out.concat(allByClass(child, name));
   return out;
 }
 
@@ -264,6 +285,8 @@ test('repository binds install and upgrade to version and digest and recovers fr
   await h.mgr.load();
   buttonFor(box, '插件仓库（2）').click();
   assert.match(rowFor(box, 'bad').textContent, /不兼容/);
+  assert.match(rowFor(box, 'tool').textContent, /社区扩展/);
+  assert.match(rowFor(box, 'bad').textContent, /社区扩展/);
   assert.equal(buttonFor(rowFor(box, 'bad'), '安装'), undefined);
   const install = buttonFor(rowFor(box, 'tool'), '安装');
   h.state.confirmResult = false;
@@ -309,10 +332,11 @@ test('repository binds install and upgrade to version and digest and recovers fr
 test('draw packages disclose compatibility and permissions before install or update', async () => {
   const h = manageHarness();
   const box = h.get('pluginManageBox');
-  const entries = ['draw_pack', 'draw_pick', 'draw_outfits'].map(id => {
+  const entries = ['draw_pack', 'draw_pick', 'draw_outfits'].map((id, index) => {
     const manifest = JSON.parse(readFileSync(join(root, 'examples/plugins', id, 'manifest.json'), 'utf8'));
     const {version, api, sdk, min_framework_version, draw} = manifest;
-    return {id, version, api, sdk, min_framework_version, draw, compatible:true, sha256:'c'.repeat(64),
+    const official = index === 0 ? true : index === 1 ? false : undefined;
+    return {id, version, api, sdk, min_framework_version, draw, official, compatible:true, sha256:'c'.repeat(64),
       permissions:{declared:true, trusted:false, permissions:{}}};
   });
   const strategy = entries[1];
@@ -326,6 +350,9 @@ test('draw packages disclose compatibility and permissions before install or upd
   await h.mgr.load();
   buttonFor(box, '插件仓库（4）').click();
   const source = rowFor(box, 'draw_pack');
+  assert.match(source.textContent, /官方扩展 ID/);
+  assert.match(rowFor(box, 'draw_pick').textContent, /社区扩展/);
+  assert.match(rowFor(box, 'draw_outfits').textContent, /来源未记录/);
   assert.match(source.textContent, /抽取来源 styles v1.0.*协议 1.*搜索/);
   assert.match(source.textContent, /所需权限 · 无特权/);
   assert.match(rowFor(box, 'bad').textContent, /抽取声明或权限无效/);
@@ -577,6 +604,9 @@ test('plugin management detail dialog, focus, filter, errors and busy lock', asy
   const btns = allButtons(h.get('pluginManageBox'));
   assert.ok(btns.filter(b => writeLabels.has(b.textContent)).every(b => b.disabled));
   assert.ok(btns.filter(b => b.textContent === '查看').every(b => !b.disabled));
+  const stoppingRow = rowFor(h.get('pluginManageBox'), 'alpha');
+  assert.equal(allByClass(stoppingRow, 'pm-badge')[0].textContent, '停止中');
+  assert.deepEqual(allButtons(stoppingRow).map(b => b.textContent), ['查看']);
   closeBtn.click();
   await new Promise(r => setTimeout(r, 0));
   assert.equal(h.state.calls.filter(c => c.path === '/api/plugins/disable').length, 1);
@@ -657,6 +687,7 @@ function panelHarness(fetchResponses, opts = {}) {
   const mobile = get('mobilePanels');
   const group = get('panelGroup');
   const settingsCalls = [];
+  const winListeners = {};
   const responses = fetchResponses.slice();
   let currentFetch = responses.shift();
   const context = {
@@ -695,12 +726,13 @@ function panelHarness(fetchResponses, opts = {}) {
     Element: El,
   };
   context.window = context;
-  context.window.addEventListener = () => {};
+  context.window.addEventListener = (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); };
   context.window.BridgeTheme = {applyFrame() {}};
   vm.createContext(context);
   vm.runInContext(read('panel.js'), context);
   const setFetch = fn => { currentFetch = fn; };
-  return {context, get, nav, main, panelHost, panelFrame, mobile, group, settingsCalls, setFetch};
+  const dispatchWindow = (type, event = {}) => (winListeners[type] || []).forEach(fn => fn(event));
+  return {context, get, nav, main, panelHost, panelFrame, mobile, group, settingsCalls, winListeners, dispatchWindow, setFetch};
 }
 
 test('panel.js exposes refresh/ready and refresh keeps old list on failure and clears empty panels', async () => {
@@ -890,4 +922,279 @@ test('panel only reveals a current, styled document and recovers after styleshee
   h.get('panelRetry').click();
   assert.equal(busy(),'true');
   assert.equal(host.classList.contains('panel-failed'),false);
+});
+
+test('panel discovery uses catalog availability, generic metadata and local-admin authorization', async () => {
+  const h = panelHarness([{ok:true, json:async()=>({ok:true, data:{panels:[], local_admin:false, resource_load:false}})}]);
+  await new Promise(setImmediate);
+  const api = h.context.agentBridgePanels;
+  const directories = [], resources = [];
+  h.context.BridgeDirectory = (panels, active, admin) => {
+    directories.push(JSON.parse(JSON.stringify({panels,active,admin})));
+  };
+  h.context.MediaShelf = {resourceLoad: value => resources.push(value)};
+  const loaded = (id, extra = {}) => ({
+    id, name:id + ' plugin', summary:id + ' summary', status:'loaded',
+    enabled:true, loaded:true, compatible:true, lifecycle:'loaded', ...extra,
+  });
+  const catalog = [
+    loaded('alpha', {optional:true, official:false, lifecycle:'running'}),
+    {...loaded('proc'), execution:'process', lifecycle:undefined, optional:true, official:true},
+    loaded('off', {status:'disabled', enabled:false, loaded:false}),
+    loaded('fault', {fault:{stage:'init', code:'boom'}}),
+    loaded('worker', {worker:{disabled:true}}),
+    loaded('stale', {status:'disabled'}),
+    loaded('version', {compatible:false}),
+    loaded('stopping', {lifecycle:'stopping'}),
+    loaded('hiddenitem', {hidden:true}),
+    loaded('removed', {status:'removed'}),
+    loaded('panelhidden'),
+  ];
+  const panels = [
+    {id:'alpha', title:'Alpha', url:'/plugin/alpha/', order:5, keywords:'铸造'},
+    {id:'alpha', title:'Duplicate Alpha', url:'/plugin/alpha/', order:0},
+    {id:'alpha.extra', plugin_id:'alpha', title:'Alpha Extra', url:'/plugin/alpha.extra/', order:1, local_admin_only:true},
+    {id:'proc', title:'Process', url:'/plugin/proc/', order:3},
+    {id:'manual', title:'Manual', url:'/plugin/manual/', order:2, local_admin_only:true, keywords:'诊断'},
+    {id:'invalidflag', title:'String Flag', url:'/plugin/invalidflag/', order:4, local_admin_only:'true'},
+    {id:'foreign', plugin_id:'alpha', title:'Foreign', url:'/plugin/foreign/', order:6},
+    {id:'panelhidden', hidden:true, title:'Hidden Panel', url:'/plugin/panelhidden/'},
+    ...catalog.filter(item => ['off','fault','worker','stale','version','stopping','hiddenitem','removed'].includes(item.id))
+      .map(item => ({id:item.id, title:item.id, url:'/plugin/' + item.id + '/'})),
+  ];
+  const snapshot = {catalog, panels, local_admin:false, resource_load:true};
+  assert.equal(await api.refresh(snapshot), true);
+  let current = directories.at(-1);
+  assert.equal(current.admin, false);
+  assert.deepEqual(current.panels.map(item => item.id), ['invalidflag','alpha']);
+  assert.equal(resources.at(-1), false);
+
+  snapshot.local_admin = true;
+  assert.equal(await api.refresh(snapshot), true);
+  current = directories.at(-1);
+  assert.equal(current.admin, true);
+  assert.deepEqual(current.panels.map(item => item.id), ['alpha.extra','manual','proc','invalidflag','alpha']);
+  const byId = id => current.panels.find(item => item.id === id);
+  assert.deepEqual(
+    [byId('alpha').optional, byId('alpha').official, byId('alpha').local_admin_only, byId('alpha').keywords],
+    [true, false, false, 'alpha plugin alpha summary 铸造']);
+  assert.deepEqual([byId('alpha.extra').optional, byId('alpha.extra').official, byId('alpha.extra').local_admin_only],
+    [true, false, true]);
+  assert.deepEqual([byId('proc').optional, byId('proc').official, byId('proc').local_admin_only], [true, true, true]);
+  assert.deepEqual([byId('manual').optional, byId('manual').official, byId('manual').local_admin_only],
+    [false, undefined, true]);
+  assert.equal(byId('invalidflag').local_admin_only, false);
+  assert.equal(resources.at(-1), true);
+
+  snapshot.resource_load = 'true';
+  assert.equal(await api.refresh(snapshot), true);
+  assert.equal(resources.at(-1), false);
+  snapshot.resource_load = 1;
+  assert.equal(await api.refresh(snapshot), true);
+  assert.equal(resources.at(-1), false);
+  snapshot.resource_load = true;
+  assert.equal(await api.refresh(snapshot), true);
+  assert.equal(resources.at(-1), true);
+});
+
+test('catalog snapshots drive the boolean MediaShelf switch and late boot responses cannot overwrite them', async () => {
+  let resolveBoot;
+  const boot = new Promise(resolve => { resolveBoot = resolve; });
+  const h = panelHarness([() => boot]);
+  const api = h.context.agentBridgePanels;
+  const resources = [];
+  h.context.MediaShelf = {resourceLoad:value => resources.push(value)};
+  assert.equal(await api.refresh({panels:[], local_admin:true, resource_load:true}), true);
+  assert.deepEqual(resources, [true]);
+  assert.equal(await api.refresh({panels:[], local_admin:true, resource_load:'true'}), true);
+  assert.deepEqual(resources, [true,false]);
+  assert.equal(await api.refresh({panels:[], local_admin:false, resource_load:true}), true);
+  assert.deepEqual(resources, [true,false,false]);
+  assert.equal(await api.refresh({panels:[], local_admin:true, resource_load:1}), true);
+  assert.deepEqual(resources, [true,false,false,false]);
+  resolveBoot({ok:true, json:async()=>({ok:true, data:{panels:[], local_admin:true, resource_load:true}})});
+  await new Promise(setImmediate);
+  assert.deepEqual(resources, [true,false,false,false]);
+  h.setFetch({ok:false, json:async()=>({})});
+  assert.equal(await api.refresh(), false);
+  assert.deepEqual(resources, [true,false,false,false]);
+  h.setFetch({ok:true, json:async()=>({ok:true, data:{panels:[], local_admin:true, resource_load:true}})});
+  assert.equal(await api.refresh(), true);
+  assert.deepEqual(resources, [true,false,false,false,true]);
+});
+
+test('authorized current panel messages request a host resource-load refresh and reject stale senders', async () => {
+  const origin = 'http://127.0.0.1:8196';
+  const panels = [{id:'alpha', title:'Alpha', url:'/plugin/alpha/'}];
+  const h = panelHarness([{ok:true, json:async()=>({ok:true, data:{panels, local_admin:true, resource_load:true}})}]);
+  await new Promise(setImmediate);
+  const api = h.context.agentBridgePanels;
+  let refreshes = 0;
+  h.context.MediaShelf = {refreshResourceLoad:() => { refreshes += 1; }};
+  h.context.requestAnimationFrame = fn => { fn(); return 1; };
+  h.context.queueMicrotask = queueMicrotask;
+  h.panelFrame.cloneNode = () => {
+    const frame = new El('panelFrame', 'iframe');
+    frame.contentWindow = {location:{replace(){}}};
+    return frame;
+  };
+  h.get('instanceSel').value = 'local';
+  assert.equal(api.open('alpha'), true);
+  const frame = h.panelFrame;
+  const panelDocument = new El('', 'document');
+  panelDocument.URL = origin + '/plugin/alpha/';
+  frame.contentDocument = panelDocument;
+  const send = (overrides = {}) => h.dispatchWindow('message', {
+    origin: overrides.origin === undefined ? origin : overrides.origin,
+    source: overrides.source === undefined ? frame.contentWindow : overrides.source,
+    data: overrides.data === undefined ? {
+      type:'mimi:resourceload', detail:{instance:'local', active:true},
+    } : overrides.data,
+  });
+  send();
+  send({data:{type:'mimi:resourceload', detail:{instance:'local', active:false}}});
+  assert.equal(refreshes, 2);
+  for (const event of [
+    {origin:'http://127.0.0.1:9999'},
+    {source:{}},
+    {data:{type:'other', detail:{instance:'local', active:true}}},
+    {data:{type:'mimi:resourceload', detail:{instance:'other', active:true}}},
+    {data:{type:'mimi:resourceload', detail:{instance:'local', active:'true'}}},
+    {data:{type:'mimi:resourceload', detail:{instance:'local'}}},
+  ]) send(event);
+  assert.equal(refreshes, 2);
+  panelDocument.URL = origin + '/plugin/other/';
+  send();
+  assert.equal(refreshes, 2);
+  panelDocument.URL = origin + '/plugin/alpha/';
+  assert.equal(await api.refresh({panels, local_admin:true, resource_load:true}), true);
+  send();
+  assert.equal(refreshes, 3);
+  assert.equal(await api.refresh({panels:[], local_admin:false, resource_load:false}), true);
+  send();
+  assert.equal(refreshes, 3);
+});
+
+test('plugin management maps shared lifecycle states, worker activity and reason codes consistently', async () => {
+  const cases = [
+    {name:'running metadata is idle-ready', item:{lifecycle:'running'}, label:'已加载',
+      actions:['查看','重载','关闭','卸载'], attention:false},
+    {name:'active worker runs', item:{lifecycle:'running', worker:{active:2}}, label:'运行中',
+      actions:['查看','重载','关闭','卸载'], attention:false},
+    {name:'loaded with active worker', item:{lifecycle:'loaded', worker:{active:1}}, label:'运行中',
+      actions:['查看','重载','关闭','卸载'], attention:false},
+    {name:'loaded without activity', item:{lifecycle:'loaded'}, label:'已加载',
+      actions:['查看','重载','关闭','卸载'], attention:false},
+    {name:'disabled', item:{status:'disabled', enabled:false, loaded:false, lifecycle:'disabled'}, label:'已禁用',
+      actions:['查看','启用','卸载'], attention:false},
+    {name:'stopping', item:{lifecycle:'stopping'}, label:'停止中',
+      actions:['查看'], attention:false},
+    {name:'removed', item:{status:'removed', enabled:false, loaded:false, lifecycle:'removed', can_restore:true},
+      label:'已卸载', actions:['查看','装回'], attention:false},
+    {name:'faulted', item:{status:'disabled', enabled:false, loaded:false, lifecycle:'faulted'}, label:'故障',
+      actions:['查看','重试','卸载'], attention:true},
+    {name:'worker reason', item:{status:'disabled', enabled:false, loaded:false, reason:'worker', worker:{disabled:true}},
+      label:'已隔离', actions:['查看','重试','卸载'], attention:true, text:'插件进程异常'},
+    {name:'version reason', item:{status:'disabled', enabled:false, loaded:false, reason:'version', compatible:false},
+      label:'不兼容', actions:['查看','卸载'], attention:true, text:'兼容的版本'},
+    {name:'manifest reason', item:{status:'disabled', enabled:false, loaded:false, reason:'manifest'},
+      label:'包被拒', actions:['查看','卸载'], attention:true, text:'核对插件包'},
+    {name:'dependency reason', item:{status:'disabled', enabled:false, loaded:false, reason:'dependency'},
+      label:'依赖阻塞', actions:['查看','重试','卸载'], attention:true, text:'请先恢复必需依赖'},
+    {name:'service reason', item:{status:'disabled', enabled:false, loaded:false, reason:'service'},
+      label:'等待服务', actions:['查看','重试','卸载'], attention:true, text:'服务尚未就绪'},
+    {name:'waiting lifecycle', item:{status:'disabled', enabled:false, loaded:false, lifecycle:'waiting'},
+      label:'等待服务', actions:['查看','重试','卸载'], attention:true},
+    {name:'blocked lifecycle', item:{status:'disabled', enabled:false, loaded:false, lifecycle:'blocked'},
+      label:'依赖阻塞', actions:['查看','重试','卸载'], attention:true},
+    {name:'rejected lifecycle', item:{status:'disabled', enabled:false, loaded:false, lifecycle:'rejected'},
+      label:'包被拒', actions:['查看','卸载'], attention:true},
+    {name:'incompatible lifecycle', item:{status:'disabled', enabled:false, loaded:false, lifecycle:'incompatible'},
+      label:'不兼容', actions:['查看','卸载'], attention:true},
+    {name:'fallback', item:{fallback:true, error:'旧版本已接管'}, label:'旧版运行中（重载失败）',
+      actions:['查看','重试加载','卸载'], attention:true, text:'旧版本已接管'},
+    {name:'close failed', item:{close_failed:true, error:'停止失败'}, label:'停止失败',
+      actions:['查看','重试关闭','卸载'], attention:true, text:'停止失败'},
+    {name:'loaded declarative settings', item:{lifecycle:'loaded', settings_count:2}, label:'已加载',
+      actions:['查看','设置','重载','关闭','卸载'], attention:false},
+    {name:'disabled hides settings', item:{status:'disabled', loaded:false, enabled:false, lifecycle:'disabled', settings_count:2},
+      label:'已禁用', actions:['查看','启用','卸载'], attention:false},
+  ];
+  const h = manageHarness();
+  for (const entry of cases) {
+    usePluginData(h, [pluginItem({id:'alpha', name:'Alpha', ...entry.item})]);
+    assert.equal(await h.mgr.load(), true, entry.name);
+    await new Promise(setImmediate);
+    const box = h.get('pluginManageBox');
+    const view = entry.item.status === 'removed' ? '已卸载（1）' : '已安装（1）';
+    assert.ok(buttonFor(box, view), entry.name);
+    buttonFor(box, view).click();
+    const row = rowFor(box, 'alpha');
+    assert.ok(row, entry.name);
+    assert.equal(allByClass(row, 'pm-badge')[0].textContent, entry.label, entry.name);
+    assert.deepEqual(allButtons(row).map(button => button.textContent), entry.actions, entry.name);
+    assert.equal(allByClass(row, 'plugin-manage-error').length > 0, entry.attention, entry.name);
+    if (entry.text) assert.ok(row.textContent.includes(entry.text), entry.name);
+  }
+});
+
+test('plugin status and reasons are searchable, and dependency attention distinguishes optional services', async () => {
+  const optional = pluginItem({
+    id:'optional', name:'Optional', lifecycle:'loaded',
+    dependencies:[{provider:'svc', capability:'ui', version:'1', available:false, required:false}],
+  });
+  const required = pluginItem({
+    id:'required', name:'Required', lifecycle:'waiting',
+    dependencies:[{provider:'core', capability:'db', available:false, required:true}],
+  });
+  const h = manageHarness();
+  usePluginData(h, [optional, required]);
+  assert.equal(await h.mgr.load(), true);
+  await new Promise(setImmediate);
+  const box = h.get('pluginManageBox');
+  const optionalRow = rowFor(box, 'optional');
+  const requiredRow = rowFor(box, 'required');
+  assert.match(optionalRow.textContent, /可选服务不可用 · svc \/ ui \/ 1/);
+  assert.equal(allByClass(optionalRow, 'plugin-manage-error').length, 0);
+  assert.match(requiredRow.textContent, /缺少必需服务 · core \/ db/);
+  assert.ok(allByClass(requiredRow, 'plugin-manage-error').length > 0);
+  assert.equal(h.get('pluginManageHint').textContent, '已加载 1 · 已禁用 0 · 加载失败 1');
+  assert.ok(buttonFor(box, '诊断（1）'));
+
+  const filter = h.get('pluginManageFilter');
+  filter.value = '等待服务';
+  filter.oninput();
+  assert.equal(rowFor(box, 'optional'), undefined);
+  assert.ok(rowFor(box, 'required'));
+  filter.value = '可选服务不可用';
+  filter.oninput();
+  assert.ok(rowFor(box, 'optional'));
+  assert.equal(rowFor(box, 'required'), undefined);
+  filter.value = '';
+  filter.oninput();
+  buttonFor(box, '诊断（1）').click();
+  assert.equal(rowFor(box, 'optional'), undefined);
+  assert.ok(rowFor(box, 'required'));
+});
+
+test('loaded declarative settings button focuses the matching authorized settings entry', async () => {
+  const h = manageHarness();
+  const settings = [{
+    id:'alpha', name:'Alpha', values:{enabled:true, note:'初始'},
+    schema:[
+      {id:'enabled', label:'启用', type:'boolean'},
+      {id:'note', label:'备注', type:'text'},
+    ],
+  }];
+  usePluginData(h, [pluginItem({id:'alpha', name:'Alpha', status:'loaded', loaded:true, settings_count:2})], settings);
+  assert.equal(await h.mgr.load(), true);
+  await new Promise(setImmediate);
+  const box = h.get('pluginManageBox');
+  const entry = h.get('pluginSettingsBox').children.find(row => row.dataset.pluginId === 'alpha');
+  assert.ok(entry);
+  assert.equal(entry.focused, undefined);
+  buttonFor(rowFor(box, 'alpha'), '设置').click();
+  await new Promise(setImmediate);
+  assert.equal(entry.focused, true);
+  assert.equal(h.state.toasts.some(text => text.includes('设置暂不可用')), false);
 });
