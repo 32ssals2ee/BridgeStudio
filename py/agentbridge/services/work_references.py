@@ -306,6 +306,88 @@ def libraries(db, job_id):
     return [name for key, name in names.items() if key in kinds]
 
 
+def _used_materials(body, links):
+    # Count a model only once per completed job, even across multiple sampling stages.
+    materials = set()
+    for node in body.get('nodes', {}).values():
+        for row in node.get('loras', []):
+            name = row.get('name')
+            if row.get('active') is True and isinstance(name, str) and name.strip():
+                materials.add(('lora', '', name.strip().replace('\\', '/')))
+    # A shared set and a personal set may have the same ID. Only the frozen look records the distinction.
+    outfits = {}
+    for row in body.get('project', []):
+        source = row.get('source', {})
+        look = source.get('look') or {}
+        if look.get('setId'):
+            actor = source.get('actorId')
+            owner = '' if look.get('scope') == 'shared' else actor
+            outfits.setdefault((actor, look['setId']), set()).add(owner)
+    for kind, scope, name in links:
+        if kind == 'wardrobe':
+            for owner in outfits.get((scope, name), [scope]):
+                materials.add((kind, owner, name))
+        else:
+            materials.add((kind, scope, name))
+    return materials
+
+
+def recent_usage(db, target, url, result):
+    """Read a bounded slice of the existing source ledger, without opening any asset files."""
+    schema = {name for name, in db.execute('SELECT name FROM sqlite_master')}
+    if not {'batch_created', 'jobs', 'work_links'} <= schema:
+        result['partial'] = True
+        return
+    # Older ledgers can still provide links even when the execution summaries are absent.
+    source = 'NULL'
+    if 'work_sources' in schema:
+        source = '''(SELECT CASE WHEN length(CAST(body AS BLOB)) <= 65536 THEN body ELSE '' END
+                     FROM work_sources WHERE job_id=r.job_id)'''
+    else:
+        result['partial'] = True
+    rows = db.execute(f'''
+        WITH recent AS (
+            SELECT operation_id, target, url, created FROM batches INDEXED BY batch_created
+            ORDER BY created DESC, rowid DESC LIMIT 16
+        ), receipts AS MATERIALIZED (
+            SELECT j.job_id, j.workflow, b.created, j.position, b.operation_id
+            FROM recent b CROSS JOIN jobs j USING(operation_id)
+            WHERE b.target=? AND b.url=? AND j.status='completed'
+            ORDER BY b.created DESC, b.operation_id DESC, j.position LIMIT 64
+        )
+        SELECT r.job_id, r.workflow, r.created, {source},
+            (SELECT json_group_array(json_array(kind,scope,identity)) FROM (
+                SELECT kind,substr(scope,1,513) AS scope,substr(identity,1,513) AS identity
+                FROM work_links WHERE job_id=r.job_id
+                    AND kind IN ('resource','character','wardrobe') LIMIT 129))
+        FROM receipts r ORDER BY r.created DESC, r.operation_id DESC, r.position''', (target, url))
+    groups = {kind: {} for kind in ('lora', 'character', 'wardrobe', 'resource')}
+    for job_id, workflow, created, raw, references in rows:
+        result['jobs'] += 1
+        links = json.loads(references)
+        if raw == '' or len(links) > 128:
+            result['partial'] = True
+        try:
+            materials = _used_materials(json.loads(raw or '{}'), links[:128])
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            result['partial'] = True
+            materials = _used_materials({}, links[:128])
+        for kind, scope, name in sorted(materials):
+            by_key = groups[kind]
+            key = (scope, name)
+            if key not in by_key:
+                if len(by_key) == 12 or len(name) > 512 or len(scope) > 512 or plugins.safe_public(key) != key:
+                    result['partial'] = True
+                    continue
+                by_key[key] = dict(kind=kind, scope=scope, name=name, uses=0, last_used=created, jobs=[])
+            item = by_key[key]
+            item['uses'] += 1
+            if len(item['jobs']) < 3:
+                item['jobs'].append(dict(job_id=job_id, workflow=workflow, created=created))
+    for by_key in groups.values():
+        result['items'].extend(by_key.values())
+
+
 def sources(db, job_id):
     refs = []
     for kind, scope, key, version in db.execute('''SELECT kind,scope,identity,version FROM work_links
