@@ -34,6 +34,18 @@ _IMAGE_PATH = "ltrim(json_extract(o.value,'$.subfolder') || '/' || json_extract(
 _OUTPUT_IMAGE = "json_extract(o.value,'$.type')='output' AND json_extract(o.value,'$.kind')='image'"
 
 
+def recent_images(db, scope):
+    """Recent receipts are discovery hints only. The gallery must resolve each file anew."""
+    return [row[0] for row in db.execute(f'''
+        WITH recent AS (SELECT operation_id FROM batches ORDER BY created DESC LIMIT 8),
+        receipts AS (SELECT j.job_id, j.status, j.outputs FROM recent b CROSS JOIN jobs j USING(operation_id)
+                     LIMIT 256)
+        SELECT {_IMAGE_PATH} FROM receipts j
+        CROSS JOIN work_records r USING(job_id), json_each(j.outputs) o
+        WHERE r.output_scope=? AND j.status='completed' AND {_OUTPUT_IMAGE}
+        LIMIT 48''', (scope,))]
+
+
 def _index_images(db):
     # Install on first use. Older hosts can still complete jobs in the same ledger.
     exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_images'"

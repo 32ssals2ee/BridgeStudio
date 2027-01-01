@@ -2093,6 +2093,9 @@ class Handler(BaseHTTPRequestHandler):
                     check = self._browser_check(parsed) if getattr(p_handler, 'browser_session_only', False) else None
                     with plugins.request_context(role, self.client_address[0], browser_check=check):
                         result = plugins.call_route(p_handler, qs, body)
+                        if check and getattr(p_handler, 'stream_json', False):
+                            self._stream_json(result, check)
+                            return
                     # 插件可以直接返回 (status, headers, payload) 控制状态码/响应头
                     if isinstance(result, tuple) and len(result) == 3:
                         self._send(result)
@@ -2134,6 +2137,38 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(err("not_found", f"{method} {path}", status=404))
+
+    def _stream_json(self, produce, check):
+        """Run a browser-bound producer on this request thread, with socket backpressure."""
+        self.close_connection = True
+        self.send_response(200)
+        for key, value in SECURITY_HEADERS.items():
+            self.send_header(key, value)
+        self.send_header('Content-Type', 'application/x-ndjson; charset=utf-8')
+        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+
+        def emit(data):
+            if not check():
+                raise CliError('unauthorized', '登录已过期，请重新登录。')
+            self.wfile.write(ok(data)[2] + b'\n')
+
+        try:
+            try:
+                produce(emit)
+                return
+            except CliError as exc:
+                failure = err(exc.code, exc.message, exc.hint)
+            except (ConnectionError, TimeoutError):
+                return
+            except Exception as exc:
+                self._log_internal(exc, 'plugin stream')
+                failure = err('plugin_error', '读取中断，请刷新重试。')
+            self.wfile.write(failure[2] + b'\n')
+        except OSError:
+            # The client may close the connection when switching views.
+            self.close_connection = True
 
     def _send(self, result):
         status, headers, payload = result

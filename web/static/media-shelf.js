@@ -19,6 +19,8 @@
   let rows = [], sources = [], count = 0, offset = 0, more = false, trash = false;
   let initialized = false, legacy = false, first = true, annotations = false;
   let listRequest, detailRequest, busy = false, refreshDue = false, filterKey = '', snapshot = '';
+  let filling, resumeFill = false, thumbnailSlots = 0, deferredOrder = false;
+  let recentWatch, watchFactory, outputDue = false, outputTimer;
   let session, current, preview, zoom = 1, tagTimer, confirmState = null;
   const FALLBACK_SHORTCUTS = {Numpad4: 'prev', Numpad6: 'next', Numpad8: 'zoomIn', Numpad2: 'zoomOut', Delete: 'delete'};
   function shortcutAction(event) {
@@ -88,6 +90,7 @@
   let performancePolicy = win.MimiPerformance?.snapshot();
   function indexLimit(foreground = false) {
     if (doc.hidden || away || performancePolicy?.visible === false || performancePolicy?.backgroundConcurrency === 0 || win.state?.sending) return 0;
+    if (filling && !foreground) return 0;
     if (generating || trainingRequest || (trainingInstance && trainingInstance === instance.value)) return foreground ? 1 : 0;
     return trainingUnknown || performancePolicy?.backgroundConcurrency === 1 ? 4 : 200;
   }
@@ -95,17 +98,19 @@
   function outputChanged() {
     win.dispatchEvent(new CustomEvent('shelf:outputchange', {}));
   }
-  win.addEventListener('mimi:performance', ({detail}) => { performancePolicy = detail; wakeIndex(); });
+  win.addEventListener('mimi:performance', ({detail}) => { performancePolicy = detail; syncWatch(); wakeIndex(); });
   win.addEventListener('pageshow', () => {
     if (!away) return;
     away = false;
     checkTraining();
+    resumeWindow();
     wakeIndex();
   });
   win.addEventListener('mimi:taskstatus', ({detail}) => {
     if (typeof detail?.active !== 'boolean' || generating === detail.active) return;
     generating = detail.active;
     if (!generating && !detail.error) outputChanged();
+    if (!generating) refreshOutput();
     wakeIndex();
   });
   // Use the workspace's authorized discovery. A panel event supersedes an older status read.
@@ -161,7 +166,10 @@
     wakeIndex();
   }
   doc.addEventListener('change', event => {
-    if (event.target === instance) trainingAvailable(false);
+    if (event.target === instance) {
+      trainingAvailable(false);
+      if (filling || recentWatch) leave();
+    }
   });
   win.addEventListener('mimi:trainingstatus', ({detail}) => {
     if (trainingEnabled && win.agentBridgePanels?.localAdmin()) setTraining(detail);
@@ -205,7 +213,7 @@
     return '';
   }
   const originals = new WeakMap();
-  function media(item, large) {
+  function media(item, large, index) {
     if (item.kind === 'json') return node('span','ms-json',large ? item.relative : '{ JSON }');
     const video = item.kind === 'video';
     const out = node(video ? 'video' : 'img', large ? 'ms-original' : 'ms-thumb');
@@ -229,7 +237,9 @@
     if (url && video && !large && visibility) out.dataset.src = url;
     else if (!video && preview) {
       if (large) originals.set(out, {url});
-      win.ShelfGrid.image(out, preview, large);
+      const queue = graded && !large && thumbnailSlots && index != null ?
+        {slots:thumbnailSlots, index, first:!!filling && index < limit} : null;
+      win.ShelfGrid.image(out, preview, large, queue);
     } else if (url && item.checkSource) {
       const controller = new AbortController();
       disposers.set(out, () => controller.abort());
@@ -463,6 +473,7 @@
     if (!value) selected.clear();
     stopPreview();
     syncSelection();
+    if (!value && outputDue) scheduleOutput();
   }
   el('shelfSelectMode').onclick = () => setSelecting(!selecting);
   function syncCard(card, id) {
@@ -480,13 +491,22 @@
     card.error.textContent = selected.has(id) && !checked ? '原选择已换版，请重新选择' : errors.get(id) || '';
     if (card.star) card.star.disabled = busy;
     if (card.restore) card.restore.disabled = busy;
-    if (card.toggle) {
-      const group = stackView.covers.get(card.item);
+    const group = stackView?.covers.get(card.item);
+    if (group) {
+      if (!card.toggle) {
+        card.toggle = button('', '同批图片 · 仅统计已加载的作品', () => toggleGroup(card.item));
+        card.toggle.className = 'ms-stack-toggle';
+        card.figure.append(card.toggle);
+      }
+      card.toggle.setAttribute('aria-expanded', String(group.expanded));
       const picked = selecting && !group.expanded && group.items.filter(item => sameVersion(item, selected.get(key(item)))).length;
       card.toggle.disabled = busy || !!listRequest;
       card.toggle.textContent = (group.expanded ? '收起' : '展开') + ' · ' + group.items.length + ' 张' +
         (picked ? ' · 已选 ' + picked : '');
       card.toggle.setAttribute('aria-label', card.toggle.textContent + '，同批图片');
+    } else if (card.toggle) {
+      card.toggle.remove();
+      card.toggle = null;
     }
     card.error.title = card.error.textContent;
   }
@@ -503,7 +523,7 @@
       stackButton.disabled = busy || !!listRequest;
       stackButton.setAttribute('aria-pressed', String(stackMode));
     }
-    el('shelfInspire').disabled = busy || !!listRequest || !!inspiration || mode;
+    el('shelfInspire').disabled = busy || !!listRequest || !!filling || !!inspiration || mode;
     el('shelfSelectHelp').textContent = (selected.size === 1 ? '再选一张图片即可对比' : '点图或拖框选择') + ' · Alt 或长按拖出';
     el('shelfExport').hidden = trash;
     grid.classList.toggle('ms-selecting', mode);
@@ -620,7 +640,7 @@
       });
       card.frame = frame; frame.className = 'ms-frame';
       frame.dataset.index = index;
-      card.media = media(item, false); frame.append(card.media);
+      card.media = media(item, false, index); frame.append(card.media);
       if (item.kind === 'video') {
         hover(frame, card.media);
         frame.append(node('span','ms-play','▶  视频'));
@@ -648,13 +668,6 @@
     }
     paintTags(card); caption.append(card.name, meta, card.tags, card.error);
     figure.append(check, caption);
-    const group = stackView?.covers.get(item);
-    if (group) {
-      card.toggle = button('', '同批图片 · 仅统计已加载的作品', () => toggleGroup(item));
-      card.toggle.className = 'ms-stack-toggle';
-      card.toggle.setAttribute('aria-expanded', String(group.expanded));
-      figure.append(card.toggle);
-    }
     cards.set(id, card);
     syncCard(card, id);
     return figure;
@@ -757,10 +770,11 @@
     if (anchor && rows.length) resume = {signature:filterKey, ...anchor, index:firstOffset + anchor.index};
   }
   function summary() {
-    el('galMeta').textContent = (trash ? '回收站' : '作品') + `  ${rows.length} / ${count}` +
+    const total = filling ? '正在更新…' : count;
+    el('galMeta').textContent = (trash ? '回收站' : '作品') + `  ${rows.length} / ${total}` +
       (stackView?.covers.size ? ' · ' + stackView.covers.size + ' 组' : '');
     el('more').hidden = !more || trash;
-    el('shelfEmpty').hidden = rows.length > 0;
+    el('shelfEmpty').hidden = !!filling || rows.length > 0;
     el('shelfEmpty').textContent = trash ? '回收站为空' : '暂无匹配作品，试试其他目录或筛选条件';
     syncSelection();
   }
@@ -808,6 +822,7 @@
     } catch (err) { status(message(err), true); }
     finally { busy = false; syncSelection(); }
     if ((saved || refreshDue) && active()) await load(true, saved ? preferred : undefined);
+    else refreshOutput();
   }
   let folder = '', folderMediaCount = 0;
   function directoryBar(children) {
@@ -1003,11 +1018,154 @@
     }
   };
   function endPage() {
+    filling?.abort();
+    filling = null;
     inspiration?.abort();
     snapshot = ''; more = false; el('more').hidden = true;
   }
+  function stopWatch() {
+    clearTimeout(outputTimer);
+    outputDue = false;
+    recentWatch?.stop();
+    recentWatch = null;
+  }
+  function refreshOutput() {
+    clearTimeout(outputTimer);
+    if (!outputDue || !recentWatch || !active() || doc.hidden || away) return;
+    if (recentWatch.instance !== instance.value || filterKey !== JSON.stringify([trash, filters()])) return;
+    if (filling || listRequest || busy || session || selecting || marquee || generating || results.scrollTop ||
+        grid.contains(doc.activeElement) || doc.querySelector('dialog[open]')) return;
+    outputDue = false;
+    void load(true, undefined, false, {automatic:true});
+  }
+  function scheduleOutput() {
+    clearTimeout(outputTimer);
+    outputTimer = setTimeout(refreshOutput, 250);
+  }
+  function syncWatch() {
+    if (!watchFactory || !active() || doc.hidden || away || trash || !instance.value ||
+        performancePolicy?.visible === false || performancePolicy?.backgroundConcurrency === 0) return stopWatch();
+    const filter = filters();
+    if (!simpleRecent(filter) || (filter.scope && !sources.some(s => s.default && s.scope === filter.scope))) {
+      return stopWatch();
+    }
+    if (recentWatch?.instance === instance.value) return;
+    stopWatch();
+    recentWatch = watchFactory(instance.value, api, () => {
+      outputDue = true;
+      scheduleOutput();
+    }, error => status('图库自动更新中断 · ' + message(error), true));
+  }
+  results.addEventListener?.('scroll', () => {
+    if (outputDue && !results.scrollTop) refreshOutput();
+  }, {passive:true});
+  grid.addEventListener?.('focusout', () => { if (outputDue) scheduleOutput(); });
+  doc.addEventListener('close', refreshOutput, true);
   function refreshMetadata(options = {}) {
     return load(true, undefined, false, {snapshot, ...options});
+  }
+  function simpleRecent(filter) {
+    return !filter.folder && filter.kind !== 'json' && filter.fav !== '1' &&
+      Object.entries(filter).every(([name, value]) => !value || ['scope','kind','fav'].includes(name));
+  }
+  function addRows(items) {
+    const page = [];
+    for (const item of items) {
+      const id = key(item);
+      if (loaded.has(id)) continue;
+      loaded.set(id, item);
+      if (sameVersion(item, selected.get(id))) selected.set(id, item);
+      page.push(item);
+    }
+    return page;
+  }
+  function showChunk(data, args, provisional) {
+    if (data.warning) status(data.warning, true);
+    if (!data.items?.length) return;
+    if (data.items.some(item => !versioned(item) || (args.scope && item.scope !== args.scope))) {
+      throw Error('目录或版本不匹配。');
+    }
+    thumbnailSlots = data.medium === 'ssd' && indexLimit(true) > 4 ? 4 : 2;
+    annotations = data.annotations !== false;
+    if (provisional || data.order) {
+      if (busy || selecting || session || results.scrollTop || grid.contains(doc.activeElement)) {
+        deferredOrder = true;
+        return;
+      }
+      if (deferredOrder) return;
+      const latest = provisional || new Map(loaded);
+      for (const item of data.items) latest.set(key(item), item);
+      const ordered = data.order ? data.order.map(parts => latest.get(JSON.stringify(parts))).filter(Boolean) :
+        [...latest.values()];
+      if (provisional) {
+        provisional.clear();
+        for (const item of ordered) provisional.set(key(item), item);
+        for (const item of rows) {
+          if (ordered.length >= limit) break;
+          if (!provisional.has(key(item))) ordered.push(item);
+        }
+      }
+      finishWindow(ordered, null);
+      summary();
+      return;
+    }
+    const page = addRows(data.items);
+    rows.push(...page);
+    view.append(page);
+    syncWindowDetail(rows);
+    summary();
+  }
+  function syncWindowDetail(visible) {
+    if (!session || session.external) return;
+    const index = visible.indexOf(session.items[session.index]);
+    if (index < 0) return;
+    session.index = index;
+    session.items = visible.slice();
+    el('shelfPrev').disabled = index === 0;
+    el('shelfNext').disabled = index === visible.length - 1;
+    el('shelfPosition').textContent = `${index + 1} / ${visible.length}`;
+  }
+  function finishWindow(incoming, anchor, retained) {
+    const currentAnchor = pageAnchor();
+    const pinned = currentAnchor && rows[currentAnchor.index];
+    const focused = grid.contains(doc.activeElement) ? doc.activeElement : null;
+    rows = incoming.map(item => {
+      const previous = loaded.get(key(item));
+      if (!sameVersion(item, previous)) return item;
+      // A detail or local edit can have newer, unabridged values than the list.
+      if (previous.auto || previous.manual) {
+        previous.batch_id = item.batch_id;
+        return previous;
+      }
+      return Object.assign(previous, item, {favorite:previous.favorite, tags:previous.tags, annotation:previous.annotation});
+    });
+    if (retained) {
+      const valid = new Set([...retained, ...rows.map(item => [item.scope, item.relative, item.version])]
+        .map(parts => JSON.stringify(parts)));
+      const expired = item => item && loaded.has(key(item)) &&
+        !valid.has(JSON.stringify([item.scope, item.relative, item.version]));
+      for (const [id, item] of selected) {
+        if (expired(item) && !errors.has(id)) selected.delete(id);
+      }
+      if (pair?.items.some(expired) || (session && !session.external && expired(session.items[session.index]))) close();
+    }
+    loaded.clear();
+    addRows(rows);
+    stackView = stackMode && stacks ? stacks.groupRows(rows, versioned) : null;
+    const visible = displayed();
+    const desired = currentAnchor?.index ? pinned : anchor && rows[Math.max(0, anchor.index - firstOffset)];
+    const position = visible.indexOf(stackView?.hidden.get(desired) || desired);
+    const restore = position < 0 ? null : {...(desired === pinned ? currentAnchor : anchor), index:position};
+    view.reconcile(visible, restore, (item, index) => {
+      const card = cards.get(key(item));
+      card.frame.dataset.index = index;
+      paintPromptPreview(card);
+    });
+    if (focused?.isConnected) focused.focus({preventScroll:true});
+    if (session && !session.external) {
+      const item = session.items[session.index];
+      syncWindowDetail(visible.includes(item) ? visible : [item, ...visible]);
+    }
   }
   async function load(reset = true, preferred, prepend = false, refresh = {}) {
     if (legacy) return false;
@@ -1016,12 +1174,16 @@
     const plan = refresh.plan;
     const origin = instance.value;
     const priorView = plan && JSON.stringify([trash,filters()]);
-    if (reset && !plan) {
+    const previousSnapshot = snapshot;
+    const previousFilter = filterKey && JSON.parse(filterKey)[1];
+    if (busy && !refresh.keepFailures) { refreshDue ||= reset; return true; }
+    if (reset) resumeFill = false;
+    if (reset && filling) endPage();
+    if (reset && !plan && !refresh.automatic) {
       prepend = false;
       rememberPosition();
       if (!refresh.enableStacks) endPage();
     }
-    if (busy && !refresh.keepFailures) { refreshDue ||= reset; return true; }
     if (!reset && (listRequest || trash || (prepend ? !firstOffset || !snapshot : !more))) return true;
     clearTimeout(tagTimer); refreshDue = false;
     listRequest?.abort();
@@ -1037,7 +1199,7 @@
     el('more').disabled = true;
     grid.setAttribute('aria-busy','true');
     if (initialized) syncSelection();
-    let locating = false, available, stackWarning;
+    let locating = false, available, stackWarning, streamInstance, switchKind = false;
     try {
       restoreStacks(origin);
       const grouping = stackButton && !trash && !target && (stackMode || refresh.enableStacks);
@@ -1057,6 +1219,10 @@
         const data = await read('sources', null, signal);
         if (signal.aborted) return true;
         if (!Array.isArray(data?.items)) throw Error('目录接口不可用');
+        if (data.recent_stream === 1 && win.ReadableStream && win.TextDecoder && view.reconcile) {
+          streamInstance = data.instance;
+          if (instance.value && instance.value !== streamInstance) throw Error('实例已切换，请刷新图库。');
+        }
         if (refresh.keepFailures && original && original !== '*' && !data.items.some(item => item.scope === original)) {
           throw Error('来源目录已移除，请重新选择目录。');
         }
@@ -1101,15 +1267,54 @@
       }
       if (!trash && !target && (refresh.rescan || refresh.build)) args.refresh = '1';
       if (!trash && !target && refresh.snapshot && original === (filter.scope || '*')) args.snapshot = refresh.snapshot;
+      switchKind = streamInstance && previousSnapshot && !trash && !target && !plan && !args.refresh &&
+        !refresh.snapshot && previousFilter && filter.scope === previousFilter.scope && filter.kind !== previousFilter.kind &&
+        simpleRecent(filter) && simpleRecent(previousFilter);
+      if (switchKind) args.snapshot = previousSnapshot;
       if (!trash && budget < 64) args.index_batch = budget;
       // Keep membership stable between pages. Only a deliberate build drains the pending view.
-      if (!trash && (refresh.edited || (args.missing && (!reset || args.missing === 'pending')))) args.index_batch = 0;
+      if (!trash && (switchKind || refresh.edited || (args.missing && (!reset || args.missing === 'pending')))) args.index_batch = 0;
       if (!trash && refresh.build) args.index_batch = Math.min(64, budget);
       // Another request can change membership between pages of a metadata or color filter.
       const overlap = !reset && !prepend && (args.tone || args.missing) && args.offset > 0;
       const query = overlap ? {...args, offset:offset - 1, limit:limit + 1} : args;
-      let data = await read(trash ? 'trash' : 'list', query, signal);
-      if (reset && args.offset && !signal.aborted && data?.count <= args.offset && data.snapshot) {
+      const stream = streamInstance && !trash && !target && !plan && !args.snapshot && !refresh.build &&
+        simpleRecent(filter) && active() && !doc.hidden && !away;
+      let data;
+      if (stream) {
+        const {readRecent, watchRecent} = await import('/static/shelf-recent.js');
+        if (signal.aborted || signature !== JSON.stringify([trash,filters()])) return true;
+        watchFactory = watchRecent;
+        syncWatch();
+        if (refresh.automatic && (session || selecting || results.scrollTop || grid.contains(doc.activeElement))) {
+          outputDue = true;
+          return true;
+        }
+        const provisional = refresh.automatic && signature === filterKey && rows.length ? new Map() : null;
+        if (!provisional) clearGrid();
+        if (refresh.automatic) endPage();
+        deferredOrder = false;
+        if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
+        filterKey = signature;
+        firstOffset = args.offset;
+        offset = count = folderMediaCount = 0;
+        directoryBar([]);
+        status('');
+        el('shelfPendingBuild').hidden = true;
+        initialized = true;
+        listRequest = null;
+        filling = request;
+        grid.removeAttribute('aria-busy');
+        summary();
+        data = await readRecent(args, streamInstance, signal, packet => {
+          if (signal.aborted) return;
+          if (!active() || (instance.value && instance.value !== streamInstance) ||
+              signature !== JSON.stringify([trash,filters()])) return request.abort();
+          showChunk(packet, args, provisional);
+        });
+        if (signal.aborted || filling !== request || (instance.value && instance.value !== streamInstance)) return true;
+      } else data = await read(trash ? 'trash' : 'list', query, signal);
+      if (!stream && reset && args.offset && !signal.aborted && data?.count <= args.offset && data.snapshot) {
         args.offset = 0;
         data = await read('list', {...args, snapshot:data.snapshot}, signal);
       }
@@ -1121,7 +1326,7 @@
         status('正在分析画面主色 · 剩余 ' + previous + ' 张');
         data = await read('list', {...args, snapshot:data.snapshot}, signal);
       }
-      if (signal.aborted || (grouping && instance.value !== origin)) return true;
+      if (signal.aborted || (!stream && grouping && instance.value !== origin)) return true;
       if (plan) {
         if (origin !== instance.value || priorView !== JSON.stringify([trash,filters()])) return true;
       } else if (signature !== JSON.stringify([trash,filters()])) { endPage(); return true; }
@@ -1146,9 +1351,12 @@
           applyPlan(filter, available);
           signature = JSON.stringify([trash,filters()]);
         }
-        clearGrid();
-        if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
-        status('');
+        if (stream) filling = null;
+        else {
+          clearGrid();
+          if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
+          status('');
+        }
         if (refresh.enableStacks) saveStacks(true);
         resume = null;
         firstOffset = Number(data.offset ?? args.offset ?? 0);
@@ -1166,14 +1374,7 @@
       for (const id of ['shelfMarked','shelfTagged','shelfNoted','shelfColor','shelfTag','shelfMatch','shelfExcludeTag']) {
         el(id).disabled = !annotations;
       }
-      const page = [];
-      for (const item of incoming) {
-        const id = key(item);
-        if (loaded.has(id)) continue;
-        loaded.set(id, item);
-        if (sameVersion(item, selected.get(id))) selected.set(id, item);
-        page.push(item);
-      }
+      const page = stream ? [] : addRows(incoming);
       count = data.count ?? loaded.size;
       const position = prepend || stackView ? pageAnchor() : null;
       if (prepend) {
@@ -1183,14 +1384,18 @@
         regroup({...position, index:(position?.index || 0) + page.length});
         if (focused) cards.get(key(focused))?.frame?.focus({preventScroll:true});
       } else {
-        rows.push(...page);
-        offset = Number(data.offset ?? args.offset ?? 0) + data.items.length;
-        more = !target && !trash && !!data.more && incoming.length > 0;
-        if (anchor) regroup({...anchor, index:Math.max(0, anchor.index - firstOffset)});
-        else if (args.stacks) regroup(position, !reset);
-        else view.append(page);
+        offset = data.next_offset ?? Number(data.offset ?? args.offset ?? 0) + data.items.length;
+        more = !target && !trash && !!data.more && (incoming.length > 0 || !!data.unavailable);
+        if (stream) finishWindow(incoming, anchor, data.retained);
+        else {
+          rows.push(...page);
+          if (anchor) regroup({...anchor, index:Math.max(0, anchor.index - firstOffset)});
+          else if (args.stacks) regroup(position, !reset);
+          else view.append(page);
+        }
       }
       if (data.stack_warning || stackWarning) status(data.stack_warning || stackWarning, true);
+      if (data.unavailable) status(`本页有 ${data.unavailable} 项已变化或不可读，已跳过。`, true);
       el('shelfPendingBuild').hidden = trash || !!target || !(data.pending > 0);
       const indexing = args.tone ? '继续分析主色' : '继续构建索引';
       el('shelfPendingBuild').textContent = `${indexing} · ${data.pending || 0} 项待提取`;
@@ -1206,9 +1411,18 @@
       return true;
     } catch (err) {
       if (signal.aborted) return true;
+      if (request === filling) {
+        filling = null;
+        if (pair || (session && !session.external)) close();
+        endPage(); clearGrid(); selected.clear(); errors.clear(); count = offset = 0; summary();
+        status(message(err), true);
+        return true;
+      }
       if (plan) { status(message(err), true); return true; }
       if (!trash && /快照|snapshot|stale|重新加载|已过期/i.test(message(err))) {
-        if (refresh.snapshot) return load(true, undefined, false, {...refresh, snapshot:''});
+        if (refresh.snapshot || switchKind) {
+          return load(true, undefined, false, {...refresh, snapshot:'', rescan:true});
+        }
         endPage(); status('图库快照已失效，请刷新图库后再继续。', true); return true;
       }
       if (!initialized && !locating && (!sources.length || /not.found|404|不可用|没有这个路由|forbidden|权限|只读|管理员/i.test(message(err)))) {
@@ -1220,11 +1434,14 @@
       }
       status(message(err), true); return true;
     } finally {
+      if (request === filling) { filling = null; summary(); }
+      if (!filling && !listRequest && !signal.aborted) wakeIndex();
       if (request === listRequest) {
         listRequest = null; grid.removeAttribute('aria-busy'); el('more').disabled = false;
         wakeIndex();
         if (!legacy) syncSelection();
       }
+      if (!signal.aborted) { syncWatch(); refreshOutput(); }
     }
   }
 
@@ -1275,7 +1492,7 @@
     const origin = instance.value;
     if (action === 'recycle' && !confirmed && !win.confirm(`将 ${items.length} 项移入回收站？可从当前目录的回收站恢复。`)) return false;
     busy = true; syncSelection();
-    const needsRefresh = (more || firstOffset > 0) && (action === 'recycle' || action === 'restore');
+    const needsRefresh = (more || firstOffset > 0 || filling) && (action === 'recycle' || action === 'restore');
     if (action === 'recycle' || action === 'restore') endPage();
     const failures = [];
     try {
@@ -1326,6 +1543,7 @@
       }
       busy = false; summary();
       if (refreshDue && !failures.length && active()) load(true);
+      else refreshOutput();
     }
   }
   const favorite = (item, enabled) => runBatch('favorite', [item], {enabled});
@@ -1539,6 +1757,7 @@
       busy = false; syncSelection(); el('shelfEditFields').disabled = false;
       if (active() && refreshDue) await load(true);
       else if (active() && saved && (filters().missing || filters().q)) await refreshMetadata({edited:true});
+      else refreshOutput();
     }
   }
   async function copy(value) {
@@ -2089,8 +2308,11 @@
     if (refreshPending && !busy && !listRequest && active() && !doc.hidden && !away && filters().missing === 'pending') {
       return refreshMetadata({edited:true, keepFailures:true});
     }
+    if (outputDue) scheduleOutput();
   }
   function leave() {
+    resumeFill = false;
+    stopWatch();
     lastPick = null;
     close(); clearTimeout(tagTimer); if (typeof gallerySearch !== 'undefined') clearTimeout(gallerySearch);
     listRequest?.abort();
@@ -2260,7 +2482,7 @@
       res = await api(base+'files',{method:'POST',body:JSON.stringify(payload),timeout:0});
     } catch (err) { status(message(err),true); }
     finally { busy = false; syncSelection(); }
-    if (!res) return;
+    if (!res) return refreshOutput();
     const output = sources.find(src => src.default)?.scope;
     if (res.success && output && (payload.target_scope === output || payload.scope === output ||
         payload.items?.some((item, i) => item.scope === output && res.results[i]?.ok))) outputChanged();
@@ -2372,11 +2594,24 @@
     if (e.repeat && action !== 'zoomIn' && action !== 'zoomOut') return;
     runShortcut(action);
   };
+  function pauseWindow() {
+    stopWatch();
+    if (!filling) return;
+    resumeFill = true;
+    rememberPosition();
+    endPage();
+    clearGrid();
+  }
+  function resumeWindow() {
+    syncWatch();
+    if (resumeFill && !doc.hidden && !away && active()) void load(true, undefined, false, {keepFailures:true});
+  }
   doc.addEventListener('visibilitychange', () => {
-    if (doc.hidden) { stopTrainingRead(); close(); }
-    else checkTraining();
+    if (doc.hidden) { stopTrainingRead(); pauseWindow(); close(); }
+    else { checkTraining(); resumeWindow(); }
   });
-  win.addEventListener('pagehide', () => { away = true; stopTrainingRead(); wakeIndex(); close(); });
+  win.addEventListener('pagehide', () => { away = true; stopTrainingRead(); pauseWindow(); wakeIndex(); close(); });
+  win.addEventListener('bridge:unauthorized', leave);
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
   function refreshMarkFilters() {
@@ -2409,6 +2644,7 @@
     // Direct gallery links can load before the instance picker receives its options.
     if (stackOwner === '' && instance.value) {
       restoreStacks(instance.value);
+      syncWatch();
       if (stackMode && !trash) void refreshMetadata({edited:true, keepFailures:true});
     }
   });
