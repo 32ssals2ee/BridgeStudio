@@ -108,15 +108,22 @@ async function hydrateCharacterPackage(pack) {
   await walk(pack.character,[]);
   for(const shared of pack.sharedWardrobe || [])await walk(shared,[]);
   const retained=new Set();
-  (function collect(value) {
+  function collect(value) {
     if(Array.isArray(value)){for(const item of value)collect(item);return;}
     if(!value || typeof value!=='object')return;
     if(Array.isArray(value.previews))
       for(const photo of value.previews)if(typeof photo?.id==='string')retained.add(photo.id);
     for(const [key,child] of Object.entries(value))if(key!=='previews')collect(child);
-  })(pack.character?.wardrobe);
+  }
+  collect(pack.character?.wardrobe);
   const preset=pack.character?.wardrobe?.preset;
   if(preset && typeof preset==='object' && !retained.has(preset.previewId))delete preset.previewId;
+  const look=pack.character?.defaultChoice?.look;
+  if(look?.previewId) {
+    collect(pack.character.sharedWardrobe);
+    collect(pack.sharedWardrobe);
+    if(!retained.has(look.previewId))delete look.previewId;
+  }
   pack.assets=[...assets.values()].sort((left,right)=>left.path.localeCompare(right.path));
   const unique=[],seen=new Set();
   for(const item of missing) {
@@ -234,7 +241,7 @@ function mountBoard(root,doc,page) {
   });
   const header=el('div','actorHeader',el('h1','','角色库'),count,previews,
     undo && (!undo.page || undo.page===page)?btn('撤销'+undo.label,()=>undoAction(doc,undo)):null,
-    btn('公共服装库',()=>openCloset(actors[0],null,null,'public')),btn('版本记录',revisions),create);
+    btn('多人模板',castTemplates),btn('公共服装库',()=>openCloset(actors[0],null,null,'public')),btn('版本记录',revisions),create);
   const query=field('','搜索角色名、别名、作品或标签',filter,'search');
   const categories=[...new Set(actors.map(actor=>actor.category).filter(Boolean))];
   const tags=[...new Set(actors.flatMap(actor=>actor.tags || []))];
@@ -315,6 +322,7 @@ export function mountCharacters(root,fullPage=false) {
   const available = undo && (!undo.page || undo.page === page);
   root.replaceChildren(
     row(query,btn('＋',()=>editCharacter(),'','新建角色')),
+    btn('多人模板',castTemplates,'line'),
     btn('公共服装库',()=>openCloset(doc.characters[0],null,null,'public'),'line'),
     ...(category ? [category] : []),
     ...(available ? [btn('撤销'+undo.label,()=>undoAction(doc,undo))] : []),
@@ -374,6 +382,13 @@ async function undoAction(doc,undo) {
   }
 }
 
+async function saveLibrary(doc,key,previous,items,label,anchor) {
+  await saveProjectList(doc,key,previous,items,label);
+  undoByProject.set(doc,{label,restore:()=>saveProjectList(doc,key,items,previous,'撤销'+label)});
+  if(anchor.isConnected)modal.close();
+  render();
+}
+
 function recordActions(key,original,build,extra=[],prepare) {
   const doc = S.doc, previous = doc[key];
   const kind = key==='characters'?'角色':'表情';
@@ -418,10 +433,7 @@ function recordActions(key,original,build,extra=[],prepare) {
     }
     save.disabled = remove.disabled = true;
     try {
-      await saveProjectList(doc,key,previous,items,label);
-      undoByProject.set(doc,{label,restore:()=>saveProjectList(doc,key,items,previous,'撤销'+label)});
-      if(save.isConnected)modal.close();
-      render();
+      await saveLibrary(doc,key,previous,items,label,save);
     } finally {
       save.disabled = remove.disabled = false;
     }
@@ -722,6 +734,105 @@ function editCharacter(actor) {
   if(draft.loraLinks?.length)run(loadModels)();
 }
 
+function showWriting(label) {
+  if(modal.open)modal.close();
+  S.mode = '写词';
+  if(S.characterView) {
+    S.tool='角色';
+    window.parent.agentBridgePanels.open('creative_studio');
+  }
+  change(label,true);
+}
+
+function castRows(page) {
+  const rows=[];
+  for(let index=0;index<page.sections.length;) {
+    const first=page.sections[index++];
+    const parts=[first];
+    // A partial lock splits a paragraph. Only the locked fragment owns characterUse.
+    while(first.fragment && page.sections[index]?.fragment===first.fragment)parts.push(page.sections[index++]);
+    const owners=parts.filter(part=>part.characterUse);
+    if(owners.length>1)throw Error('同一段落内有多个角色来源，请先拆分段落');
+    if(owners.length) {
+      const {title,characterUse}=owners[0];
+      rows.push({title,characterUse,text:parts.map(part=>part.text).join('')});
+    }
+  }
+  return rows;
+}
+
+function castTemplates() {
+  const {doc,p:page,s:series}=S;
+  const previous=doc.castTemplates;
+  const templates=previous || [];
+  const name=field('','多人模板名称',()=>{});
+  const detail=div();
+  const actors=new Map(doc.characters.map(actor=>[actor.id,actor.title]));
+  const excerpt=value=>value.length>1200?value.slice(0,1200)+'…':value;
+  function current() {
+    if(!modal.open || !name.isConnected || doc!==S.doc || page!==S.p || series!==S.s || previous!==doc.castTemplates)
+      throw Error('页面或模板已变化，请重新打开');
+    if(conflict)throw Error('请先解决工程版本冲突');
+  }
+  async function commit(items,label) {
+    if(detail.inert)return;
+    detail.inert=true;
+    save.disabled=true;
+    try {await saveLibrary(doc,'castTemplates',previous,items,label,name);}
+    finally {detail.inert=false;save.disabled=false;}
+  }
+  const save=btn('保存本页角色',()=>{
+    current();
+    const title=name.value.trim();
+    if(!title || [...title].length>256)throw Error('请输入 1 至 256 字的模板名称');
+    const rows=castRows(page);
+    if(new Set(rows.map(row=>row.characterUse.id)).size<2)throw Error('请先在本页插入两个不同角色');
+    if(rows.length>50 || rows.some(row=>!row.text.trim() || !M.validPrompt(row.text)))
+      throw Error('最多保存 50 个角色段落，请检查各段正文');
+    const items=[...templates];
+    const index=items.findIndex(item=>item.title.trim().toLowerCase()===title.toLowerCase());
+    if(index>=0 && !confirm('覆盖多人模板「'+items[index].title+'」？'))return;
+    if(index<0 && items.length>=200)throw Error('本工程已保存 200 个多人模板，请先删除不用的模板');
+    items[index<0?items.length:index]={id:items[index]?.id || M.id(),title,rows:structuredClone(rows)};
+    return commit(items,index<0?'新增多人模板':'更新多人模板');
+  });
+  function apply(template) {
+    current();
+    const rows=structuredClone(template.rows);
+    if(!M.validPrompt(M.negative({...page,sections:[...page.sections,...rows]})))throw Error('本页反向提示词总长度超限');
+    M.importPrompts(doc,series,page,rows,false);
+    const added=page.sections.slice(-rows.length);
+    const snapshots=new Map(added.map(item=>[item.id,JSON.stringify(item)]));
+    undoByProject.set(doc,{page,label:'应用多人模板',restore(){
+      const current=page.sections.filter(item=>snapshots.has(item.id));
+      if(current.length!==snapshots.size || current.some(item=>item.locked || JSON.stringify(item)!==snapshots.get(item.id)))
+        throw Error('模板段落已变化或锁定，请在历史版本中查看原稿');
+      if(current.length===page.sections.length)throw Error('请至少保留一段正文');
+      page.sections=page.sections.filter(item=>!snapshots.has(item.id));
+      change('撤销应用多人模板');
+    }});
+    showWriting('应用多人模板');
+  }
+  function preview(id) {
+    const template=templates.find(item=>item.id===id);
+    detail.replaceChildren();
+    detail.append(row(btn('追加到本页',()=>apply(template),'primary'),btn('删除模板',()=>{
+      current();
+      if(confirm('删除多人模板「'+template.title+'」？'))return commit(templates.filter(item=>item!==template),'删除多人模板');
+    },'danger')));
+    for(const {title,text,characterUse} of template.rows) {
+      const actor=actors.get(characterUse.id);
+      detail.append(el('strong','',title),hint(actor || '角色已移除，将按保存的快照插入'),el('pre','',excerpt(text)));
+      if(characterUse.negative)detail.append(el('pre','','反向 · '+excerpt(characterUse.negative)));
+      if(characterUse.loraLinks?.length)detail.append(el('pre','',linkedModels(characterUse)));
+    }
+  }
+  const picker=templates.length && select(templates.map(item=>[item.id,item.title]),templates[0].id,preview,'选择多人模板');
+  if(picker)preview(picker.value);
+  dialog('多人模板',hint('先在本页插入至少两个不同角色。模板按段落顺序保存当前正文、穿搭、随装反向和 LoRA 权重。'),
+    row(name,save),picker || null,detail);
+}
+
 function insertSection(rowData,target,previousText,label) {
   const {doc,s:series,p:page} = S;
   if(conflict)throw Error('请先解决工程版本冲突');
@@ -762,13 +873,7 @@ function insertSection(rowData,target,previousText,label) {
     }
     change('撤销'+label);
   }});
-  if(modal.open)modal.close();
-  S.mode = '写词';
-  if(S.characterView) {
-    S.tool='角色';
-    window.parent.agentBridgePanels.open('creative_studio');
-  }
-  change(label,true);
+  showWriting(label);
 }
 
 function applyExpression(face) {
@@ -791,10 +896,28 @@ function characterText(actor,choice,faces) {
   return [actor.title,actor.traits,...traits,choice.clothes,face?.text].filter(Boolean).join(', ');
 }
 
-function useCharacter(actor,selected) {
+async function saveDefault(actor,choice,anchor) {
+  const doc=S.doc, previous=doc.characters;
+  const index=previous.indexOf(actor);
+  if(index<0 || !modal.open || !anchor.isConnected)throw Error('角色资料已变化，请重新选择');
+  if(choice && actor.defaultChoice && !confirm('替换「'+actor.title+'」的默认搭配？'))return;
+  const items=[...previous];
+  const updated={...actor};
+  if(choice)updated.defaultChoice=structuredClone(choice);
+  else delete updated.defaultChoice;
+  items[index]=updated;
+  const label=choice?'设置默认搭配':'清除默认搭配';
+  await saveLibrary(doc,'characters',previous,items,label,anchor);
+}
+
+function useCharacter(actor,selected,initial) {
   const {doc,p:page,s:series} = S;
   const targets = page.sections.filter(section=>section.characterUse?.id===actor.id);
   const target = selected || targets.at(-1);
+  const preset=actor.defaultChoice;
+  const selection=initial ?? (target ? target.characterUse : preset);
+  if(selection?.look && selection===preset && (actor.oc || selection.look.scope==='shared'))
+    return openCloset(actor,target,selection.look,undefined,selection.includeLoras);
   const expressions = doc.expressions;
   const faces = expressions || [];
   const previous = target?.characterUse || {};
@@ -804,7 +927,8 @@ function useCharacter(actor,selected) {
     if(on)choice.loraLinks=structuredClone(links);
     else delete choice.loraLinks;
   }
-  if(links?.length)includeLinks(true);
+  const include=selection?.includeLoras ?? (!selection || !!selection.loraLinks?.length);
+  if(links?.length)includeLinks(include);
   const inputs = el('div','characterOptions');
   const preview = el('pre','');
   const missing = new Set();
@@ -817,7 +941,7 @@ function useCharacter(actor,selected) {
     status.textContent = missing.size ? [...missing].join('、')+'已移除，请重新选择或选「不使用」。' : '';
   }
   function option(key,label,options) {
-    const saved = previous[key];
+    const saved = selection?.[key];
     if(!options.length && !saved)return;
     const values = [['','不使用'],...options];
     if(saved && !options.some(([value])=>value===saved)) {
@@ -893,18 +1017,25 @@ function useCharacter(actor,selected) {
     },'将「'+actor.title+'」写入 '+info.workflow+' 的本次草稿，替换正向正文？');
     if(sent && preview.isConnected)modal.close();
   }
-  const actions = row(btn(actor.oc?'服装':'公共搭配',()=>openCloset(actor,target)),
+  const actions = row(btn(actor.oc?'服装':'公共搭配',()=>openCloset(actor,target,undefined,undefined,!!choice.loraLinks)),
     target?btn('更新本页角色',()=>apply(true),'primary'):null,
     btn(target?'另插一段':'插入本页',()=>apply(false),target?'':'primary'),
     btn('送创作台',sendCharacter),btn('加入系列设定',addNotes),btn('编辑',()=>editCharacter(actor)));
+  const defaults=row(btn('设为默认搭配',()=>{
+    checkChoice();
+    const {id,loraLinks,...features}=choice;
+    return saveDefault(actor,{...features,includeLoras:!links?.length || !!loraLinks},preview);
+  }),preset && btn('恢复默认搭配',()=>useCharacter(actor,target,preset)),
+  preset && btn('清除默认搭配',()=>saveDefault(actor,null,preview)));
   const details = [picture.src && picture,summary && hint(summary),choose,
+    selection===preset && preset?.look && hint('默认搭配需要原创角色的专属衣柜，请重选或清除默认搭配。'),
     previous.look && hint('此段已穿戴服装。点「'+(actor.oc?'服装':'公共搭配')+'」调整搭配，更新下方文字组合会卸下该套装。'),inputs,status,
-    hint('本页提示词'),preview,links?.length && check('带入关联 LoRA',true,includeLinks),
-    links?.length && el('pre','',linkedModels(actor)),actor.lora && hint('LoRA 备注 · '+actor.lora),actions];
+    hint('本页提示词'),preview,links?.length && check('带入关联 LoRA',include,includeLinks),
+    links?.length && el('pre','',linkedModels(actor)),actor.lora && hint('LoRA 备注 · '+actor.lora),defaults,actions];
   dialog(actor.title,...details.filter(Boolean));
 }
 
-async function openCloset(actor,target,initial,tab) {
+async function openCloset(actor,target,initial,tab,includeLoras) {
   const {doc,p:page,s:series} = S;
   const previous = doc.characters, expressions = doc.expressions, library = doc.sharedWardrobe;
   const root = div(hint('正在打开衣柜…'));
@@ -916,7 +1047,7 @@ async function openCloset(actor,target,initial,tab) {
   let editor;
   try {editor = await import('./wardrobe-editor.js');}
   catch(error) {
-    if(root.isConnected && modal.open)root.replaceChildren(hint(error.message),btn('重试',()=>openCloset(actor,target,initial,tab)));
+    if(root.isConnected && modal.open)root.replaceChildren(hint(error.message),btn('重试',()=>openCloset(actor,target,initial,tab,includeLoras)));
     return;
   }
   if(!root.isConnected || !modal.open)return;
@@ -949,5 +1080,11 @@ async function openCloset(actor,target,initial,tab) {
       notify('已保存 · '+label);
     }
   }
-  editor.openWardrobe(root,{doc,page,actor,target,initial,tab,current,save,insertSection,tagsOf});
+  editor.openWardrobe(root,{doc,page,actor,target,initial,tab,includeLoras,current,save,insertSection,tagsOf,
+    saveDefault:(item,choice)=>{current();return saveDefault(item,choice,root);},
+    textChoice:(item,section,includeLoras)=>{
+      current();
+      const original=section?.characterUse || (item.defaultChoice?.look ? {} : item.defaultChoice);
+      return useCharacter(item,section,{...original,includeLoras});
+    }});
 }

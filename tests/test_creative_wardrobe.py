@@ -12,6 +12,7 @@ sys.path[:0] = [str(ROOT / 'py'), str(ROOT)]
 from agentbridge.output import CliError
 from plugins.creative_studio import workspace as ws
 from plugins.creative_studio import plugin as creative_plugin
+from plugins.creative_studio import character_packages as packages
 
 
 IMAGE = 'data:image/png;base64,iVBORw0KGgo='
@@ -456,6 +457,157 @@ class CreativeWardrobeWorkspace(unittest.TestCase):
             route({}, {'rev': rev})
         self.assertEqual(caught.exception.code, 'conflict')
         self.assertEqual(route({}, {'rev': newer}), {'rev': newer})
+
+    def test_default_choices_validate_text_outfits_and_reject_bad_shapes_atomically(self):
+        text_actor = simple_actor('text-a', '甲')
+        text_actor['defaultChoice'] = {
+            'hair': '短发', 'clothes': '旧文字衣-甲', 'expressionId': 'face-text', 'includeLoras': False,
+        }
+        outfit_actor = self.detailed_oc()
+        outfit_actor['defaultChoice'] = {
+            'look': {'setId': 'set-a', 'styleId': 'style-night-a', 'viewId': 'view-front-a',
+                     'previewId': 'pv-set-a', 'hair': '盘发'},
+            'includeLoras': True,
+        }
+        self.doc['characters'] = [text_actor, outfit_actor]
+        self.rev = self.save(self.doc)
+        reopened = ws.Store(self.store.base).state()['doc']['characters']
+        self.assertEqual(reopened[0]['defaultChoice'], text_actor['defaultChoice'])
+        self.assertEqual(reopened[1]['defaultChoice'], outfit_actor['defaultChoice'])
+
+        invalid = [
+            {},
+            {'includeLoras': 1},
+            {'includeLoras': True, 'look': {'setId': 'set-a'}, 'hair': 'conflict'},
+            {'includeLoras': True, 'look': {'setId': 'set-a', 'positive': 'not allowed'}},
+            {'includeLoras': True, 'look': {'setId': ''}},
+            {'includeLoras': True, 'expressionId': 'bad id!'},
+            {'includeLoras': True, 'clothes': 3},
+            {'includeLoras': True, 'unknown': 'shape'},
+        ]
+        for choice in invalid:
+            with self.subTest(choice=choice):
+                bad = copy.deepcopy(self.doc)
+                bad['characters'][0]['defaultChoice'] = choice
+                self.assert_rejected(bad, self.rev)
+
+    def test_cast_templates_validate_order_weights_boundaries_and_duplicate_titles(self):
+        self.doc['characters'] = [simple_actor('actor-a', '甲'), simple_actor('actor-b', '乙')]
+        self.doc = copy.deepcopy(self.doc)
+        template = {
+            'id': 'cast-one', 'title': '双人同场',
+            'rows': [
+                {'title': '角色 · 甲', 'text': '甲正文',
+                 'characterUse': {'id': 'actor-a', 'hair': '盘发',
+                                  'loraLinks': [{'name': 'sub/a.safetensors', 'strength': 0.75,
+                                                 'clipStrength': -0.25}]}},
+                {'title': '角色 · 乙', 'text': '乙正文',
+                 'characterUse': {'id': 'actor-b', 'negative': '乙随装反向', 'clothes': '斗篷',
+                                  'loraLinks': [{'name': 'sub/b.safetensors', 'strength': 1.1,
+                                                 'clipStrength': 0.4}]}},
+            ],
+        }
+        self.doc['castTemplates'] = [template]
+        self.rev = self.save(self.doc)
+        reopened = ws.Store(self.store.base).state()['doc']['castTemplates']
+        self.assertEqual(reopened, [template])
+        self.assertEqual([row['characterUse']['id'] for row in reopened[0]['rows']], ['actor-a', 'actor-b'])
+        self.assertEqual(reopened[0]['rows'][0]['characterUse']['loraLinks'][0]['clipStrength'], -0.25)
+        self.assertEqual(reopened[0]['rows'][1]['characterUse']['negative'], '乙随装反向')
+
+        invalid = []
+        duplicate = copy.deepcopy(template)
+        duplicate['id'] = 'cast-two'
+        duplicate['title'] = ' 双人同场 '
+        invalid.append(('duplicate-title', [template, duplicate]))
+        one_actor = copy.deepcopy(template)
+        one_actor['id'] = 'cast-two'
+        one_actor['title'] = '同一角色'
+        one_actor['rows'][1]['characterUse']['id'] = 'actor-a'
+        invalid.append(('one-actor', [one_actor]))
+        too_few = copy.deepcopy(template)
+        too_few['id'] = 'cast-two'
+        too_few['title'] = '单人'
+        too_few['rows'] = too_few['rows'][:1]
+        invalid.append(('one-row', [too_few]))
+        blank_text = copy.deepcopy(template)
+        blank_text['id'] = 'cast-two'
+        blank_text['title'] = '空正文'
+        blank_text['rows'][0]['text'] = '   '
+        invalid.append(('blank-text', [blank_text]))
+        extra = copy.deepcopy(template)
+        extra['id'] = 'cast-two'
+        extra['title'] = '额外字段'
+        extra['rows'][0]['unexpected'] = True
+        invalid.append(('extra-field', [extra]))
+        many = copy.deepcopy(template)
+        many['id'] = 'cast-two'
+        many['title'] = '超长列表'
+        many['rows'] = [copy.deepcopy(template['rows'][index % 2]) for index in range(51)]
+        for index, row in enumerate(many['rows']):
+            row['text'] = f'正文 {index}'
+            row['characterUse']['id'] = 'actor-a' if index % 2 == 0 else 'actor-b'
+        invalid.append(('too-many-rows', [many]))
+        negative = copy.deepcopy(template)
+        negative['id'] = 'cast-two'
+        negative['title'] = '反向超长'
+        negative['rows'][0]['characterUse'].update(
+            look={'setId': 'set-a', 'styleId': 'style-night-a'}, negative='反' * ws.MAX_PROMPT_CHARS)
+        negative['rows'][1]['characterUse']['look'] = {'setId': 'set-a'}
+        invalid.append(('negative-overflow', [negative]))
+        for label, templates in invalid:
+            with self.subTest(case=label):
+                bad = copy.deepcopy(self.doc)
+                bad['castTemplates'] = templates
+                self.assert_rejected(bad, self.rev)
+
+    def test_character_package_exports_default_outfit_and_remaps_default_references(self):
+        public = {
+            **layer('pub-set', '公共礼服', positive='公共正词', negative='公共负词',
+                    previews=[preview_image('pv-pub-set')]),
+            'views': [layer('pub-view', '正面', previews=[preview_image('pv-pub-view')])],
+            'styles': [{**layer('pub-style', '夜款', previews=[preview_image('pv-pub-style')]), 'views': []}],
+        }
+        actor = simple_actor('take-a', '甲', oc=False)
+        actor['defaultChoice'] = {
+            'look': {'scope': 'shared', 'setId': 'pub-set', 'styleId': 'pub-style',
+                     'viewId': 'pub-view', 'previewId': 'pv-pub-view', 'expressionId': 'face-a'},
+            'includeLoras': True,
+        }
+        expression = {'id': 'face-a', 'title': '微笑', 'text': 'gentle smile'}
+        self.doc['sharedWardrobe'] = {'sets': [public]}
+        self.doc['characters'] = [actor]
+        self.doc['expressions'] = [expression]
+        self.rev = self.save(self.doc)
+        pack = packages.export_package(self.store, {'id': 'take-a'})
+        self.assertEqual([item['id'] for item in pack['sharedWardrobe']], ['pub-set'],
+                         'a default shared outfit is exported even without an explicit link or copy')
+        self.assertEqual([item['id'] for item in pack['expressions']], ['face-a'])
+        self.assertEqual(pack['character']['defaultChoice']['look']['setId'], 'pub-set')
+
+        destination = copy.deepcopy(self.doc)
+        destination['characters'] = []
+        destination['sharedWardrobe'] = {'sets': []}
+        destination['expressions'] = []
+        prepared = packages._prepare_import(destination, copy.deepcopy(pack))
+        new_actor = prepared['character']
+        new_public, = prepared['sharedWardrobe']
+        new_expression, = prepared['expressions']
+        look = new_actor['defaultChoice']['look']
+        self.assertNotEqual(new_public['id'], 'pub-set')
+        self.assertNotEqual(new_expression['id'], 'face-a')
+        self.assertEqual(look['setId'], new_public['id'])
+        self.assertEqual(look['styleId'], new_public['styles'][0]['id'])
+        self.assertEqual(look['viewId'], new_public['views'][0]['id'])
+        self.assertEqual(look['previewId'], new_public['views'][0]['previews'][0]['id'])
+        self.assertEqual(look['expressionId'], new_expression['id'])
+        self.assertEqual(new_actor['defaultChoice']['includeLoras'], True)
+
+        broken = copy.deepcopy(pack)
+        broken['character']['defaultChoice']['look']['previewId'] = 'missing-preview'
+        cleaned = packages._prepare_import(copy.deepcopy(destination), broken)
+        self.assertNotIn('previewId', cleaned['character']['defaultChoice']['look'])
+        self.assertEqual(cleaned['character']['defaultChoice']['includeLoras'], True)
 
 
 if __name__ == '__main__':
