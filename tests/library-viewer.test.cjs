@@ -25,16 +25,6 @@ function deferred() {
   return {promise, resolve, reject};
 }
 
-function findUiKitStatic() {
-  const candidates = [STATIC];
-  if (process.env.VIEW01_UIKIT_STATIC) candidates.push(path.resolve(process.env.VIEW01_UIKIT_STATIC));
-  return candidates.find(dir =>
-    fs.existsSync(path.join(dir, 'studio-ui.js')) &&
-    fs.existsSync(path.join(dir, 'workbench-grid.js'))) || null;
-}
-
-const UIKIT_STATIC = findUiKitStatic();
-
 class FakeText {
   constructor(text) {
     this.nodeType = 3;
@@ -725,10 +715,9 @@ function loadViewerModule(context) {
 }
 
 function loadUiKit(window, document) {
-  if (!UIKIT_STATIC) return false;
   const context = window;
-  const workbench = fs.readFileSync(path.join(UIKIT_STATIC, 'workbench-grid.js'), 'utf8');
-  const studio = fs.readFileSync(path.join(UIKIT_STATIC, 'studio-ui.js'), 'utf8');
+  const workbench = readStatic('workbench-grid.js');
+  const studio = readStatic('studio-ui.js');
   vm.runInContext(workbench, context, {filename: 'uikit/workbench-grid.js'});
   vm.runInContext(studio, context, {filename: 'uikit/studio-ui.js'});
   return Boolean(window.StudioUI?.viewer);
@@ -882,15 +871,10 @@ async function standaloneHarness({admin = true, intakeStandalone = false, failFe
       return {};
     }
     if (path === '/static/shelf-keys.js') return {};
-    if (path === '/static/shelf-viewer.js' || path === '/static/media-shelf.js') {
+    if (path === '/static/workbench-grid.js' || path === '/static/studio-ui.js' ||
+        path === '/static/shelf-viewer.js' || path === '/static/media-shelf.js') {
       if (path === '/static/media-shelf.js') mediaShelfLoadedWithBox = Boolean(document.getElementById('shelfLightbox'));
       vm.runInContext(readStatic(path.split('/').pop()), context, {filename: path});
-      return {};
-    }
-    if (path === '/static/workbench-grid.js' || path === '/static/studio-ui.js') {
-      const file = path.split('/').pop();
-      const local = path.join(STATIC, file);
-      if (fs.existsSync(local)) vm.runInContext(fs.readFileSync(local, 'utf8'), context, {filename: path});
       return {};
     }
     if (path === '/static/library-viewer.js') return context.__standaloneModule;
@@ -1408,9 +1392,7 @@ test('[LV-10] previewOnly permission paths do not mutate or leak gallery operati
   h.$('shelfClose').click();
 });
 
-test('[LV-11] actual UIKIT layout settings drive the shared media shelf and live refresh', {
-  skip: UIKIT_STATIC ? false : 'UIKIT studio-ui.js not present in this checkout',
-}, async () => {
+test('[LV-11] actual UIKIT layout settings drive the shared media shelf and live refresh', async () => {
   const fullRequests = [];
   const h = await mediaHarness({
     uikit: true,
@@ -1500,9 +1482,7 @@ test('[LV-11] actual UIKIT layout settings drive the shared media shelf and live
   assert.equal(h.box.open, false);
 });
 
-test('[LV-12] UIKIT capability flags force sidebar and toolbar closed', {
-  skip: UIKIT_STATIC ? false : 'UIKIT studio-ui.js not present in this checkout',
-}, async () => {
+test('[LV-12] UIKIT capability flags force sidebar and toolbar closed', async () => {
   const h = await mediaHarness({uikit: true});
   const item = {
     external: true,
@@ -1542,9 +1522,7 @@ test('[LV-12] UIKIT capability flags force sidebar and toolbar closed', {
   assert.equal(h.box.classList.contains('ms-no-tools'), true);
 });
 
-test('[LV-13] registered modules load only when visible and allowed, then dispose on switch or close', {
-  skip: UIKIT_STATIC ? false : 'UIKIT studio-ui.js not present in this checkout',
-}, async () => {
+test('[LV-13] registered modules load only when visible and allowed, then dispose on switch or close', async () => {
   const h = await mediaHarness({
     uikit: true,
     sdkHandler: async (url, options, body) => ({workRef: body.workRef, style: styleSnapshot()}),
