@@ -293,6 +293,131 @@ class WorkTests(unittest.TestCase):
             self.assertEqual(result['patch']['loraDrafts'], {'moss': dict(stack=actual)})
             self.assertTrue(any('LoRA' in warning for warning in result['warnings']))
 
+    def extract_request(self):
+        os.environ.update(INTAKE_STATE=str(self.root / 'intake'), INTAKE_VAULT=str(self.root / 'vault'))
+        self.install('intake')
+        libraries = self.http('/api/intake/libraries')['defaults']
+        return dict(action='extract', targets=[libraries['style-md']], confirm=True,
+                    scope=self.http('/api/intake/assets/scope')['scope'])
+
+    def completed_managers(self):
+        self.http(host.BATCHES, self.request)
+        info = {'Draw': {'input': {}}, 'Lora Loader (LoraManager)': {'input': {}}}
+        with patch.object(ledger.ComfyClient, 'object_info_for', return_value=info):
+            return self.finish(self.request['operation_id'])
+
+    def read_style(self, receipt):
+        source = plugins.call_capability('asset.source', work_index.reference(receipt), plugin='intake')
+        return source['result']['style']
+
+    def test_extract_editable_reopens_original_order_switches_and_versions_in_library(self):
+        body = self.extract_request()
+        groups = self.managers('moss', 'k2')
+        groups['moss']['stack'][0].update(strength=0, clipStrength=-.625)
+        groups['k2']['stack'][12]['strength'] = .123456789
+        saved = self.save_groups(groups)
+        frozen = saved['content']['loraDrafts']
+        frozen['moss'].update(order=1, stage='MOSS')
+        frozen['k2'].update(order=0, version='edited-2')
+        self.request['revision'] = self.http('/api/draft', saved)['revision']
+        body['job_id'] = self.completed_managers()
+        self.http(WORKS, dict(body, group_mode='other'), status=400, error='bad_param')
+        execution = self.http(WORKS, body)
+        self.assertTrue(self.http(WORKS, dict(body, group_mode='execution'))['duplicate'])
+        actual = self.read_style(execution)['groups']
+        self.assertEqual([sum(row['active'] for row in g['loras']) for g in actual], [0, 11])
+        self.assertTrue(all(set(g) == {'stage', 'loras'} for g in actual))
+        self.assertNotIn('version', actual[0]['loras'][0])
+        editable = dict(body, group_mode='editable')
+        saved = self.http(WORKS, editable)
+        self.assertEqual(saved['warnings'], [])
+        self.assertFalse(saved['duplicate'])
+        self.assertTrue(self.http(WORKS, editable)['duplicate'])
+        plugins.discover(refresh=True)
+        style = self.read_style(saved)
+        expected = []
+        for key in ('k2', 'moss'):
+            group = frozen[key]
+            rows = [dict(name=row['name'], model_weight=row['strength'], clip_weight=row['clipStrength'],
+                         active=row['active'], version=row['version']) for row in group['stack']]
+            expected.append(dict(stage=key, active=group['active'], version=group['version'], loras=rows))
+        self.assertEqual(style['groups'], expected)
+        self.assertEqual(self.read_style(execution)['groups'], actual)
+        self.media()
+        preview = self.http(WORKS, dict(editable, output_index=0))
+        self.assertTrue(preview['preview_ready'])
+        self.assertEqual(self.read_style(preview), style)
+        path = '/api/intake/recipes?view=recipe&scope=' + body['scope']
+        for card in self.http(path)['items']:
+            item = self.http(path + '&recipe_id=' + card['recipe_id'] + '&version=' + card['version'])['item']
+            if item['source']['resource_id'] == preview['resource_id']:
+                self.assertEqual(item['snapshot']['groups'], expected)
+                self.assertEqual(item['source']['source'], 'text')
+                break
+        else:
+            self.fail('Saved recipe missing from library')
+        self.assertEqual(len(self.api.posts), 1)
+
+    def test_extract_falls_back_per_group_after_mapping_change_or_missing_revision(self):
+        body = self.extract_request()
+        payload = dict(positive='old', scope=body['scope'], targets=body['targets'])
+        source = plugins.call_capability('asset.contribute', payload, plugin='intake')['result']
+        ref = work_index.reference(source)
+        self.request['items'][0]['resource'] = ref
+        groups = self.managers('ink', 'k2')
+        groups['ink'].update(active=False, stage='moss')
+        groups['k2'].update(stack=[], active=False)
+        self.save_groups(groups)
+        body.update(job_id=self.completed_managers(), group_mode='editable')
+        self.assertTrue(self.http('/api/intake/assets', dict(ref, action='trash'))['changed'])
+        self.assertTrue(any('原素材' in w for w in self.detail(body['job_id'])['warnings']))
+        saved = self.http(WORKS, body)
+        ink, empty = self.read_style(saved)['groups']
+        self.assertEqual((ink['stage'], ink['active']), ('moss', False))
+        self.assertEqual(empty, dict(stage='k2', active=False, version='archive-1', loras=[]))
+        fields = registry.get('moss')['fields']
+        moved = [dict(f, node='9') if f['key'] == 'ink' else f for f in fields]
+        with patch.dict(registry.get('moss'), fields=moved):
+            partial = self.http(WORKS, body)
+        self.assertEqual(len(partial['warnings']), 1)
+        self.assertIn('ink', partial['warnings'][0])
+        fallback, other = self.read_style(partial)['groups']
+        self.assertEqual(set(fallback), {'loras'})
+        self.assertTrue(all(not row['active'] and 'version' not in row for row in fallback['loras']))
+        self.assertEqual(other, empty)
+        for revision in (2, 0):
+            self.request.update(operation_id=f'stale{revision}', revision=revision)
+            stale = self.http(WORKS, dict(body, job_id=self.completed_managers()))
+            self.assertEqual([w.split()[0] for w in stale['warnings']], ['ink', 'k2'])
+            self.assertTrue(all('仅保存' in w for w in stale['warnings']))
+            self.assertEqual(self.read_style(stale)['groups'], [fallback, dict(stage='k2', loras=[])])
+
+    def test_extract_preserves_verified_row_versions_when_enabled_switch_was_implicit(self):
+        body = self.extract_request()
+        groups = self.managers('k2')
+        saved = self.save_groups(groups)
+        del saved['content']['loraDrafts']['k2']['active']
+        self.request['revision'] = self.http('/api/draft', saved)['revision']
+        result = self.http(WORKS, dict(body, job_id=self.completed_managers(), group_mode='editable'))
+        self.assertIn('缺少整组开关', result['warnings'][0])
+        group, = self.read_style(result)['groups']
+        self.assertNotIn('active', group)
+        self.assertEqual(group['version'], 'archive-1')
+        self.assertEqual([row['version'] for row in group['loras']], [f'row-{i}' for i in range(16)])
+
+    def test_extract_rejects_private_metadata_and_mismatched_rows_without_losing_execution(self):
+        body = self.extract_request()
+        groups = self.managers('moss', 'k2')
+        groups['moss']['stack'][0]['version'] = '/private/model'
+        self.save_groups(groups)
+        stack = self.request['items'][0]['params']['k2']
+        stack[0], stack[4] = stack[4], stack[0]
+        body.update(job_id=self.completed_managers())
+        result = self.http(WORKS, dict(body, group_mode='editable'))
+        self.assertEqual([w.split()[0] for w in result['warnings']], ['moss', 'k2'])
+        self.assertNotIn('/private', json.dumps(result))
+        self.assertEqual(work_index.reference(result), work_index.reference(self.http(WORKS, body)))
+
     def test_extract_and_find_from_gallery_and_versioned_library(self):
         os.environ.update(INTAKE_STATE=str(self.root / 'intake'), INTAKE_VAULT=str(self.root / 'vault'))
         self.install('intake')
@@ -307,6 +432,7 @@ class WorkTests(unittest.TestCase):
         body = dict(action='extract', targets=[libraries['prompt-json'], libraries['style-md']], scope=scope,
                     job_id=job, confirm=True)
         self.http(WORKS, dict(body, confirm=False), status=400, error='bad_param')
+        self.http(WORKS, dict(body, group_mode='editable'), status=400, error='bad_param')
         self.http(WORKS, dict(body, output_index=2), status=400, error='bad_param')
         saved = self.http(WORKS, body)
         self.assertFalse(saved['duplicate'])

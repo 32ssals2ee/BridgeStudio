@@ -76,21 +76,51 @@ def output_image(work, index):
     return image
 
 
-def _content(work):
+def _library_group(key, group):
+    rows = []
+    for row in group['stack']:
+        entry = dict(name=row['name'], model_weight=row['strength'], clip_weight=row['clipStrength'],
+                     active=row['active'])
+        if 'version' in row:
+            entry['version'] = row['version']
+        rows.append(entry)
+    result = {field: group[field] for field in ('active', 'version') if field in group}
+    if 'stage' in group:
+        result['stage'] = group['stage'].lower()
+    elif key in ('moss', 'k2'):
+        result['stage'] = key
+    return dict(result, loras=rows)
+
+
+def _editable_groups(work, checked):
+    groups = work['loraDrafts'].copy()
+    for key, group, reason in checked:
+        if not reason:
+            if group.get('stage', 'unknown').lower() not in ('moss', 'k2', 'main', 'krea', 'unknown'):
+                reason = '无法识别画风阶段'
+            elif plugins.safe_public(group) != group:
+                reason = '组记录含本机文件引用'
+        if reason:
+            work['warnings'].append(f'{key} {reason}，仅保存 LoRA 执行值')
+            continue
+        if 'active' not in group:
+            work['warnings'].append(f'{key} 缺少整组开关记录，已保留核实的行状态')
+        groups[key] = group
+    # Only explicitly ordered groups trade places. Unverified groups keep their execution slots.
+    ordered = sorted((key for key, group in groups.items() if 'order' in group),
+                     key=lambda key: groups[key]['order'])
+    positions = iter(ordered)
+    keys = [next(positions) if 'order' in group else key for key, group in groups.items()]
+    return [_library_group(key, groups[key]) for key in keys]
+
+
+def _content(work, groups):
     spec, params = work['spec'], work['params']
     positive = params.get(spec.get('prompt_slot'), '')
     negative = params.get(spec.get('negative_slot') or 'negative', '')
     sampler = {k: params[k] for k in ('steps', 'cfg', 'sampler_name', 'scheduler', 'denoise') if k in params}
     if len(work['seeds']) == 1:
         sampler['seed_text'] = work['seeds'][0]['value']
-    groups = []
-    for key, group in work['loraDrafts'].items():
-        rows = [dict(name=row['name'], model_weight=row['strength'], clip_weight=row['clipStrength'],
-                     active=row['active']) for row in group['stack']]
-        entry = dict(loras=rows)
-        if key in ('moss', 'k2'):
-            entry['stage'] = key
-        groups.append(entry)
     model = next((name for key, name in work['model_inputs'] if key in ('unet_name', 'ckpt_name')), '')
     size = [params['width'], params['height']] if 'width' in params and 'height' in params else []
     data = dict(positive=positive, negative=negative, sampler=sampler, groups=groups, model=model, size=size)
@@ -98,13 +128,22 @@ def _content(work):
     return data
 
 
-def extract(work, body):
-    require(body.keys() <= {'action', 'job_id', 'scope', 'targets', 'output_index', 'confirm'}
+def extract(work, body, checked_groups):
+    require(body.keys() <= {'action', 'job_id', 'scope', 'targets', 'output_index', 'confirm', 'group_mode'}
             and body.get('confirm') is True and work['status'] == 'completed', '请确认已完成的作品和目标库')
+    mode = body.get('group_mode', 'execution')
+    require(mode in ('execution', 'editable'), '请选择 LoRA 提取方式')
     targets = body.get('targets')
     require(isinstance(targets, list) and targets and all(isinstance(t, str) and t for t in targets),
             '请选择目标库')
-    data = dict(_content(work), targets=targets, keep_original=False)
+    if mode == 'editable':
+        groups = _editable_groups(work, checked_groups)
+        require(groups, '作品没有可提取的 LoRA 分组，请按本次执行提取')
+    else:
+        groups = [_library_group(key, group) for key, group in work['loraDrafts'].items()]
+    data = dict(_content(work, groups), targets=targets, keep_original=False)
+    if mode == 'editable':
+        data['editable_groups'] = True
     if 'scope' in body:
         data['scope'] = body['scope']
     if 'output_index' in body:
@@ -121,4 +160,7 @@ def extract(work, body):
     ref = work_index.reference(result)
     if not ref or ('scope' in data and data['scope'] != ref['scope']):
         raise CliError('invalid_receipt', '入库版本未确认，请到素材库核对')
-    return dict(ref, duplicate=result['duplicate'], preview_ready=result['preview_ready'])
+    receipt = dict(ref, duplicate=result['duplicate'], preview_ready=result['preview_ready'])
+    if mode == 'editable':
+        receipt['warnings'] = plugins.safe_public(work['warnings'])
+    return receipt

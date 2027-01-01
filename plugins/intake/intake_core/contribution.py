@@ -10,7 +10,7 @@ from .errors import CliError
 from .inspect_media import _string
 
 _KEYS = {'positive', 'negative', 'groups', 'model', 'model_version', 'sampler', 'size', 'slug', 'tags',
-         'targets', 'style_words', 'image', 'image_b64', 'keep_original', 'scope'}
+         'targets', 'style_words', 'image', 'image_b64', 'keep_original', 'scope', 'editable_groups'}
 _ROW = {'name', 'version', 'origin', 'model_weight', 'clip_weight', 'active'}
 _SAMPLER = {'steps', 'cfg', 'sampler', 'sampler_name', 'scheduler', 'denoise', 'seed', 'seed_text'}
 _LORA = re.compile(r'<lora:[^<>]+>', re.I)
@@ -159,6 +159,9 @@ def contribute(payload, *, workflow_scope=None, manual=False):
     if workflow:
         _require(not keep, '工作流画风仅保存图片预览。')
     data = _content(payload, workflow)
+    editable = payload.get('editable_groups', False)
+    _require(isinstance(editable, bool) and (not editable or (data['groups'] and not keep and not workflow)),
+             '可编辑配方需要 LoRA 分组，图片仅作预览。')
     slug = _string(payload.get('slug', ''), 256)
     tags = payload.get('tags', [])
     resources._validate_tags(tags)
@@ -177,7 +180,10 @@ def contribute(payload, *, workflow_scope=None, manual=False):
         data['example_image'] = {key: _string(value, 256) for key, value in image.items()}
         _require(data['example_image'] == image, '例图引用无效。')
     if 'image_b64' in payload:
-        original, preview, data['source'] = _media(payload['image_b64'], keep)
+        original, preview, image_source = _media(payload['image_b64'], keep)
+        # 可编辑副本来自作品的冻结字段。图片只提供缩略图，不能把配方改成图片解析结果。
+        if not editable:
+            data['source'] = image_source
 
     # 图片检查之后重取当前注册表，不接受旧的候选快照、默认别名或自定义目录。
     state = api.state_dir()
@@ -197,7 +203,7 @@ def contribute(payload, *, workflow_scope=None, manual=False):
         _require(kinds == {'style-md'} and slug and any(group['loras'] for group in data['groups']),
                  '请填写画风名称、添加 LoRA 并选择画风库。')
     elif 'style-md' in kinds and not (positive or _has_text(words)):
-        if manual or 'style_words' in data:
+        if editable or manual or 'style_words' in data:
             _require(any(g['loras'] for g in data['groups']), '画风库需要画风词、正向正文或 LoRA。')
         else:
             _require(any(row['active'] for g in data['groups'] if g.get('active', True) for row in g['loras']),
