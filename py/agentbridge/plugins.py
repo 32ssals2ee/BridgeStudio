@@ -820,8 +820,13 @@ class PluginContext:
         raw = Path(subdir)
         if raw.is_absolute() or any(part in ("..", "") for part in raw.parts) or ":" in subdir:
             raise ValueError(f"插件静态子目录越界：{subdir}")
-        base = (self.root / raw).resolve()
-        if not pathsafe.is_within(Path(self.root).resolve(), base):
+        # Reviewed panels must serve the same verified generation as their
+        # worker, even when an update replaces the original directory.
+        root = self.root
+        if self._worker is not None and self._worker.panel:
+            root = Path(self._worker.init['root'])
+        base = (root / raw).resolve()
+        if not pathsafe.is_within(root.resolve(), base):
             raise ValueError(f"插件静态子目录越界：{subdir}")
         self._statics.append((prefix, base))
 
@@ -1944,9 +1949,11 @@ def all_routes() -> list[tuple[str, str, Callable]]:
     return out
 
 
-def all_statics() -> list[tuple[str, Path]]:
+def all_statics(*, include_private=True) -> list[tuple[str, Path]]:
     out = []
     for ctx in discover():
+        if not include_private and permissions.is_process_panel(ctx.manifest):
+            continue
         out.extend(ctx._statics)
     return out
 

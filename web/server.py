@@ -2263,6 +2263,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_static(self, path: str):
         fp: Path | None = None
         cookie_token = None
+        role = None
 
         # 静态资源与插件页面都要有效会话；登录页本身是内联 HTML，不依赖 /static。
         # 本机回环（local_auto_login）直接发 admin 会话，手机/LAN 仍走登录页。
@@ -2271,6 +2272,7 @@ class Handler(BaseHTTPRequestHandler):
             if role is None:
                 if self._local_auto_login():
                     cookie_token = _new_session("admin")
+                    role = 'admin'
                 elif path.endswith((".html", "/")) or path.startswith("/plugin/"):
                     self._serve_login()
                     return
@@ -2288,7 +2290,8 @@ class Handler(BaseHTTPRequestHandler):
             fp = pathsafe.resolve_within(STATIC_DIR, path[len("/static/") :])
         else:
             root = None
-            for prefix, directory in plugins.all_statics():
+            private = path.startswith('/plugin/') and self._local_browser_allowed('GET', role)
+            for prefix, directory in plugins.all_statics(include_private=private):
                 if path == prefix or path.startswith(prefix + "/"):
                     rel = path[len(prefix) :].lstrip("/")
                     fp = pathsafe.resolve_within(directory, rel) if rel else directory
