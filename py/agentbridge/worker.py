@@ -76,10 +76,10 @@ def retry_pending() -> int:
     return remaining
 
 
-def encode(value) -> bytes:
+def encode(value, limit=MAX_FRAME) -> bytes:
     frame = (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode()
-    if len(frame) > MAX_FRAME:
-        raise FrameLimit('worker JSON 超过 1 MiB')
+    if len(frame) > limit:
+        raise FrameLimit('worker JSON 超过帧上限')
     return frame
 
 
@@ -100,8 +100,12 @@ def options(manifest):
     on_demand = opts.get('on_demand', False)
     if type(on_demand) is not bool:
         raise ValueError('worker.on_demand 必须为布尔值')
+    panel = manifest.get('id') in permissions.OFFICIAL_PANELS
+    if panel:
+        from . import worker_panel
+        worker_panel.routes(manifest)
     if on_demand and (manifest.get('sdk') != 1 or manifest.get('execution', 'process') != 'process'
-                      or not manifest.get('provides')):
+                      or not (manifest.get('provides') or panel)):
         raise ValueError('worker.on_demand 需要 SDK 1 进程插件声明固定能力')
 
     def option(key, default, low, high):
@@ -149,7 +153,13 @@ def _host_call(callback, call, deadline):
 class _Child:
     """管道只由 I/O 线程持有。超时覆盖写和读，不依赖子进程配合退出。"""
 
-    def __init__(self):
+    def __init__(self, *, panel=False):
+        self.frame_limit = MAX_FRAME
+        self.call_limit = MAX_CALLS
+        if panel:
+            from . import worker_panel
+            self.frame_limit = worker_panel.MAX_FRAME
+            self.call_limit = worker_panel.MAX_CALLS
         self.requests = queue.SimpleQueue()
         self.replies = queue.SimpleQueue()
         self.serial = 0
@@ -181,7 +191,7 @@ class _Child:
                 for frame in iter(self.requests.get, None):
                     writer.write(frame)
                     writer.flush()
-                    line = reader.readline(MAX_FRAME + 1)
+                    line = reader.readline(self.frame_limit + 1)
                     if not line:
                         break
                     self.replies.put(line)
@@ -195,17 +205,17 @@ class _Child:
         self.serial += 1
         tag = {'v': PROTOCOL, 'id': self.serial}
         deadline = time.monotonic() + timeout
-        frame = encode({**tag, **request})
-        for count in range(MAX_CALLS + 1):
+        frame = encode({**tag, **request}, self.frame_limit)
+        for count in range(self.call_limit + 1):
             self.requests.put(frame)
             try:
                 line = self.replies.get(timeout=max(0, deadline - time.monotonic()))
                 if line is None:
                     raise CliError('worker_crashed', FAILURES['worker_crashed'])
-                if len(line) > MAX_FRAME:
+                if len(line) > self.frame_limit:
                     raise CliError('worker_limit', FAILURES['worker_limit'])
                 reply = decode(line)
-                encode(reply)  # 拒绝转义孤代理字符等无法通过宿主 UTF-8 输出的值。
+                encode(reply, self.frame_limit)  # 拒绝转义孤代理字符等无法通过宿主 UTF-8 输出的值。
                 if not line.endswith(b'\n') or not isinstance(reply, dict):
                     raise ValueError('frame')
                 for key, value in tag.items():
@@ -231,10 +241,10 @@ class _Child:
                     return reply
                 if starting or set(reply) != {'call'} or not callback:
                     raise ValueError('reply')
-                if count == MAX_CALLS:
+                if count == self.call_limit:
                     break
                 answer = _host_call(callback, reply['call'], deadline)
-                frame = encode({**tag, **answer})
+                frame = encode({**tag, **answer}, self.frame_limit)
             except queue.Empty:
                 phase = '初始化' if starting else '调用'
                 raise CliError('worker_timeout', f'插件进程{phase}超时') from None
@@ -248,6 +258,12 @@ class _Child:
         """进程树停止后释放管道和临时目录。失败仍由 pending 队列接管。"""
         self.requests.put(None)
         if not self.stopped:
+            if self.frame_limit > MAX_FRAME:
+                # 空闲面板读到 EOF 后先执行退役回调。阻塞中的请求仍由进程树兜底。
+                try:
+                    self.proc.wait(timeout=0.4)
+                except subprocess.TimeoutExpired:
+                    pass
             for attempt in range(3):
                 try:
                     self.proc.terminate()  # 主进程提前退出时也要结束继承管道的辅助进程。
@@ -314,7 +330,7 @@ def capability_metadata(ctx):
 
 def _same_registration(expected, actual):
     # provides 是映射，不能依赖清单键顺序。JSON 区分 true、1 和 1.0。
-    if not isinstance(actual, dict) or actual.keys() != expected.keys() or actual['routes'] != []:
+    if not isinstance(actual, dict) or actual.keys() != expected.keys() or not isinstance(actual['routes'], list):
         return False
     caps = actual['capabilities']
     if not isinstance(caps, list) or len(caps) != len(expected['capabilities']):
@@ -323,7 +339,8 @@ def _same_registration(expected, actual):
     def canonical(rows):
         return sorted(json.dumps(row, sort_keys=True) for row in rows)
 
-    return canonical(caps) == canonical(expected['capabilities'])
+    return (canonical(caps) == canonical(expected['capabilities'])
+            and canonical(actual['routes']) == canonical(expected['routes']))
 
 
 def _declared_schema(ctx, call):
@@ -345,7 +362,11 @@ def _declared_schema(ctx, call):
             api.register_draw(row['kind'], row['id'], handler)
         else:
             api.register_capability(name, handler, version=version, scope='local', admin_only=True)
-    return dict(capabilities=capability_metadata(ctx), routes=[])
+    routes = []
+    if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+        from . import worker_panel
+        routes = worker_panel.routes(manifest)
+    return dict(capabilities=capability_metadata(ctx), routes=routes)
 
 
 class Worker:
@@ -353,9 +374,14 @@ class Worker:
         self.ctx = ctx
         self.startup, self.timeout, self.limit = options(ctx.manifest)
         self.instance = config.state_root()
-        private = self.instance / 'plugin_data' / ctx.plugin_id
-        if private.resolve() != self.instance.resolve() / 'plugin_data' / ctx.plugin_id:
+        self.panel = ctx.plugin_id in permissions.OFFICIAL_PANELS
+        relative = Path(ctx.plugin_id) if self.panel else Path('plugin_data') / ctx.plugin_id
+        private = self.instance / relative
+        if private.resolve() != self.instance.resolve() / relative:
             raise CliError('permission_denied', FAILURES['permission_denied'])
+        if self.panel:
+            self.serial = threading.Lock()
+            self.pending = threading.BoundedSemaphore(32)
         self.source = None
         self.setup_changes = {}
         self.lock = threading.Lock()
@@ -380,6 +406,8 @@ class Worker:
                 root = snapshot
             manifest = {k: v for k, v in ctx.manifest.items() if k != 'uses'}
             self.init = dict(root=str(root), entry=str(entry.resolve()), manifest=manifest, private=str(private))
+            if self.panel:
+                self.init.update(home=str(Path.home()), host_root=str(config.ROOT))
             if self.on_demand:
                 return
             child = self._start()
@@ -428,7 +456,7 @@ class Worker:
             except Exception:
                 pass
 
-    def _state(self):
+    def _state(self, target=None):
         if config.state_root() != self.instance:
             raise CliError('instance_changed', '实例已切换，请重新加载插件')
         values = self.ctx.settings.get_all() if self.ctx.settings_schema else {}
@@ -437,7 +465,11 @@ class Worker:
             store, corrupt = self.ctx.store._read_state(limit=MAX_STORE)
             if corrupt:
                 raise CliError('worker_storage', FAILURES['worker_storage'])
-        return dict(store=store, settings=values)
+        state = dict(store=store, settings=values)
+        if self.panel:
+            from . import worker_panel
+            state['panel'] = worker_panel.snapshot(self.ctx, target)
+        return state
 
     def commit(self, changes):
         if not changes:
@@ -449,14 +481,17 @@ class Worker:
         except (OSError, RuntimeError, ValueError, RecursionError):
             raise CliError('worker_storage', FAILURES['worker_storage']) from None
 
-    def _callback(self, call, *, selection=None):
+    def _callback(self, call, *, selection=None, target=None, body=None):
         if (not isinstance(call, dict) or set(call) != {'plugin', 'name', 'payload'}
                 or not isinstance(call['plugin'], str) or not isinstance(call['name'], str)
                 or not isinstance(call['payload'], dict)):
             raise CliError('worker_protocol', FAILURES['worker_protocol'])
         pid, name = call['plugin'], call['name']
         allowed = (self.ctx.permissions or {}).get('capabilities', ())
-        if (pid, name) not in permissions.SDK_CAPABILITIES or pid + ':' + name not in allowed:
+        if self.panel:
+            from . import worker_panel
+            worker_panel.check_call(self.ctx, target, body, call)
+        if pid + ':' + name not in allowed or (not self.panel and (pid, name) not in permissions.SDK_CAPABILITIES):
             raise CliError('permission_denied', FAILURES['permission_denied'])
         manifest = self.ctx.manifest
         deps = [*manifest.get('requires', ()), *manifest.get('optional', ())]
@@ -469,7 +504,7 @@ class Worker:
                    for r in deps):
             return {'error': 'capability_not_found'}
         try:
-            if (pid, name) == ('intake', 'asset.source'):
+            if not self.panel and (pid, name) == ('intake', 'asset.source'):
                 return {'result': self._read_resource(call['payload'], selection)}
             return {'result': plugins.call_capability(name, call['payload'], plugin=pid)}
         except CliError as exc:
@@ -500,19 +535,47 @@ class Worker:
 
     def probe(self):
         """安装、重载和故障恢复先验证 setup，成功后释放试运行进程。"""
-        child = self._start()
+        child = self._start(probe=True)
         error = self._dispose([child])
         if error is not None:
             raise error
 
-    def _start(self):
+    def resume(self):
+        """只在发布新一代后恢复用户已开启的后台任务，发现线程不等待握手。"""
+        from . import worker_panel
+        if worker_panel.should_resume(Path(self.init['private']), self.ctx.manifest['panel']):
+            threading.Thread(target=self._resume, daemon=True).start()
+
+    def _resume(self):
+        with self.serial:
+            with self.lock:
+                if self.closed or self.idle:
+                    return
+            try:
+                child = self._start()
+            except CliError as exc:
+                if exc.code in FAILURES:
+                    self._fault(exc.code, 'start')
+                return
+            with self.lock:
+                if not self.closed:
+                    self.idle.append(child)
+
+    def _watch(self, child):
+        child.proc.wait()
+        with self.lock:
+            if self.closed or child in self._closing or child not in self._children:
+                return
+        self._fault('worker_crashed', 'call')
+
+    def _start(self, *, probe=False):
         with self.lock:
             if self.closed:
                 raise CliError('worker_disabled', '插件进程已停用')
             self._starting += 1
         try:
             try:
-                child = _Child()
+                child = _Child(panel=self.panel)
             except (OSError, RuntimeError) as exc:
                 raise CliError('worker_start', '插件进程启动失败') from exc
             with self.lock:
@@ -521,7 +584,10 @@ class Worker:
             try:
                 if closed:
                     raise CliError('worker_disabled', '插件已卸载')
-                reply = child.exchange({**self.init, **self._state()}, self.startup, starting=True)
+                init = {**self.init, **self._state()}
+                if self.panel and probe:
+                    init['private'] = str(Path(child.temp.name) / 'probe')
+                reply = child.exchange(init, self.startup, starting=True)
                 schema = reply['result']
                 if self.schema is None:
                     self.setup_changes = reply['changes']
@@ -531,6 +597,8 @@ class Worker:
                         raise CliError('worker_changed', FAILURES['worker_changed'])
                 elif self.schema != schema:
                     raise CliError('worker_changed', '插件注册信息已变化，请重新发现插件')
+                if self.panel and not probe:
+                    threading.Thread(target=self._watch, args=(child,), daemon=True).start()
                 return child
             except BaseException:
                 if self._dispose([child]) is not None:
@@ -607,6 +675,25 @@ class Worker:
         plugins._worker_fault(self.ctx, code, stage)
 
     def call(self, target, payload, body=None):
+        if not self.panel:
+            return self._call(target, payload, body)
+        if not plugins.is_local_admin_context() or plugins.browser_session_revoked():
+            raise CliError('forbidden', '进程面板仅限本机管理员使用')
+        if isinstance(payload, dict):
+            payload = {k: v for k, v in payload.items() if k != 't'}
+        if not self.pending.acquire(blocking=False):
+            raise CliError('worker_busy', '插件请求队列已满')
+        try:
+            if not self.serial.acquire(timeout=self.timeout):
+                raise CliError('worker_busy', '插件正忙，请稍后重试')
+            try:
+                return self._call(target, payload, body)
+            finally:
+                self.serial.release()
+        finally:
+            self.pending.release()
+
+    def _call(self, target, payload, body):
         draw = self.ctx._draw.get(target) if isinstance(target, str) else None
         if draw:
             from . import draw_contract
@@ -617,9 +704,13 @@ class Worker:
         request = dict(target=target, payload=payload, body=body,
                        role=plugins.current_role(), remote=plugins.current_remote())
         try:
-            encode(request)
+            limit = MAX_FRAME
+            if self.panel:
+                from . import worker_panel
+                limit = worker_panel.MAX_FRAME
+            encode(request, limit)
         except (TypeError, ValueError, RecursionError, OverflowError):
-            raise CliError('bad_param', '插件请求必须是 1 MiB 以内的 JSON') from None
+            raise CliError('bad_param', f'插件请求必须是 {limit // (1024 * 1024)} MiB 以内的 JSON') from None
         with self.lock:
             if self.closed:
                 raise CliError('worker_disabled', '插件进程已停用，请重试启用')
@@ -635,12 +726,14 @@ class Worker:
                 if self.on_demand:
                     self._check_context(request_boundary=True)
             stage = 'call'
-            request.update(self._state())
+            request.update(self._state(target))
             selection = None
             if 'intake:asset.source' in (self.ctx.permissions or {}).get('capabilities', ()):
                 selection = _resource_selection(body if isinstance(target, list) else payload)
-            callback = partial(self._callback, selection=selection) if selection else self._callback
+            callback = partial(self._callback, selection=selection, target=target, body=body)
             reply = child.exchange(request, self.timeout, callback=callback)
+            if self.panel and 'result' in reply and worker_panel.media_route(self.ctx.manifest, target):
+                reply['result'] = worker_panel.unpack_image(reply['result'])
             if draw and 'result' in reply:
                 try:
                     reply['result'] = draw_contract.response(draw, payload, reply['result'])
@@ -658,7 +751,7 @@ class Worker:
                 self._fault(exc.code, stage)
             raise
         except FrameLimit:
-            raise CliError('bad_param', '请求与插件私有数据合计超过 1 MiB') from None
+            raise CliError('bad_param', f'请求与插件私有数据合计超过 {limit // (1024 * 1024)} MiB') from None
         except Exception:
             self._fault('worker_failed', stage)
             raise CliError('worker_failed', FAILURES['worker_failed']) from None
@@ -737,6 +830,9 @@ def attach(ctx, entry, loaded, *, probe=False):
         actual = {cap['name']: cap['version'] for cap in ctx._capabilities}
         if 'provides' in ctx.manifest and actual != ctx.manifest['provides']:
             raise CliError('worker_changed', FAILURES['worker_changed'])
+        if worker.panel:
+            from . import worker_panel
+            worker_panel.register(ctx)
         if worker.on_demand and probe:
             worker.probe()
         for route in schema['routes']:
@@ -747,6 +843,9 @@ def attach(ctx, entry, loaded, *, probe=False):
             handler = partial(worker.call, [method, path])
             handler.local_browser_only = local
             handler.browser_session_only = browser
+            if (worker.panel and method == 'POST'
+                    and path == f"/api/{ctx.plugin_id}/" + ctx.manifest['panel'].get('large_post', '')):
+                handler.max_body = worker_panel.MAX_BODY
             ctx.register_route(method, path, handler)
     except BaseException:
         try:

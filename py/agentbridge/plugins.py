@@ -1298,8 +1298,12 @@ def _publish_loaded(loaded):
     for ctx in loaded:
         for cap in ctx._capabilities:
             by_name.setdefault(cap["name"], []).append((ctx, cap))
+    previous = _loaded or ()
     _capability_index = (loaded, by_name)
     _loaded = loaded
+    for ctx in loaded:
+        if ctx.plugin_id in permissions.OFFICIAL_PANELS and ctx not in previous:
+            ctx._worker.resume()
 
 
 def _scan(previous, errors):

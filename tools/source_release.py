@@ -204,6 +204,7 @@ GROUPS['docs'] += ' contracts-v1.md contracts-v1.json'
 GROUPS['plugins/training'] = 'store.py backend.py runner.py README.md'
 GROUPS['plugins/training/static'] = 'index.html app.css app.js'
 GROUPS['tests'] += ' test_training.py training.test.cjs'
+GROUPS['py/agentbridge'] += ' worker_panel.py'
 
 
 def collect() -> dict[str, bytes]:

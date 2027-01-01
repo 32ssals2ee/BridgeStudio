@@ -126,7 +126,6 @@ SMALL_BODY_POST = {"/api/setup/import": MAX_SETUP_IMPORT_BODY, "/api/setup/save"
                    "/api/toolflow/v1/analyze": MAX_WORKFLOW_TEXT_BODY,
                    PAIR_EXCHANGE_PATH: MAX_LOGIN_BODY,
                    GALLERY_TICKET: 256 * 1024,
-                   "/api/qqinbox/approve": 24 * 1024 * 1024,  # 8 MiB 原图的 Base64 和正负向正文
                    "/api/plugins/disable": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/enable": MAX_PLUGIN_MANAGE_BODY,
                    "/api/plugins/uninstall": MAX_PLUGIN_MANAGE_BODY,
@@ -2468,6 +2467,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._finish_rejected_post()
                 return
         limit = SMALL_BODY_POST.get(parsed.path, MAX_BODY)
+        if length > MAX_BODY and parsed.path not in SMALL_BODY_POST:
+            for method, path, handler in plugins.all_routes():
+                if method == 'POST' and path == parsed.path:
+                    limit = min(getattr(handler, 'max_body', MAX_BODY), 24 * 1024 * 1024)
+                    break
         if length > limit:
             self.close_connection = True
             if limit >= 1024 * 1024:
