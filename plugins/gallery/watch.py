@@ -81,6 +81,13 @@ class IndexWatches:
             if self.timer is threading.current_thread():
                 self._close()
 
+    def release_unpublished(self):
+        # Scans are serialized by folders._SCAN_LOCK. A key is assigned only
+        # when finish has installed a complete, quiet watch set.
+        with self.lock:
+            if self.key is None:
+                self._close()
+
     def retire(self):
         with self.lock:
             self.retired = True

@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
 
@@ -521,6 +522,19 @@ def _save_directories(db, storage, fingerprints):
                    ((storage, *item) for item in fingerprints))
 
 
+def _release_unpublished(scan):
+    @wraps(scan)
+    def guarded(*args, **kwargs):
+        try:
+            return scan(*args, **kwargs)
+        finally:
+            if os.name == 'nt':
+                from .watch import index_watches
+                index_watches.release_unpublished()
+    return guarded
+
+
+@_release_unpublished
 def _build_snapshot(db, home, scope, sources=None, *, progress=None):
     _check(isinstance(scope, str), 'bad_param', '无效来源')
     revision = _revision(db)
@@ -829,6 +843,7 @@ def _renew(db, home, scope, sources, row, fingerprints, changes, tree):
     return snapshot
 
 
+@_release_unpublished
 def _quick_index(db, home, scope, sources, selected, row, progress):
     from .watch import index_watches
     storage = row['storage']
