@@ -81,7 +81,17 @@
 #tab-gal #more { min-width:min(100%,240px); }
 
 
-#shelfMove { width:min(92vw,510px); padding:22px; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:var(--r); }
+#shelfMove, .ms-prompts { width:min(92vw,510px); padding:22px; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:var(--r); }
+.ms-prompts { max-height:90dvh; overflow:auto; }
+.ms-prompts form { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
+.ms-prompts h2, .ms-prompts p { margin:0; }
+.ms-prompts h2 { font-size:18px; }
+.ms-prompts p, .ms-prompts ul { font-size:13px; color:var(--dim); overflow-wrap:anywhere; }
+.ms-prompts ul { padding-left:20px; margin:6px 0; max-height:16vh; overflow:auto; }
+.ms-prompts label, .ms-prompts footer { display:flex; align-items:center; gap:8px; }
+.ms-prompts input { width:auto; }
+.ms-prompts textarea { width:100%; resize:vertical; }
+.ms-prompts footer { flex-wrap:wrap; justify-content:flex-end; }
 #shelfMoveForm, #shelfMoveForm label { display:grid; gap:12px; min-width:0; overflow-wrap:anywhere; }
 #shelfMoveForm h2 { margin:0; font-size:18px; }
 #shelfMoveForm label { gap:4px; }
@@ -187,7 +197,7 @@
   color:var(--fg); background:var(--frost); border:1px solid var(--rim); border-radius:20px;
   box-shadow:0 24px 85px #04112744; overflow:hidden; overscroll-behavior:contain;
 }
-#shelfLightbox::backdrop, #shelfMove::backdrop { background:#080e1999; }
+#shelfLightbox::backdrop, #shelfMove::backdrop, .ms-prompts::backdrop { background:#080e1999; }
 :root[data-motion=on] #shelfLightboxStage > .ms-original { animation:studio-fade .16s ease-out; }
 .ms-view {
   position:relative;

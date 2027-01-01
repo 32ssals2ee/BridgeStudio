@@ -647,22 +647,33 @@ def detail(q):
     return dict(_decorate(row, source.default, fav, marks, auto, manual, full=True), annotations=enabled)
 
 
-def edit(body):
-    keys = identity(body)
-    require(any(k in body for k in ('positive', 'negative')), '请提供要补录的提示词。')
-    with _WRITE, database() as db, sqlite_util.immediate_tx(db):
+def _prompt_updates(body, *, inherit=False):
+    updates = {name: body[name] for name in ('positive', 'negative') if name in body}
+    require(updates, '请提供要补录的提示词。')
+    for value in updates.values():
+        if value is not None or not inherit:
+            text(value, MAX_PROMPT_CHARS)
+    return updates
+
+
+def _save_manual(keys, updates):
+    with database() as db, sqlite_util.immediate_tx(db):
         cached = _cached(db, keys)
         manual = _json_object(cached['manual'], {}) if cached and cached['manual'] else {}
-        for name in ('positive', 'negative'):
-            if name in body:
-                if body[name] is None:
-                    manual.pop(name, None)
-                else:
-                    manual[name] = text(body[name], MAX_PROMPT_CHARS)
+        for name, value in updates.items():
+            if value is None:
+                manual.pop(name, None)
+            else:
+                manual[name] = value
         folders.resolve(*keys)
         db.execute('''INSERT INTO media(scope,relative,version,manual) VALUES(?,?,?,?)
             ON CONFLICT(scope,relative,version) DO UPDATE SET manual=excluded.manual''',
             (*keys, json.dumps(manual, ensure_ascii=False)))
+
+
+def edit(body):
+    with _WRITE:
+        _save_manual(identity(body), _prompt_updates(body, inherit=True))
     return detail(body)
 
 
@@ -693,6 +704,10 @@ def _change_one(action, body, item):
         return {}
     if action == 'recycle':
         return {'trash_id': folders.recycle(*keys)['trash_id']}
+    if action == 'prompts':
+        require(set(item) == {'scope', 'relative', 'version'}, '请选择原版本的图库作品。')
+        _save_manual(keys, body)
+        return {}
     path = folders.resolve(*keys)
     if action == 'favorite':
         enabled = body.get('enabled')
@@ -732,8 +747,11 @@ def _change_one(action, body, item):
 
 def batch(body):
     action, items = body.get('action'), body.get('items')
-    require(action in ('favorite', 'recycle', 'restore', 'tags'))
+    require(action in ('favorite', 'recycle', 'restore', 'tags', 'prompts'))
     require(isinstance(items, list) and 1 <= len(items) <= 100, '一次请选择 1 到 100 个文件。')
+    if action == 'prompts':
+        require(set(body) <= {'action', 'items', 'positive', 'negative'})
+        body = _prompt_updates(body)
     results = []
     for item in items:
         try:
