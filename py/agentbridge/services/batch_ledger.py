@@ -85,6 +85,22 @@ def _schema(db):
         CREATE TABLE IF NOT EXISTS blocks (
             operation_id TEXT PRIMARY KEY, code TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS original_pending (
+            instance TEXT NOT NULL, job_id TEXT NOT NULL, output_index INTEGER NOT NULL,
+            sha256 TEXT, bytes INTEGER, error TEXT, PRIMARY KEY(job_id, output_index)
+        );
+        CREATE INDEX IF NOT EXISTS original_queue ON original_pending(instance, error);
+        CREATE INDEX IF NOT EXISTS original_ready ON original_pending(error) WHERE error IS NULL;
+        CREATE TABLE IF NOT EXISTS original_settings (
+            instance TEXT PRIMARY KEY, locations TEXT NOT NULL, revision TEXT NOT NULL, migration TEXT
+        );
+        CREATE TABLE IF NOT EXISTS originals (
+            instance TEXT NOT NULL, work_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, output_index INTEGER NOT NULL,
+            library TEXT NOT NULL, root TEXT NOT NULL, root_id TEXT NOT NULL,
+            sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, suffix TEXT NOT NULL,
+            UNIQUE(job_id, output_index)
+        );
+        CREATE INDEX IF NOT EXISTS original_inventory ON originals(instance, library, root);
         CREATE INDEX IF NOT EXISTS batch_created ON batches(created);
         CREATE INDEX IF NOT EXISTS receipts ON jobs(prompt_id) WHERE prompt_id IS NOT NULL;
         CREATE INDEX IF NOT EXISTS unfinished ON jobs(operation_id)
@@ -408,9 +424,17 @@ def _record(db, batch, job, status, pid=None, *, code=None, outputs=None):
                                (pid, batch['url'], job['job_id'])).fetchone()
             if other:
                 status, pid, code, outputs = 'receipt_unknown', None, 'duplicate_receipt', None
-        db.execute('''UPDATE jobs SET status=?, prompt_id=?, code=?, outputs=?
-                      WHERE job_id=? AND status NOT IN ('cancelled','failed','completed')''',
-                   (status, pid, code, json.dumps(outputs) if outputs else None, job['job_id']))
+        changed = db.execute('''UPDATE jobs SET status=?, prompt_id=?, code=?, outputs=?
+                                 WHERE job_id=? AND status NOT IN ('cancelled','failed','completed')''',
+                             (status, pid, code, json.dumps(outputs) if outputs else None, job['job_id']))
+        if changed.rowcount and status == 'completed' and outputs:
+            # Commit the intent with the receipt. No file or network I/O under the ledger lock.
+            db.execute('''INSERT INTO original_pending(instance,job_id,output_index)
+                SELECT target, job_id, item.key FROM batches JOIN jobs USING(operation_id),
+                    json_each(jobs.outputs) item
+                WHERE job_id=? AND json_extract(request,'$.purpose') IS NOT 'preview'
+                    AND json_extract(item.value,'$.kind')='image'
+                    AND json_extract(item.value,'$.type')='output' ''', (job['job_id'],))
 
 
 def _dispatch(db, batch, client, limit, stopping):
@@ -663,7 +687,7 @@ def reconcile(operation_id: str) -> dict:
         return _process(db, operation_id, check=True, limit=0)
 
 
-def recover(*, stopping=lambda: False, on_error=None) -> list[dict]:
+def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list[dict]:
     """按接管顺序核对与派发。后台可在批次之间和发送前中止，并独立报告每批故障。"""
     with _ledger() as db:
         operations = db.execute('''SELECT operation_id FROM batches WHERE operation_id IN
@@ -679,4 +703,7 @@ def recover(*, stopping=lambda: False, on_error=None) -> list[dict]:
                 if on_error is None:
                     raise
                 on_error('recover', exc)
+        if on_originals and not stopping():
+            if db.execute('SELECT 1 FROM original_pending WHERE error IS NULL LIMIT 1').fetchone():
+                on_originals()
         return results
