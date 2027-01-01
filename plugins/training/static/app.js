@@ -170,15 +170,10 @@
     image.loading = 'lazy';
     image.onerror = () => { image.alt = '预览不可用'; };
     image.src = assets + '/preview?' + key(item) + '&size=320';
-    const preview = button('', () => {
-      const original = element('img');
-      original.alt = '原图加载中';
-      original.onerror = () => { original.alt = '原图不可用，请核对版本和离线状态。'; };
-      original.src = assets + '/original?' + key(item);
-      const viewer = $('viewer');
-      viewer.replaceChildren(button('关闭原图', () => viewer.close()), element('p', label(item)), original);
-      viewer.onclose = () => viewer.replaceChildren();
-      viewer.showModal();
+    const preview = button('', async () => {
+      const {openViewer} = await import('/static/library-viewer.js');
+      const src = assets + '/original?' + key(item);
+      if (preview.isConnected !== false) await openViewer([{title:label(item),src,scene:'material'}],0,preview);
     });
     preview.title = '查看此版本的原图';
     preview.append(image);

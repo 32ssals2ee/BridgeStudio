@@ -25,6 +25,10 @@ def schema(db):
         CREATE INDEX IF NOT EXISTS batch_sending ON jobs(operation_id)
             WHERE status IN ('submitting','submitted','running','receipt_unknown');
     ''')
+    if db.execute('PRAGMA user_version').fetchone()[0] < 3:
+        # 旧预览账本还没有调度记录，升级后仍须排在普通创作后面。
+        db.execute('''INSERT OR IGNORE INTO batch_schedule(operation_id, priority, front_order, schedule_version)
+                      SELECT DISTINCT operation_id, 0, 0, 0 FROM preview_items''')
 
 
 def _due(value):
@@ -140,12 +144,12 @@ def eligible(db, batch):
     if not head or head[0] != batch['operation_id'] or (head[1] or 0) != batch['schedule_version']:
         return False
     # 旧调用方可连续提交。开启调度后，正在认领或已有调度记录的任务须让行。
-    # 旧批次的已投回执即使暂时没有上游证据，也只保留核对状态，不冻结新队列。
+    # 旧批次回执待核时仍可派发普通创作，补图须等所有在途项核清。
     busy = db.execute('''SELECT 1 FROM jobs j JOIN batches b USING(operation_id)
                          LEFT JOIN batch_schedule s USING(operation_id)
                          WHERE j.status IN ('submitting','submitted','running','receipt_unknown') AND b.url=?
-                         AND (j.status='submitting' OR s.operation_id IS NOT NULL) LIMIT 1''',
-                      (batch['url'],)).fetchone()
+                         AND (? OR j.status='submitting' OR s.operation_id IS NOT NULL) LIMIT 1''',
+                      (batch['url'], batch['priority'] == 0)).fetchone()
     return busy is None
 
 

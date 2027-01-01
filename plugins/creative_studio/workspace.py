@@ -123,8 +123,10 @@ def validate_layer(layer, group):
     previews = set()
     for image in group(layer, 'previews', 200, named=False, optional=True):
         previews.add(image['id'])
-        require(('ref' in image) != ('image' in image), '每张预览需要唯一来源')
-        if 'ref' in image:
+        require(len({'ref', 'image', 'workRef'}.intersection(image)) == 1, '每张预览需要唯一来源')
+        if 'workRef' in image:
+            continue  # Verified together against the local ledger after validating the document.
+        elif 'ref' in image:
             ref = image['ref']
             require(isinstance(ref, dict) and set(ref) == {'scope', 'resource_id', 'version'}, '请重新选择索引图片')
             for value in ref.values():
@@ -268,6 +270,7 @@ def validate_character_use(section):
 def validate(doc, old=None):
     require(isinstance(doc, dict) and doc.get('version') == 1)
     seen = set()
+    formal = []
 
     def group(obj, name, maximum, minimum=0, *, named=True, optional=False):
         rows = obj.get(name, [] if optional else None)
@@ -277,6 +280,8 @@ def validate(doc, old=None):
             key = ident(row.get("id"))
             require(key not in seen, "重复的项目编号")
             seen.add(key)
+            if name == 'previews' and 'workRef' in row:
+                formal.append(row['workRef'])
             if named:
                 text(row.get("title"), 256)
         return rows
@@ -355,6 +360,9 @@ def validate(doc, old=None):
                         require(isinstance(point,list) and len(point)==2 and all(
                             type(coord) in (int,float) and 0 <= coord <= 1 for coord in point))
     require(len(encode(doc).encode()) <= 8*1024*1024, "工程超过 8 MiB，请导出并清理历史对话")
+    if formal:
+        from agentbridge.services.preview_jobs import verify_references
+        verify_references(formal)
     if old:
         current = {pg['id']: pg for _, pg in pages(doc)}
         for _, page in pages(old):

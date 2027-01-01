@@ -57,8 +57,8 @@ function fakeCanvas() {
   };
 }
 
-async function previzPage({ search = '', local = true, embedded = true, hidden = false, getCatalog = catalog } = {}) {
-  const messages = [], renders = [], encoders = [];
+async function previzPage({ search = '', local = true, embedded = true, hidden = false, getCatalog = catalog, refs = null } = {}) {
+  const messages = [], renders = [], encoders = [], viewerCalls = [];
   const frames = new Map(), intervals = new Map(), requests = [], scripts = [];
   const size = {left:0, top:0, width:640, height:480};
   let nextId = 0;
@@ -67,9 +67,13 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
   function element() {
     const events = {};
     return {
-      ...fakeCanvas(), style: {}, dataset: {}, value: '',
+      ...fakeCanvas(), style: {}, dataset: {}, value: '', children: [], isConnected: true,
       classList: { add() {}, remove() {}, toggle() {} },
-      appendChild(child) { this.lastChild = child; }, append() {}, setAttribute() {}, querySelectorAll: () => [],
+      get firstChild() { return this.children[0] || null; },
+      appendChild(child) { this.children.push(child); this.lastChild = child; child.parentNode = this; return child; },
+      append(...children) { for (const child of children) this.appendChild(child); },
+      removeChild(child) { const index = this.children.indexOf(child); if (index >= 0) this.children.splice(index, 1); },
+      setAttribute() {}, querySelectorAll: () => [],
       getBoundingClientRect: () => size,
       addEventListener(name, listener) { (events[name] ??= []).push(listener); },
       fire(name, event) { for (const listener of events[name] || []) listener(event); },
@@ -107,6 +111,8 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
       api: async url => {
         requests.push(url);
         if (url === '/api/me') return { role: 'admin', local_admin: local };
+        if (refs && url === '/api/previz/v1/refs/galleries') return { galleries: refs.galleries || [] };
+        if (refs && url.startsWith('/api/previz/v1/refs/groups')) return { items: refs.groups || [], total: (refs.groups || []).length };
         assert.equal(url, '/api/previz/v1/catalog');
         return getCatalog();
       },
@@ -127,8 +133,24 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
     callbacks.forEach(fn => fn());
   };
   if (!embedded) window.parent = window;
-  require('node:vm').runInNewContext(read('static/app.js'), {
+  class TestImage {
+    set src(value) {
+      this._src = value;
+      Promise.resolve().then(() => this.onload?.());
+    }
+    get src() { return this._src; }
+  }
+  const source = read('static/app.js').replace(
+    "await import('/static/library-viewer.js')", 'await __loadViewer()');
+  require('node:vm').runInNewContext(source, {
     document, window, location, URLSearchParams, structuredClone, crypto: require('node:crypto'), Blob,
+    Image: TestImage,
+    __loadViewer: async () => ({
+      openViewer: async (items, index, trigger) => {
+        viewerCalls.push({items, index, trigger});
+        return true;
+      },
+    }),
     requestAnimationFrame(fn) { frames.set(++nextId,fn); return nextId; },
     cancelAnimationFrame(id) { frames.delete(id); }, setTimeout() {}, clearTimeout() {}
   });
@@ -139,7 +161,7 @@ async function previzPage({ search = '', local = true, embedded = true, hidden =
   };
   const dispatch = (event,detail) => Promise.all(listeners[event].map(fn => fn({detail})));
   const policy = visible => dispatch('mimi:performance',{visible,mode:'priority',deferModelLoads:true,preview:false});
-  return { window, nodes, messages, renders, send, encoders, expire: () => listeners.unauthorized[0](),
+  return { window, nodes, messages, renders, send, encoders, viewerCalls, expire: () => listeners.unauthorized[0](),
     document, scripts, requests, policy, dispatch, tick, frames, intervals, size };
 }
 
@@ -409,14 +431,15 @@ test('static CSP, scripts, DOM ids and safety gates', () => {
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(html), false);
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(headless), false);
   const srcs = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(srcs, ['/static/bridge-sdk.js', 'app.js']);
+  assert.deepEqual(srcs, ['/static/library-viewer.js', '/static/bridge-sdk.js', 'app.js']);
   assert.deepEqual([...headless.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]), ['projections.js', 'engine.js', 'headless.js']);
   assert.equal(/https?:\/\//.test(srcs.join(' ')), false);
   assert.equal(/(?:src|href)="https?:\/\//.test(html), false);
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   assert.equal(ids.size, [...html.matchAll(/\bid="([^"]+)"/g)].length, 'duplicate ids');
   for (const id of golden.ui_ids) assert.ok(ids.has(id), 'missing original id ' + id);
-  for (const id of ['pvProjectModal', 'pvLibraryModal', 'pvRefsModal', 'pvRefLightbox', 'pvPoseOpenRefsBtn', 'pvRefsRegister', 'pvRefsRemove', 'pvRefsGallery']) assert.ok(ids.has(id), id);
+  for (const id of ['pvProjectModal', 'pvLibraryModal', 'pvRefsModal', 'pvPoseOpenRefsBtn', 'pvRefsRegister', 'pvRefsRemove', 'pvRefsGallery']) assert.ok(ids.has(id), id);
+  for (const id of ['pvRefLightbox', 'pvRefImage', 'pvRefMeta', 'pvRefAngles', 'pvRefPrev', 'pvRefNext', 'pvRefSetBg', 'pvRefCopy']) assert.equal(ids.has(id), false, 'retired id ' + id);
   for (const file of ['static/app.js', 'static/headless.js']) {
     const src = read(file);
     assert.equal(/innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML/.test(src), false, file);
@@ -438,6 +461,9 @@ test('static CSP, scripts, DOM ids and safety gates', () => {
   assert.ok(app.includes("disable('pvProjectImport')"));
   assert.ok(app.includes("localOnly('pvRefsRegister', true)"));
   assert.ok(app.includes("localOnly('pvRefsRemove', true)"));
+  assert.ok(app.includes("openViewer"));
+  assert.ok(app.includes("设为 3D 参考底图"));
+  assert.equal(app.includes("pvRefLightbox"), false);
   assert.ok(!app.includes("disable('saveProjectBtn')"));
   assert.ok(!app.includes("disable('pvProjectExport')"));
   assert.ok(!app.includes("disable('pvProjectSample')"));
@@ -685,4 +711,93 @@ test('runtime API createFrustumApi / renderDataURL / runShot with fake canvas', 
   assert.equal(api.getState().objectCount, 1);
   api.setCatalog(catalog());
   assert.ok(api.getCatalog().projections.length >= 27);
+});
+
+test('reference pose entry opens the unified viewer and preserves 3D reference and info actions', async () => {
+  const groups = [
+    {
+      group_id: 'pose-a', name: '甲姿态', number: 'P-1', system: '合成体系', category: '站立',
+      angles: [
+        {angle: '正面', thumb_url: '/thumb/a-front.png', image_url: '/image/a-front.png', '检索': 'front'},
+        {angle: '背面', thumb_url: '/thumb/a-back.png', image_url: '/image/a-back.png', '检索': 'back'},
+      ],
+    },
+    {
+      group_id: 'pose-b', name: '乙姿态', number: 'P-2', system: '合成体系', category: '行走',
+      angles: [
+        {angle: '侧面', thumb_url: '/thumb/b-side.png', image_url: '/image/b-side.png', '检索': 'side'},
+      ],
+    },
+  ];
+  const p = await previzPage({
+    refs: {
+      galleries: [{id: 'synthetic', title: '合成参考库', available: true, count: 3, groups: 2}],
+      groups,
+    },
+  });
+  p.nodes.pvRefsBtn.click();
+  await new Promise(setImmediate);
+  assert.equal(p.nodes.pvRefsModal.hidden, false);
+  const card = p.nodes.pvRefsGrid.children[0];
+  assert.ok(card);
+  assert.equal(card.dataset.noPreview, '');
+  const angleButtons = card.children[3].children;
+  assert.equal(angleButtons.length, 2);
+  angleButtons[1].fire('click', {stopPropagation() {}});
+  await new Promise(setImmediate);
+  assert.equal(p.viewerCalls.length, 1);
+  const call = p.viewerCalls[0];
+  assert.equal(call.trigger, angleButtons[1]);
+  assert.equal(call.index, 1);
+  assert.deepEqual(Array.from(call.items, item => item.title), ['甲姿态 · 正面', '甲姿态 · 背面', '乙姿态 · 侧面']);
+  assert.deepEqual(Array.from(call.items, item => item.src), ['/image/a-front.png', '/image/a-back.png', '/image/b-side.png']);
+  assert.equal(call.items[1].scene, 'plugin');
+  assert.equal(call.items[1].thumb, '/thumb/a-back.png');
+
+  const host = p.document.createElement('div');
+  const buttons = [];
+  const shown = [];
+  const copies = [];
+  let closed = 0;
+  const node = (tag, cls, text) => {
+    const item = p.document.createElement(tag);
+    if (cls) item.className = cls;
+    if (text != null) item.textContent = String(text);
+    return item;
+  };
+  const button = (text, title, action) => {
+    const item = p.document.createElement('button');
+    item.textContent = text;
+    item.title = title;
+    item.onclick = action;
+    buttons.push(item);
+    return item;
+  };
+  call.items[1].actions(host, {
+    show: index => shown.push(index),
+    close: () => { closed++; },
+    button,
+    node,
+    copy: text => copies.push(text),
+    signal: new AbortController().signal,
+  });
+  const findButton = label => buttons.find(item => item.textContent === label);
+  assert.ok(findButton('设为 3D 参考底图'));
+  assert.ok(findButton('复制参考信息'));
+  assert.equal(findButton('上一组').disabled, true);
+  assert.equal(findButton('下一组').disabled, false);
+  findButton('背面').onclick();
+  findButton('下一组').onclick();
+  assert.deepEqual(shown, [1, 2]);
+  findButton('复制参考信息').onclick();
+  assert.deepEqual(copies, ['P-1｜甲姿态｜背面｜合成体系｜站立']);
+
+  p.nodes.refOpacitySlider.value = '0.55';
+  findButton('设为 3D 参考底图').onclick();
+  await new Promise(setImmediate);
+  assert.equal(p.window.Previz.engine.state.refImg.src, '/image/a-back.png');
+  assert.equal(p.window.Previz.engine.state.refOpacity, 0.55);
+  assert.equal(closed, 1);
+  assert.equal(p.nodes.pvRefsModal.hidden, true);
+  assert.match(p.nodes.toast.textContent, /已设为 3D 参考底图/);
 });

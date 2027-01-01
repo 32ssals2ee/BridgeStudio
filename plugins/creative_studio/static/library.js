@@ -293,10 +293,16 @@ function recipeWorkflow(item,title,positive,revision){
 function materialActions({title,record,positive,style,workflow,verify}){
   const page=S.p,series=S.s,generation=S.pageRequest;
   const actions=row();
+  function recipe(words){
+    const {scope,recipe_id,version,title}=record;
+    if(scope && recipe_id && version)return {scope,recipe_id,version,title,words};
+  }
   function updateSeries(key,value,label){
-    const doc={...S.doc,series:S.doc.series.map(s=>s===series?{...s,[key]:value}:s)};
+    const patch={[key]:value};
+    if(key==='style')patch.styleRecipe=recipe(value);
+    const doc={...S.doc,series:S.doc.series.map(s=>s===series?{...s,...patch}:s)};
     if(new TextEncoder().encode(JSON.stringify(doc)).length>8*1024*1024)throw Error('导入后工程超过 8 MiB，请先清理内容');
-    series[key]=value;modal.close();change(label,true);
+    Object.assign(series,patch);modal.close();change(label,true);
   }
   let pending=false;
   const action=(label,apply)=>btn(label,async()=>{
@@ -310,7 +316,7 @@ function materialActions({title,record,positive,style,workflow,verify}){
     }finally{pending=false;}
   });
   if(positive)actions.append(action('追加到正文',()=>{
-    M.importPrompts(S.doc,series,page,[{title:[...title].slice(0,256).join(''),text:positive}],false);
+    M.importPrompts(S.doc,series,page,[{title:[...title].slice(0,256).join(''),text:positive,recipe:recipe(positive)}],false);
     S.mode='写词';modal.close();change('导入素材',true);
   }));
   if(style)actions.append(action('设为系列画风',()=>{
@@ -366,6 +372,8 @@ function recipeDetail(item,revision,open){
   }
   if(item.candidate)detail.append(hint('候选配方，请核对模型、画风词和阶段'));
   const record={scope,recipe_id,version,title:item.title,snapshot};
+  if(window.parent?.MimiWorks?.related)detail.append(btn('查看关联原图',()=>
+    window.parent.MimiWorks.related({recipe:{scope,recipe_id,version}})));
   const verify=async()=>{
     const latest=await readRecipe(item,revision);
     if(JSON.stringify(latest.snapshot)!==JSON.stringify(snapshot))throw Error('配方内容已变化，请重新选择');

@@ -76,6 +76,14 @@ def setup(ctx):
         return studio_relay.execute(body)
 
     ctx.register_route('POST', '/api/studio/works', private(works))
+
+    def work_image(query, body):
+        from agentbridge.services import work_originals
+        return work_originals.image_response(query)
+
+    work_image.local_browser_only = True
+    work_image.no_store = True
+    ctx.register_route('GET', '/api/studio/works/image', work_image)
     ctx.register_route('POST', '/api/studio/relay', private(relay))
 
     def originals(body):

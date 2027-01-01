@@ -8,6 +8,7 @@
 <meta name="referrer" content="no-referrer">
 <title>构图预演 · Bridge Studio</title>
 <link rel="stylesheet" href="app.css">
+<script type="module" src="/static/library-viewer.js"></script>
 </head>
 <body>
 <header class="topbar">
@@ -401,22 +402,6 @@
       <div id="pvRefsEmpty" class="empty" hidden></div>
       <div id="pvRefsGrid" class="pose-grid"></div>
       <div class="row"><button id="pvRefsMore" class="btn" type="button" hidden>加载更多</button></div>
-    </div>
-  </div>
-</div>
-
-<!-- Reference lightbox -->
-<div id="pvRefLightbox" class="modal lightbox" hidden>
-  <div class="modal-box wide">
-    <div class="modal-head"><strong>参考姿势</strong><button id="pvRefLightClose" class="btn icon" type="button">×</button></div>
-    <div class="modal-body grid2">
-      <div class="lightbox-img"><img id="pvRefImage" alt="参考姿势原图"></div>
-      <div class="stack">
-        <div id="pvRefMeta" class="meta-box"></div>
-        <div id="pvRefAngles" class="row wrap"></div>
-        <div class="row"><button id="pvRefPrev" class="btn small" type="button">上一组</button><button id="pvRefNext" class="btn small" type="button">下一组</button></div>
-        <div class="row wrap"><button id="pvRefSetBg" class="btn primary" type="button">设为 3D 参考底图</button><button id="pvRefCopy" class="btn" type="button">复制参考信息</button></div>
-      </div>
     </div>
   </div>
 </div>

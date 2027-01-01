@@ -1380,7 +1380,7 @@ class GalleryShelfTests(unittest.TestCase):
             batch_dir.mkdir(parents=True, exist_ok=True)
             ledger = batch_dir / 'ledger.sqlite3'
             with closing(sqlite3.connect(ledger)) as db:
-                db.execute('PRAGMA user_version=3')
+                db.execute('PRAGMA user_version=999')
                 db.commit()
 
             with patch.object(batch_ledger, '_ledger', side_effect=AssertionError('eager ledger read')):

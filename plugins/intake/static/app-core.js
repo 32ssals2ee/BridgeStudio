@@ -39,6 +39,7 @@ function byId(id) { return document.getElementById(id); }
 /* ---------------- 模式判定（三模式） ---------------- */
 
 var MODE = 'frame';
+if (document.querySelector?.('meta[name="intake-standalone"]')) window.INTAKE_STANDALONE = true;
 if (LOGIC) {
   MODE = LOGIC.detectMode({
     parent: typeof window.parent !== 'undefined' && window.parent !== window ? window.parent : null,
@@ -428,14 +429,14 @@ function copyButton(label, text, toastLabel, className) {
 }
 
 /* 把一条内容推到 ComfyUI 里选中的 Image Meta Inspector 节点（节点 v3.1 的 /push 路由）。 */
-function studioButton(positive, negative) {
+function studioButton(positive, negative, recipe) {
   const button = el('button', 'btn', '送回创作台');
   button.type = 'button';
   button.hidden = parent === window;
   button.onclick = () => {
     const ticket = parent.beginBridgeEdit?.(document);
     if (!ticket) return;
-    parent.postMessage({type:'bridge.edit', ticket, positive, negative}, location.origin);
+    parent.postMessage({type:'bridge.edit', ticket, positive, negative, ...(recipe && {recipe})}, location.origin);
     button.closest('dialog[open]')?.close();
   };
   return button;
@@ -499,18 +500,19 @@ function safePreviewUrl(url) {
   } catch (error) { return ''; }
 }
 
-function openPreview(url, name) {
+async function openPreview(url, name, scene = 'material', trigger = document.activeElement) {
   var target = safePreviewUrl(url);
   if (!target) {
     toast('这张图没有可用地址', 'warn');
     return;
   }
-  var win = (window.BridgeSDK && window.BridgeSDK.safeOpen)
-    ? window.BridgeSDK.safeOpen(target)
-    : window.open(target, '_blank', 'noopener,noreferrer');
-  if (win) win.opener = null;
-  else toast('新窗口被浏览器拦截，请允许弹窗后重试', 'warn');
-  if (name) toast('已打开预览：' + name, 'ok');
+  try {
+    const {openViewer} = await import('/static/library-viewer.js');
+    if (trigger?.isConnected === false) return;
+    if (!await openViewer([{src:target, title:name, scene}], 0, trigger)) toast('图片不可用，请刷新后重试', 'warn');
+  } catch (error) {
+    toast('预览失败：' + errText(error), 'err');
+  }
 }
 
 function exportStyleMd(item) {

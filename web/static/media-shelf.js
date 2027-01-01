@@ -2,8 +2,9 @@
 (function (win, doc) {
   'use strict';
   const el = id => doc.getElementById(id);
-  const tab = el('tab-gal'), grid = el('gal'), box = el('shelfLightbox');
-  if (!tab || !grid || !box) return;
+  const box = el('shelfLightbox');
+  const tab = box?.dataset.standalone ? null : el('tab-gal'), grid = tab && el('gal');
+  if (!box || (tab && !grid)) return;
   const base = '/api/gallery/', limit = 48, maxBatch = 100;
   const key = ({scope, relative, trash_id}) => JSON.stringify(
     trash_id == null ? [scope, relative] : [scope, relative, trash_id]);
@@ -22,6 +23,7 @@
   let filling, resumeFill = false, thumbnailSlots = 0, deferredOrder = false;
   let recentWatch, watchFactory, outputDue = false, outputTimer;
   let session, current, preview, zoom = 1, tagTimer, confirmState = null;
+  let viewer;
   const FALLBACK_SHORTCUTS = {Numpad4: 'prev', Numpad6: 'next', Numpad8: 'zoomIn', Numpad2: 'zoomOut', Delete: 'delete'};
   function shortcutAction(event) {
     const api = win.GalleryShortcuts;
@@ -83,9 +85,9 @@
     });
   }
   const message = err => err?.message || String(err || '操作未完成');
-  const active = () => tab.classList.contains('active') && !tab.closest('main')?.hidden;
+  const active = () => tab?.classList.contains('active') && !tab.closest('main')?.hidden;
   let generating = false, away = false, outputRevision;
-  const instance = el('instanceSel');
+  const instance = el('instanceSel') || {value:''};
   let trainingEnabled = false, trainingInstance, trainingTimer, trainingRequest, trainingUnknown = false;
   let performancePolicy = win.MimiPerformance?.snapshot();
   function indexLimit(foreground = false) {
@@ -167,6 +169,7 @@
   }
   doc.addEventListener('change', event => {
     if (event.target === instance) {
+      if (session) close();
       trainingAvailable(false);
       if (filling || recentWatch) leave();
     }
@@ -368,6 +371,7 @@
       el(id === 'zoomIn' ? 'shelfZoomIn' : id === 'zoomOut' ? 'shelfZoomOut' : 'shelfZoomReset').click();
       return true;
     }
+    if (current?.previewOnly && ['favorite','delete'].includes(id)) return false;
     if (id === 'favorite') { toggleFavoriteCurrent(); return true; }
     if (id === 'delete') { void recycleCurrent(); return true; }
     if (id === 'close') { escape(); return true; }
@@ -376,7 +380,7 @@
   let selecting = false, bulkOpen = false, restoreTools = false, marquee = null;
   let failedPrompts;
   const results = el('shelfResults');
-  const view = win.ShelfGrid({grid, scroller:results, create:createCard,
+  const view = tab && win.ShelfGrid({grid, scroller:results, create:createCard,
     dispose(figure, item) {
       const id = key(item);
       release(cards.get(id)?.media);
@@ -457,8 +461,11 @@
     if (btn.id === 'shelfTrash') showTools(false);
   }, true);
   win.addEventListener('resize', () => { if (menuOpen()) anchorMenu(); });
-  el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
-  el('shelfBatchToggle').onclick = () => { bulkOpen = !bulkOpen; syncSelection(); };
+  if (tab) {
+    el('shelfToolsToggle').onclick = () => showTools(el('shelfTools').hidden);
+    el('shelfBatchToggle').onclick = () => { bulkOpen = !bulkOpen; syncSelection(); };
+    el('shelfSelectMode').onclick = () => setSelecting(!selecting);
+  }
   function setSelecting(value) {
     if (busy) return;
     finishMarquee(false);
@@ -475,7 +482,6 @@
     syncSelection();
     if (!value && outputDue) scheduleOutput();
   }
-  el('shelfSelectMode').onclick = () => setSelecting(!selecting);
   function syncCard(card, id) {
     const mode = selecting || trash;
     const checked = !!sameVersion(card.item, selected.get(id));
@@ -639,6 +645,11 @@
         else return open(item, displayed());
       });
       card.frame = frame; frame.className = 'ms-frame';
+      if (item.kind === 'image') figure.oncontextmenu = event => win.StudioActions?.show(event, figure, [
+        [selecting && versioned(item) ? (check.checked ? '取消选择' : '选择图片') : '查看图片', frame],
+        [card.star?.title, card.star],
+        [card.toggle?.textContent, card.toggle]
+      ]);
       frame.dataset.index = index;
       card.media = media(item, false, index); frame.append(card.media);
       if (item.kind === 'video') {
@@ -724,7 +735,7 @@
     }
     syncSelection();
   }
-  grid.addEventListener?.('pointerdown', e => {
+  grid?.addEventListener?.('pointerdown', e => {
     if (!selecting || trash || busy || listRequest || e.altKey || e.button !== 0 ||
         e.pointerType !== 'mouse' || e.target.closest('input,.ms-caption,.ms-json,.ms-stack-toggle')) return;
     // Keep the image's pointerdown for long press. A quick drag still draws the selection.
@@ -732,7 +743,7 @@
     if (!e.target.draggable || e.target.tagName !== 'IMG') e.preventDefault();
     marquee = {id:e.pointerId,x0:e.clientX,y0:e.clientY,startY:e.clientY+results.scrollTop};
   }, true);
-  grid.onpointermove = e => {
+  if (tab) grid.onpointermove = e => {
     const m = marquee;
     if (!m || m.id !== e.pointerId) return;
     if (!(e.buttons & 1)) return finishMarquee(false);
@@ -747,7 +758,7 @@
     }
     if (m.frame == null) m.frame = win.requestAnimationFrame(paintMarquee);
   };
-  grid.onpointerup = e => {
+  if (tab) grid.onpointerup = e => {
     if (marquee?.id !== e.pointerId) return;
     if (marquee.overlay) {
       if (marquee.frame != null) win.cancelAnimationFrame(marquee.frame);
@@ -756,7 +767,7 @@
     }
     finishMarquee(true);
   };
-  grid.onpointercancel = grid.onlostpointercapture = e => {
+  if (tab) grid.onpointercancel = grid.onlostpointercapture = e => {
     if (marquee?.id === e.pointerId) finishMarquee(false);
   };
   win.addEventListener('pointerup', () => finishMarquee(false));
@@ -839,7 +850,7 @@
       b.className = 'ms-child'; bar.append(b);
     }
   }
-  el('shelfRename').onclick = async () => {
+  if (tab) el('shelfRename').onclick = async () => {
     const scope = el('shelfSource').value, src = sources.find(s => s.scope === scope);
     if (!src) return status('请先选择一个目录。', true);
     const label = win.prompt('目录别名',src.name)?.trim();
@@ -850,30 +861,30 @@
   const markSwitches = {marked:'shelfMarked', tagged:'shelfTagged', noted:'shelfNoted'};
   const choices = {color:'shelfColor', tone:'shelfTone', match:'shelfMatch', sort:'shelfSort', missing:'shelfMissing'};
   const pressed = id => el(id).getAttribute('aria-pressed') === 'true';
-  for (const id of ['shelfMeta', ...Object.values(markSwitches)]) {
+  if (tab) for (const id of ['shelfMeta', ...Object.values(markSwitches)]) {
     el(id).onclick = () => {
       if (id === 'shelfMeta' && !pressed(id) && el('shelfMissing').value !== 'positive') el('shelfMissing').value = '';
       el(id).setAttribute('aria-pressed', String(!pressed(id)));
       return load(true);
     };
   }
-  for (const id of Object.values(choices)) el(id).onchange = () => {
+  if (tab) for (const id of Object.values(choices)) el(id).onchange = () => {
     if (id !== 'shelfMissing') return load(true);
     if (['pending','unrecognized'].includes(el(id).value)) el('shelfMeta').setAttribute('aria-pressed','false');
     return refreshMetadata();
   };
-  el('shelfClassify').onclick = () => {
+  if (tab) el('shelfClassify').onclick = () => {
     const panel = el('shelfCriteria');
     panel.hidden = !panel.hidden;
     el('shelfClassify').setAttribute('aria-expanded', String(!panel.hidden));
   };
-  el('shelfNotes').onclick = () => win.agentBridgePanels.open('annotations');
+  if (tab) el('shelfNotes').onclick = () => win.agentBridgePanels.open('annotations');
   function clearFilters() {
     for (const id of ['onlyFavorites', 'shelfMeta', ...Object.values(markSwitches)]) el(id).setAttribute('aria-pressed','false');
     for (const id of ['galKind', 'shelfFamily', ...Object.values(choices)]) el(id).selectedIndex = 0;
     el('shelfTag').value = el('shelfExcludeTag').value = el('galQuery').value = '';
   }
-  el('shelfReset').onclick = () => {
+  if (tab) el('shelfReset').onclick = () => {
     clearFilters();
     showPeriod(null);
     return load(true);
@@ -889,7 +900,7 @@
     }
     return active;
   }
-  el('shelfFamily').onchange = () => load(true);
+  if (tab) el('shelfFamily').onchange = () => load(true);
   let period = null;
   function showPeriod(dates) {
     period = dates;
@@ -909,7 +920,7 @@
     modes();
     return win.agentBridgePanels.openTab('gal');
   }
-  el('shelfDateReset').onclick = () => {
+  if (tab) el('shelfDateReset').onclick = () => {
     showPeriod(null);
     el('galQuery').focus();
     return load(true);
@@ -930,7 +941,7 @@
   }
   const searchModule = () => import('/static/shelf-search.js');
   const searches = el('shelfSearches');
-  searches.onclick = async () => {
+  if (tab) searches.onclick = async () => {
     if (legacy || busy || trash || listRequest || !active()) return;
     const origin = instance.value;
     const ready = () => active() && !busy && !trash && !listRequest && origin === instance.value;
@@ -982,7 +993,7 @@
     el('shelfExcludeTag').value = filter.exclude_tag || '';
   }
   let inspiration, lastPick;
-  el('shelfInspire').onclick = async () => {
+  if (tab) el('shelfInspire').onclick = async () => {
     if (legacy || busy || listRequest || inspiration || selecting || trash || !active() || box.open) return;
     const filter = filters(), signature = JSON.stringify([trash,filter]);
     if (signature !== filterKey) return status('筛选已变化，请等待列表更新。');
@@ -1056,10 +1067,10 @@
       scheduleOutput();
     }, error => status('图库自动更新中断 · ' + message(error), true));
   }
-  results.addEventListener?.('scroll', () => {
+  results?.addEventListener?.('scroll', () => {
     if (outputDue && !results.scrollTop) refreshOutput();
   }, {passive:true});
-  grid.addEventListener?.('focusout', () => { if (outputDue) scheduleOutput(); });
+  grid?.addEventListener?.('focusout', () => { if (outputDue) scheduleOutput(); });
   doc.addEventListener('close', refreshOutput, true);
   function refreshMetadata(options = {}) {
     return load(true, undefined, false, {snapshot, ...options});
@@ -1669,7 +1680,7 @@
       if (current !== item || !session || busy || reroll.hidden || !box.open) return;
       return win.ShelfReroll.open(ref(item), item.kind);
     };
-    el('shelfDetailReference').hidden = item.external || !item.default || item.kind !== 'image' ||
+    el('shelfDetailReference').hidden = item.capabilities?.reference === false || item.external || !item.default || item.kind !== 'image' ||
       !/\.(png|jpe?g|webp)$/i.test(item.relative) || typeof useReference !== 'function';
     el('shelfDetailTransfer').hidden = typeof transferEdit !== 'function';
     const panels = win.agentBridgePanels;
@@ -1776,6 +1787,8 @@
   }
 
   function clearStage() {
+    viewer?.dispose();
+    viewer = null;
     pointer = null;
     el('previewExport').hidden = el('previewExportInfo').hidden = el('shelfDragStatus').hidden = true;
     if (confirmState) closeConfirm(false);
@@ -1790,6 +1803,15 @@
     release(stage.firstElementChild); stage.replaceChildren(); delete stage.dataset.unavailable;
     el('shelfExtraActions').replaceChildren(); el('shelfDetailNotes').replaceChildren();
     el('shelfLoras').replaceChildren();
+    el('shelfModelInfo').replaceChildren();
+    el('shelfModelInfo').hidden = true;
+    for (const id of ['shelfDetailSettings','shelfDetailSource','shelfDetailStatus','shelfDetailPath',
+      'shelf-positive','shelf-negative','shelf-auto-positive','shelf-auto-negative']) el(id).textContent = '';
+    for (const name of ['positive','negative']) {
+      el('shelf-manual-'+name).value = '';
+      el('shelf-override-'+name).checked = false;
+    }
+    for (const id of ['shelfDetailReference','shelfDetailTransfer','shelfDetailTest','shelfDetailRecycle']) el(id).hidden = true;
     el('shelfDetailPanel').hidden = true; current = null;
   }
   const stageView = el('shelfLightboxStage');
@@ -1928,7 +1950,10 @@
   }
   if (win.ResizeObserver) {
     new win.ResizeObserver(() => {
-      if (!pair && box.open) positionPhotos(false);
+      if (!pair && box.open) {
+        if (actualSize) zoom = pixelZoom(stageView.firstElementChild,stageView);
+        positionPhotos(false);
+      }
     }).observe(stageView);
   }
   stageView.ondblclick = e => {
@@ -2013,9 +2038,11 @@
 
   function startCompare(source) {
     const items = Array.isArray(source) ? [...source] : selection();
+    if (items.some(i=>!allowed(i) || i.capabilities?.compare===false)) return;
     if (items.length !== 2 || items.some(i => i.kind !== 'image')) {
       status('请勾选两张图片，目前已选 ' + items.length + ' 项。', true); return;
     }
+    if (session) close();
     clearStage();
     const panes = items.map(() => node('div', 'ms-pane'));
     const images = items.map(item => media(item,true));
@@ -2042,7 +2069,7 @@
       slider.value = Number(slider.value) + delta * (e.shiftKey ? 10 : 1);
       slider.oninput();
     };
-    session = {items,index:0,external:true};
+    session = {items,index:0,external:true,trigger:doc.activeElement};
     box.classList.add('ms-compare');
     const values = {wipe:50,blend:50};
     const amount = node('span','ms-blend-amount');
@@ -2082,8 +2109,9 @@
       positionPhotos(false);
     });
     const diff = el('shelfCompareDiff'), toggle = el('shelfDiffToggle');
-    toggle.hidden = items.some(i => i.external && !i.scope);
+    toggle.hidden = items.some(i => i.external || !versioned(i));
     toggle.onclick = () => {
+      if (toggle.hidden || pair?.items !== items) return;
       if (diff.hidden) renderCompareDiff(items[0],items[1]);
       else diff.hidden = true;
       toggle.setAttribute('aria-expanded',String(!diff.hidden));
@@ -2189,11 +2217,11 @@
       host.replaceChildren(node('div', 'hint', '参数差异读取失败：' + (e && e.message ? e.message : String(e))));
     }
   }
-  el('shelfCompare').onclick = () => {
+  if (tab) el('shelfCompare').onclick = () => {
     if (!selecting) return setSelecting(true);
     startCompare();
   };
-  el('shelfClearSelection').onclick = () => { selected.clear(); syncSelection(); };
+  if (tab) el('shelfClearSelection').onclick = () => { selected.clear(); syncSelection(); };
   doc.addEventListener('keydown', e => {
     // The navigation drawer can rebuild its buttons before Escape bubbles to the document.
     if (e.defaultPrevented || e.isComposing || !active() || menuOpen() || box.open || busy ||
@@ -2227,12 +2255,15 @@
       open(item,visible).then(ok => { if (ok && current === item) void recycleCurrent(); });
     }
   });
-  async function show(index) {
+  async function show(index, configuring = false) {
     if (!session || index < 0 || index >= session.items.length) return false;
+    if (session.instance !== instance.value) { close(); return false; }
     if (confirmState) closeConfirm(false);
     detailRequest?.abort();
     const request = detailRequest = new AbortController();
     const item = session.items[index]; session.index = index;
+    const previousMode = viewer?.layout.openMode;
+    if (!configuring && viewer) win.StudioUI?.viewer.close();
     clearStage(); stopPreview();
     el('shelfModelInfo').hidden = true;
     el('shelfPrev').disabled = index === 0;
@@ -2243,6 +2274,8 @@
     el('shelfDetailPath').textContent = [item.relative,info(item)].filter(Boolean).join(' · ');
     const stage = el('shelfLightboxStage'), original = media(item, true);
     box.classList.toggle('ms-preview-only', !!item.previewOnly);
+    viewer = win.ShelfViewer?.mount(session,item,{node,button,highlight,copy,show,close,renderFields,
+      refresh:()=>{ if (!request.signal.aborted) void show(index,true); }});
     stage.append(original);
     if (versioned(item) || listed.includes(item)) drag(original, item);
     else if (item.kind === 'image') original.draggable = false;
@@ -2258,11 +2291,17 @@
       else positionPhotos(false);
     };
     fit();
-    if (!box.open) box.showModal();
+    const opening = !box.open;
+    if (opening) box.showModal();
+    const mode = viewer?.layout.openMode;
+    if (opening || (configuring && mode !== previousMode)) {
+      if (mode === 'fullscreen' || immersive) fullscreen(mode === 'fullscreen');
+    }
+    if (mode === 'actual' && item.kind === 'image') actual();
     el('shelfDetailScroll').scrollTop = 0;
     if (item.kind === 'video' && !doc.hidden) original.play()?.catch(() => {});
     detailStatus('');
-    if (!session.external && (versioned(item) || item.kind === 'json')) {
+    if (!session.external && (versioned(item) || item.kind === 'json') && (!viewer || viewer.needsDetails)) {
       detailStatus('正在提取作品信息…');
       try {
         const data = await read('detail', ref(item), request.signal);
@@ -2279,25 +2318,35 @@
     }
     if (request.signal.aborted) return false;
     current = item;
-    if (!item.previewOnly) renderFields(item);
+    if (viewer) viewer.render();
+    else if (!item.previewOnly) renderFields(item);
     return true;
   }
-  function open(item, items) {
-    if (!item || item.trash_id != null) return Promise.resolve(false);
+  function allowed(row) {
+    return row && row.trash_id == null && !row.masked && row.allowed !== false &&
+      !row.capabilities?.masked && row.capabilities?.allowed !== false;
+  }
+  function open(item, items, trigger = doc.activeElement) {
+    if (!allowed(item) || (!tab && !item.previewOnly)) return Promise.resolve(false);
+    if (session) close();
     const external = item.external === true;
     // Keep adapter-specific fields and identities. Never promote adjacent external rows to gallery records.
-    const list = Array.isArray(items) ? items.filter(row => row && row.trash_id == null && (external || !row.external)) : [];
+    const list = Array.isArray(items) ? items.filter(row => allowed(row) && (external || !row.external)) : [];
     let index = list.indexOf(item);
     if (index < 0) index = list.findIndex(row => key(row) === key(item) && (!external || row.source === item.source));
     if (index < 0) index = list.push(item) - 1;
     else list[index] = item;
-    session = {external, items:external ? list.map(row => row.external === true ? row : {...row,external:true}) : list, index};
+    session = {external, items:external ? list.map(row => row.external === true ? row : {...row,external:true}) : list,
+      index, trigger, instance:instance.value};
     return show(index);
   }
   function close() {
     const refreshPending = session?.refreshPending;
+    const trigger = session?.trigger;
+    if (viewer) win.StudioUI?.viewer.close();
     detailRequest?.abort(); session = null;
     box.classList.remove('ms-preview-only');
+    for (const name of ['ms-left','ms-plain','ms-no-tools']) box.classList.remove(name);
     if (immersive) fullscreen(false);
     if (pair) {
       pair.images.forEach(release); pair = null;
@@ -2305,6 +2354,7 @@
     }
     clearStage(); stopPreview();
     if (box.open) box.close();
+    if (trigger?.isConnected) trigger.focus?.({preventScroll:true});
     // Opening a detail (or comparing parameters) can resolve several pending files in one visit.
     if (refreshPending && !busy && !listRequest && active() && !doc.hidden && !away && filters().missing === 'pending') {
       return refreshMetadata({edited:true, keepFailures:true});
@@ -2323,191 +2373,194 @@
     rememberPosition();
     selecting = bulkOpen = false; clearGrid(); selected.clear(); errors.clear(); syncSelection();
   }
-  el('shelfSource').onchange = () => { folder = ''; return load(true); };
-  el('shelfSourceAdd').onclick = () => {
-    const form = el('shelfFolderForm'); form.hidden = !form.hidden;
-    if (!form.hidden) el('shelfPath').focus();
-  };
-  el('shelfFolderForm').onsubmit = e => { e.preventDefault(); return changeSource('add'); };
-  el('shelfSourceRemove').onclick = () => changeSource('remove');
-  for (const id of ['shelfTag','shelfExcludeTag']) {
-    el(id).oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
-  }
-  el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
-  el('shelfPendingBuild').onclick = () => load(true, undefined, false, {build:true});
-  let densityFrame;
-  el('shelfDensity').oninput = e => {
-    const width = e.target.value + 'px';
-    if (densityFrame) win.cancelAnimationFrame(densityFrame);
-    densityFrame = win.requestAnimationFrame(() => {
-      densityFrame = null;
-      const visible = [];
-      if (doc.documentElement.dataset.motion === 'on' && active()) {
-        const viewport = results.getBoundingClientRect();
-        for (const {figure} of cards.values()) {
-          const before = figure.getBoundingClientRect();
-          if (before.top >= viewport.bottom || visible.length >= 80) continue;
-          if (before.bottom > viewport.top) visible.push({figure,before});
+  if (tab) bindGalleryControls();
+  function bindGalleryControls() {
+    el('shelfSource').onchange = () => { folder = ''; return load(true); };
+    el('shelfSourceAdd').onclick = () => {
+      const form = el('shelfFolderForm'); form.hidden = !form.hidden;
+      if (!form.hidden) el('shelfPath').focus();
+    };
+    el('shelfFolderForm').onsubmit = e => { e.preventDefault(); return changeSource('add'); };
+    el('shelfSourceRemove').onclick = () => changeSource('remove');
+    for (const id of ['shelfTag','shelfExcludeTag']) {
+      el(id).oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => load(true), 240); };
+    }
+    el('shelfTrash').onclick = () => { setSelecting(false); trash = !trash; modes(); return load(true); };
+    el('shelfPendingBuild').onclick = () => load(true, undefined, false, {build:true});
+    let densityFrame;
+    el('shelfDensity').oninput = e => {
+      const width = e.target.value + 'px';
+      if (densityFrame) win.cancelAnimationFrame(densityFrame);
+      densityFrame = win.requestAnimationFrame(() => {
+        densityFrame = null;
+        const visible = [];
+        if (doc.documentElement.dataset.motion === 'on' && active()) {
+          const viewport = results.getBoundingClientRect();
+          for (const {figure} of cards.values()) {
+            const before = figure.getBoundingClientRect();
+            if (before.top >= viewport.bottom || visible.length >= 80) continue;
+            if (before.bottom > viewport.top) visible.push({figure,before});
+          }
         }
+        // Batch the new bounds before starting animations to avoid a layout flush per card.
+        const animations = visible.flatMap(({figure}) => figure.getAnimations?.() || []);
+        for (const animation of animations) if (animation.id === 'density') animation.cancel();
+        grid.style.setProperty('--ms-width',width);
+        view.reflow();
+        for (const item of visible) item.after = item.figure.getBoundingClientRect();
+        for (const {figure,before,after} of visible) {
+          if (after.width) figure.animate?.([{translate:(before.left-after.left)+'px '+(before.top-after.top)+'px',
+            scale:String(before.width/after.width),transformOrigin:'top left'},{translate:'0 0',scale:'1',transformOrigin:'top left'}],
+            {id:'density',duration:190,easing:'cubic-bezier(.2,.8,.3,1)'});
+        }
+      });
+    };
+    el('shelfSelectAll').onclick = () => {
+      const all = displayed().filter(versioned);
+      if (!trash) selecting = true;
+      if (selected.size === maxBatch || all.every(i => sameVersion(i, selected.get(key(i))))) selected.clear();
+      else {
+        for (const item of all) { if (selected.size === maxBatch) break; selected.set(key(item),item); }
+        if (all.length > maxBatch) status('一次最多选择 100 项，已选前 100 项。');
       }
-      // Batch the new bounds before starting animations to avoid a layout flush per card.
-      const animations = visible.flatMap(({figure}) => figure.getAnimations?.() || []);
-      for (const animation of animations) if (animation.id === 'density') animation.cancel();
-      grid.style.setProperty('--ms-width',width);
-      view.reflow();
-      for (const item of visible) item.after = item.figure.getBoundingClientRect();
-      for (const {figure,before,after} of visible) {
-        if (after.width) figure.animate?.([{translate:(before.left-after.left)+'px '+(before.top-after.top)+'px',
-          scale:String(before.width/after.width),transformOrigin:'top left'},{translate:'0 0',scale:'1',transformOrigin:'top left'}],
-          {id:'density',duration:190,easing:'cubic-bezier(.2,.8,.3,1)'});
+      syncSelection();
+    };
+    el('shelfBatchFavorite').onclick = () => runBatch('favorite', selection(), {enabled:true});
+    el('shelfBatchUnfavorite').onclick = () => runBatch('favorite', selection(), {enabled:false});
+    el('shelfBatchTags').onclick = tagSelected;
+    const promptButton = el('shelfBatchPrompts');
+    promptButton.onclick = async () => {
+      if (promptButton.disabled || busy || listRequest || !selecting || trash || !selected.size) return;
+      const items = selection(), refs = items.map(ref), origin = instance.value;
+      const unchanged = () => active() && !doc.hidden && !away && instance.value === origin && selecting && !trash &&
+        !busy && !listRequest && sameSelection(refs) && items.every(item => versioned(item) && item === selected.get(key(item)));
+      promptButton.disabled = true;
+      try {
+        const {choosePrompts} = await import('/static/shelf-prompts.js');
+        if (!unchanged()) return status('所选作品已变化，请重新核对。', true);
+        const retry = failedPrompts && failedPrompts.origin === origin ? failedPrompts.updates : undefined;
+        const updates = await choosePrompts({items, retry, errorFor:item => errors.get(key(item)),
+          sourceName:scope => sources.find(src => src.scope === scope)?.name || scope});
+        if (!updates) return;
+        if (!unchanged()) return status('所选作品已变化，请重新核对。', true);
+        return await runBatch('prompts', items, updates);
+      } catch (error) { status('批量补录未完成 · ' + message(error), true); }
+      finally { promptButton.disabled = false; }
+    };
+    el('shelfBatchRecycle').onclick = () => runBatch('recycle', selection());
+    el('shelfBatchRestore').onclick = () => runBatch('restore', selection());
+    async function batchFileAction(action) {
+      const items = selection().filter(versioned);
+      if (!items.length) { status('请先选择作品。', true); return; }
+      const payload = { action: action, items: items.map(ref), confirm: true };
+      if (action === 'rename') {
+        if (items.length !== 1) { status('重命名一次只能选一个文件。', true); return; }
+        payload.new_name = (el('shelfBatchNewName').value || '').trim();
+        if (!payload.new_name) { status('请填写新文件名（含扩展名）。', true); return; }
+      } else {
+        payload.target_rel = (el('shelfBatchTarget').value || '').trim();
       }
-    });
-  };
-  el('shelfSelectAll').onclick = () => {
-    const all = displayed().filter(versioned);
-    if (!trash) selecting = true;
-    if (selected.size === maxBatch || all.every(i => sameVersion(i, selected.get(key(i))))) selected.clear();
-    else {
-      for (const item of all) { if (selected.size === maxBatch) break; selected.set(key(item),item); }
-      if (all.length > maxBatch) status('一次最多选择 100 项，已选前 100 项。');
+      const labelText = action === 'copy' ? '复制' : '重命名';
+      if (!win.confirm('确认' + labelText + '所选 ' + items.length + ' 个文件？目标同名文件会被拒绝覆盖。')) return;
+      try {
+        const res = await post(base + 'files', payload);
+        const failed = (res.results || []).filter(function (r) { return !r.ok; });
+        status(labelText + '完成：成功 ' + res.success + '，失败 ' + res.failed + (failed.length ? '（' + (failed[0].error || failed[0].code) + '）' : ''), res.failed > 0);
+        if (res.success > 0) {
+          if (items.some((item, i) => res.results[i]?.ok && item.default)) outputChanged();
+          await load(true);
+        }
+      } catch (e) { status(message(e), true); }
     }
-    syncSelection();
-  };
-  el('shelfBatchFavorite').onclick = () => runBatch('favorite', selection(), {enabled:true});
-  el('shelfBatchUnfavorite').onclick = () => runBatch('favorite', selection(), {enabled:false});
-  el('shelfBatchTags').onclick = tagSelected;
-  const promptButton = el('shelfBatchPrompts');
-  promptButton.onclick = async () => {
-    if (promptButton.disabled || busy || listRequest || !selecting || trash || !selected.size) return;
-    const items = selection(), refs = items.map(ref), origin = instance.value;
-    const unchanged = () => active() && !doc.hidden && !away && instance.value === origin && selecting && !trash &&
-      !busy && !listRequest && sameSelection(refs) && items.every(item => versioned(item) && item === selected.get(key(item)));
-    promptButton.disabled = true;
-    try {
-      const {choosePrompts} = await import('/static/shelf-prompts.js');
-      if (!unchanged()) return status('所选作品已变化，请重新核对。', true);
-      const retry = failedPrompts && failedPrompts.origin === origin ? failedPrompts.updates : undefined;
-      const updates = await choosePrompts({items, retry, errorFor:item => errors.get(key(item)),
-        sourceName:scope => sources.find(src => src.scope === scope)?.name || scope});
-      if (!updates) return;
-      if (!unchanged()) return status('所选作品已变化，请重新核对。', true);
-      return await runBatch('prompts', items, updates);
-    } catch (error) { status('批量补录未完成 · ' + message(error), true); }
-    finally { promptButton.disabled = false; }
-  };
-  el('shelfBatchRecycle').onclick = () => runBatch('recycle', selection());
-  el('shelfBatchRestore').onclick = () => runBatch('restore', selection());
-  async function batchFileAction(action) {
-    const items = selection().filter(versioned);
-    if (!items.length) { status('请先选择作品。', true); return; }
-    const payload = { action: action, items: items.map(ref), confirm: true };
-    if (action === 'rename') {
-      if (items.length !== 1) { status('重命名一次只能选一个文件。', true); return; }
-      payload.new_name = (el('shelfBatchNewName').value || '').trim();
-      if (!payload.new_name) { status('请填写新文件名（含扩展名）。', true); return; }
-    } else {
-      payload.target_rel = (el('shelfBatchTarget').value || '').trim();
+    const moveDialog = el('shelfMove'), moveSource = el('shelfMoveSource'), movePath = el('shelfMovePath');
+    let movePlan, browseId = 0;
+    async function browseTarget(path) {
+      const id = ++browseId, bar = el('shelfMoveFolders');
+      movePath.value = path;
+      bar.replaceChildren();
+      el('shelfMoveStatus').textContent = '';
+      if (path) {
+        bar.append(button('根目录','返回目标根目录',() => browseTarget('')),
+          button('↑ 上一级','返回上一级',() => browseTarget(path.split('/').slice(0,-1).join('/'))));
+      }
+      try {
+        const data = await post(base+'destinations',{scope:moveSource.value, folder:path});
+        if (id !== browseId || !moveDialog.open) return;
+        for (const child of data.folders) {
+          bar.append(button(child,'进入 '+child,() => browseTarget([path,child].filter(Boolean).join('/'))));
+        }
+      } catch (e) { if (id === browseId) el('shelfMoveStatus').textContent = message(e); }
     }
-    const labelText = action === 'copy' ? '复制' : '重命名';
-    if (!win.confirm('确认' + labelText + '所选 ' + items.length + ' 个文件？目标同名文件会被拒绝覆盖。')) return;
-    try {
-      const res = await post(base + 'files', payload);
-      const failed = (res.results || []).filter(function (r) { return !r.ok; });
-      status(labelText + '完成：成功 ' + res.success + '，失败 ' + res.failed + (failed.length ? '（' + (failed[0].error || failed[0].code) + '）' : ''), res.failed > 0);
-      if (res.success > 0) {
-        if (items.some((item, i) => res.results[i]?.ok && item.default)) outputChanged();
+    function planMove(whole) {
+      if (busy || listRequest || trash || moveDialog.open) return;
+      const scope = filters().scope;
+      const source = sources.find(s => s.scope === scope);
+      if (whole && (!source || !snapshot || !folderMediaCount)) return status('当前目录没有可移动的图片或视频。',true);
+      const items = selection().filter(versioned);
+      if (!whole && !items.length) return;
+      movePlan = whole ? {scope,folder,snapshot,count:folderMediaCount} : {items:items.map(ref)};
+      el('shelfMoveTitle').textContent = whole ? '转移整个目录' : '移动所选';
+      el('shelfMoveSummary').textContent = whole ?
+        `「${source.name}/${folder}」下全部 ${folderMediaCount} 个图片和视频，含子目录及未加载项，忽略筛选。` +
+        (folder ? '保留本级文件夹及子目录结构。' : '保留子目录结构。') + '其他文件及空目录保留在原处。' :
+        `将所选 ${items.length} 个文件直接移入目标目录。`;
+      moveSource.replaceChildren();
+      for (const src of sources.filter(s => s.available !== false)) {
+        const opt = node('option','',src.name);
+        opt.value = src.scope; moveSource.append(opt);
+      }
+      if (source) moveSource.value = scope;
+      if (whole && !folder) {
+        const other = sources.find(s => s.scope !== scope && s.available !== false);
+        if (other) moveSource.value = other.scope;
+      }
+      moveDialog.showModal();
+      return browseTarget('');
+    }
+    moveSource.onchange = () => browseTarget('');
+    movePath.oninput = () => { ++browseId; el('shelfMoveFolders').replaceChildren(); };
+    el('shelfBatchMove').onclick = () => planMove(false);
+    el('shelfMoveFolder').onclick = () => planMove(true);
+    el('shelfMoveCancel').onclick = () => moveDialog.close();
+    el('shelfMoveForm').onsubmit = async e => {
+      e.preventDefault();
+      if (busy || !movePlan || !moveDialog.open) return;
+      const payload = {...movePlan,action:'move',confirm:true,target_scope:moveSource.value,target_rel:movePath.value.trim()};
+      busy = true; syncSelection();
+      ++browseId;
+      moveDialog.close(); movePlan = null;
+      status('正在移动，请等待完成…');
+      let res;
+      try {
+        res = await api(base+'files',{method:'POST',body:JSON.stringify(payload),timeout:0});
+      } catch (err) { status(message(err),true); }
+      finally { busy = false; syncSelection(); }
+      if (!res) return refreshOutput();
+      const output = sources.find(src => src.default)?.scope;
+      if (res.success && output && (payload.target_scope === output || payload.scope === output ||
+          payload.items?.some((item, i) => item.scope === output && res.results[i]?.ok))) outputChanged();
+      if (active() && (res.success || refreshDue)) {
         await load(true);
-      }
-    } catch (e) { status(message(e), true); }
-  }
-  const moveDialog = el('shelfMove'), moveSource = el('shelfMoveSource'), movePath = el('shelfMovePath');
-  let movePlan, browseId = 0;
-  async function browseTarget(path) {
-    const id = ++browseId, bar = el('shelfMoveFolders');
-    movePath.value = path;
-    bar.replaceChildren();
-    el('shelfMoveStatus').textContent = '';
-    if (path) {
-      bar.append(button('根目录','返回目标根目录',() => browseTarget('')),
-        button('↑ 上一级','返回上一级',() => browseTarget(path.split('/').slice(0,-1).join('/'))));
-    }
-    try {
-      const data = await post(base+'destinations',{scope:moveSource.value, folder:path});
-      if (id !== browseId || !moveDialog.open) return;
-      for (const child of data.folders) {
-        bar.append(button(child,'进入 '+child,() => browseTarget([path,child].filter(Boolean).join('/'))));
-      }
-    } catch (e) { if (id === browseId) el('shelfMoveStatus').textContent = message(e); }
-  }
-  function planMove(whole) {
-    if (busy || listRequest || trash || moveDialog.open) return;
-    const scope = filters().scope;
-    const source = sources.find(s => s.scope === scope);
-    if (whole && (!source || !snapshot || !folderMediaCount)) return status('当前目录没有可移动的图片或视频。',true);
-    const items = selection().filter(versioned);
-    if (!whole && !items.length) return;
-    movePlan = whole ? {scope,folder,snapshot,count:folderMediaCount} : {items:items.map(ref)};
-    el('shelfMoveTitle').textContent = whole ? '转移整个目录' : '移动所选';
-    el('shelfMoveSummary').textContent = whole ?
-      `「${source.name}/${folder}」下全部 ${folderMediaCount} 个图片和视频，含子目录及未加载项，忽略筛选。` +
-      (folder ? '保留本级文件夹及子目录结构。' : '保留子目录结构。') + '其他文件及空目录保留在原处。' :
-      `将所选 ${items.length} 个文件直接移入目标目录。`;
-    moveSource.replaceChildren();
-    for (const src of sources.filter(s => s.available !== false)) {
-      const opt = node('option','',src.name);
-      opt.value = src.scope; moveSource.append(opt);
-    }
-    if (source) moveSource.value = scope;
-    if (whole && !folder) {
-      const other = sources.find(s => s.scope !== scope && s.available !== false);
-      if (other) moveSource.value = other.scope;
-    }
-    moveDialog.showModal();
-    return browseTarget('');
-  }
-  moveSource.onchange = () => browseTarget('');
-  movePath.oninput = () => { ++browseId; el('shelfMoveFolders').replaceChildren(); };
-  el('shelfBatchMove').onclick = () => planMove(false);
-  el('shelfMoveFolder').onclick = () => planMove(true);
-  el('shelfMoveCancel').onclick = () => moveDialog.close();
-  el('shelfMoveForm').onsubmit = async e => {
-    e.preventDefault();
-    if (busy || !movePlan || !moveDialog.open) return;
-    const payload = {...movePlan,action:'move',confirm:true,target_scope:moveSource.value,target_rel:movePath.value.trim()};
-    busy = true; syncSelection();
-    ++browseId;
-    moveDialog.close(); movePlan = null;
-    status('正在移动，请等待完成…');
-    let res;
-    try {
-      res = await api(base+'files',{method:'POST',body:JSON.stringify(payload),timeout:0});
-    } catch (err) { status(message(err),true); }
-    finally { busy = false; syncSelection(); }
-    if (!res) return refreshOutput();
-    const output = sources.find(src => src.default)?.scope;
-    if (res.success && output && (payload.target_scope === output || payload.scope === output ||
-        payload.items?.some((item, i) => item.scope === output && res.results[i]?.ok))) outputChanged();
-    if (active() && (res.success || refreshDue)) {
-      await load(true);
-      if (payload.items && res.failed && selecting) {
-        for (const [i,r] of res.results.entries()) {
-          const item = loaded.get(key(r));
-          if (r.ok || !item || item.version !== payload.items[i]?.version) continue;
-          selected.set(key(r),item);
-          errors.set(key(r),r.error);
+        if (payload.items && res.failed && selecting) {
+          for (const [i,r] of res.results.entries()) {
+            const item = loaded.get(key(r));
+            if (r.ok || !item || item.version !== payload.items[i]?.version) continue;
+            selected.set(key(r),item);
+            errors.set(key(r),r.error);
+          }
+          syncSelection();
         }
-        syncSelection();
       }
-    }
-    const failed = (res.results || []).filter(r => !r.ok);
-    const first = failed[0];
-    status(`移动完成 · 成功 ${res.success}，未移动 ${res.failed}` +
-      (first ? ' · '+first.relative+'（'+first.error+'）' : ''), !!res.failed);
-    el('shelfNotice').title = failed.map(r => r.relative+' · '+r.error).join('\n');
-  };
-  if (el('shelfBatchCopy')) el('shelfBatchCopy').onclick = () => batchFileAction('copy');
-  if (el('shelfBatchRename')) el('shelfBatchRename').onclick = () => batchFileAction('rename');
-  el('shelfDetailRecycle').onclick = () => current && runBatch('recycle',[current]);
+      const failed = (res.results || []).filter(r => !r.ok);
+      const first = failed[0];
+      status(`移动完成 · 成功 ${res.success}，未移动 ${res.failed}` +
+        (first ? ' · '+first.relative+'（'+first.error+'）' : ''), !!res.failed);
+      el('shelfNotice').title = failed.map(r => r.relative+' · '+r.error).join('\n');
+    };
+    if (el('shelfBatchCopy')) el('shelfBatchCopy').onclick = () => batchFileAction('copy');
+    if (el('shelfBatchRename')) el('shelfBatchRename').onclick = () => batchFileAction('rename');
+  }
+  el('shelfDetailRecycle').onclick = () => current && versioned(current) && runBatch('recycle',[current]);
   el('shelfDetailSave').onclick = () => saveEdit(false);
   el('shelfDetailClear').onclick = () => saveEdit(true);
   for (const name of ['positive','negative']) {
@@ -2524,8 +2577,10 @@
   el('shelfCopyAuto').onclick = () => current && copy(['positive','negative'].map(name => original(current,name)).filter(Boolean).join('\n\n'));
   el('shelfCopySettings').onclick = () => copy(el('shelfDetailSettings').textContent);
   el('shelfDetailTransfer').onclick = () => {
-    if (!current || busy || typeof transferEdit !== 'function') return;
-    const data = draft(current); close(); transferEdit(data);
+    if (!current || current.previewOnly || busy || typeof transferEdit !== 'function') return;
+    const data = draft(current);
+    if (current.source === 'asset') data.resource = win.WorkReferences?.resource(current);
+    close(); transferEdit(data);
   };
   el('shelfDetailTest').onclick = () => {
     if (!current || busy || el('shelfDetailTest').hidden) return;
@@ -2548,6 +2603,19 @@
     if (el('shelfZoom').hidden || e.target?.tagName === 'INPUT' || !e.deltaY) return;
     e.preventDefault();
     activatePane(e);
+    if (viewer?.layout.wheel === 'page') {
+      if (!session.wheelUntil || e.timeStamp >= session.wheelUntil) {
+        session.wheelUntil = e.timeStamp + 140;
+        void show(session.index + Math.sign(e.deltaY));
+      }
+      return;
+    }
+    if (viewer?.layout.wheel === 'scroll' && !e.ctrlKey) {
+      dx -= e.deltaX || 0;
+      dy -= e.deltaY * (e.deltaMode ? 20 : 1);
+      positionPhotos(false);
+      return;
+    }
     changeZoom(zoom * Math.exp(-Math.sign(e.deltaY) * Math.min(.25, Math.abs(e.deltaY)*(e.deltaMode ? .08 : .002))), e);
   };
   el('shelfClose').onclick = close;
@@ -2612,7 +2680,7 @@
     else { checkTraining(); resumeWindow(); }
   });
   win.addEventListener('pagehide', () => { away = true; stopTrainingRead(); pauseWindow(); wakeIndex(); close(); });
-  win.addEventListener('bridge:unauthorized', leave);
+  win.addEventListener('bridge:unauthorized', tab ? leave : close);
   applyShortcutTitles();
   win.addEventListener('bridge:shortcuts-changed', applyShortcutTitles);
   function refreshMarkFilters() {
@@ -2640,23 +2708,26 @@
     refreshMarkFilters();
   });
   win.addEventListener('blur', stopPreview);
-  const observer = new win.MutationObserver(() => {
-    if (!active()) return leave();
-    // Direct gallery links can load before the instance picker receives its options.
-    if (stackOwner === '' && instance.value) {
-      restoreStacks(instance.value);
-      syncWatch();
-      if (stackMode && !trash) void refreshMetadata({edited:true, keepFailures:true});
-    }
-  });
-  observer.observe(tab, {attributes:true, attributeFilter:['class']});
-  observer.observe(tab.closest('main'), {attributes:true, attributeFilter:['hidden']});
-  observer.observe(instance, {childList:true});
+  if (tab) {
+    const observer = new win.MutationObserver(() => {
+      if (!active()) return leave();
+      // Direct gallery links can load before the instance picker receives its options.
+      if (stackOwner === '' && instance.value) {
+        restoreStacks(instance.value);
+        syncWatch();
+        if (stackMode && !trash) void refreshMetadata({edited:true, keepFailures:true});
+      }
+    });
+    observer.observe(tab, {attributes:true, attributeFilter:['class']});
+    observer.observe(tab.closest('main'), {attributes:true, attributeFilter:['hidden']});
+    observer.observe(instance, {childList:true});
+  }
   const copies = new Map(), chosenCopies = new Map();
   let exportMode = 'original', listed = [], shareJob = 0, listGeneration = 0;
   const shareEnabled = () => exportMode !== 'original';
   const listScope = () => exportMode === 'encrypted' ? 'encrypted' : 'share';
   function updateExportInfo() {
+    if (!tab) return;
     const encrypted = exportMode === 'encrypted';
     el('shelfExportInfo').hidden = !encrypted;
     const info = el('previewExportInfo');
@@ -2763,6 +2834,13 @@
       await listCopies();
     } finally { if (job === shareJob) el('makeShares').disabled = false; }
   }
+  function closeForDocument(source) {
+    if (session?.trigger?.ownerDocument === source) close();
+  }
+  if (!tab) {
+    win.MediaShelf = {open,close,closeForDocument,compareImages:startCompare};
+    return;
+  }
   el('shelfExport').onchange = el('previewExport').onchange = e => setExportMode(e.target.value);
   el('cleanShare').onchange = () => setExportMode(el('cleanShare').checked ? 'share' : 'original', true);
   el('encryptedShare').onchange = () => setExportMode(el('encryptedShare').checked ? 'encrypted' : 'original', true);
@@ -2774,7 +2852,7 @@
     el('sharePanel').hidden = true;
     el('shareList').setAttribute('aria-expanded','false');
   };
-  win.MediaShelf = {load, open, close, manualFor, indexLimit, trainingAvailable, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
+  win.MediaShelf = {load, open, close, closeForDocument, manualFor, indexLimit, trainingAvailable, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
   win.MediaShelf.openPeriod = openPeriod;
 })(window, document);

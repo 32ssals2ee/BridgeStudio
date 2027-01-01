@@ -36,8 +36,9 @@ const CreativeModel=(()=>{
       throw Error('请选择有效正文，每条最多 100 万字');
     const target=asPages?s.pages:pg.sections;
     if(target.length+rows.length>(asPages?500:250))throw Error('剩余页面或段落数不足，本次未导入');
-    const added=rows.map(({position,text,title='搭配 · '+position,characterUse,expressionId})=>{
+    const added=rows.map(({position,text,title='搭配 · '+position,characterUse,expressionId,recipe})=>{
       const item=section(title,text);
+      if(recipe)item.recipe=recipe;
       if(characterUse)item.characterUse=characterUse;
       if(expressionId)item.expressionId=expressionId;
       return asPages?{...page(title),sections:[item]}:item;

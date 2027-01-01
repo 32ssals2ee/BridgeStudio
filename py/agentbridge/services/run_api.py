@@ -68,6 +68,7 @@ HTTP_BY_CODE = {
     "gallery_io": 503,
     "batch_not_found": 404,
     "operation_conflict": 409,
+    "draft_conflict": 409,
     "target_changed": 409,
     "remote_not_allowed": 403,
     "batch_busy": 503,
