@@ -98,7 +98,8 @@ test('clean requires a current, nonempty single-category plan and explicit confi
 });
 
 test('training preview uses fresh reclaimable bytes and requires confirmation before clearing', async () => {
-  const item = {key: 'training', label: '训练临时文件', entries: 3, bytes: 100, reclaimable: 60, can_clean: true};
+  const item = {key: 'training', provider: true, label: '训练临时文件', entries: 3, bytes: 100,
+    reclaimable: 60, can_clean: true, note: '输入副本与运行缓存。'};
   const {nodes, calls, replies} = await panel({...snapshot, categories: [item]});
   assert.match(nodes.categories.text, /训练临时文件.*100 B.*3 项.*可回收 60 B/);
   const button = () => nodes.caches.children.at(-1).children.at(-1);
