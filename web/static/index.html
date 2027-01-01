@@ -28,6 +28,7 @@ try{
 <link rel="stylesheet" href="/static/lora-sweep.css">
 <link rel="stylesheet" href="/static/jobs.css">
 <link rel="stylesheet" href="/static/media-shelf.css">
+<link rel="stylesheet" href="/static/library-viewer.css">
 <link rel="stylesheet" href="/static/shelf-library.css">
 <link rel="stylesheet" href="/static/shelf-reroll.css">
 <link rel="stylesheet" href="/static/shelf-tools.css">
@@ -979,6 +980,7 @@ try{
         <option value="share">拖出 · 无数据</option>
         <option value="encrypted">拖出 · 加密配方</option>
       </select>
+      <button id="shelfCustomize" type="button" aria-haspopup="dialog" hidden>自定义</button>
       <button id="shelfFullscreen" type="button" title="沉浸看图">全屏</button>
       <button id="shelfClose" title="关闭（Esc）" autofocus>关闭</button>
     </div>
@@ -992,12 +994,14 @@ try{
         <button id="shelfZoomIn" aria-label="放大" title="放大（+）">+</button>
       </div>
       <div id="shelfCompareDiff" class="ms-diff" hidden></div>
+      <div id="shelfFilmstrip" aria-label="切换图片" hidden></div>
     </div>
     <aside id="shelfDetailScroll" aria-label="作品详情">
       <div id="shelfDetailPath"></div>
       <div id="previewExportInfo" class="hint" hidden></div>
-      <div id="shelfModelInfo" hidden></div>
       <div id="shelfDetailStatus" role="status"></div>
+      <div id="shelfModules"></div>
+      <div id="shelfModelInfo" hidden></div>
       <div id="shelfDetailPanel" hidden>
         <button id="shelfRerollOpen" type="button" class="primary" aria-controls="shelfReroll" aria-expanded="false" hidden>重抽</button>
         <button id="shelfCopyImage" type="button">复制图片</button>
@@ -1158,6 +1162,7 @@ try{
 <script src="/static/workflow.js" defer></script>
 <script src="/static/batch-schedule.js" defer></script>
 <script src="/static/jobs.js" defer></script>
+<script src="/static/shelf-viewer.js" defer></script>
 <script src="/static/gallery.js" defer></script>
 <script src="/static/media-shelf.js" defer></script>
 <script src="/static/shelf-drag.js" defer></script>

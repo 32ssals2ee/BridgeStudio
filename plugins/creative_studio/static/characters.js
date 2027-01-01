@@ -6,7 +6,14 @@ const searchable = actor=>[actor.title,actor.alias,actor.ip,actor.traits,actor.i
 const linkedModels = actor=>actor.loraLinks?.map(item=>item.name+' · 模型 '+item.strength+' / CLIP '+item.clipStrength).join('\n');
 
 function portrait(actor,large=false) {
-  const frame=el('div',large?'actorPortrait enlarged':'actorPortrait');
+  const frame=btn('',async()=>{
+    const image=frame.querySelector('img');
+    if(!image)return viewProfile(actor);
+    const {openImage}=await import('/static/library-viewer.js');
+    if(frame.isConnected && frame.contains(image))return openImage(image,frame);
+  },large?'actorPortrait enlarged':'actorPortrait','查看图片 · '+actor.title);
+  frame.dataset.viewerScene='character';
+  frame.setAttribute('aria-label',frame.title);
   const fallback=()=>{
     const initial=[...(actor.title.trim() || '？')][0];
     frame.replaceChildren(el('span','actorInitial',initial),el('small','','暂无预览'));
@@ -27,7 +34,7 @@ function portrait(actor,large=false) {
       const {images}=resolveLook(actor,preset,S.doc.expressions);
       const selected=images.find(item=>item.id===preset.previewId) || images[0];
       if(!selected)return;
-      const image=previewNode(selected,actor.title);
+      const image=previewNode(selected,actor.title,images);
       image.onerror=fallback;
       frame.replaceChildren(image);
     }).catch(fallback);
@@ -149,14 +156,15 @@ function mountBoard(root,doc,page) {
   function appendCards() {
     const batch=matches.slice(offset,offset+36);
     for(const actor of batch) {
-      const open=btn('',()=>viewProfile(actor),'actorOpen','预览角色 · '+actor.title);
-      open.setAttribute('aria-label','预览角色 · '+actor.title);
+      const open=btn('',()=>viewProfile(actor),'actorOpen','查看资料 · '+actor.title);
+      open.setAttribute('aria-label',open.title);
       const info=el('div','actorLabel',el('strong','',actor.title),actor.oc?el('span','actorOC','OC'):null);
       const meta=el('div','actorMeta',actor.category || '未分类');
       for(const name of (actor.tags || []).slice(0,3))meta.append(el('span','',name));
       if(actor.tags?.length>3)meta.append(hint('+'+(actor.tags.length-3)));
-      open.append(portrait(actor),info,meta);
-      grid.append(el('article','actorCard',open,cardActions(actor)));
+      info.append(el('span','actorInfoLink','资料'));
+      open.append(info,meta);
+      grid.append(el('article','actorCard',portrait(actor),open,cardActions(actor)));
     }
     if(batch.length)loadPortraits(grid,batch);
     offset+=batch.length;

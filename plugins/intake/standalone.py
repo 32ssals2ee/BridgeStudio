@@ -55,6 +55,12 @@ PAGE_CSP = (
 
 STATIC_DIR = _PLUGIN_DIR / "static"
 STATIC_PREFIX = "/plugin/intake"
+VIEWER_DIR = _PLUGIN_DIR.parents[1] / "web" / "static"
+VIEWER_FILES = frozenset({
+    "index.html", "bridge-sdk.js", "gallery.js", "shelf-keys.js", "shelf-viewer.js",
+    "library-viewer.js", "library-viewer.css", "media-shelf.js", "media-shelf.css", "theme.css",
+    "workbench-grid.js", "studio-ui.js", "studio-ui-panel.js", "studio-ui.css",
+})
 # 静态扩展名白名单：目录里只有页面资源，永不暴露 intake_core/tests/templates
 STATIC_EXTS = frozenset({"html", "js", "css", "webp", "png", "jpg", "svg", "ico"})
 STATIC_TYPES = {
@@ -101,7 +107,7 @@ _HTTP_BY_CODE = {
     "plugin_error": 500,
 }
 
-INJECT_SNIPPET = b"<script>window.INTAKE_STANDALONE=true;</script>\n"
+INJECT_SNIPPET = b'<meta name="intake-standalone" content="true">\n'
 INJECT_ANCHOR = b'<script src="/plugin/intake/logic.js"></script>'
 
 
@@ -226,8 +232,8 @@ def _check_routes() -> None:
 # --------------------------------------------------------------------------- #
 
 def _inject_standalone(html: bytes) -> bytes:
-    """把 `window.INTAKE_STANDALONE=true;` 插在 logic.js 之前。"""
-    if b"INTAKE_STANDALONE" in html:
+    """在严格 CSP 下通过页面标记声明独立模式。"""
+    if INJECT_SNIPPET in html:
         return html
     if INJECT_ANCHOR in html:
         return html.replace(INJECT_ANCHOR, INJECT_SNIPPET + INJECT_ANCHOR, 1)
@@ -384,6 +390,9 @@ class StandaloneHandler(BaseHTTPRequestHandler):
         if path.startswith(STATIC_PREFIX + "/"):
             self._serve_static(path[len(STATIC_PREFIX) + 1:])
             return
+        if path.startswith("/static/") and path[8:] in VIEWER_FILES:
+            self._serve_static(path[8:], VIEWER_DIR)
+            return
         if path.startswith("/api/"):
             if not auth_ok:
                 self._send_json(401, _error_envelope(
@@ -481,11 +490,11 @@ class StandaloneHandler(BaseHTTPRequestHandler):
 
     # ---- 静态文件 ---------------------------------------------------------- #
 
-    def _serve_static(self, rel: str) -> None:
+    def _serve_static(self, rel: str, root: Path = STATIC_DIR) -> None:
         rel = unquote(rel or "")
         if not rel:
             rel = "index.html"
-        candidate = resolve_within(STATIC_DIR, rel)
+        candidate = resolve_within(root, rel)
         if candidate is None:
             self._send_json(404, _error_envelope("not_found", f"静态文件越界：{rel}"))
             return
@@ -500,7 +509,7 @@ class StandaloneHandler(BaseHTTPRequestHandler):
         except OSError as error:
             self._send_json(500, _error_envelope("internal_error", f"静态文件读取失败：{rel}", str(error)))
             return
-        if candidate.name == "index.html":
+        if root == STATIC_DIR and candidate.name == "index.html":
             data = _inject_standalone(data)
         self._send_bytes(
             200,

@@ -25,8 +25,9 @@
   }
   function fail(err) { notify((err && err.message) || '操作失败', true); }
 
-  async function api(path, body) {
+  async function api(path, body, signal) {
     var opts = { cache: 'no-store', credentials: 'same-origin' };
+    if (signal) opts.signal = signal;
     if (body !== undefined) {
       opts.method = 'POST';
       opts.headers = { 'Content-Type': 'application/json' };
@@ -48,6 +49,11 @@
       }
       return json.data;
     } catch (error) {
+      if (signal && signal.aborted) {
+        var aborted = new Error('请求已取消');
+        aborted.name = 'AbortError';
+        throw aborted;
+      }
       if (error && (error.status === 401 || error.code === 'unauthorized'
           || ((error.status === 403 || error.code === 'forbidden') && path === 'status'))) {
         state.authStopped = true;
@@ -90,8 +96,6 @@
     fileGroup: '', fileQ: '', fileExt: '', fileMinMb: '', fileMaxMb: '', fileSort: 'latest', fileSpecial: false,
     files: [], fileOffset: 0, fileTotal: 0, fileLimit: 50, fileSelected: {},
     pending: { job: false, files: false, dl: false },
-    lightbox: { items: [], index: 0, detail: null, revealed: {}, seq: 0,
-      zoom: { scale: 1, x: 0, y: 0, dragging: false } },
     ingest: null,
     run: { detail: null, targets: [], defaultId: '' },
     text: null,
@@ -438,7 +442,9 @@
         card.classList.toggle('selected', box.checked);
         renderBatchBar();
       });
-      var wrap = button('', 'thumb-wrap', '', function () { openLightbox(index); });
+      var wrap = button('', 'thumb-wrap', '', function (e) {
+        openQQMedia(state.items.slice(), index, e.currentTarget);
+      });
       wrap.setAttribute('aria-label', '预览图片 ' + (index + 1));
       var masked = state.maskOn && isNsfw(item.group_code);
       if (masked) card.classList.add('masked');
@@ -460,6 +466,8 @@
       var bm = button('', 'bookmark' + (item.bookmarked ? ' on' : ''), item.bookmarked ? '移除书签' : '加书签', function (e) {
         e.stopPropagation(); toggleBookmark(item);
       });
+      fav.dataset.action = 'favorite';
+      bm.dataset.action = 'bookmark';
       fav.setAttribute('aria-label', fav.title);
       bm.setAttribute('aria-label', bm.title);
       tools.appendChild(fav); tools.appendChild(bm);
@@ -497,29 +505,56 @@
     renderGrid();
   }
 
-  async function toggleFavorite(item) {
+  function syncCardState(item) {
+    var cards = document.querySelectorAll('#grid .card');
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      if (card.dataset.md5 !== item.md5) continue;
+      var fav = card.querySelector('[data-action="favorite"]');
+      var bm = card.querySelector('[data-action="bookmark"]');
+      if (fav) {
+        fav.textContent = item.favorite ? '★' : '☆';
+        fav.classList.toggle('on', !!item.favorite);
+        fav.title = item.favorite ? '取消收藏' : '收藏';
+        fav.setAttribute('aria-label', fav.title);
+      }
+      if (bm) {
+        bm.classList.toggle('on', !!item.bookmarked);
+        bm.title = item.bookmarked ? '移除书签' : '加书签';
+        bm.setAttribute('aria-label', bm.title);
+      }
+    }
+  }
+
+  async function toggleFavorite(item, quiet) {
     try {
       var enabled = !item.favorite;
       var res = await api('favorite', { md5: item.md5, enabled: enabled });
       item.favorite = !!res.favorite;
       state.items.forEach(function (x) { if (x.md5 === item.md5) x.favorite = item.favorite; });
-      if (state.lightbox.detail && state.lightbox.detail.md5 === item.md5) state.lightbox.detail.favorite = item.favorite;
-      if (res.mirrored === false && res.reason) notify('已在本地收藏；未同步收藏与标记：' + res.reason);
-      renderGrid();
-      if ($('lightbox').open) renderLightboxActions();
+      var warning = res.mirrored === false && res.reason
+        ? ('已在本地收藏；未同步收藏与标记：' + res.reason) : '';
+      if (warning && !quiet) notify(warning);
+      syncCardState(item);
       if (state.tab === 'favorites') loadItems(true);
-    } catch (err) { fail(err); }
+      return { ok: true, item: item, warning: warning };
+    } catch (err) {
+      if (!quiet) fail(err);
+      return { ok: false, error: err };
+    }
   }
-  async function toggleBookmark(item) {
+  async function toggleBookmark(item, quiet) {
     try {
       var res = await api('bookmark', { md5: item.md5, enabled: !item.bookmarked });
       item.bookmarked = !!res.bookmarked;
       state.items.forEach(function (x) { if (x.md5 === item.md5) x.bookmarked = item.bookmarked; });
-      if (state.lightbox.detail && state.lightbox.detail.md5 === item.md5) state.lightbox.detail.bookmarked = item.bookmarked;
-      renderGrid();
-      if ($('lightbox').open) renderLightboxActions();
+      syncCardState(item);
       if (state.tab === 'bookmarks') loadItems(true);
-    } catch (err) { fail(err); }
+      return { ok: true, item: item };
+    } catch (err) {
+      if (!quiet) fail(err);
+      return { ok: false, error: err };
+    }
   }
 
   async function batchSet(field, enabled) {
@@ -565,166 +600,323 @@
     } catch (err) { fail(err); }
   }
 
-  // ---------- lightbox ----------
-  async function openLightbox(index) {
-    state.lightbox.items = state.items.slice();
-    state.lightbox.index = index;
-    if (!$('lightbox').open) $('lightbox').showModal();
-    await loadLightboxDetail();
+  // ---------- unified viewer ----------
+  function isQQDetail(item) {
+    return !!(item && Object.prototype.hasOwnProperty.call(item, 'positive') &&
+      item.meta && typeof item.meta === 'object');
   }
-  function applyLbZoom() {
-    var img = $('lbImg');
-    var z = state.lightbox.zoom;
-    img.classList.toggle('zoomed', z.scale > 1);
-    img.style.transform = (z.scale === 1 && !z.x && !z.y) ? '' : ('translate(' + z.x + 'px,' + z.y + 'px) scale(' + z.scale + ')');
-    img.style.cursor = z.scale > 1 ? (z.dragging ? 'grabbing' : 'grab') : 'zoom-in';
+
+  function viewerAuthorized() {
+    return !state.authStopped && !!state.status;
   }
-  function resetLbZoom() {
-    state.lightbox.zoom = { scale: 1, x: 0, y: 0, dragging: false };
-    applyLbZoom();
+
+  function needsMask(item) {
+    if (!state.maskOn || !item) return false;
+    if (!state.status) return true;
+    return isNsfw(item.group_code);
   }
-  async function loadLightboxDetail() {
-    var items = state.lightbox.items;
-    var current = items[state.lightbox.index];
-    if (!current) return;
-    var requestSeq = ++state.lightbox.seq;
-    $('lbCaption').textContent = (groupName(current.group_code) || '') + ' · ' + (current.sender || '未知') + ' · ' + L.formatTime(current.msg_time);
-    resetLbZoom();
-    $('lbImg').src = thumbUrl(current.md5, 'original');
-    var masked = state.maskOn && isNsfw(current.group_code) && !state.lightbox.revealed[current.md5];
-    $('lbMask').hidden = !masked;
-    $('lbPrev').disabled = state.lightbox.index <= 0;
-    $('lbNext').disabled = state.lightbox.index >= items.length - 1;
-    $('lbMeta').textContent = '加载中…';
+
+  function viewerTitle(item) {
+    var title = [groupName(item.group_code), item.sender || '未知', L.formatTime(item.msg_time)]
+      .filter(Boolean).join(' · ');
+    return title || item.file || item.md5 || '群聊图片';
+  }
+
+  async function loadQQDetail(md5, signal) {
+    var detail = await api('item?md5=' + encodeURIComponent(md5), undefined, signal);
+    if (!detail || detail.md5 !== md5) throw new Error('图片记录不一致，请刷新后重试');
+    return detail;
+  }
+
+  function qqStyle(detail) {
+    var meta = detail.meta || {};
+    var model = detail.model || meta.model || '';
+    var models = model ? [{ name: model }] : [];
+    var groups = Array.isArray(meta.groups) ? meta.groups : [];
+    var loras = [];
+    groups.forEach(function (group) {
+      var rows = group && Array.isArray(group.loras) ? group.loras : [];
+      rows.forEach(function (row) {
+        if (!row || typeof row !== 'object' || !row.name) return;
+        loras.push({
+          name: row.name,
+          stage: row.stage || (group && group.stage) || '',
+          strength: row.strength != null ? row.strength : (row.model_weight != null ? row.model_weight : row.weight),
+          clipStrength: row.clipStrength != null ? row.clipStrength : row.clip_weight,
+          active: group && group.active === false ? false : row.active,
+        });
+      });
+    });
+    if (!loras.length && Array.isArray(detail.loras)) {
+      detail.loras.forEach(function (row) {
+        var name = typeof row === 'string' ? row : row && row.name;
+        if (name) loras.push({ name: name });
+      });
+    }
+    return { name: '', models: models, loras: loras, words: detail.positive || meta.positive || '' };
+  }
+
+  function viewerEntry(source, context) {
+    var current = isQQDetail(source) ? source : Object.assign({}, source);
+    var detailed = isQQDetail(source);
+    var authorized = viewerAuthorized();
+    var masked = needsMask(current) && !context.revealed[current.md5];
+    async function getDetail(signal) {
+      if (detailed) return current;
+      var detail = await loadQQDetail(current.md5, signal);
+      Object.assign(current, detail);
+      var latest = state.items.find(function (row) { return row.md5 === current.md5; });
+      if (latest) {
+        current.favorite = latest.favorite;
+        current.bookmarked = latest.bookmarked;
+        current.ingested_asset_id = latest.ingested_asset_id;
+      }
+      detailed = true;
+      return current;
+    }
+    return {
+      title: viewerTitle(current),
+      scene: 'plugin',
+      src: thumbUrl(current.md5, 'original'),
+      thumb: thumbUrl(current.md5, 'thumb'),
+      masked: masked,
+      allowed: authorized,
+      capabilities: { style: authorized, metadata: authorized, actions: authorized },
+      readMetadata: async function (full, signal) {
+        var detail = await getDetail(signal);
+        if (signal && signal.aborted) return null;
+        return full ? detail : { style: qqStyle(detail) };
+      },
+      actions: function (host, controls) {
+        return renderViewerActions(host, controls, current, getDetail, context);
+      },
+    };
+  }
+
+  async function openQQMedia(list, index, trigger, context) {
+    if (!viewerAuthorized()) {
+      notify('当前会话无权使用群聊采集器，请刷新或重新登录。', true);
+      return false;
+    }
+    var raw = Array.isArray(list) ? list : [];
+    var selected = raw[index];
+    if (!selected || typeof selected.md5 !== 'string') return false;
+    var items = raw.filter(function (item) { return item && typeof item.md5 === 'string'; });
+    var targetIndex = items.indexOf(selected);
+    if (targetIndex < 0) return false;
+
+    var view = context && context.revealed ? context : { revealed: Object.create(null), album: items, trigger: null };
+    if (!view.revealed) view.revealed = Object.create(null);
+    view.album = items;
+    var restore = trigger && trigger.isConnected !== false ? trigger : null;
+    if (restore) view.trigger = restore;
+    else if (view.trigger && view.trigger.isConnected === false) view.trigger = null;
+
+    if (needsMask(selected) && !view.revealed[selected.md5]) {
+      var accepted = typeof window.confirm === 'function' &&
+        window.confirm('这张图片来自敏感群组，确认显示原图？');
+      if (!accepted) return false;
+      view.revealed[selected.md5] = true;
+    }
+
+    var entries = items.map(function (item) { return viewerEntry(item, view); });
     try {
-      var detail = await api('item?md5=' + encodeURIComponent(current.md5));
-      var latest = state.lightbox.items[state.lightbox.index];
-      if (requestSeq !== state.lightbox.seq || !latest || latest.md5 !== current.md5) return;
-      state.lightbox.detail = detail;
-      renderLightboxMeta(detail);
-      renderLightboxActions();
-      loadSimilar(detail);
-    } catch (err) {
-      if (requestSeq === state.lightbox.seq) $('lbMeta').textContent = err.message || '加载失败';
+      var viewer = await import('/static/library-viewer.js');
+      if (!viewerAuthorized() || (restore && restore.isConnected === false)) return false;
+      var shown = await viewer.openViewer(entries, targetIndex, restore || undefined);
+      if (shown === false) throw new Error('图片不可用或当前会话无权查看');
+      return true;
+    } catch (error) {
+      if (restore && restore.isConnected === false) return false;
+      fail(error);
+      return false;
     }
   }
-  function metaLine(key, value) {
-    var row = el('div', 'meta-line');
-    row.appendChild(el('span', 'k', key));
-    row.appendChild(el('span', 'v', value == null || value === '' ? '—' : String(value)));
-    return row;
-  }
-  function renderLightboxMeta(item) {
-    var box = $('lbMeta');
-    clear(box);
-    var meta = item.meta || {};
-    var group = el('div', 'meta-group');
-    group.appendChild(el('h4', '', '提示词'));
-    var labels = L.promptLabels(item.positive, true);
-    group.appendChild(metaLine(labels[0], item.positive || '（空）'));
-    group.appendChild(metaLine(labels[1], item.negative || '（空）'));
-    box.appendChild(group);
-    var params = el('div', 'meta-group');
-    params.appendChild(el('h4', '', '参数'));
-    params.appendChild(metaLine('来源', item.source || meta.source || '—'));
-    params.appendChild(metaLine('底模', item.model || meta.model || '—'));
-    var loras = L.flattenLoras(meta);
-    params.appendChild(metaLine('LoRA', loras.length ? loras.map(L.loraLine).join('\n') : '—'));
-    var s = meta.sampler || {};
-    var parts = [];
-    if (s.steps != null) parts.push('Steps ' + s.steps);
-    if (s.cfg != null) parts.push('CFG ' + s.cfg);
-    if (s.sampler) parts.push('Sampler ' + s.sampler);
-    if (s.scheduler) parts.push('Scheduler ' + s.scheduler);
-    if (s.seed != null) parts.push('Seed ' + s.seed);
-    params.appendChild(metaLine('采样', parts.join(' · ') || '—'));
-    var size = (meta.size && meta.size.length === 2 && (meta.size[0] || meta.size[1])) ? meta.size.join('×') : (item.width && item.height ? item.width + '×' + item.height : '—');
-    params.appendChild(metaLine('尺寸', size));
-    box.appendChild(params);
-    var info = el('div', 'meta-group');
-    info.appendChild(el('h4', '', '来源'));
-    info.appendChild(metaLine('群', groupName(item.group_code) + '（' + item.group_code + '）'));
-    info.appendChild(metaLine('发送者', (item.sender || '—') + (item.sender_qq ? '（QQ ' + item.sender_qq + '）' : '') + (item.starred ? ' · 特别关心' : '')));
-    info.appendChild(metaLine('时间', L.formatTime(item.msg_time)));
-    info.appendChild(metaLine('文件', item.file + ' · ' + L.formatSize(item.size)));
-    if (item.ingested_asset_id) info.appendChild(metaLine('统一资源', '#' + item.ingested_asset_id));
-    if ((item.workflows || []).length) {
-      info.appendChild(metaLine('关联工作流', item.workflows.map(function (w) { return '#' + w.id + ' ' + w.title; }).join('\n')));
+
+  function renderViewerActions(host, controls, item, getDetail, context) {
+    var signal = controls.signal;
+    var node = controls.node;
+    var button = controls.button;
+    var status = node('div', 'hint', '');
+    status.hidden = true;
+    status.setAttribute('role', 'status');
+
+    function setStatus(text, isError) {
+      status.textContent = text || '';
+      status.className = isError ? 'ms-error' : 'hint';
+      status.hidden = !text;
     }
-    box.appendChild(info);
-  }
-  function renderLightboxActions() {
-    var item = state.lightbox.detail;
-    var host = $('lbActions');
-    clear(host);
-    if (!item) return;
-    host.appendChild(button(item.favorite ? '★ 已收藏' : '☆ 收藏', item.favorite ? 'on' : '', '', function () { toggleFavorite(item); }));
-    host.appendChild(button(item.bookmarked ? '已加书签' : '加书签', item.bookmarked ? 'on' : '', '', function () { toggleBookmark(item); }));
-    host.appendChild(button('快捷入库', '', '', function () { openIngest(item); }));
-    host.appendChild(button('一键跑图', '', '', function () { openRun(item); }));
-    var labels = L.promptLabels(item.positive, true);
-    host.appendChild(button('复制' + labels[0], '', '', function () { copyText(item.positive || '', '已复制' + L.promptLabels(item.positive)[0]); }));
-    host.appendChild(button('复制' + labels[1], '', '', function () { copyText(item.negative || '', '已复制' + L.promptLabels(item.positive)[1]); }));
-    host.appendChild(button('复制配方', '', '', function () { copyText(L.recipeText(item), '已复制整段配方'); }));
-    host.appendChild(button('复制 LoRA 标签', '', '', function () { copyText(L.loraTagsText(item), '已复制 LoRA 标签'); }));
-    var a = el('a', '', '原图 ↗');
-    a.href = thumbUrl(item.md5, 'original');
-    a.target = '_blank'; a.rel = 'noopener noreferrer';
-    host.appendChild(a);
-    var ann = el('a', '', '收藏与标记 ↗');
-    ann.href = '/plugin/annotations/?type=qqcollect';
-    ann.target = '_blank'; ann.rel = 'noopener noreferrer';
-    host.appendChild(ann);
-    host.appendChild(button('移入待删', 'danger', '', async function () {
+
+    function action(label, title, run) {
+      var control = button(label, title, function () {});
+      control.onclick = async function () {
+        if (control.disabled || (signal && signal.aborted)) return;
+        control.disabled = true;
+        setStatus('');
+        try {
+          await run();
+        } catch (error) {
+          if (!(signal && signal.aborted)) setStatus((error && error.message) || '操作失败', true);
+        } finally {
+          if (!(signal && signal.aborted)) control.disabled = false;
+        }
+      };
+      return control;
+    }
+
+    function copyFromDetail(label, title, pick, emptyMessage, loaded) {
+      return action(label, title, async function () {
+        var detail = await getDetail(signal);
+        if (signal && signal.aborted) return;
+        if (loaded) loaded(detail);
+        var value = pick(detail);
+        if (!value) {
+          setStatus(typeof emptyMessage === 'function' ? emptyMessage(detail) : emptyMessage, true);
+          return;
+        }
+        await controls.copy(value);
+      });
+    }
+
+    var primary = node('div', 'ms-line');
+    var secondary = node('div', 'ms-line');
+    var labels = L.promptLabels(item.positive != null ? item.positive : (item.preview || ''), true);
+
+    var favorite = action(item.favorite ? '★ 已收藏' : '☆ 收藏', item.favorite ? '取消收藏' : '收藏', async function () {
+      var result = await toggleFavorite(item, true);
+      if (signal && signal.aborted) return;
+      if (!result.ok) {
+        setStatus((result.error && result.error.message) || '收藏失败，请重试', true);
+        return;
+      }
+      paintFavorite();
+      if (result.warning) setStatus(result.warning, false);
+    });
+    function paintFavorite() {
+      favorite.textContent = item.favorite ? '★ 已收藏' : '☆ 收藏';
+      favorite.title = item.favorite ? '取消收藏' : '收藏';
+      favorite.setAttribute('aria-label', favorite.title);
+      favorite.classList.toggle('on', !!item.favorite);
+    }
+    paintFavorite();
+
+    var bookmark = action(item.bookmarked ? '已加书签' : '加书签', item.bookmarked ? '移除书签' : '加书签', async function () {
+      var result = await toggleBookmark(item, true);
+      if (signal && signal.aborted) return;
+      if (!result.ok) {
+        setStatus((result.error && result.error.message) || '书签更新失败，请重试', true);
+        return;
+      }
+      paintBookmark();
+    });
+    function paintBookmark() {
+      bookmark.textContent = item.bookmarked ? '已加书签' : '加书签';
+      bookmark.title = item.bookmarked ? '移除书签' : '加书签';
+      bookmark.setAttribute('aria-label', bookmark.title);
+      bookmark.classList.toggle('on', !!item.bookmarked);
+    }
+    paintBookmark();
+
+    var ingest = action('快捷入库', '快捷入库', async function () {
+      controls.close();
+      await openIngest(item);
+    });
+    var run = action('一键跑图', '一键跑图', async function () {
+      var detail = await getDetail(signal);
+      if (signal && signal.aborted) return;
+      controls.close();
+      await openRun(detail);
+    });
+    primary.append(favorite, bookmark, ingest, run);
+
+    var copyPositive, copyNegative;
+    function paintCopyLabels(detail) {
+      if (!copyPositive || !copyNegative) return;
+      var current = L.promptLabels(detail.positive || '', true);
+      copyPositive.textContent = '复制' + current[0];
+      copyPositive.title = copyPositive.textContent;
+      copyPositive.setAttribute('aria-label', copyPositive.title);
+      copyNegative.textContent = '复制' + current[1];
+      copyNegative.title = copyNegative.textContent;
+      copyNegative.setAttribute('aria-label', copyNegative.title);
+    }
+    copyPositive = copyFromDetail('复制' + labels[0], '复制' + labels[0],
+      function (detail) { return detail.positive || ''; },
+      function (detail) { return '没有可复制的' + L.promptLabels(detail.positive || '', true)[0]; }, paintCopyLabels);
+    copyNegative = copyFromDetail('复制' + labels[1], '复制' + labels[1],
+      function (detail) { return detail.negative || ''; },
+      function (detail) { return '没有可复制的' + L.promptLabels(detail.positive || '', true)[1]; }, paintCopyLabels);
+    var copyRecipe = copyFromDetail('复制配方', '复制配方',
+      L.recipeText, '没有可复制的配方');
+    var copyTags = copyFromDetail('复制 LoRA 标签', '复制 LoRA 标签',
+      L.loraTagsText, '没有可复制的 LoRA 标签');
+    var annotations = node('a', '', '收藏与标记 ↗');
+    annotations.href = '/plugin/annotations/?type=qqcollect';
+    annotations.target = '_blank';
+    annotations.rel = 'noopener noreferrer';
+    var remove = button('移入待删', '移入待删箱', function () {});
+    remove.classList.add('danger');
+    remove.onclick = async function () {
+      if (remove.disabled || (signal && signal.aborted)) return;
+      remove.disabled = true;
+      controls.close();
       if (!window.confirm('将这张图片移入待删箱？')) return;
       try {
         await api('delete', { md5: item.md5 });
-        $('lightbox').close();
         notify('已移入待删箱');
         await loadItems(true);
         await refreshStatus(false);
-      } catch (err) { fail(err); }
-    }));
-  }
-  async function loadSimilar(item) {
-    var box = $('lbSimilarBox');
-    clear($('lbSimilar'));
-    box.hidden = true;
-    if (!item || !item.loras || !item.loras.length) return;
-    var seq = state.lightbox.seq;
-    var wantMd5 = item.md5;
-    try {
-      var p = new URLSearchParams();
-      if (item.group_code) p.set('group', item.group_code);
-      p.set('limit', '120'); p.set('offset', '0'); p.set('sort', 'latest');
-      var data = await api('items?' + p.toString());
-      if (seq !== state.lightbox.seq || !state.lightbox.detail || state.lightbox.detail.md5 !== wantMd5) return;
-      var pool = (data.items || []).concat([item]);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    secondary.append(copyPositive, copyNegative, copyRecipe, copyTags, annotations, remove);
+
+    var similar = node('details', '');
+    similar.hidden = true;
+    var similarTitle = node('summary', '', '相似配方');
+    var similarList = node('div', '');
+    similar.append(similarTitle, similarList);
+    host.append(primary, secondary, status, similar);
+
+    if (!L.itemLoraNames(item).length) return;
+    var params = new URLSearchParams();
+    if (item.group_code) params.set('group', item.group_code);
+    params.set('limit', '120');
+    params.set('offset', '0');
+    params.set('sort', 'latest');
+    api('items?' + params.toString(), undefined, signal).then(function (data) {
+      if (signal && signal.aborted) return;
+      var pool = ((data && data.items) || []).concat([item]);
       var rows = L.similarItems(item, pool, 8);
       if (!rows.length) return;
-      rows.forEach(function (cand) {
-        var row = button('', 'similar-item');
-        var img = el('img'); img.loading = 'lazy'; img.alt = cand.md5; img.src = thumbUrl(cand.md5, 'thumb');
-        row.appendChild(img);
-        var label = el('span', '', (cand.preview || cand.md5).slice(0, 70));
-        row.appendChild(label);
-        row.addEventListener('click', function () {
-          if ($('lightbox').open) {
-            state.lightbox.items = [cand].concat(state.lightbox.items);
-            state.lightbox.index = 0;
-            loadLightboxDetail();
-          }
+      rows.forEach(function (candidate) {
+        var masked = needsMask(candidate) && !context.revealed[candidate.md5];
+        var label = masked ? '敏感群图片 · 点击确认查看' : (candidate.preview || candidate.md5 || '').slice(0, 70);
+        var row = button('', label, function () {
+          var album = [candidate].concat(context.album.filter(function (entry) { return entry.md5 !== candidate.md5; }));
+          var restore = context.trigger && context.trigger.isConnected !== false ? context.trigger : null;
+          openQQMedia(album, 0, restore, context);
         });
-        $('lbSimilar').appendChild(row);
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;justify-content:flex-start;text-align:start;margin-top:6px';
+        if (!masked) {
+          var image = node('img');
+          image.loading = 'lazy';
+          image.alt = '';
+          image.src = thumbUrl(candidate.md5, 'thumb');
+          image.style.cssText = 'width:48px;height:48px;flex:none;object-fit:cover;border-radius:6px;background:var(--field)';
+          row.append(image);
+        }
+        row.append(node('span', '', label));
+        similarList.append(row);
       });
-      box.hidden = false;
-    } catch (e) { /* optional */ }
-  }
-  function stepLightbox(delta) {
-    var next = state.lightbox.index + delta;
-    if (next < 0 || next >= state.lightbox.items.length) return;
-    state.lightbox.index = next;
-    loadLightboxDetail();
+      similarTitle.textContent = '相似配方 · ' + rows.length;
+      similar.hidden = false;
+    }).catch(function (error) {
+      if (signal && signal.aborted) return;
+      similarList.replaceChildren(node('span', 'hint', '相似配方读取失败：' + ((error && error.message) || '未知错误')));
+      similar.hidden = false;
+    });
   }
 
   // ---------- ingest ----------
@@ -840,10 +1032,6 @@
         res = await api('ingest', payload);
         var it = state.items.find(function (x) { return x.md5 === payload.md5; });
         if (it) it.ingested_asset_id = res.id;
-        if (state.lightbox.detail && state.lightbox.detail.md5 === payload.md5) {
-          state.lightbox.detail.ingested_asset_id = res.id;
-          renderLightboxMeta(state.lightbox.detail);
-        }
       }
       $('ingestStatus').textContent = '已入库：统一资源 #' + res.id + (res.duplicate ? '（重复，复用已有）' : '') + (res.preview_ready ? ' · 预览已生成' : '');
       notify('已存入统一资源库 #' + res.id);
@@ -1566,63 +1754,6 @@
       if (state.offset + state.limit >= state.total) return; state.offset += state.limit; loadItems(false);
     });
 
-    $('lbClose').addEventListener('click', function () { $('lightbox').close(); });
-    $('lbPrev').addEventListener('click', function () { stepLightbox(-1); });
-    $('lbNext').addEventListener('click', function () { stepLightbox(1); });
-    $('lbMask').addEventListener('click', function () {
-      var current = state.lightbox.items[state.lightbox.index];
-      if (!current) return; state.lightbox.revealed[current.md5] = true; $('lbMask').hidden = true;
-    });
-    $('lightbox').addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowLeft') { e.preventDefault(); stepLightbox(-1); }
-      else if (e.key === 'ArrowRight') { e.preventDefault(); stepLightbox(1); }
-    });
-    var img = $('lbImg');
-    var drag = null;
-    img.addEventListener('wheel', function (e) {
-      if (!$('lightbox').open) return;
-      e.preventDefault();
-      var z = state.lightbox.zoom;
-      var factor = e.deltaY < 0 ? 1.2 : (1 / 1.2);
-      z.scale = Math.max(1, Math.min(5, z.scale * factor));
-      if (z.scale <= 1.001) { z.scale = 1; z.x = 0; z.y = 0; }
-      applyLbZoom();
-    }, { passive: false });
-    img.addEventListener('pointerdown', function (e) {
-      var z = state.lightbox.zoom;
-      if (z.scale <= 1) return;
-      z.dragging = true;
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: z.x, oy: z.y };
-      try { img.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      applyLbZoom();
-      e.preventDefault();
-    });
-    img.addEventListener('pointermove', function (e) {
-      if (!drag) return;
-      var z = state.lightbox.zoom;
-      z.x = drag.ox + (e.clientX - drag.x);
-      z.y = drag.oy + (e.clientY - drag.y);
-      applyLbZoom();
-    });
-    function endLbDrag(e) {
-      if (!drag) return;
-      var z = state.lightbox.zoom;
-      z.dragging = false;
-      try { img.releasePointerCapture(drag.id); } catch (err) { /* ignore */ }
-      drag = null;
-      applyLbZoom();
-      if (e) e.preventDefault();
-    }
-    img.addEventListener('pointerup', endLbDrag);
-    img.addEventListener('pointercancel', endLbDrag);
-    img.addEventListener('dblclick', function (e) {
-      e.preventDefault();
-      var z = state.lightbox.zoom;
-      state.lightbox.zoom = z.scale > 1 ? { scale: 1, x: 0, y: 0, dragging: false } : { scale: 2, x: 0, y: 0, dragging: false };
-      applyLbZoom();
-    });
-    $('lightbox').addEventListener('close', function () { state.lightbox.seq++; });
-
     $('ingestPositive').addEventListener('input', function () { updateLabels('ingest'); });
     $('runPositive').addEventListener('input', function () { updateLabels('run'); updateRunNote(); });
     ['ingestPositive', 'ingestNegative', 'ingestModel'].forEach(function (id) {
@@ -1729,21 +1860,7 @@
     if (!/^[0-9a-f]{32}$/.test(md5)) return;
     try {
       var detail = await api('item?md5=' + encodeURIComponent(md5));
-      state.lightbox.seq++;
-      state.lightbox.items = [detail];
-      state.lightbox.index = 0;
-      state.lightbox.detail = detail;
-      $('lbCaption').textContent = (groupName(detail.group_code) || '') + ' · ' + (detail.sender || '未知') + ' · ' + L.formatTime(detail.msg_time);
-      resetLbZoom();
-      $('lbImg').src = thumbUrl(detail.md5, 'original');
-      var masked = state.maskOn && isNsfw(detail.group_code);
-      $('lbMask').hidden = !masked;
-      $('lbPrev').disabled = true;
-      $('lbNext').disabled = true;
-      renderLightboxMeta(detail);
-      renderLightboxActions();
-      loadSimilar(detail);
-      if (!$('lightbox').open) $('lightbox').showModal();
+      await openQQMedia([detail], 0, document.body);
     } catch (err) { notify('未找到该图片：' + (err.message || md5), true); }
   }
 
