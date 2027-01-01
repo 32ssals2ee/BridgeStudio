@@ -43,8 +43,10 @@ export function resolveLook(actor,look,expressions=[]) {
   return {outfit,style,view,appearance,images,missing,positive,negative:prompts.negative};
 }
 
-export function previewNode(item,label) {
+export function previewNode(item,label,album=[item]) {
   const image = document.createElement('img');
+  image.studioAlbum={items:album,index:album.indexOf(item)};
+  image.title='查看图片 · '+label;
   image.loading = 'lazy';
   image.alt = label;
   image.onerror = ()=>image.replaceWith(node('span','hint','预览缺失 · '+label));
@@ -224,7 +226,7 @@ export function mountWardrobe(root,{characters,expressions=[],actorId,initial,ac
         }));
       }
       if(chosen) {
-        const stage=node('div','lookStage',previewNode(chosen,[outfit.title,style?.title,view?.title].filter(Boolean).join(' · ')));
+        const stage=node('div','lookStage',previewNode(chosen,[outfit.title,style?.title,view?.title].filter(Boolean).join(' · '),images));
         if(images.length>1) {
           const strip=node('div','lookStrip');
           images.forEach((image,index)=>strip.append(tile('预览 '+(index+1),image,image===chosen,()=>{

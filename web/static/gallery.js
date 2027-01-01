@@ -106,14 +106,51 @@ function openViewer(url,name){
   const box = document.getElementById?.('shelfLightbox');
   const source = img => img.dataset.studioOriginal || img.currentSrc || img.src;
   const candidates = (doc, start) => {
-    const group = start.closest('dialog,.gallery,.grid,.results,.gallery-grid,.style-grid,.grid-list,.job-list,section,main') || doc;
-    return Array.from(group.querySelectorAll('img')).filter(img=>eligible(img) && img.getClientRects().length);
+    const group = start.closest('.actorGrid,.lookGrid,.lookStrip,.recipe-grid,.job-row,.mon-imgs,.style-grid,.gallery,.grid,.results,.gallery-grid,.grid-list,.job-list,dialog,section,main') || doc;
+    return Array.from(group.querySelectorAll('img')).filter(img=>eligible(img) && scene(img)===scene(start));
   };
+  function scene(img){
+    const explicit = img.closest('[data-viewer-scene]')?.dataset.viewerScene;
+    if (explicit) return explicit;
+    if (img.closest('.lookTile,.wardrobe,.lookStage')) return 'wardrobe';
+    if (img.closest('.recipe-cover,.style-card,.style-grid')) return 'style';
+    if (img.closest('.job-row,.mon-imgs,.resimg,.livepreview')) return 'task';
+    if (img.closest('#tab-gen')) return 'workspace';
+    return img.ownerDocument.location.pathname.startsWith('/plugin/intake/') ? 'material' : 'plugin';
+  }
   function eligible(img){
-    if (!img || img.tagName !== 'IMG' || img.naturalWidth < 40 || !source(img) ||
-        img.closest('#shelfLightbox,#gal,.masked,.mask-note,[hidden],[aria-hidden=true],.avatar,.logo,[data-no-preview]')) return false;
+    if (!img || img.tagName !== 'IMG' || !source(img) || img.isConnected === false ||
+        img.closest('#shelfLightbox,#gal,.masked,.mask-note,[hidden],[inert],[aria-hidden=true],.avatar,.logo,[data-no-preview]')) return false;
     const rect = img.getBoundingClientRect();
-    return rect.width >= 46 && rect.height >= 40 && !img.ownerDocument.defaultView.getComputedStyle(img).filter.includes('blur(');
+    return rect.width > 0 && rect.height > 0 && !img.ownerDocument.defaultView.getComputedStyle(img).filter.includes('blur(');
+  }
+  function view(items,index=0,trigger=document.activeElement){
+    if (!box || !items?.[index] || !window.ShelfViewer || !window.MediaShelf) return false;
+    const rows = items.map(window.ShelfViewer.adapt);
+    if (!rows[index]) return false;
+    return window.MediaShelf.open(rows[index],rows.filter(Boolean),trigger);
+  }
+  function description(img){
+    const title = img.dataset.name || img.alt || img.closest('button')?.title;
+    return {title,scene:scene(img),src:source(img),thumb:img.currentSrc || img.src};
+  }
+  function fromImage(img, trigger){
+    if (!eligible(img)) return false;
+    trigger ||= img.closest('button,a,[tabindex]') || img;
+    const data = description(img);
+    if (img.dataset.workRef) {
+      const selected = JSON.parse(img.dataset.workRef);
+      const refs = img.dataset.workRefs ? JSON.parse(img.dataset.workRefs) : [selected];
+      const index = refs.findIndex(ref=>ref.work_id===selected.work_id && ref.sha256===selected.sha256 && ref.role===selected.role);
+      if (index<0) return false;
+      return view(refs.map(workRef=>({title:data.title,scene:data.scene,workRef})),index,trigger);
+    }
+    const album = img.studioAlbum;
+    if (album?.items.length>1) {
+      return view(album.items.map(row=>({...row,title:data.title,scene:data.scene})),album.index,trigger);
+    }
+    const group = candidates(img.ownerDocument,img).filter(other=>!other.dataset.workRef);
+    return view(group.map(description),group.indexOf(img),trigger);
   }
   function item(url,name,index=0){
     const label = String(name || '图片 '+(index+1)).slice(0,150);
@@ -158,20 +195,22 @@ function openViewer(url,name){
       bar.append(button);return button;
     };
     function hide(){bar.hidden=true;target=null;}
-    function view(img){
+    function inspect(img){
+      if (window.ShelfViewer) { hide(); return fromImage(img); }
       const rows=candidates(doc,img).map((other,i)=>item(source(other),other.dataset.name||other.alt,i));
       const url=source(img);hide();open(url,img.alt,rows);
     }
-    make('预览',view);
+    make('查看图片',inspect);
     const pair=make('对比',img=>{
       if(!first || !eligible(first) || first===img){
         first=first===img?null:img; update();return;
       }
-      const rows=[first,img].map((n,i)=>item(source(n),n.alt,i));
+      const rows=[first,img].map((n,i)=>item(safeMediaURL(source(n)),n.alt,i));
+      if (rows.some(row=>!row.url)) return;
       first=null;hide();window.MediaShelf.compareImages(rows);
     });
     function update(){
-      pair.hidden = !window.MediaShelf?.compareImages;
+      pair.hidden = !window.MediaShelf?.compareImages || !!target?.closest('[data-no-compare]');
       pair.textContent=!first?'对比':first===target?'取消':'对比 B';
       pair.title=first?'已选 A 图，选择另一张进行对比':'选为对比 A 图';
       pair.setAttribute('aria-pressed',String(first===target));
@@ -187,6 +226,15 @@ function openViewer(url,name){
       bar.style.left=Math.max(4,Math.min(bounds.clientWidth-bar.offsetWidth-5,rect.right-bar.offsetWidth-5))+'px';
       bar.style.top=Math.max(4,Math.min(bounds.clientHeight-bar.offsetHeight-5,rect.top+5))+'px';
     }
+    doc.addEventListener('click',e=>{
+      const img=e.target;
+      if(e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !eligible(img))return;
+      if(img.closest('.actorPortrait'))return;
+      const library=img.closest('.lookTile,.lookStage,.recipe-cover,.style-card,.asset-original,.prompt-static,[data-viewer-scene]');
+      if(!library && (img.onclick || img.closest('button,a,input,label,[role=button],[draggable=true]')))return;
+      if(!library && img.ownerDocument===document && !img.matches('.livepreview'))return;
+      e.preventDefault();e.stopPropagation();inspect(img);
+    },true);
     doc.addEventListener('pointerover',e=>{
       if(bar.contains(e.target))return;
       if(eligible(e.target))reveal(e.target);else hide();
@@ -198,13 +246,13 @@ function openViewer(url,name){
     });
     doc.addEventListener('keydown',e=>{
       if(e.key==='Escape'){first=null;hide();}
-      if(e.key==='Enter'&&e.altKey&&eligible(target)){e.preventDefault();view(target);}
+      if(e.key==='Enter'&&e.altKey&&eligible(target)){e.preventDefault();inspect(target);}
     });
     doc.addEventListener('scroll',hide,true);
     doc.defaultView.addEventListener('resize',hide);
     doc.addEventListener('pointerdown',e=>{if(!bar.contains(e.target)) hide();},true);
   }
-  window.StudioImages={install,open};
+  window.StudioImages={install,open,view,fromImage};
   install(document);
 })();
 

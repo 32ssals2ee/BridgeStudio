@@ -20,6 +20,9 @@
 .actorOpen:hover{background:transparent}
 .actorPortrait{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;aspect-ratio:5/4;width:100%;border-radius:8px;overflow:hidden;color:var(--muted);background:linear-gradient(140deg,var(--wash),var(--soft))}
 .actorPortrait img{display:block;width:100%;height:100%;object-fit:contain}
+button.actorPortrait{border:0;padding:0;cursor:zoom-in}
+button.actorPortrait:has(.actorInitial){cursor:pointer}
+.actorInfoLink{margin-left:auto;color:var(--accent);font-size:12px;flex:none}
 .actorPortrait.enlarged{aspect-ratio:auto;min-height:180px}
 .actorPortrait.enlarged img{max-height:48dvh;height:auto}
 .actorInitial{display:grid;place-items:center;width:64px;height:64px;font-size:29px;font-weight:600;line-height:1;border:1px solid var(--line);border-radius:50%;color:var(--accent);background:var(--paper)}

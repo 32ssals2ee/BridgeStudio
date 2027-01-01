@@ -19,6 +19,7 @@
   let initialized = false, legacy = false, first = true, annotations = false;
   let listRequest, detailRequest, busy = false, refreshDue = false, filterKey = '', snapshot = '';
   let session, current, preview, zoom = 1, tagTimer, confirmState = null;
+  let viewer;
   const FALLBACK_SHORTCUTS = {Numpad4: 'prev', Numpad6: 'next', Numpad8: 'zoomIn', Numpad2: 'zoomOut', Delete: 'delete'};
   function shortcutAction(event) {
     const api = win.GalleryShortcuts;
@@ -160,7 +161,10 @@
     wakeIndex();
   }
   doc.addEventListener('change', event => {
-    if (event.target === instance) trainingAvailable(false);
+    if (event.target === instance) {
+      if (session) close();
+      trainingAvailable(false);
+    }
   });
   win.addEventListener('mimi:trainingstatus', ({detail}) => {
     if (trainingEnabled && win.agentBridgePanels?.localAdmin()) setTraining(detail);
@@ -357,6 +361,7 @@
       el(id === 'zoomIn' ? 'shelfZoomIn' : id === 'zoomOut' ? 'shelfZoomOut' : 'shelfZoomReset').click();
       return true;
     }
+    if (current?.previewOnly && ['favorite','delete'].includes(id)) return false;
     if (id === 'favorite') { toggleFavoriteCurrent(); return true; }
     if (id === 'delete') { void recycleCurrent(); return true; }
     if (id === 'close') { escape(); return true; }
@@ -1421,6 +1426,8 @@
   }
 
   function clearStage() {
+    viewer?.dispose();
+    viewer = null;
     pointer = null;
     el('previewExport').hidden = el('previewExportInfo').hidden = el('shelfDragStatus').hidden = true;
     if (confirmState) closeConfirm(false);
@@ -1435,6 +1442,15 @@
     release(stage.firstElementChild); stage.replaceChildren(); delete stage.dataset.unavailable;
     el('shelfExtraActions').replaceChildren(); el('shelfDetailNotes').replaceChildren();
     el('shelfLoras').replaceChildren();
+    el('shelfModelInfo').replaceChildren();
+    el('shelfModelInfo').hidden = true;
+    for (const id of ['shelfDetailSettings','shelfDetailSource','shelfDetailStatus','shelfDetailPath',
+      'shelf-positive','shelf-negative','shelf-auto-positive','shelf-auto-negative']) el(id).textContent = '';
+    for (const name of ['positive','negative']) {
+      el('shelf-manual-'+name).value = '';
+      el('shelf-override-'+name).checked = false;
+    }
+    for (const id of ['shelfDetailReference','shelfDetailTransfer','shelfDetailTest','shelfDetailRecycle']) el(id).hidden = true;
     el('shelfDetailPanel').hidden = true; current = null;
   }
   const stageView = el('shelfLightboxStage');
@@ -1573,7 +1589,10 @@
   }
   if (win.ResizeObserver) {
     new win.ResizeObserver(() => {
-      if (!pair && box.open) positionPhotos(false);
+      if (!pair && box.open) {
+        if (actualSize) zoom = pixelZoom(stageView.firstElementChild,stageView);
+        positionPhotos(false);
+      }
     }).observe(stageView);
   }
   stageView.ondblclick = e => {
@@ -1658,9 +1677,11 @@
 
   function startCompare(source) {
     const items = Array.isArray(source) ? [...source] : selection();
+    if (items.some(i=>i.masked || i.capabilities?.compare===false || i.capabilities?.allowed===false)) return;
     if (items.length !== 2 || items.some(i => i.kind !== 'image')) {
       status('请勾选两张图片，目前已选 ' + items.length + ' 项。', true); return;
     }
+    if (session) close();
     clearStage();
     const panes = items.map(() => node('div', 'ms-pane'));
     const images = items.map(item => media(item,true));
@@ -1727,8 +1748,9 @@
       positionPhotos(false);
     });
     const diff = el('shelfCompareDiff'), toggle = el('shelfDiffToggle');
-    toggle.hidden = items.some(i => i.external && !i.scope);
+    toggle.hidden = items.some(i => i.external || !versioned(i));
     toggle.onclick = () => {
+      if (toggle.hidden || pair?.items !== items) return;
       if (diff.hidden) renderCompareDiff(items[0],items[1]);
       else diff.hidden = true;
       toggle.setAttribute('aria-expanded',String(!diff.hidden));
@@ -1870,12 +1892,15 @@
       open(item,rows).then(ok => { if (ok && current === item) void recycleCurrent(); });
     }
   });
-  async function show(index) {
+  async function show(index, configuring = false) {
     if (!session || index < 0 || index >= session.items.length) return false;
+    if (session.instance !== instance.value) { close(); return false; }
     if (confirmState) closeConfirm(false);
     detailRequest?.abort();
     const request = detailRequest = new AbortController();
     const item = session.items[index]; session.index = index;
+    const previousMode = viewer?.layout.openMode;
+    if (!configuring && viewer) win.StudioUI?.viewer.close();
     clearStage(); stopPreview();
     el('shelfModelInfo').hidden = true;
     el('shelfPrev').disabled = index === 0;
@@ -1886,6 +1911,8 @@
     el('shelfDetailPath').textContent = [item.relative,info(item)].filter(Boolean).join(' · ');
     const stage = el('shelfLightboxStage'), original = media(item, true);
     box.classList.toggle('ms-preview-only', !!item.previewOnly);
+    viewer = win.ShelfViewer?.mount(session,item,{node,button,highlight,copy,show,close,renderFields,
+      refresh:()=>{ if (!request.signal.aborted) void show(index,true); }});
     stage.append(original);
     if (versioned(item) || listed.includes(item)) drag(original, item);
     else if (item.kind === 'image') original.draggable = false;
@@ -1901,11 +1928,17 @@
       else positionPhotos(false);
     };
     fit();
-    if (!box.open) box.showModal();
+    const opening = !box.open;
+    if (opening) box.showModal();
+    const mode = viewer?.layout.openMode;
+    if (opening || (configuring && mode !== previousMode)) {
+      if (mode === 'fullscreen' || immersive) fullscreen(mode === 'fullscreen');
+    }
+    if (mode === 'actual' && item.kind === 'image') actual();
     el('shelfDetailScroll').scrollTop = 0;
     if (item.kind === 'video' && !doc.hidden) original.play()?.catch(() => {});
     detailStatus('');
-    if (!session.external && (versioned(item) || item.kind === 'json')) {
+    if (!session.external && (versioned(item) || item.kind === 'json') && (!viewer || viewer.needsDetails)) {
       detailStatus('正在提取作品信息…');
       try {
         const data = await read('detail', ref(item), request.signal);
@@ -1919,24 +1952,32 @@
     }
     if (request.signal.aborted) return false;
     current = item;
-    if (!item.previewOnly) renderFields(item);
+    if (viewer) viewer.render();
+    else if (!item.previewOnly) renderFields(item);
     return true;
   }
-  function open(item, items) {
-    if (!item || item.trash_id != null) return Promise.resolve(false);
+  function open(item, items, trigger = doc.activeElement) {
+    const allowed = row => row && row.trash_id == null && !row.masked && row.allowed !== false &&
+      !row.capabilities?.masked && row.capabilities?.allowed !== false;
+    if (!allowed(item)) return Promise.resolve(false);
+    if (session) close();
     const external = item.external === true;
     // Keep adapter-specific fields and identities. Never promote adjacent external rows to gallery records.
-    const list = Array.isArray(items) ? items.filter(row => row && row.trash_id == null && (external || !row.external)) : [];
+    const list = Array.isArray(items) ? items.filter(row => allowed(row) && (external || !row.external)) : [];
     let index = list.indexOf(item);
     if (index < 0) index = list.findIndex(row => key(row) === key(item) && (!external || row.source === item.source));
     if (index < 0) index = list.push(item) - 1;
     else list[index] = item;
-    session = {external, items:external ? list.map(row => row.external === true ? row : {...row,external:true}) : list, index};
+    session = {external, items:external ? list.map(row => row.external === true ? row : {...row,external:true}) : list,
+      index, trigger, instance:instance.value};
     return show(index);
   }
   function close() {
+    const trigger = session?.trigger;
+    if (viewer) win.StudioUI?.viewer.close();
     detailRequest?.abort(); session = null;
     box.classList.remove('ms-preview-only');
+    for (const name of ['ms-left','ms-plain','ms-no-tools']) box.classList.remove(name);
     if (immersive) fullscreen(false);
     if (pair) {
       pair.images.forEach(release); pair = null;
@@ -1944,6 +1985,7 @@
     }
     clearStage(); stopPreview();
     if (box.open) box.close();
+    if (trigger?.isConnected) trigger.focus?.({preventScroll:true});
   }
   function leave() {
     lastPick = null;
@@ -2139,7 +2181,7 @@
   };
   if (el('shelfBatchCopy')) el('shelfBatchCopy').onclick = () => batchFileAction('copy');
   if (el('shelfBatchRename')) el('shelfBatchRename').onclick = () => batchFileAction('rename');
-  el('shelfDetailRecycle').onclick = () => current && runBatch('recycle',[current]);
+  el('shelfDetailRecycle').onclick = () => current && versioned(current) && runBatch('recycle',[current]);
   el('shelfDetailSave').onclick = () => saveEdit(false);
   el('shelfDetailClear').onclick = () => saveEdit(true);
   for (const name of ['positive','negative']) {
@@ -2156,7 +2198,7 @@
   el('shelfCopyAuto').onclick = () => current && copy(['positive','negative'].map(name => original(current,name)).filter(Boolean).join('\n\n'));
   el('shelfCopySettings').onclick = () => copy(el('shelfDetailSettings').textContent);
   el('shelfDetailTransfer').onclick = () => {
-    if (!current || busy || typeof transferEdit !== 'function') return;
+    if (!current || current.previewOnly || busy || typeof transferEdit !== 'function') return;
     const data = draft(current); close(); transferEdit(data);
   };
   el('shelfDetailTest').onclick = () => {
@@ -2180,6 +2222,19 @@
     if (el('shelfZoom').hidden || e.target?.tagName === 'INPUT' || !e.deltaY) return;
     e.preventDefault();
     activatePane(e);
+    if (viewer?.layout.wheel === 'page') {
+      if (!session.wheelUntil || e.timeStamp >= session.wheelUntil) {
+        session.wheelUntil = e.timeStamp + 140;
+        void show(session.index + Math.sign(e.deltaY));
+      }
+      return;
+    }
+    if (viewer?.layout.wheel === 'scroll' && !e.ctrlKey) {
+      dx -= e.deltaX || 0;
+      dy -= e.deltaY * (e.deltaMode ? 20 : 1);
+      positionPhotos(false);
+      return;
+    }
     changeZoom(zoom * Math.exp(-Math.sign(e.deltaY) * Math.min(.25, Math.abs(e.deltaY)*(e.deltaMode ? .08 : .002))), e);
   };
   el('shelfClose').onclick = close;

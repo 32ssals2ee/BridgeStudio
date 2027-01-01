@@ -83,6 +83,7 @@ GROUPS = {
 GROUPS['tests'] += ' test_group_files.py test_release_privacy.py test_instances.py test_gitmirror.py test_tasks_downloads.py test_plugin_platform.py test_workflow_gallery_extra.py test_console_webui.py test_update_notes.py test_node_ops.py test_model_hub.py test_env_ops.py kano-ui.test.cjs'
 GROUPS['py/agentbridge'] += ' model_paths.py'
 GROUPS['web/static'] += ' setup-paths.js'
+GROUPS['web/static'] += ' shelf-viewer.js library-viewer.js library-viewer.css'
 GROUPS['py/agentbridge/services'] += ' prompt_sources.py prompt_tuning.py prompt_native.py prompt_library.py'
 GROUPS['tests'] += ' test_prompt_sources.py wardrobe.test.cjs'
 GROUPS['py/agentbridge/services'] += ' batch_worker.py'
