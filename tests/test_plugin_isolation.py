@@ -645,9 +645,10 @@ def setup(ctx):
         with patch.object(sys, 'path', list(sys.path)):
             import plugin_package
             import source_release
-        pid = 'hello'
-        prefix = 'plugins/hello/'
-        live = self.app / 'plugins/hello'
+        pid = 'console'
+        prefix = 'plugins/console/'
+        live = self.app / 'plugins/console'
+        route = '/api/console/roots'
         original = {prefix + p.relative_to(live).as_posix(): p.read_bytes() for p in live.rglob('*') if p.is_file()}
         anchor = self.app / 'MANIFEST.json'
         self.addCleanup(anchor.unlink, missing_ok=True)
@@ -675,7 +676,7 @@ def setup(ctx):
         request = dict(id=pid, confirm=True)
         record = self.manage('uninstall', **request)
         self.assertTrue(self.managed_row(pid)['can_restore'])
-        self.assertIsNone(plugins.route_owner('GET', '/api/hello'))
+        self.assertIsNone(plugins.route_owner('GET', route))
         archive = config.state_root() / 'plugins-removed' / record['archive']
         (archive / 'plugin.py').write_bytes(b'raise RuntimeError()')
         with self.error('bad_param'):
@@ -688,7 +689,7 @@ def setup(ctx):
         self.assertFalse(upload(original)['loaded'])
         self.assertNotIn(pid, plugin_packages.registry_snapshot()['removed'])
         self.assertTrue(self.manage('enable', id=pid)['loaded'])
-        self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
+        self.assertEqual(plugins.route_owner('GET', route), pid)
         with self.error('already_exists'):
             upload(original)
         newer = dict(original)
@@ -700,7 +701,7 @@ def setup(ctx):
         with self.error('plugin_error'):
             upload(broken, upgrade=True)
         self.assertEqual(self.managed_row(pid)['version'], '1.0.0')
-        self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
+        self.assertEqual(plugins.route_owner('GET', route), pid)
         write_release(newer)
         self.assertTrue(upload(newer, upgrade=True)['loaded'])
         self.assertEqual(self.managed_row(pid)['previous_version'], '1.0.0')
@@ -715,7 +716,7 @@ def setup(ctx):
         self.assertNotIn(pid, {item['id'] for item in plugins.catalog()})
         with self.error('not_found'):
             plugins.settings_schema(pid)
-        self.assertIsNone(plugins.route_owner('GET', '/api/hello'))
+        self.assertIsNone(plugins.route_owner('GET', route))
         with self.error('not_found'):
             self.manage('uninstall', **request)
         self.assertFalse(self.manage('restore', **request)['loaded'])
@@ -726,7 +727,7 @@ def setup(ctx):
         self.assertEqual(plugin_packages.registry_snapshot()['packages'][pid]['version'], '2.0.0')
         (live / 'plugin.py').write_bytes(b'raise RuntimeError()')
         self.assertTrue(plugins.reload_plugin(pid)['fallback'])
-        self.assertEqual(plugins.route_owner('GET', '/api/hello'), pid)
+        self.assertEqual(plugins.route_owner('GET', route), pid)
 
     def test_repository_draw_disclosure_and_manifest_check_before_activation(self):
         root = config.global_state_dir('plugin_repository')

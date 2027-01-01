@@ -81,6 +81,38 @@ def setup(ctx):
     ctx.register_route('POST', '/api/' + ctx.plugin_id, route)
 '''
 
+WORDSTATS = '''
+from collections import Counter
+import re
+from agentbridge.output import CliError
+
+def count(payload):
+    text = payload.get('text') if isinstance(payload, dict) else None
+    limit = payload.get('limit', 20) if isinstance(payload, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise CliError('bad_param', 'text 必须是非空字符串')
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise CliError('bad_param', 'limit 无效')
+    tags = (' '.join(s.casefold().split()) for s in re.split(r'[,，\\r\\n]+', text))
+    counts = Counter(tag for tag in tags if tag)
+    return {'total': counts.total(), 'unique': len(counts),
+            'top': [{'tag': tag, 'count': n} for tag, n in counts.most_common(limit)]}
+
+def setup(ctx):
+    ctx.register_capability('wordstats.count', count, title='词频统计', kind='inventory')
+    ctx.register_route('POST', '/api/wordstats/count', lambda q, b: count(b))
+'''
+
+LEGACY_API1 = '''
+def setup(ctx):
+    def register(sub, root):
+        sub.add_parser('legacy_api1', help='fixture')
+    ctx.register_command(register)
+    ctx.register_hook('before_run', lambda payload: None)
+    ctx.register_hook('after_run', lambda payload: None)
+    ctx.register_route('GET', '/api/legacy_api1', lambda q: {'plugin': ctx.plugin_id})
+'''
+
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
@@ -93,7 +125,7 @@ class WorkerTests(unittest.TestCase):
         self.addCleanup(root.stop)
         policy = plugins.permissions
         official = patch.object(policy, 'OFFICIAL_PLUGINS',
-                                policy.OFFICIAL_PLUGINS | {'local', 'aold', 'swap', 'zgate', 'also'})
+                                policy.OFFICIAL_PLUGINS | {'local', 'aold', 'swap', 'zgate', 'also', 'legacy_api1'})
         official.start()
         self.addCleanup(official.stop)
         state = patch.object(config, 'global_state_root', return_value=self.base.parent / '.state')
@@ -486,15 +518,16 @@ def setup(ctx):
         self.assertIsNotNone(proc.poll())
         self.assertTrue(current.status()['disabled'])
 
-    def test_installed_example_and_legacy_hello(self):
-        src = ROOT / 'plugins/hello'
-        shutil.copytree(src, self.base / 'hello')
-        shutil.copytree(src / 'wordstats', self.base / 'wordstats')
-        self.assertTrue(plugins.set_enabled('wordstats', True)['loaded'])
+    def test_installed_wordstats_and_legacy_api1_fixtures(self):
+        self.install('wordstats', WORDSTATS, max_concurrency=2, timeout=5)
+        self.install('legacy_api1', LEGACY_API1, execution=None, api=1)
         contexts = self.load()
-        self.assertIsNone(contexts['hello']._worker)
-        self.assertEqual(len(contexts['hello']._commands), 1)
-        self.assertEqual(len(contexts['hello']._hooks), 2)
+        self.assertIsNone(contexts['legacy_api1']._worker)
+        self.assertEqual(len(contexts['legacy_api1']._commands), 1)
+        self.assertEqual(len(contexts['legacy_api1']._hooks), 2)
+        self.assertEqual(plugins.call_route(
+            next(fn for m, p, fn in plugins.all_routes() if p == '/api/legacy_api1'), {}),
+            {'plugin': 'legacy_api1'})
         self.assertNotIn('agentbridge_plugin_wordstats', sys.modules)
         payload = {'text': '海，Blue sky, BLUE  SKY\n海, 灯', 'limit': 1}
         result = plugins.call_capability('wordstats.count', payload, plugin='wordstats')['result']

@@ -112,7 +112,7 @@ class RepositoryTests(unittest.TestCase):
             repo.read_package(*self.selection)
 
     def test_legacy_api_only_for_host_official_ids(self):
-        self.publish(dict(self.row, id="hello", api=1, official=False),
+        self.publish(dict(self.row, id="console", api=1, official=False),
                      dict(self.row, api=1, official=True))
         legacy, community = repo.listing([])
         self.assertTrue(legacy["official"] and legacy["compatible"])

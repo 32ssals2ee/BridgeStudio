@@ -44,7 +44,6 @@ from agentbridge.services import (
 CAP_PROVIDERS = {
     "batch.accept": "batch",
     "prompt.random": "prompt",
-    "wordstats.count": "wordstats",
     "gallery.favorite": "gallery",
 }
 
@@ -173,7 +172,6 @@ class FlowAcceptance(unittest.TestCase):
         self.available = set(CAP_PROVIDERS)
         self.cap_calls = []
         self.caption = "alpha beta gamma"
-        self.unique_count = None
         use(patch.object(plugins, "capability_providers", side_effect=self._providers))
         use(patch.object(plugins, "call_capability", side_effect=self._call_capability))
 
@@ -231,10 +229,6 @@ class FlowAcceptance(unittest.TestCase):
         self.cap_calls.append((name, plugin, json.loads(json.dumps(payload, ensure_ascii=False))))
         if name == "prompt.random":
             return {"plugin": "prompt", "name": name, "result": {"caption": self.caption}}
-        if name == "wordstats.count":
-            tokens = set(str(payload.get("text") or "").replace("\n", " ").split())
-            count = len(tokens) if self.unique_count is None else self.unique_count
-            return {"plugin": "wordstats", "name": name, "result": {"unique": count}}
         if name == "gallery.favorite":
             result = gallery.set_favorite(
                 payload["file"], payload["enabled"],
@@ -317,7 +311,7 @@ class FlowAcceptance(unittest.TestCase):
         return run["operation_id"]
 
     def test_condition_below_minimum_skips_without_batch(self):
-        self.caption = "alpha beta"
+        self.caption = " Alpha , alpha，BETA\n beta "
         self.save_flow("flow-skip", [
             {"kind": "prompt", "pool": "p-main"},
             {"kind": "tags", "minimum": 3},
@@ -330,7 +324,7 @@ class FlowAcceptance(unittest.TestCase):
         run = self.state()
         self.assertEqual((run["state"], run["position"]), ("skipped", 1))
         self.assertTrue(run["reason"].startswith("去重词数 2，"))
-        self.assertEqual([call[0] for call in self.cap_calls], ["prompt.random", "wordstats.count"])
+        self.assertEqual([call[0] for call in self.cap_calls], ["prompt.random"])
         self.assertEqual(batch_ledger.recent(50), [])
         self.assertEqual(self.api.posts, [])
         self.assertEqual(len(run["history"]), 1)
@@ -340,17 +334,18 @@ class FlowAcceptance(unittest.TestCase):
         )
         self.assertEqual(run["history"][0].get("replacements", []), [])
 
-    def test_cross_plugin_failure_retries_only_current_step(self):
-        self.caption = "alpha beta gamma"
+    def test_second_prompt_failure_retries_only_current_step(self):
+        self.caption = " Alpha , alpha，BETA\n beta "
         self.save_flow("flow-retry", [
             {"kind": "prompt", "pool": "p-main"},
-            {"kind": "tags", "minimum": 3},
+            {"kind": "prompt", "pool": "p-second"},
+            {"kind": "tags", "minimum": 2},
             {"kind": "generate", "workflow": "moss", "params": {"seed": 11}},
         ])
         self.start_run("flow-retry")
         self.drain()
         self.assertEqual(self.state()["position"], 1)
-        self.available.remove("wordstats.count")
+        self.available.remove("prompt.random")
         errors = self.drain()
         self.assertEqual(errors[0][0:2], ("flow", "capability_not_found"))
         failed = self.state()
@@ -358,20 +353,36 @@ class FlowAcceptance(unittest.TestCase):
                          ("failed", 1, "capability_not_found"))
         self.assertEqual(sum(call[0] == "prompt.random" for call in self.cap_calls), 1)
 
-        self.available.add("wordstats.count")
+        self.available.add("prompt.random")
         batch_flow.execute({
             "action": "retry", "run_id": "run-main", "version": failed["version"],
         })
         self.assertEqual(self.drain(), [])
         progressed = self.state()
         self.assertEqual((progressed["state"], progressed["position"]), ("ready", 2))
-        self.assertEqual(sum(call[0] == "prompt.random" for call in self.cap_calls), 1)
-        self.assertEqual(sum(call[0] == "wordstats.count" for call in self.cap_calls), 1)
+        self.assertEqual(sum(call[0] == "prompt.random" for call in self.cap_calls), 2)
+        self.assertNotIn("wordstats.count", [call[0] for call in self.cap_calls])
 
+        self.assertEqual(self.drain(), [])
+        self.assertEqual((self.state()["state"], self.state()["position"]), ("ready", 3))
         self.assertEqual(self.drain(), [])
         self.assertEqual(self.state()["state"], "waiting")
         self.assertEqual(len(batch_ledger.recent(50)), 1)
         self.assertEqual(self.api.posts, [])
+
+    def test_local_tag_condition_meets_threshold_after_normalization(self):
+        self.caption = " Alpha , alpha，BETA\n beta "
+        self.save_flow("flow-tags-pass", [
+            {"kind": "prompt", "pool": "p-main"},
+            {"kind": "tags", "minimum": 2},
+            {"kind": "generate", "workflow": "moss", "params": {"seed": 12}},
+        ])
+        self.start_run("flow-tags-pass")
+        self.assertEqual(self.drain(), [])
+        self.assertEqual(self.state()["position"], 1)
+        self.assertEqual(self.drain(), [])
+        self.assertEqual((self.state()["state"], self.state()["position"]), ("ready", 2))
+        self.assertEqual([call[0] for call in self.cap_calls], ["prompt.random"])
 
     def test_queue_busy_waits_and_target_switch_resumes_same_run(self):
         self.save_flow("flow-idle", [

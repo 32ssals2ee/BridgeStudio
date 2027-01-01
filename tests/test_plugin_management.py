@@ -94,7 +94,7 @@ class PluginManageTests(unittest.TestCase):
         # 面板、退役回调和同进程服务由合成发行清单中的官方模块提供。
         policy = self.plugins.permissions
         self.stack.enter_context(patch.object(policy, 'OFFICIAL_PLUGINS',
-                                             policy.OFFICIAL_PLUGINS | {'alpha', 'beta', 'later'}))
+                                             policy.OFFICIAL_PLUGINS | {'alpha', 'beta', 'later', 'legacy_api1'}))
         self.stack.enter_context(patch.object(self.plugins, '_loaded', None, create=True))
         self.stack.enter_context(patch.object(self.plugins, '_capability_index', (None, {})))
         self.stack.enter_context(patch.object(self.plugins, '_errors', [], create=True))
@@ -589,7 +589,7 @@ def setup(ctx):
         self.assertNotIn('fault', self._item(pid))
         self.assertEqual(self.plugins.call_capability('oldpanel.read', plugin=pid)['result'], 'retained')
 
-    def test_documented_api2_and_bundled_api1_examples(self):
+    def test_documented_api2_and_independent_api1_compatibility_fixture(self):
         guide = (self.app / 'docs/plugin-dev.md').read_text(encoding='utf-8')
 
         def example(filename, language):
@@ -598,12 +598,18 @@ def setup(ctx):
 
         _write_plugin(self.pdir, 'textsize', json.loads(example('manifest.json', 'json')),
                       example('plugin.py', 'python'))
-        shutil.copytree(self.app / 'plugins/hello', self.pdir / 'hello')
-        paths = {'hello': '/api/hello', 'textsize': '/api/textsize/status'}
+        self.assertIn('examples/plugins/hello/', guide)
+        self.assertNotIn('`plugins/hello/', guide)
+        _write_plugin(self.pdir, 'legacy_api1',
+                      {'id': 'legacy_api1', 'name': 'Legacy API 1', 'version': '1.0.0', 'api': 1,
+                       'entry': 'plugin.py', 'group': 'extension'},
+                      "def setup(ctx):\n"
+                      "    ctx.register_route('GET', '/api/legacy_api1', lambda q: {'plugin': ctx.plugin_id})\n")
+        paths = {'legacy_api1': '/api/legacy_api1', 'textsize': '/api/textsize/status'}
 
         def check_examples():
             contexts = {c.plugin_id: c for c in self.plugins.discover()}
-            self.assertEqual(contexts['hello'].manifest['api'], 1)
+            self.assertEqual(contexts['legacy_api1'].manifest['api'], 1)
             self.assertEqual(contexts['textsize'].manifest['api'], 2)
             self.assertFalse(contexts['textsize']._statics)
             self.assertFalse(contexts['textsize']._panels)
@@ -614,7 +620,7 @@ def setup(ctx):
                             if (m, p) == ('GET', path)]
                 self.assertEqual(len(handlers), 1)
                 routes[pid] = self.plugins.call_route(handlers[0], {})
-            self.assertEqual(routes['hello']['plugin'], 'hello')
+            self.assertEqual(routes['legacy_api1']['plugin'], 'legacy_api1')
             self.assertEqual(routes['textsize'], {'online': True})
             providers = self.plugins.capability_providers('textsize.count')
             self.assertEqual([p['plugin'] for p in providers], ['textsize'])

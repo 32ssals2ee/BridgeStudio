@@ -174,6 +174,8 @@ class PluginPlatformTests(unittest.TestCase):
         self.assertEqual(items["gallery"]["permissions"]["trusted"], True)
         self.assertEqual(items["gallery"]["permission_warning"], "")
         self.assertFalse(permissions.is_trusted("viewer"))
+        self.assertFalse(permissions.is_trusted("hello"))
+        self.assertNotIn("hello", items)
         alpha["permissions"]["permissions"]["fs"].append("write")
         self.assertFalse(self.by_id["alpha"].facade.has("fs", "write"))
 
@@ -401,10 +403,6 @@ class PluginPlatformTests(unittest.TestCase):
             ]),
             "retired_viewer": _zip_bytes([
                 ("manifest.json", json.dumps(dict(manifest, id="viewer"))),
-                ("plugin.py", "def setup(ctx): pass"),
-            ]),
-            "builtin_hello": _zip_bytes([
-                ("manifest.json", json.dumps(dict(manifest, id="hello"))),
                 ("plugin.py", "def setup(ctx): pass"),
             ]),
             "dir_traversal": _zip_bytes([
