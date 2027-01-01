@@ -40,7 +40,6 @@ def _flatten(detail: dict) -> dict[str, tuple[str, str]]:
     """把 detail 的已解析字段摊平成 {key: (label, display)}。"""
     out: dict[str, tuple[str, str]] = {}
     auto = detail.get("auto") if isinstance(detail.get("auto"), dict) else {}
-    manual = detail.get("manual") if isinstance(detail.get("manual"), dict) else {}
 
     def put(key, label, value):
         if value is None:
@@ -57,8 +56,9 @@ def _flatten(detail: dict) -> dict[str, tuple[str, str]]:
 
     if detail.get("source") or auto.get("source"):
         put("source", "来源", detail.get("source") or auto.get("source"))
-    put("positive", "正向提示词", detail.get("positive") or manual.get("positive") or auto.get("positive"))
-    put("negative", "反向提示词", detail.get("negative") or manual.get("negative") or auto.get("negative"))
+    # shelf.detail already applied manual overrides, including an explicit empty value.
+    put("positive", "正向提示词", detail.get("positive"))
+    put("negative", "反向提示词", detail.get("negative"))
     put("workflow_name", "工作流", auto.get("workflow_name"))
     put("workflow_match", "工作流匹配", auto.get("workflow_match"))
     put("model", "模型", auto.get("model_chain") or auto.get("model"))
