@@ -215,14 +215,23 @@
     if (!item.workflow || state.wf !== item.workflow || state.detail?.id !== item.workflow) {
       throw Error('请先在创作台选定工作流 ' + item.workflow + '，再恢复此记录');
     }
-    const draft = window.MimiDraft, preview = draft.snapshot();
+    const draft = window.MimiDraft, preview = draft.snapshot(), current = window.DraftTools?.guard();
     const result = await works({action:'restore', job_id:item.job_id});
     checked();
     if (result.workflow !== preview.content.workflow || result.workflow !== item.workflow) throw Error('工作流已变化，请重新核对');
-    if (!confirm([...(result.warnings || []), '将这份作品的参数填入当前草稿？可撤销。'].join('\n'))) return message('已取消恢复');
     // 已删除的来源也使用作品冻结的正文和引用。无抽取记录的作品清除上一份搭配。
     result.patch.draw = item.draw?.items?.length ? item.draw : null;
-    draft.apply(result.patch, preview);
+    let patch=result.patch;
+    if (window.DraftTools) {
+      if (!current()) throw Error('草稿或实例已变化，请重新预览');
+      patch=await window.DraftTools.review('恢复作品参数',patch,result.warnings);
+      if (!patch) return message('已取消恢复');
+      checked();
+      await draft.verifyPreview(preview);
+      checked();
+      if (!current()) throw Error('草稿或实例已变化，请重新预览');
+    } else if (!confirm([...(result.warnings || []), '将这份作品的参数填入当前草稿？可撤销。'].join('\n'))) return message('已取消恢复');
+    draft.apply(patch, preview);
     dialog.close();
     if ($('#shelfLightbox').open) window.MediaShelf.close();
     switchPage('gen');

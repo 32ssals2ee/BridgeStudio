@@ -5,7 +5,7 @@ const {join} = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const scripts = ['workflow','desk','studio-edits'].map(name =>
+const scripts = ['workflow','desk','draft-tools','studio-edits'].map(name =>
   new vm.Script(readFileSync(join(__dirname,'../web/static',name+'.js'),'utf8'),{filename:name+'.js'}));
 const ref = {scope:'example',resource_id:'r1',version:'v2'};
 const record = (content={},revision=0,draft_id='main') => ({draft_id,revision,format_version:1,content});
@@ -64,6 +64,7 @@ async function open(store,workflow='demo',options={}) {
         }
       },
       appendChild(child){this.append(child);return child;},
+      add(item){(this.options??=[]).push(item);},
       replaceChildren(...children){
         for(const child of this.children)if(child)child.parentNode=null;
         this.children=[];this.append(...children);
@@ -76,7 +77,12 @@ async function open(store,workflow='demo',options={}) {
       },
       contains(other){for(let cursor=other;cursor;cursor=cursor.parentNode)if(cursor===this)return true;return false;},
       showModal(){this.open=true;},
-      close(){this.open=false;if(typeof this.onclose==='function')this.onclose();},
+      close(value){
+        this.open=false;
+        if(value!==undefined)this.returnValue=String(value);
+        if(typeof this.onclose==='function')this.onclose(value);
+        for(const fn of this.listeners?.close||[])fn({type:'close',target:this});
+      },
       focus(){document.activeElement=this;this.dispatchEvent(new RuntimeEvent('focusin',{bubbles:true}));},
       click(){if(!this.disabled&&typeof this.onclick==='function')return this.onclick({});},
       setAttribute(name,value){this.attributes[name]=String(value);if(name==='id')this.id=value;else this[name]=String(value);},
@@ -230,6 +236,27 @@ async function open(store,workflow='demo',options={}) {
       return store.api(path,options);
     }
   });
+  context.Option=class Option{
+    constructor(text='',value){this.text=String(text);this.value=value===undefined?String(text):String(value);}
+  };
+  context.taskElement=(tag,cls,text)=>{
+    const node=document.createElement(tag);
+    if(cls)node.className=cls;
+    if(text!=null)node.textContent=text;
+    return node;
+  };
+  context.taskButton=(text,cls,onclick)=>{
+    const node=context.taskElement('button',cls,text);
+    node.type='button';node.onclick=onclick;
+    return node;
+  };
+  const localStore=new Map(Object.entries(options.storage||{}));
+  context.localStorage={
+    getItem:key=>localStore.has(key)?localStore.get(key):null,
+    setItem:(key,value)=>localStore.set(key,String(value)),
+    removeItem:key=>localStore.delete(key),
+    clear:()=>localStore.clear(),
+  };
   context.window=context;
   for(const script of scripts) script.runInContext(context);
   // Only replace the HTML builder. Use actual switch, apply, collect and LoRA paths.
@@ -1352,4 +1379,258 @@ test('character LoRA append rejects unusable targets and invalid rows without pa
     assert.deepEqual(h.draft.snapshot(),before);
     assert.equal(store.writes.length,0);
   }
+});
+
+const dtFlush = async (rounds = 8) => {
+  for (let i = 0; i < rounds; i += 1) await new Promise(resolve => setImmediate(resolve));
+};
+function dtNodes(node) {
+  return node.children.flatMap(child => child && typeof child === 'object' ? [child, ...dtNodes(child)] : []);
+}
+function dtDialog(h, title, buttonPrefix) {
+  return h.document.body.children.find(node => node.tagName === 'DIALOG' && node.open &&
+    node.children.some(child => child.textContent === title) &&
+    (!buttonPrefix || dtNodes(node).some(child => child.tagName === 'BUTTON' && child.textContent.startsWith(buttonPrefix))));
+}
+function dtClick(dialog, prefix) {
+  const button = dtNodes(dialog).find(node => node.tagName === 'BUTTON' && node.textContent.startsWith(prefix));
+  assert.ok(button, 'button ' + prefix);
+  button.click();
+}
+function dtGesture(h, target, value) {
+  target.dispatchEvent(new RuntimeEvent('focusin', {bubbles: true}));
+  target.value = value;
+  target.dispatchEvent(new RuntimeEvent('input', {bubbles: true}));
+  target.dispatchEvent(new RuntimeEvent('change', {bubbles: true}));
+}
+
+test('fill locks reject indivisible apply and preview only applies unlocked rows', async () => {
+  const h = await open(service(), 'paint');
+  await h.draft.ready();
+  h.context.restoreLocks(['提示词']);
+  const before = h.draft.snapshot();
+  assert.throws(() => h.draft.apply({params: {text: 'must-not-write'}}, before), /已锁定/);
+  assert.notEqual(h.el('#positive').value, 'must-not-write');
+  assert.equal(JSON.stringify(h.draft.snapshot()), JSON.stringify(before));
+
+  h.fields.get('seed').dataset.fixed = '1';
+  const pending = h.context.DraftTools.review('独立锁预览',
+    {params: {text: 'blocked', seed: '99', noise: '88'}});
+  await dtFlush();
+  const dialog = dtDialog(h, '独立锁预览', '应用所选');
+  assert.ok(dialog);
+  const boxes = dtNodes(dialog).filter(node => node.tagName === 'INPUT');
+  const textBox = boxes.find(box => box.parentNode?.textContent?.includes('text · 已锁定'));
+  const seedBox = boxes.find(box => box.parentNode?.textContent?.includes('seed · 种子已固定'));
+  const noiseBox = boxes.find(box => box.parentNode?.textContent?.includes('noise'));
+  assert.equal(textBox.disabled, true);
+  assert.equal(seedBox.disabled, true);
+  assert.equal(noiseBox.disabled, false);
+  assert.equal(noiseBox.checked, true);
+  dtClick(dialog, '应用所选');
+  assert.deepEqual(JSON.parse(JSON.stringify(await pending)), {params: {noise: '88'}});
+});
+
+test('fill locks survive draft save, workflow switch and undo without blocking manual edit', async () => {
+  const store = service();
+  const h = await open(store, 'paint');
+  await h.draft.ready();
+  h.context.restoreLocks(['提示词']);
+  h.el('#positive').value = 'locked-value';
+  await h.draft.save();
+  const reopened = await open(store);
+  await reopened.draft.ready();
+  assert.equal(reopened.state.wf, 'paint');
+  assert.equal(reopened.context.DraftTools.hasLocks(), true);
+  assert.equal(reopened.context.DraftTools.locked('text'), true);
+  assert.equal(reopened.el('#positive').value, 'locked-value');
+
+  await reopened.context.selectWf('dual');
+  await reopened.context.selectWf('paint');
+  assert.equal(reopened.context.DraftTools.hasLocks(), true);
+  const preview = reopened.draft.snapshot();
+  assert.throws(() => reopened.draft.apply({params: {text: 'blocked-after-switch'}}, preview), /已锁定/);
+  dtGesture(reopened, reopened.el('#positive'), 'manual-only');
+  reopened.el('#undoDraft').click();
+  assert.equal(reopened.context.DraftTools.hasLocks(), true);
+  assert.equal(reopened.el('#positive').value, 'locked-value');
+});
+
+test('hand edits invalidate old previews and fixed seeds stay disabled in review', async () => {
+  const h = await open(service(), 'paint');
+  await h.draft.ready();
+  const preview = h.draft.snapshot();
+  h.el('#positive').value = 'manual-after-preview';
+  await assert.rejects(h.draft.verifyPreview(preview), /变化/);
+  h.fields.get('seed').dataset.fixed = '1';
+  const pending = h.context.DraftTools.review('固定种子', {params: {seed: '77'}});
+  await dtFlush();
+  const dialog = dtDialog(h, '固定种子', '应用所选');
+  assert.ok(dialog);
+  const seedBox = dtNodes(dialog).find(node =>
+    node.tagName === 'INPUT' && node.parentNode?.textContent?.includes('seed · 种子已固定'));
+  assert.equal(seedBox.disabled, true);
+  dtClick(dialog, '取消');
+  assert.equal(await pending, undefined);
+});
+
+test('bounded history keeps 40 steps, evicts after 8 workflows and tolerates empty drafts', async () => {
+  const h = await open(service(), 'paint');
+  await h.draft.ready();
+  const positive = h.el('#positive');
+  for (let i = 1; i <= 45; i += 1) dtGesture(h, positive, 'v' + i);
+  let undone = 0;
+  while (!h.el('#undoDraft').disabled && undone < 50) {
+    h.el('#undoDraft').click(); undone += 1;
+  }
+  assert.equal(undone, 40);
+  assert.equal(positive.value, 'v5');
+  let redone = 0;
+  while (!h.el('#redoDraft').disabled && redone < 50) {
+    h.el('#redoDraft').click(); redone += 1;
+  }
+  assert.equal(redone, 40);
+  assert.equal(positive.value, 'v45');
+
+  h.el('#positive').value = '';
+  h.el('#negative').value = '';
+  for (let i = 0; i < 3; i += 1) h.el('#clearDraft').click();
+  while (!h.el('#undoDraft').disabled) h.el('#undoDraft').click();
+  while (!h.el('#redoDraft').disabled) h.el('#redoDraft').click();
+  for (let i = 1; i <= 9; i += 1) {
+    h.context.state.wf = 'w' + i;
+    h.context.showHistory();
+    h.el('#positive').value = 'w' + i;
+    h.context.saveUndo();
+  }
+  const available = {};
+  for (let i = 1; i <= 9; i += 1) {
+    h.context.state.wf = 'w' + i;
+    h.context.showHistory();
+    available[i] = !h.el('#undoDraft').disabled;
+  }
+  assert.equal(available[1], false);
+  for (let i = 2; i <= 9; i += 1) assert.equal(available[i], true);
+  h.context.state.wf = 'w9';
+  h.context.showHistory();
+  h.el('#undoDraft').click();
+  h.el('#redoDraft').click();
+});
+
+test('continuous typing and range drags coalesce until change; redo clears on new edit', async () => {
+  const h = await open(service(), 'paint');
+  await h.draft.ready();
+  const positive = h.el('#positive');
+  dtGesture(h, positive, 'base');
+  positive.dispatchEvent(new RuntimeEvent('focusin', {bubbles: true}));
+  positive.value = 't1';
+  positive.dispatchEvent(new RuntimeEvent('input', {bubbles: true}));
+  positive.value = 't12';
+  positive.dispatchEvent(new RuntimeEvent('input', {bubbles: true}));
+  h.el('#undoDraft').click();
+  assert.equal(positive.value, 'base');
+  assert.equal(h.el('#redoDraft').disabled, false);
+  h.el('#redoDraft').click();
+  assert.equal(positive.value, 't12');
+  dtGesture(h, positive, 'next');
+  assert.equal(h.el('#redoDraft').disabled, true);
+
+  h.state.loraActiveKey = 'layers';
+  h.state.loraTarget = undefined;
+  h.state.loraDirty = true;
+  h.state.loraStack = [{name: 'drag.safetensors', strength: 1, clipStrength: 0, active: true}];
+  const input = h.el('#tab-gen').listeners.input[0];
+  const change = h.el('#tab-gen').listeners.change[0];
+  const control = {type: 'range', value: '1', closest: selector => selector.includes('lm-weights') ? {} : null};
+  input({target: control});
+  control.value = '0.4'; h.state.loraStack[0].strength = 0.4; input({target: control});
+  control.value = '0.6'; h.state.loraStack[0].strength = 0.6; input({target: control});
+  change({target: control});
+  input({target: control});
+  control.value = '0.8'; h.state.loraStack[0].strength = 0.8; input({target: control});
+  h.el('#undoDraft').click();
+  assert.equal(h.state.loraStack[0].strength, 0.6);
+  h.el('#undoDraft').click();
+  assert.equal(h.state.loraStack[0].strength, 1);
+  h.el('#redoDraft').click();
+  assert.equal(h.state.loraStack[0].strength, 0.6);
+  h.el('#redoDraft').click();
+  assert.equal(h.state.loraStack[0].strength, 0.8);
+});
+
+test('old dual image side choice updates only selected stage and remains undoable', async () => {
+  const h = await open(service(), 'dual');
+  await h.draft.ready();
+  h.state.detail.fields = [
+    {key: 'text', type: 'textarea'},
+    {key: 'negative', type: 'textarea'},
+    {key: 'run_mode', type: 'select', default: 'dual'},
+    {key: 'moss', type: 'loras', node: '2', input: 'loras', variants: ['dual', 'moss']},
+    {key: 'k2', type: 'loras', node: '3', input: 'loras', variants: ['dual', 'k2']},
+    {key: 'moss_seed', type: 'seed', input: 'seed', sampler_index: 1},
+    {key: 'k2_seed', type: 'seed', input: 'seed', sampler_index: 2},
+    {key: 'moss_steps', type: 'int', input: 'steps', sampler_index: 1},
+    {key: 'k2_steps', type: 'int', input: 'steps', sampler_index: 2},
+  ];
+  h.context.renderParams(h.state.detail);
+  h.fields.get('moss_seed').value = '1';
+  h.fields.get('k2_seed').value = '1';
+  const pending = h.context.DraftTools.fromImage(
+    {resource: {scope: 'gallery', resource_id: 'old-image', version: 'v1'},
+     settings: {seed: '42', steps: '20'}, recipe: null},
+    {text: '旧图提示词'}
+  );
+  await dtFlush();
+  const side = dtDialog(h, '选择采样侧', 'K1 采样');
+  assert.ok(side);
+  dtClick(side, 'K2 采样');
+  await dtFlush();
+  const review = dtDialog(h, '从图库填入', '应用所选');
+  assert.ok(review);
+  dtClick(review, '应用所选');
+  await pending;
+  assert.equal(String(h.fields.get('k2_seed').value), '42');
+  assert.equal(String(h.fields.get('k2_steps').value), '20');
+  assert.equal(String(h.fields.get('moss_seed').value), '1');
+  assert.equal(String(h.fields.get('moss_steps').value), '');
+  assert.equal(h.el('#positive').value, '旧图提示词');
+  h.el('#undoDraft').click();
+  assert.equal(String(h.fields.get('k2_seed').value), '1');
+  assert.notEqual(h.el('#positive').value, '旧图提示词');
+});
+
+test('registered active tab reopens while closed tabs and legacy state fall back to main', async () => {
+  const deskSource = readFileSync(join(__dirname, '..', 'web', 'static', 'desk.js'), 'utf8');
+  const match = deskSource.match(/const tabKey\s*=\s*'([^']+)'/);
+  assert.ok(match);
+  const tabKey = match[1], activeKey = tabKey + '.active';
+  const tabId = 'tab-11111111-1111-4111-8111-111111111111';
+  const store = service();
+  const h = await open(store, 'paint');
+  await h.draft.ready();
+  h.el('#positive').value = 'main-value';
+  await h.draft.save();
+  const main = store.documents.get('main');
+  const content = structuredClone(main.content);
+  content.params = {...(content.params || {}), text: 'tab-value'};
+  store.documents.set(tabId, {...structuredClone(main), draft_id: tabId, content});
+
+  const activeStorage = {
+    [tabKey]: JSON.stringify([{id: tabId, name: 'Tab A', open: true}]),
+    [activeKey]: tabId,
+  };
+  const resumed = await open(store, null, {storage: activeStorage});
+  await resumed.draft.ready();
+  assert.equal(resumed.el('#positive').value, 'tab-value');
+
+  const closed = await open(store, null, {storage: {
+    [tabKey]: JSON.stringify([{id: tabId, name: 'Tab A', open: false}]),
+    [activeKey]: tabId,
+  }});
+  await closed.draft.ready();
+  assert.equal(closed.el('#positive').value, 'main-value');
+
+  const legacy = await open(store, null, {storage: {}});
+  await legacy.draft.ready();
+  assert.equal(legacy.el('#positive').value, 'main-value');
 });
