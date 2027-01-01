@@ -13,4 +13,4 @@ def setup(ctx):
     add('batch.accept', svc.accept, title='接管后台批次', scope='local', admin_only=True)
     add('batch.get', svc.detail, title='查询后台批次', kind='inventory', scope='local', admin_only=True)
     add('batch.recent', svc.list_recent, title='最近与未结束批次', kind='inventory', scope='local', admin_only=True)
-    add('batch.control', svc.control, title='暂停、恢复、取消、调序或定时派发批次', scope='local', admin_only=True)
+    add('batch.control', svc.control, title='暂停、恢复、取消、调序、定时或设置完成后操作', scope='local', admin_only=True)

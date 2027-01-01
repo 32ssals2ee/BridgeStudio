@@ -177,6 +177,11 @@ const batchJobs = (() => {
     receipt_unknown:'回执待核对', completed:'已完成', failed:'失败', cancelled:'已取消'};
   const terminal = item => ['completed','failed','cancelled'].includes(item.status);
   const active = batch => batch.items.some(item => !terminal(item));
+  const completionPending = batch => {
+    const current = batch.after_complete;
+    return !!current && ((current.notify && current.notify_state === 'pending') ||
+      (current.release_model && ['pending','sending'].includes(current.release_state)));
+  };
   const currentTarget = () => $('#instanceSel')?.value;
   function localAdmin(){
     const panels = typeof window !== 'undefined' && window.agentBridgePanels;
@@ -284,7 +289,59 @@ const batchJobs = (() => {
          (item.workflow && batch.items[i].workflow && item.workflow !== batch.items[i].workflow)))){
       throw Error('批次回执与原请求不匹配');
     }
+    const after = batch.after_complete;
+    if(after != null && (typeof after !== 'object' || Array.isArray(after) ||
+       typeof after.notify !== 'boolean' || typeof after.release_model !== 'boolean' ||
+       !Number.isSafeInteger(after.version) || after.version < 0 ||
+       !['off','pending','done','partial','skipped','error'].includes(after.state) ||
+       !['off','pending','done'].includes(after.notify_state) ||
+       !['off','pending','sending','done','skipped','blocked','failed'].includes(after.release_state) ||
+       (after.reason != null && typeof after.reason !== 'string'))){
+      throw Error('批次完成操作回执不完整，请重新核对');
+    }
     return batch;
+  }
+
+  const completionSeen = new Set(), completionSeenKey = 'mimi.batchCompletionSeen';
+  function seenCompletion(id){
+    if(completionSeen.has(id)) return true;
+    completionSeen.add(id);
+    try{
+      const storage = window.localStorage;
+      if(!storage) return false;
+      const stored = JSON.parse(storage.getItem(completionSeenKey) || '[]');
+      if(Array.isArray(stored) && stored.includes(id)) return true;
+      const next = [...new Set([...(Array.isArray(stored) ? stored : []), id])].slice(-100);
+      storage.setItem(completionSeenKey, JSON.stringify(next));
+    }catch{ /* 存储不可用时只在当前页去重。 */ }
+    return false;
+  }
+
+  function announceCompletion(batch){
+    const completion = batch.after_complete;
+    if(!completion?.notify || completion.notify_state !== 'done' ||
+       !Number.isFinite(completion.notified_at)) return;
+    const id = batch.operation_id + ':' + completion.notified_at;
+    if(seenCompletion(id)) return;
+    const counts = {completed:0,failed:0,cancelled:0};
+    for(const item of batch.items) if(Object.hasOwn(counts,item.status)) counts[item.status]++;
+    const total = batch.items.length;
+    let message;
+    if(counts.completed === total){
+      message = `批次已完成 · ${total} 项`;
+    }else{
+      const parts = [`完成 ${counts.completed}/${total}`];
+      if(counts.failed) parts.push(`失败 ${counts.failed}`);
+      if(counts.cancelled) parts.push(`取消 ${counts.cancelled}`);
+      message = '批次已结束 · ' + parts.join(' · ');
+    }
+    toast('批次通知 · ' + message, 6500);
+    try{
+      const Native = window.Notification;
+      if(Native?.permission === 'granted'){
+        new Native('MIMI Studio · 批次完成', {body:message,tag:'mimi-batch-' + batch.operation_id});
+      }
+    }catch{ /* 系统通知失败时保留页内提示。 */ }
   }
 
   function describe(batch){
@@ -295,6 +352,8 @@ const batchJobs = (() => {
     const parts = [name, batch.batch_id.slice(0,8), batch.target, '已结束 ' + done + '/' + batch.items.length].filter(Boolean);
     const plan = window.MimiBatchSchedule?.describe(batch);
     if(plan) parts.push(plan);
+    const completion = window.MimiBatchSchedule?.describeCompletion(batch);
+    if(completion) parts.push(completion);
     if(batch.paused && counts.has('accepted')) parts.push('已暂停派发');
     if(batch.cancel_requested && active(batch)) parts.push('已请求取消');
     if(batch.blocked) parts.push('派发受阻 · ' + batch.blocked);
@@ -351,6 +410,7 @@ const batchJobs = (() => {
         const action = batch.paused ? 'resume' : 'pause';
         buttons.append(taskButton(batch.paused ? '继续派发' : '暂停派发','',()=>control(batch,action)));
       }
+      window.MimiBatchSchedule?.completionControls?.(batch,buttons,control);
       buttons.append(taskButton('取消批次','danger',()=>control(batch,'cancel')));
       for(const button of buttons.children) button.disabled = controls.has(op);
       row.append(buttons);
@@ -503,6 +563,7 @@ const batchJobs = (() => {
         if(reading !== request) return;
       }
       if(match) validate(match,pending);
+      for(const batch of next.values()) announceCompletion(batch);
       // Ignore historical failures on reopen, and retire the last error when new work arrives.
       if(!next.has(failedOperation)) failedOperation = null;
       const target = currentTarget();
@@ -541,7 +602,7 @@ const batchJobs = (() => {
   function refresh(){
     if(localAdmin() && !reading && !closing && !sending && !controls.size &&
        jobPerformance.visible() && !window.BridgeSDK?.isAuthLost?.() &&
-       (queueActive || pending || [...batches.values()].some(active) || readError)){
+       (queueActive || pending || [...batches.values()].some(batch => active(batch) || completionPending(batch)) || readError)){
       return readList().catch(e=>toast('无法刷新生成批次 · ' + e.message));
     }
   }
@@ -561,9 +622,16 @@ const batchJobs = (() => {
     try{
       const result = validate(await request,batch);
       if(!localAdmin()) throw Error('面板身份已变化，请重新核对');
-      if(fields && (result.schedule_version !== fields.schedule_version + 1 ||
+      if(fields && ['priority','schedule'].includes(action) &&
+         (result.schedule_version !== fields.schedule_version + 1 ||
          (action === 'priority' ? result.priority !== fields.priority : result.scheduled_at !== fields.scheduled_at))){
         throw Error('调度回执与本次操作不匹配，请刷新核对');
+      }
+      if(action === 'after_complete' && (
+         result.after_complete?.version !== fields.after_complete_version + 1 ||
+         result.after_complete?.notify !== fields.notify ||
+         result.after_complete?.release_model !== fields.release_model)){
+        throw Error('完成操作回执与本次操作不匹配，请刷新核对');
       }
       readError = '';
       applyBatch(result);

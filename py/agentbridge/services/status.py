@@ -171,9 +171,14 @@ def run_up(args) -> int:
 
 
 def run_free(args) -> int:
-    c = ComfyClient()
+    release_models()
+    emit_ok({"freed": True}, human="已请求 ComfyUI 释放显存", as_json=not args.human)
+    return 0
+
+
+def release_models(client: ComfyClient | None = None) -> None:
+    """供手动释放和后台批次完成操作共用的模型卸载入口。"""
+    c = client or ComfyClient()
     if not c.alive():
         raise CliError(E_COMFY_DOWN, "ComfyUI 没在跑，无需释放显存")
     c.free_memory()
-    emit_ok({"freed": True}, human="已请求 ComfyUI 释放显存", as_json=not args.human)
-    return 0
