@@ -177,6 +177,7 @@ class _Window:
                     'SELECT 1 FROM stars WHERE scope=? AND relative=?', keys[:2]).fetchone())
                 page.append((row, source.default, favorite, auto, manual))
                 self.published[keys[:2]] = row
+            shelf._attach_ratings(db, (row for row, *_ in page))
         before = list(self.sent)
         combined = list(self.sent.values()) + [entry[0] for entry in page]
         ordered = sorted(combined, key=_order)[:self.limit]

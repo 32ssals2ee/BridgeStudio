@@ -189,6 +189,14 @@
 .ms-title, .ms-data, .ms-tags, #shelfDetailName { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ms-title { font-size:14px; line-height:1.45; font-weight:600; }
 .ms-meta { min-width:0; display:flex; gap:5px; align-items:center; min-height:28px; }
+#gal .ms-rating { flex:none; font-size:12px; color:var(--accent2); font-weight:600; }
+#shelfLightbox #shelfRate { margin-bottom:12px; }
+#shelfLightbox.ms-reroll #shelfRate, #shelfLightbox #shelfRate[hidden] { display:none; }
+#shelfLightbox.ms-full #shelfPosition[data-rating]::after { content:attr(data-rating); display:block; color:var(--accent2); }
+#shelfLightbox #shelfScores { gap:4px; }
+#shelfLightbox #shelfScores button { min-width:32px; }
+#shelfScores button[aria-pressed=true] { color:var(--accent2); border-color:var(--accent); background:var(--accent-soft); }
+#shelfRate label { display:flex; align-items:center; gap:5px; font-size:13px; }
 #gal .ms-data { min-width:0; font-size:12px; color:var(--dim); flex:auto; }
 #gal .ms-mark, #gal .ms-mark span { flex:none; }
 #gal .ms-tags { color:var(--accent2); font-size:12px; padding-bottom:3px; }
