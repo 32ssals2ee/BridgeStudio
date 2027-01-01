@@ -20,6 +20,8 @@ import tempfile
 import threading
 import time
 from collections import Counter, deque
+from concurrent.futures import Future, wait
+from copy import deepcopy
 from pathlib import Path
 
 from .. import config, model_paths, pathsafe, registry
@@ -853,6 +855,35 @@ def _check_revision(cfg, expected):
 
 _discovery_lock = threading.Lock()
 _startup_cache = None
+_pending_discovery = {}
+_pending_scans = {}
+
+
+def _share_scan(pending, key, scan, timeout):
+    """Share only overlapping requests. A completed manual scan never masks edits."""
+    with _scan_cache_lock:
+        future = pending.get(key)
+        owner = future is None
+        if owner:
+            if len(pending) >= SCAN_CONCURRENCY:
+                raise ScanBusy('扫描任务排队中，请稍后重试')
+            pending[key] = future = Future()
+    if not owner:
+        if not wait([future], timeout=timeout).done:
+            raise ScanBusy('目录仍在扫描，请稍后重试')
+        return deepcopy(future.result())
+    try:
+        result = scan()
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    else:
+        future.set_result(result)
+        # Callers attach their own workflow and loader details.
+        return dict(result)
+    finally:
+        with _scan_cache_lock:
+            del pending[key]
 
 
 def discover_paths(directory=None, *, startup=False, refresh=False):
@@ -863,25 +894,34 @@ def discover_paths(directory=None, *, startup=False, refresh=False):
     result = dict(revision=revision, instance=cfg['active_instance'], comfy_dirs=[], truncated=False)
     if cfg.get('remote') or cfg.get('ssh'):
         return dict(result, remote=True, skip=True)
-    configured = str(cfg.get('comfy_dir') or '').strip()
     if startup and not needs_setup(cfg):
         return dict(result, skip=True)
-    if not directory and not refresh and configured:
-        directory = configured
-    key = (cfg.get('_config_path'), revision)
-    with _discovery_lock if startup else contextlib.nullcontext():
-        if startup and _startup_cache:
-            old_key, expires, cached = _startup_cache
-            if old_key == key and time.monotonic() < expires:
-                return cached
+    if not directory:
+        directory = '' if refresh else str(cfg.get('comfy_dir') or '').strip()
+    key = (cfg.get('_config_path'), revision, directory)
+
+    def detect():
         dirs = detect_comfy(directory=directory, shallow=not directory, status=result,
                             include_profiles=not directory)
         result['comfy_dirs'] = dirs
         if len(dirs) == 1 and not result['truncated']:
             result['selected'] = dirs[0]['path']
+        return result
+
+    with _discovery_lock if startup else contextlib.nullcontext():
+        if startup and _startup_cache:
+            old_key, expires, cached = _startup_cache
+            if old_key == key and time.monotonic() < expires:
+                return cached
+        try:
+            preview = _share_scan(_pending_discovery, key, detect, COMFY_SCAN_TOTAL_SECONDS + 1)
+        except ScanBusy as exc:
+            if startup:
+                raise CliError('scan_busy', str(exc)) from exc
+            raise
         if startup:
-            _startup_cache = (key, time.monotonic() + SCAN_CACHE_TTL, result)
-    return result
+            _startup_cache = (key, time.monotonic() + SCAN_CACHE_TTL, preview)
+        return preview
 
 
 def fill_discovered(path, revision):
@@ -906,11 +946,24 @@ def scan_setup(directory=None, *, refresh=False, lora_dir=None):
     if result.get('remote'):
         raise CliError(E_BAD_PARAM, '远端实例请在设置中配置连接，切换到本机实例后可检测目录。')
     cfg = config.load()
-    _check_revision(cfg, result['revision'])
+    revision = result['revision']
+    _check_revision(cfg, revision)
     base = result.get('selected')
     result['lora_override'] = cfg.get('comfy_lora_dir') or ''
     result['configured'] = cfg.get('comfy_dir') or ''
     result['lora_loader'] = cfg.get('default_lora_loader') or ''
+
+    # A refresh and a manual choice may find the same root via different candidates.
+    key = (cfg.get('_config_path'), revision, base, lora_dir)
+    details = _share_scan(_pending_scans, key, lambda: _scan_root(base, cfg, lora_dir),
+                          3 * SCAN_TIME_BUDGET + 1)
+    _check_revision(config.load(), revision)
+    result.update(details)
+    return result
+
+
+def _scan_root(base, cfg, lora_dir):
+    result = {}
     if base:
         cfg['comfy_dir'] = base
         if lora_dir is not None:

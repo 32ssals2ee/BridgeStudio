@@ -9,7 +9,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'py')]
 from agentbridge import config, instances, models_ops, plugins, registry
 from agentbridge.output import CliError
-from agentbridge.services import lora, models, setup
+from agentbridge.services import lora, models, run_api, setup
 
 
 def load_plugin_web_api(name: str, plugin: str):
@@ -830,6 +832,113 @@ class SetupFlowTests(unittest.TestCase):
         self.assertFalse(config.load()['comfy_lora_dir'])
         self.assertEqual(self.scan()['loras']['count'], 1)
 
+    def observe_scan_wait(self):
+        joined = threading.Event()
+        wait = setup.wait
+
+        def observe(*args, **kwargs):
+            joined.set()
+            return wait(*args, **kwargs)
+
+        self.stack.enter_context(patch.object(setup, 'wait', observe))
+        return joined
+
+    def test_rescan_shares_pending_reads_but_rechecks_after_completion(self):
+        root = self.installation('ComfyUI')
+        setup.save_setup(dict(comfy_dir=str(root)))
+        folder = root / 'models/loras'
+        folder.mkdir(parents=True)
+        (folder / 'first.pt').touch()
+        manual = self.base / 'manual'
+        manual.mkdir()
+        joined = self.observe_scan_wait()
+        entered = threading.Event()
+        release = threading.Event()
+        repeated = threading.Event()
+        scandir = os.scandir
+
+        def pause(path):
+            if path == manual:
+                if entered.is_set():
+                    repeated.set()
+                entered.set()
+                self.assertTrue(release.wait(5))
+            return scandir(path)
+
+        self.stack.enter_context(patch.object(setup, '_drive_roots', return_value=[]))
+        with patch.object(os, 'scandir', side_effect=pause), ThreadPoolExecutor(3) as pool:
+            first = pool.submit(self.scan, lora_dir=str(manual))
+            try:
+                self.assertTrue(entered.wait(2))
+                retry = pool.submit(self.scan, refresh='1', lora_dir=str(manual))
+                corrected = pool.submit(self.scan, comfy_dir=str(root), lora_auto='1')
+                self.assertEqual(corrected.result(timeout=2)['loras']['path'], str(folder))
+                self.assertTrue(joined.wait(2))
+            finally:
+                release.set()
+            old, new = first.result(), retry.result()
+            self.assertEqual(old['comfy_dirs'][0]['source'], 'specified')
+            self.assertEqual(new['comfy_dirs'][0]['source'], 'config.json')
+            self.assertEqual(old['loras'], new['loras'])
+            self.assertIsNot(old['loras'], new['loras'])
+            self.assertFalse(repeated.is_set())
+        (manual / 'later.pt').touch()
+        updated = self.scan(comfy_dir=str(root), lora_dir=str(manual))
+        self.assertEqual(updated['loras']['count'], new['loras']['count'] + 1)
+
+    def test_cancel_startup_then_refresh_shares_discovery_only(self):
+        root = self.installation('home/ComfyUI')
+        joined = self.observe_scan_wait()
+        entered = threading.Event()
+        release = threading.Event()
+        repeated = threading.Event()
+
+        def drives():
+            if entered.is_set():
+                repeated.set()
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return []
+
+        with patch.object(setup, '_drive_roots', side_effect=drives), ThreadPoolExecutor(2) as pool:
+            startup = pool.submit(setup.discover_paths, startup=True)
+            try:
+                self.assertTrue(entered.wait(2))
+                retry = pool.submit(self.scan, refresh='1')
+                self.assertTrue(joined.wait(2))
+            finally:
+                release.set()
+            self.assertEqual(retry.result()['selected'], str(root))
+            self.assertNotIn('workflows', startup.result())
+            self.assertFalse(repeated.is_set())
+            self.assertNotIn('workflows', setup.discover_paths(startup=True))
+            self.scan(refresh='1')
+            self.assertTrue(repeated.is_set())
+
+    def test_failed_scan_releases_waiters_and_rejects_an_instance_switch(self):
+        root = self.installation('ComfyUI')
+        instances.add_instance(dict(id='second', comfy_dir=str(root)))
+        joined = self.observe_scan_wait()
+        entered = threading.Event()
+
+        def fail(*args, **kwargs):
+            entered.set()
+            self.assertTrue(joined.wait(3))
+            raise setup.ScanBusy('扫描中')
+
+        with patch.object(setup, 'scan_loras', fail), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(setup.scan_setup, str(root))
+            self.assertTrue(entered.wait(2))
+            second = pool.submit(setup.scan_setup, str(root))
+            for request in (first, second):
+                with self.assertRaisesRegex(setup.ScanBusy, '扫描中'):
+                    request.result(timeout=4)
+        self.assertEqual(self.scan(comfy_dir=str(root))['instance'], 'default')
+        with patch.object(setup, 'scan_loras', side_effect=lambda *a, **kw: instances.switch_instance('second')):
+            with self.assertRaisesRegex(CliError, '重新检测'):
+                setup.scan_setup(str(root))
+        self.assertEqual(self.scan(comfy_dir=str(root))['instance'], 'second')
+
     def test_parent_portable_multiple_and_stale_selection(self):
         parent = self.base / 'my packages'
         parent.mkdir()
@@ -904,6 +1013,58 @@ class SetupFlowTests(unittest.TestCase):
         with self.assertRaises(CliError):
             setup.save_setup(dict(comfy_dir=str(old), lora_dir=str(self.base / 'missing')))
         self.assertEqual(config.path('comfy_dir'), root)
+
+    def test_native_lora_dry_runs_resolve_local_and_yaml_names_without_root_order(self):
+        root = self.installation('ComfyUI')
+        local = root / 'models/loras'
+        external = self.base / 'external'
+        for base, names in [(local, ['A/dual.safetensors', 'A/other.pt', 'A/top.pt', 'same/x.pt']),
+                            (external, ['B/dual.safetensors', 'B/other.pt', 'B/solo.safetensors',
+                                        'top.pt', 'same/x.pt'])]:
+            for name in names:
+                path = base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        (root / 'extra_model_paths.yaml').write_text('pack:\n  loras: ../external\n', encoding='utf-8')
+        setup.save_setup(dict(comfy_dir=str(root)))
+        graph = {'1': dict(class_type='CheckpointLoaderSimple', inputs={}),
+                 '2': dict(class_type='LoraLoader', inputs=dict(model=['1', 0], clip=['1', 1], lora_name='top.pt')),
+                 '3': dict(class_type='KSampler', inputs=dict(model=['2', 0]))}
+        spec = dict(id='demo', fields=[dict(key='weights', type='loras', node='2', input='lora_name')])
+
+        def prepare(key, name):
+            rows = [dict(name=name, strength=0, clipStrength=-0.5), dict(name='dual', active=False)]
+            result = run_api.prepare_submission('demo', {key: rows}, dry_run=True)
+            node = 'ab_lora_1_1' if key == 'weights' else 'bs_lora_0_0'
+            inputs = result['graph'][node]['inputs']
+            self.assertEqual((inputs['strength_model'], inputs['strength_clip']), (0, -0.5))
+            return inputs['lora_name'].replace(chr(92), '/')
+
+        with patch.object(registry, 'get', return_value=spec), patch.object(registry, 'load_graph', return_value=graph), \
+                patch.object(plugins, 'run_hooks', return_value=None), lora.batch_index(), \
+                patch.object(lora, 'local_files', wraps=lora.local_files) as files:
+            for key in ('weights', 'studio_loras_0'):
+                for name in ('dual', 'dual.safetensors', 'old/dual', 'old/dual.safetensors', 'old/other.pt', 'top'):
+                    with self.subTest(key=key, name=name), self.assertRaisesRegex(CliError, '同名.*相对路径'):
+                        prepare(key, name)
+                for name in ('x', 'same/x.pt'):
+                    with self.subTest(key=key, name=name), self.assertRaisesRegex(CliError, '同名.*目录'):
+                        prepare(key, name)
+                for name, expected in [('top.pt', 'top.pt'), ('B/dual.safetensors', 'B/dual.safetensors'),
+                                       (r'A\other.pt', 'A/other.pt'), ('B/dual', 'B/dual.safetensors'),
+                                       ('old/solo', 'B/solo.safetensors'), ('solo', 'B/solo.safetensors'),
+                                       ('b/SOLO.safetensors', 'b/SOLO.safetensors'),
+                                       ('missing.pt', 'missing.pt'), ('old/solo.pt', 'old/solo.pt')]:
+                    with self.subTest(key=key, name=name):
+                        self.assertEqual(prepare(key, name), expected)
+            self.assertEqual(prepare('studio_loras_0', 'old/solo.safetensors'), 'old/solo.safetensors')
+            with self.assertRaisesRegex(CliError, '精确匹配'):
+                prepare('weights', 'old/solo.safetensors')
+            files.assert_called_once()
+        self.assertEqual(graph['2']['inputs']['lora_name'], 'top.pt')
+        (local / 'A/solo.safetensors').touch()
+        with self.assertRaisesRegex(CliError, '同名'):
+            lora.resolve_lora_name('solo')
 
     def test_model_roots_match_preview_and_read_only_lora_inventory(self):
         root = self.installation('ComfyUI')

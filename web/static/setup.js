@@ -52,6 +52,7 @@ async function scanSetup(comfy, refresh = false){
   const seq = setupScanSeq;
   setupScanning = true;
   $('#detectComfy').disabled = true;
+  $('#comfyManualScan').disabled = true;
   $('#loraScan').disabled = true;
   $('#comfyStatus').textContent = '正在核对本机目录…';
   $('#cancelDetection').hidden = false;
@@ -107,6 +108,7 @@ async function scanSetup(comfy, refresh = false){
       setupScanning = false;
       $('#cancelDetection').hidden = true;
       $('#detectComfy').disabled = false;
+      $('#comfyManualScan').disabled = false;
       $('#loraScan').disabled = false;
     }
   }
@@ -120,14 +122,7 @@ async function scanSetupManual(){
     if(input && input.focus) input.focus();
     return;
   }
-  const btn = $('#comfyManualScan');
-  if(btn && btn.disabled) return;
-  if(btn) btn.disabled = true;
-  try{
-    await scanSetup(p);
-  }finally{
-    if(btn) btn.disabled = false;
-  }
+  if(!setupScanning) await scanSetup(p);
 }
 
 function visibleWfs(){
