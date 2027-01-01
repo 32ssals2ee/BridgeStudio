@@ -1,4 +1,4 @@
-"""Independent REF01 checks for frozen manual references and related works."""
+"""Independent checks for frozen manual references and related works."""
 from copy import deepcopy
 from contextlib import closing
 import json
@@ -21,7 +21,6 @@ from agentbridge.services import batch, batch_ledger, work_index, work_reference
 BATCHES = '/api/batches'
 WORKS = '/api/studio/works'
 CREATIVE = '/api/creative_studio/'
-ORIGINALS = '/api/studio/originals/file'
 
 MATERIAL = dict(scope='material', resource_id='asset-m1', version='sha256:111')
 MATERIAL_V2 = dict(scope='material', resource_id='asset-m1', version='sha256:222')
@@ -44,13 +43,11 @@ def nested_pair(value, key, expected):
 class ManualWorkReferenceTests(unittest.TestCase):
     upstream = ledger.LedgerTests.upstream
     configure = ledger.LedgerTests.configure
-    assertCode = ledger.LedgerTests.assertCode
     http = host.BatchHTTPTests.http
 
     def setUp(self):
         host.BatchHTTPTests.setUp(self)
         self.add_plugin('studio')
-        self.drafts = {}
 
     def add_plugin(self, name):
         target = self.root / 'plugins' / name
@@ -96,7 +93,6 @@ class ManualWorkReferenceTests(unittest.TestCase):
                 content=content,
             ),
         )
-        self.drafts[operation_id] = saved
         request = deepcopy(self.request)
         request.update(
             operation_id=operation_id,
@@ -139,10 +135,8 @@ class ManualWorkReferenceTests(unittest.TestCase):
         self,
         state,
         *,
-        outfit_positive='红色外套',
         style_id='style-a',
         style_positive='金色镶边',
-        view_positive='正面视角',
     ):
         doc = deepcopy(state['doc'])
         doc['characters'] = [
@@ -161,7 +155,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
                             title='套装甲',
                             tags=[],
                             mode='append',
-                            positive=outfit_positive,
+                            positive='红色外套',
                             previews=[dict(id='pv-a', image=IMAGE)],
                             styles=[
                                 dict(
@@ -184,7 +178,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
                                     id='view-a',
                                     title='正面',
                                     mode='append',
-                                    positive=view_positive,
+                                    positive='正面视角',
                                 )
                             ],
                         )
@@ -202,7 +196,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
             if used:
                 chosen_style = style_positive if style_id == 'style-b' else '金色镶边'
                 prompt = ', '.join(
-                    part for part in ('角色甲', '银发', outfit_positive, chosen_style, view_positive) if part
+                    part for part in ('角色甲', '银发', '红色外套', chosen_style, '正面视角') if part
                 )
                 item['sections'][0].update(
                     text=prompt,
@@ -226,8 +220,8 @@ class ManualWorkReferenceTests(unittest.TestCase):
         doc['series'][0]['pages'] = [first, second]
         return doc, first, second
 
-    def prompt_for(self, *, outfit='红色外套', style='金色镶边', view='正面视角'):
-        return ', '.join(part for part in ('角色甲', '银发', outfit, style, view) if part)
+    def prompt_for(self, *, style='金色镶边'):
+        return ', '.join(part for part in ('角色甲', '银发', '红色外套', style, '正面视角') if part)
 
     def submit_page(self, plan_id, token, page_id, rev, *, status='success'):
         submitted = self.http(
@@ -265,12 +259,13 @@ class ManualWorkReferenceTests(unittest.TestCase):
             [item['job_id'] for item in self.http(WORKS, dict(action='list', recipe=RECIPE))['items']],
             [job_id],
         )
+        current = self.http('/api/draft?draft_id=draft-baseline-freeze')
         self.http(
             '/api/draft',
             dict(
                 draft_id='draft-baseline-freeze',
                 format_version=1,
-                revision=self.drafts['baseline-freeze']['revision'],
+                revision=current['revision'],
                 content=dict(workflow='moss', materials=[MATERIAL_V2]),
             ),
         )
@@ -470,7 +465,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
             dict(id='page-b-token', page=second_page['id']),
         ]
         plan = dict(
-            id='ref01-plan',
+            id='manual-plan',
             workflow='moss',
             mode='写词',
             rev=saved['rev'],
@@ -479,7 +474,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
             params={},
         )
         self.http(CREATIVE + 'prepare', plan)
-        done = self.submit_page('ref01-plan', 'page-a-token', first_page['id'], saved['rev'])
+        done = self.submit_page('manual-plan', 'page-a-token', first_page['id'], saved['rev'])
         self.assertEqual(done['status'], 'done')
 
         related = self.http(
@@ -497,7 +492,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
         self.assertTrue(nested_pair(metadata['sources'], 'rev', saved['rev']))
         self.assertTrue(nested_pair(metadata['sources'], 'setId', 'set-a'))
 
-        plain = self.submit_page('ref01-plan', 'page-b-token', second_page['id'], saved['rev'])
+        plain = self.submit_page('manual-plan', 'page-b-token', second_page['id'], saved['rev'])
         self.assertEqual(plain['status'], 'done')
         after_plain = self.http(
             WORKS,
@@ -1167,7 +1162,7 @@ class ManualWorkReferenceTests(unittest.TestCase):
         self.assertEqual(full['params']['caption'], '只按需读取原图')
         self.assertIn('1', full['graph'])
 
-        image = b'\x89PNG\r\n\x1a\nREF01-ORIGINAL'
+        image = b'\x89PNG\r\n\x1a\nmanual-original'
         original_get = ledger.Handler.do_GET
 
         def serve_image(handler):

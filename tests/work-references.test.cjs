@@ -5,7 +5,12 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../web/static/work-references.js'), 'utf8');
+const wardrobeSource = readFileSync(
+  join(__dirname, '../plugins/creative_studio/static/wardrobe.js'),
+  'utf8',
+);
 const groupKey = 'loraDrafts';
+const previewImage = 'data:image/png;base64,iVBORw0KGgo=';
 
 const plain = value => JSON.parse(JSON.stringify(value));
 const triple = ({scope, resource_id, version}) => ({scope, resource_id, version});
@@ -48,6 +53,106 @@ function workload(instance = 'instance-a') {
   const window = {};
   vm.runInNewContext(source, {window, document}, {filename: 'work-references.js'});
   return {references: window.WorkReferences, state};
+}
+
+class FakeNode {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.dataset = {};
+    this.attributes = {};
+    this.className = '';
+    this.value = '';
+    this.text = '';
+    this.classList = {add() {}};
+  }
+
+  get textContent() {
+    return this.children.length
+      ? this.children.map(child => typeof child === 'string' ? child : child.textContent).join('')
+      : this.text;
+  }
+
+  set textContent(value) {
+    this.children = [];
+    this.text = String(value);
+  }
+
+  append(...items) {
+    this.children.push(...items);
+  }
+
+  prepend(...items) {
+    this.children.unshift(...items);
+  }
+
+  replaceChildren(...items) {
+    this.children = [...items];
+  }
+
+  add(item) {
+    this.children.push(item);
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+
+  getAttribute(name) {
+    return this.attributes[name];
+  }
+}
+
+function wardrobeHarness(related) {
+  class FakeOption extends FakeNode {
+    constructor(text, value) {
+      super('option');
+      this.textContent = text;
+      this.value = String(value);
+    }
+  }
+
+  const head = new FakeNode('head');
+  const document = {
+    head,
+    createElement: tag => new FakeNode(tag),
+    querySelector: selector => selector === 'link[data-wardrobe]'
+      ? head.children.find(node => node.tag === 'link' && Object.hasOwn(node.dataset, 'wardrobe'))
+      : null,
+  };
+  const window = {parent: {MimiWorks: {related}}};
+  const context = {document, Option: FakeOption, URLSearchParams, Math, window};
+  vm.createContext(context);
+  vm.runInContext(
+    `${wardrobeSource.replace(/^export\s+/gm, '')}\nglobalThis.mountWardrobe=mountWardrobe;`,
+    context,
+  );
+  return context.mountWardrobe;
+}
+
+function wardrobeButton(root) {
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.shift();
+    if (node.tag === 'button' && node.textContent === '查看关联原图') return node;
+    for (const child of node.children || []) {
+      if (child && typeof child === 'object') pending.push(child);
+    }
+  }
+  return null;
+}
+
+function outfit(id) {
+  return {
+    id,
+    title: '套装',
+    tags: [],
+    mode: 'append',
+    positive: '套装正文',
+    previews: [{id: `${id}-preview`, image: previewImage}],
+    styles: [{id: `${id}-style`, title: '变式', tags: [], mode: 'append', positive: '变式正文'}],
+    views: [{id: `${id}-view`, title: '正面', mode: 'append', positive: '正面正文'}],
+  };
 }
 
 test('recipe and image source replaces the previous recipe and prunes only managed resources', () => {
@@ -325,4 +430,85 @@ test('explicit applied edits pass through and utility helpers stay stable', () =
   };
   references.clearProject(mixed);
   assert.deepEqual(plain(mixed), {applied: [{target: 'instance-a'}], materials: []});
+});
+
+test('public and private wardrobe details reuse the shared related-originals entry', () => {
+  const calls = [];
+  const mountWardrobe = wardrobeHarness(identity => calls.push(plain(identity)));
+  const privateOutfit = outfit('private-set');
+  const privateActor = {
+    id: 'oc-a',
+    title: '专属角色',
+    oc: true,
+    clothes: [],
+    wardrobe: {sets: [privateOutfit]},
+  };
+  const privateRoot = new FakeNode('div');
+  mountWardrobe(privateRoot, {
+    characters: [privateActor],
+    expressions: [],
+    actorId: 'oc-a',
+    initial: {
+      setId: 'private-set',
+      styleId: 'private-set-style',
+      viewId: 'private-set-view',
+      previewId: 'private-set-preview',
+    },
+    actions: () => [],
+  });
+  const privateButton = wardrobeButton(privateRoot);
+  assert.ok(privateButton);
+  privateButton.onclick();
+  assert.deepEqual(calls.at(-1), {
+    wardrobe: {
+      actorId: 'oc-a',
+      look: {
+        setId: 'private-set',
+        styleId: 'private-set-style',
+        viewId: 'private-set-view',
+      },
+    },
+  });
+
+  const publicSet = outfit('public-set');
+  const sharedActor = {
+    id: 'actor-a',
+    title: '公共角色',
+    oc: false,
+    clothes: [],
+    wardrobe: {sets: []},
+    sharedWardrobe: {
+      sets: [],
+      links: [{setId: 'public-set'}],
+    },
+  };
+  const sharedRoot = new FakeNode('div');
+  mountWardrobe(sharedRoot, {
+    characters: [sharedActor],
+    expressions: [],
+    actorId: 'actor-a',
+    initial: {
+      scope: 'shared',
+      setId: 'public-set',
+      styleId: 'public-set-style',
+      viewId: 'public-set-view',
+      previewId: 'public-set-preview',
+    },
+    sharedWardrobe: {sets: [publicSet]},
+    actions: () => [],
+  });
+  const publicButton = wardrobeButton(sharedRoot);
+  assert.ok(publicButton);
+  publicButton.onclick();
+  assert.deepEqual(calls.at(-1), {
+    wardrobe: {
+      actorId: 'actor-a',
+      look: {
+        scope: 'shared',
+        setId: 'public-set',
+        styleId: 'public-set-style',
+        viewId: 'public-set-view',
+      },
+    },
+  });
 });
