@@ -157,8 +157,9 @@ def _host_call(callback, call, deadline):
 class _Child:
     """管道只由 I/O 线程持有。超时覆盖写和读，不依赖子进程配合退出。"""
 
-    def __init__(self, *, panel=False):
+    def __init__(self, *, panel=False, resource_load=False):
         self.panel = None
+        self.close_timeout = 2.0 if resource_load else 0.4
         if panel:
             from . import worker_panel
             self.panel = worker_panel
@@ -268,7 +269,7 @@ class _Child:
             if self.panel:
                 # 空闲面板读到 EOF 后先执行退役回调。阻塞中的请求仍由进程树兜底。
                 try:
-                    self.proc.wait(timeout=0.4)
+                    self.proc.wait(timeout=self.close_timeout)
                 except subprocess.TimeoutExpired:
                     pass
             for attempt in range(3):
@@ -599,7 +600,10 @@ class Worker:
             self._starting += 1
         try:
             try:
-                child = _Child(panel=self.panel)
+                # A reviewed background provider may have to cancel a task and
+                # persist its final receipt before the process tree is reclaimed.
+                resource_load = self.panel and self.ctx.manifest['panel'].get('resource_load') is True
+                child = _Child(panel=self.panel, resource_load=resource_load)
             except (OSError, RuntimeError) as exc:
                 raise CliError('worker_start', '插件进程启动失败') from exc
             with self.lock:
