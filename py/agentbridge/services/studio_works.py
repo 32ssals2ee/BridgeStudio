@@ -1,8 +1,10 @@
 """Local work history. Summary queries never fetch graphs or the original batch payload."""
 from collections import Counter
+from contextlib import closing
 import json
+import sqlite3
 
-from .. import plugins, registry, sqlite_util
+from .. import config, plugins, registry, sqlite_util
 from ..output import CliError
 from . import batch_ledger, batch_snapshot, run_api, work_assets, work_index, work_originals, work_references
 from .studio_edits import _text, require
@@ -352,10 +354,28 @@ def _public(value):
     return str(value) if type(value) is int and abs(value) >= 2**53 else value
 
 
+def _usage():
+    target, url = run_api.submission_target()
+    path = config.global_state_root() / 'batches' / 'ledger.sqlite3'
+    result = dict(target=target, items=[], partial=False, jobs=0)
+    try:
+        # Do not run schema upgrades, legacy reindexing or original discovery for a usage summary.
+        if path.is_file():
+            with closing(sqlite_util.connect(path, readonly=True)) as db, sqlite_util.read_tx(db):
+                work_references.recent_usage(db, target, url, result)
+    except (sqlite3.Error, OSError) as exc:
+        raise CliError('ledger_error', '无法读取近期素材使用记录') from exc
+    batch_ledger._target(target, url)
+    return plugins.safe_public(result)
+
+
 def execute(body):
     if not plugins.is_local_admin_context():
         raise CliError('forbidden', '仅限本机管理员查看作品记录')
     action = body.get('action')
+    if action == 'usage':
+        require(body.keys() == {'action'}, '素材使用记录仅支持当前实例的近期任务')
+        return _usage()
     if action == 'metadata':
         return _public(work_originals.metadata(body))
     if action in ('list', 'related'):

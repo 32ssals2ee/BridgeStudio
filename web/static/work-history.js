@@ -122,6 +122,38 @@
       body.append(row);
     }
   }
+  function usage() {
+    return navigate({action:'usage'}, result => {
+      checkTarget(result);
+      const names = {lora:'LoRA', character:'角色', wardrobe:'服装', resource:'素材'};
+      const date = seconds => new Date(seconds * 1000).toLocaleString();
+      body.append(line(taskElement('strong', '', '素材使用记录'), all(), taskButton('刷新', '', usage)),
+        taskElement('p', 'hint', '从最近 16 个批次中查看当前实例的 ' + result.jobs +
+          ' 件已完成任务（最多 64 件）。同一素材每件计一次，展开可查看最近 3 件作品。'));
+      if (result.partial) body.append(taskElement('p', 'hint', '每类最多展示 12 项，缺失或过大的来源记录已略过。'));
+      if (!result.items.length) body.append(taskElement('p', 'hint', '近期没有可核对的素材使用记录。'));
+      let group;
+      for (const item of result.items) {
+        if (group !== item.kind) {
+          group = item.kind;
+          body.append(taskElement('strong', '', names[group]));
+        }
+        const section = taskElement('details');
+        const owner = group === 'wardrobe' ? (item.scope ? '角色 ' + item.scope : '公共款') :
+          group === 'resource' ? '库 ' + item.scope : '';
+        const label = [item.name, owner, item.uses + ' 次', '最近 ' + date(item.last_used)].filter(Boolean).join(' · ');
+        section.append(taskElement('summary', '', label));
+        for (const job of item.jobs) {
+          const title = [job.workflow, date(job.created), job.job_id].join(' · ');
+          section.append(taskButton(title, 'work-entry', () => {
+            if (result.target !== $('#instanceSel').value) return message('实例已切换，请刷新素材使用记录。', true);
+            return detail(job.job_id);
+          }));
+        }
+        body.append(section);
+      }
+    });
+  }
   function list(filter = {}, previous = []) {
     return navigate({action:'list', ...filter}, ({items, next_cursor}) => {
       if (filter.output && items.length === 1 && !next_cursor && !previous.length) return detail(items[0].job_id);
@@ -136,7 +168,7 @@
         const q = search.value.trim();
         return list(q ? {q} : {});
       };
-      tools.append(search, taskElement('button', '', '搜索'));
+      tools.append(search, taskElement('button', '', '搜索'), taskButton('素材使用记录', '', usage));
       if (filter.action === 'related') tools.replaceChildren(taskElement('strong','','关联原图'),all());
       else if (filter.output || filter.operation_id || filter.q) tools.append(all());
       body.append(tools);
@@ -155,7 +187,7 @@
     return navigate({action:'detail', job_id}, item => {
       if (item.job_id !== job_id) throw Error('作品编号与请求不一致');
       const nav = line(all(), taskButton('同批次', '', () => list({operation_id:item.operation_id})),
-        taskButton('刷新记录', '', () => detail(job_id)));
+        taskButton('刷新记录', '', () => detail(job_id)), taskButton('素材使用记录', '', usage));
       body.append(nav, taskElement('strong', '', summary(item)),
         taskElement('small', '', [job_id, item.prompt_id, item.code].filter(Boolean).join(' · ')));
       for (const warning of item.warnings || []) body.append(taskElement('div', 'work-warning', warning));
