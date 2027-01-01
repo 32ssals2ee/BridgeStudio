@@ -10,6 +10,8 @@ import secrets
 import sys
 import tempfile
 import threading
+import time
+import traceback
 import unittest
 from unittest.mock import patch
 
@@ -54,8 +56,34 @@ class QqcollectHttpGate(unittest.TestCase):
         cls.key = secrets.token_hex(24)
         cls.viewer_key = secrets.token_hex(24)
         handler = type("LocalBrowser", (server.Handler,), {"tokens": {cls.key: "admin", cls.viewer_key: "viewer"}})
-        httpd = server.BoundedThreadingHTTPServer(("127.0.0.1", 0), handler)
+        class DrainedHttpServer(server.BoundedThreadingHTTPServer):
+            daemon_threads = False
+
+            def drain_requests(self, timeout=15.0):
+                tracked = list(self._threads) if isinstance(self._threads, list) else []
+                deadline = time.monotonic() + timeout
+                for thread in tracked:
+                    thread.join(max(0.0, deadline - time.monotonic()))
+                alive = [thread for thread in tracked if thread.is_alive()]
+                if isinstance(self._threads, list):
+                    self._threads.clear()
+                if not alive:
+                    return
+                frames = sys._current_frames()
+                details = []
+                for thread in alive:
+                    details.append(f"{thread.name} ({thread.ident})")
+                    frame = frames.get(thread.ident)
+                    if frame is not None:
+                        details.extend(line.rstrip("\n") for line in traceback.format_stack(frame))
+                raise AssertionError(
+                    f"{len(alive)} HTTP request(s) still active after {timeout:g} seconds: "
+                    + "\n".join(details)
+                )
+
+        httpd = DrainedHttpServer(("127.0.0.1", 0), handler)
         stack.callback(httpd.server_close)
+        stack.callback(httpd.drain_requests)
         cls.address = httpd.server_address
         cls.origin = "http://%s:%s" % cls.address
         cls.installed = {p.plugin_id: p for p in plugins.discover()}

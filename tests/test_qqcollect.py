@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 import urllib.parse
 import urllib.request
@@ -135,6 +136,20 @@ def ui_workflow():
     return json.dumps({"nodes": [{"id": 1, "type": "KSampler", "mode": 0, "inputs": []}],
                        "links": [[1, 2, 0, 3, 0, "MODEL"]], "last_node_id": 3, "last_link_id": 1,
                        "version": 0.4})
+
+
+def _qqcollect_thread_stacks():
+    frames = sys._current_frames()
+    sections = []
+    for thread in sorted(threading.enumerate(), key=lambda item: item.name):
+        if thread is threading.current_thread() or not thread.name.startswith("qqcollect-"):
+            continue
+        frame = frames.get(thread.ident)
+        if frame is None:
+            continue
+        sections.append(f"--- {thread.name} ({thread.ident}) ---")
+        sections.extend(line.rstrip("\n") for line in traceback.format_stack(frame))
+    return "\n".join(sections) if sections else "(no active qqcollect-* threads)"
 
 
 def pic_element(md5, size=len(b""), w=1024, h=1024, origin="/img/cat.png", subtype=0, source_path="",
@@ -448,7 +463,7 @@ class Isolated(unittest.TestCase):
             if last.get("state") in ("done", "error", "cancelled"):
                 return last
             time.sleep(0.02)
-        self.fail("job did not finish: " + repr(last))
+        self.fail("job did not finish: " + repr(last) + "\n" + _qqcollect_thread_stacks())
 
     def wait_status_job(self, key, timeout=8.0):
         deadline = time.monotonic() + timeout
@@ -458,7 +473,7 @@ class Isolated(unittest.TestCase):
             if last.get("state") in ("done", "error", "cancelled"):
                 return last
             time.sleep(0.02)
-        self.fail(f"{key} did not finish: " + repr(last))
+        self.fail(f"{key} did not finish: " + repr(last) + "\n" + _qqcollect_thread_stacks())
 
     def seed_image(self, png, md5=None, origin="/img/cat.png", **kw):
         md5 = md5 or hashlib.md5(png).hexdigest()
