@@ -16,6 +16,7 @@
   const read = (name, args, signal) => api(base + name + (args ? '?' + new URLSearchParams(args) : ''),
     {cache:'no-store', signal});
   const selected = new Map(), errors = new Map(), cards = new Map(), loaded = new Map();
+  let rowsInstance = '';
   let firstOffset = 0, resume;
   let rows = [], sources = [], count = 0, offset = 0, more = false, trash = false;
   let initialized = false, legacy = false, first = true, annotations = false;
@@ -191,6 +192,7 @@
   }
   doc.addEventListener('change', event => {
     if (event.target === instance) {
+      rowsInstance = '';
       if (session) close();
       resourceLoad(false);
       if (filling || recentWatch) leave();
@@ -844,6 +846,7 @@
   win.addEventListener('blur', () => finishMarquee(false));
   function clearGrid() {
     finishMarquee(false);
+    rowsInstance = '';
     view.clear(); loaded.clear(); rows = []; stackView = null;
   }
   function rememberPosition() {
@@ -1258,6 +1261,7 @@
     if (!reset && filterKey !== JSON.stringify([trash, filters()])) reset = true;
     const plan = refresh.plan;
     const origin = instance.value;
+    let sourceInstance = origin;
     const priorView = plan && JSON.stringify([trash,filters()]);
     const previousSnapshot = snapshot;
     const previousFilter = filterKey && JSON.parse(filterKey)[1];
@@ -1304,6 +1308,7 @@
         const data = await read('sources', null, signal);
         if (signal.aborted) return true;
         if (!Array.isArray(data?.items)) throw Error('目录接口不可用');
+        sourceInstance = data.instance ?? origin;
         if (data.recent_stream === 1 && win.ReadableStream && win.TextDecoder && view.reconcile) {
           streamInstance = data.instance;
           if (instance.value && instance.value !== streamInstance) throw Error('实例已切换，请刷新图库。');
@@ -1376,8 +1381,9 @@
           outputDue = true;
           return true;
         }
-        const provisional = refresh.automatic && signature === filterKey && rows.length ? new Map() : null;
+        const provisional = refresh.automatic && rowsInstance === streamInstance && signature === filterKey && rows.length ? new Map() : null;
         if (!provisional) clearGrid();
+        rowsInstance = streamInstance;
         if (refresh.automatic) endPage();
         deferredOrder = false;
         if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
@@ -1442,6 +1448,7 @@
         else {
           thumbnailMedium = data.medium;
           clearGrid();
+          rowsInstance = sourceInstance;
           if ((!refresh.keepFailures && !failedPrompts) || signature !== filterKey) { selected.clear(); errors.clear(); }
           status('');
         }
@@ -2425,6 +2432,43 @@
     return row && row.trash_id == null && !row.masked && row.allowed !== false &&
       !row.capabilities?.masked && row.capabilities?.allowed !== false;
   }
+  function canMatchFiles() {
+    const panels = win.agentBridgePanels;
+    return rowsInstance && rowsInstance === instance.value && active() && !doc.hidden && !away &&
+      !legacy && !trash && !box.open && !busy && !listRequest && !win.BridgeSDK?.isAuthLost?.() &&
+      panels?.localAdmin?.() && panels.list().some(panel => panel.id === 'gallery');
+  }
+  function searchableImage(item) {
+    return allowed(item) && versioned(item) && item.kind === 'image' && !item.previewOnly &&
+      !item.unavailable && !errors.has(key(item));
+  }
+  // Keep identifiers only. The command palette must not retain a released gallery window.
+  function filenameMatch(origin, index, id, version, label) {
+    return {label, run() {
+      if (!canMatchFiles() || rowsInstance !== origin) return;
+      const item = loaded.get(id);
+      if (searchableImage(item) && item.version === version && displayed()[index] === item) {
+        return open(item, displayed().slice(Math.max(0, index - limit), index + limit + 1));
+      }
+    }};
+  }
+  function filenameMatches(term) {
+    const needle = term.trim().normalize().toLowerCase();
+    if (!needle || !canMatchFiles()) return [];
+    const items = displayed(), matches = [];
+    const start = Math.max(0, view.anchor()?.index || 0);
+    const budget = Math.min(items.length, 160);
+    for (let offset = 0; offset < budget && matches.length < 12; offset++) {
+      const index = (start + offset) % items.length;
+      const item = items[index];
+      if (!searchableImage(item)) continue;
+      const filename = item.relative.split(/[\\/]/).pop();
+      if (filename.normalize().toLowerCase().includes(needle)) {
+        matches.push(filenameMatch(rowsInstance, index, key(item), item.version, filename));
+      }
+    }
+    return matches;
+  }
   function open(item, items, trigger = doc.activeElement) {
     if (!allowed(item) || (!tab && !item.previewOnly)) return Promise.resolve(false);
     if (session) close();
@@ -2964,6 +3008,7 @@
   win.MediaShelf = {load, open, close, closeForDocument, manualFor, indexLimit, resourceLoad, refreshResourceLoad, copyCanvas, exportMode:() => exportMode, shareFor, beginExport,
     clearShareCache:() => copies.clear(), compareImages:startCompare};
   win.MediaShelf.openPeriod = openPeriod;
+  win.MediaShelf.filenameMatches = filenameMatches;
   win.MediaShelf.assistantSelection = () => {
     if (!active() || trash || confirmState || busy || listRequest) return [];
     const items = pair ? pair.items : session ? [current] : selection();

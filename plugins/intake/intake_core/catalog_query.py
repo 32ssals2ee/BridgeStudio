@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import ntpath
 import sys
 
 from .assets import _describe, _names, _normalized
@@ -164,6 +165,7 @@ class _Prepared:
     limit: int
     context: str
     anchor: tuple | None
+    term: str
 
 
 def prepare(payload, scope):
@@ -177,10 +179,11 @@ def prepare(payload, scope):
         raise CliError('bad_param', '当前仅支持 image 图片视图和 resource 资源视图。')
     if sort not in ('newest', 'oldest') or type(limit) is not int or not 1 <= limit <= 200:
         raise CliError('bad_param', '排序需为 newest 或 oldest，每页 1 至 200 项。')
-    clauses, args = _conditions(payload.get('filters', {}), view)
+    filters = payload.get('filters', {})
+    clauses, args = _conditions(filters, view)
     context = hashlib.sha256(json.dumps([scope, view, sort, clauses, args]).encode()).hexdigest()
     anchor = _resume(payload['cursor'], context) if 'cursor' in payload else None
-    return _Prepared(tuple(clauses), tuple(args), sort, limit, context, anchor)
+    return _Prepared(tuple(clauses), tuple(args), sort, limit, context, anchor, _normalized(filters.get('q')))
 
 
 def quick_page(db, prepared, scope, checkpoint):
@@ -195,8 +198,11 @@ def quick_page(db, prepared, scope, checkpoint):
         args.extend((date, resource_id))
     window = prepared.limit
     predicate = ' AND '.join(prepared.clauses)
+    # Older projections already identify the original by digest. Match only its leaf name, never the directory.
     rows = db.execute(f'''SELECT c.resource_id, c.version, c.created_at, c.slug, c.caption, c.last_status,
-        ({predicate}) AS matched FROM catalog_items c INDEXED BY catalog_kind WHERE {where}
+        d.external_path, ({predicate}) AS matched FROM catalog_items c INDEXED BY catalog_kind
+        LEFT JOIN dedupe d ON d.sha256=CASE WHEN c.storage='external' AND c.last_status!='denied' THEN c.version END
+        WHERE {where}
         ORDER BY c.created_at DESC, c.resource_id DESC LIMIT ?''', (*args, window + 1))
     items = []
     scanned = 0
@@ -207,9 +213,12 @@ def quick_page(db, prepared, scope, checkpoint):
             break
         last = row
         scanned += 1
-        if row['matched']:
+        filename = ntpath.basename(row['external_path'] or '')
+        by_name = filename and prepared.term and prepared.term in _normalized(filename)
+        if by_name or row['matched']:
             items.append(dict(scope=scope, resource_id=row['resource_id'], version=row['version'], kind='image',
-                              slug=row['slug'], caption=row['caption'], last_status=row['last_status']))
+                              slug=filename if by_name else row['slug'], caption=row['caption'],
+                              last_status=row['last_status']))
     return dict(indexed_only=True, scope=scope, items=items, scanned=scanned, next_cursor=token)
 
 
