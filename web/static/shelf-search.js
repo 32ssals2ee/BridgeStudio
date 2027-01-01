@@ -1,0 +1,122 @@
+// Store only the user's search conditions. Snapshots and version references are short-lived.
+const memory = new Map();
+const historyLimit = 30;
+const keyFor = instance => 'mimi.gallery.search.v1.' + instance;
+const term = value => typeof value === 'string' && value.trim() && value.length <= 512;
+
+function read(instance) {
+  const key = keyFor(instance);
+  if (memory.has(key)) return memory.get(key);
+  const state = {history:[], saved:[]};
+  try {
+    const data = JSON.parse(localStorage.getItem(key));
+    if (!data) return state;
+    if (Array.isArray(data.history)) state.history = data.history.filter(term).slice(0, historyLimit);
+    if (Array.isArray(data.saved)) state.saved = data.saved.filter(entry => term(entry?.name) &&
+      typeof entry.filter?.scope === 'string' && typeof entry.filter.q === 'string');
+  } catch {
+    // A damaged or inaccessible record should not prevent using the gallery.
+    return state;
+  }
+  return state;
+}
+
+function write(instance, data) {
+  const key = keyFor(instance);
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+    memory.delete(key);
+    return true;
+  } catch {
+    memory.set(key, data);
+    return false;
+  }
+}
+
+export function rememberQuery(instance, query) {
+  if (!term(query)) return;
+  const data = read(instance);
+  if (data.history[0] === query) return;
+  data.history = [query, ...data.history.filter(item => item !== query)].slice(0, historyLimit);
+  write(instance, data);
+}
+
+export function showSearch({instance, filter, apply, node, button}) {
+  const dialog = node('dialog', 'ms-searches');
+  dialog.setAttribute('aria-label','搜索历史与筛选方案');
+  const form = node('form');
+  const name = node('input');
+  name.placeholder = '当前筛选方案名称';
+  name.setAttribute('aria-label', name.placeholder);
+  name.maxLength = 60;
+  name.required = true;
+  const save = node('button','primary','保存当前筛选');
+  save.type = 'submit';
+  form.append(name, save);
+  const feedback = node('div','hint');
+  feedback.setAttribute('role','status');
+  const saved = node('div','ms-query-list');
+  const history = node('div','ms-query-list');
+  const clear = button('清空历史','清空搜索历史', () => {
+    if (!window.confirm('清空当前实例的搜索历史？')) return;
+    const data = read(instance);
+    data.history = [];
+    commit(data, '已清空搜索历史');
+  });
+  const header = (title, action) => {
+    const row = node('header');
+    row.append(node('h2','',title), action);
+    return row;
+  };
+  dialog.append(header('筛选方案', button('关闭','关闭', () => dialog.close())), form, feedback, saved,
+    header('最近搜索', clear), history);
+  function commit(data, message) {
+    const persisted = write(instance, data);
+    feedback.textContent = persisted ? message : message + ' · 浏览器存储不可用，仅本页有效';
+    render(data);
+  }
+  function entry(label, selection, remove) {
+    const row = node('div');
+    row.append(button(label, label, () => {
+      dialog.close();
+      return apply(selection);
+    }), button('删除', '删除 ' + label, remove));
+    return row;
+  }
+  function render(data) {
+    saved.replaceChildren();
+    history.replaceChildren();
+    for (const plan of data.saved) {
+      saved.append(entry(plan.name, {plan:plan.filter}, () => {
+        if (!window.confirm('删除筛选方案「' + plan.name + '」？')) return;
+        const latest = read(instance);
+        latest.saved = latest.saved.filter(item => item.name !== plan.name);
+        commit(latest, '方案已删除');
+      }));
+    }
+    for (const query of data.history) {
+      history.append(entry(query, {query}, () => {
+        const latest = read(instance);
+        latest.history = latest.history.filter(value => value !== query);
+        commit(latest, '已删除搜索记录');
+      }));
+    }
+    clear.disabled = !data.history.length;
+    if (!data.history.length) history.append(node('span','hint','暂无搜索记录'));
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    const title = name.value.trim();
+    if (!title) { feedback.textContent = '请填写方案名称'; return; }
+    const data = read(instance);
+    const rest = data.saved.filter(entry => entry.name !== title);
+    if (rest.length !== data.saved.length && !window.confirm('覆盖筛选方案「' + title + '」？')) return;
+    data.saved = [{name:title, filter}, ...rest];
+    name.value = '';
+    commit(data, '已保存「' + title + '」');
+  };
+  render(read(instance));
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}

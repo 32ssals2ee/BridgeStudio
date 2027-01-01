@@ -81,7 +81,15 @@
 #tab-gal #more { min-width:min(100%,240px); }
 
 
-#shelfMove, .ms-prompts { width:min(92vw,510px); padding:22px; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:var(--r); }
+#shelfMove, .ms-prompts, .ms-searches { width:min(92vw,510px); padding:22px; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:var(--r); }
+.ms-searches { max-height:85dvh; overflow:auto; }
+.ms-searches :is(form,header), .ms-query-list > div { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+.ms-searches h2 { font-size:18px; margin:0; }
+.ms-searches form { margin:14px 0 8px; flex-wrap:wrap; }
+.ms-searches input, .ms-query-list button:first-child { flex:1; min-width:0; text-align:left; overflow-wrap:anywhere; }
+.ms-query-list { display:grid; gap:6px; margin-top:10px; max-height:25dvh; overflow:auto; }
+.ms-query-list button:first-child { background:var(--frost); }
+.ms-query-list + header { margin-top:20px; }
 .ms-prompts { max-height:90dvh; overflow:auto; }
 .ms-prompts form { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
 .ms-prompts h2, .ms-prompts p { margin:0; }
@@ -197,7 +205,7 @@
   color:var(--fg); background:var(--frost); border:1px solid var(--rim); border-radius:20px;
   box-shadow:0 24px 85px #04112744; overflow:hidden; overscroll-behavior:contain;
 }
-#shelfLightbox::backdrop, #shelfMove::backdrop, .ms-prompts::backdrop { background:#080e1999; }
+#shelfLightbox::backdrop, #shelfMove::backdrop, .ms-prompts::backdrop, .ms-searches::backdrop { background:#080e1999; }
 :root[data-motion=on] #shelfLightboxStage > .ms-original { animation:studio-fade .16s ease-out; }
 .ms-view {
   position:relative;
