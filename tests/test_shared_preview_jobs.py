@@ -1492,19 +1492,8 @@ class PreviewCase(unittest.TestCase):
     # ------------------------------------------------------------ HTTP entry
 
     def test_creative_studio_plugin_registers_guarded_preview_routes(self):
-        original_export = character_packages.export_package
-
-        def trace_export(store, payload):
-            try:
-                return original_export(store, payload)
-            except Exception:
-                import traceback
-                traceback.print_exc()
-                raise
-
         ctx, entry = plugins._prepare(ROOT / 'plugins' / 'creative_studio')
-        with patch.object(character_packages, 'export_package', trace_export):
-            plugins._setup_local(ctx, entry)
+        plugins._setup_local(ctx, entry)
         self.addCleanup(plugins._drop_package, ctx._package)
         with patch.object(plugins, 'discover', return_value=[ctx]):
             routes = {(method, path): handler for method, path, handler in plugins.all_routes()}
