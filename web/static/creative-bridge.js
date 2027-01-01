@@ -11,6 +11,29 @@
     return {enabled:trigger.enabled===true,words:[...trigger.words],disabled:[...trigger.disabled]};
   }
   const activeFrame=()=>document.getElementById('panelFrame');
+  // 自定义反向槽在普通参数区或提示词分段中，标准槽使用专用控件。
+  function negativeField(detail,variant){
+    const key=detail.negative_slot||'negative';
+    const fields=detail.fields.filter(f=>f.key===key);
+    if(fields.length!==1||key===detail.prompt_slot)return null;
+    const field=fields[0];
+    if(field.hidden||field.virtual||!fieldVisibleInVariant(field,variant)||
+       !['text','textarea','string'].includes(field.type||'text'))return null;
+    const target=f=>{
+      const branch=variant&&f.targets?.[variant];
+      return [String(branch?.node||f.node||''),branch?.input||f.input];
+    };
+    const [node,port]=target(field);
+    if(!node||!port||detail.fields.some(other=>{
+      if(other===field||other.virtual||!fieldVisibleInVariant(other,variant))return false;
+      const [otherNode,otherPort]=target(other);
+      return node===otherNode&&port===otherPort;
+    }))return null;
+    const control=key==='negative'?document.getElementById('negative'):fieldFor(key);
+    if(!control||control.hidden||control.disabled||control.dataset.fixed==='1'||
+       control.closest('[data-fkey][hidden]'))return null;
+    return {control,target:[key,node,port]};
+  }
   // A replaced workflow document needs a snapshot. A parked one still owns its live draft.
   const drafts=new Map();
   let transfer=null, cursor=null;
@@ -108,9 +131,12 @@
       }
       const slot=state.detail?.prompt_slot;
       const input=state.detail?.fields?.find(f=>f.key===slot);
-      if(!state.wf || !slot || !input || input.hidden || !fieldVisibleInVariant(input,currentVariant(state.detail)) ||
+      const variant=currentVariant(state.detail);
+      if(!state.wf || !slot || !input || input.hidden || !fieldVisibleInVariant(input,variant) ||
         document.getElementById('positive').disabled) throw Error('请先在创作台选择有正向输入的工作流');
-      const params=collectParams(), current=JSON.stringify([state.wf,params]);
+      const negative=negativeField(state.detail,variant);
+      const negativeTarget=negative?.target||null;
+      const params=collectParams(), current=JSON.stringify([state.wf,slot,variant,negativeTarget,params]);
       if(m.action==='creative.inspect'){
         const stack=state.loraStack?checkedLoraStack(state.loraStack):null;
         stackPreview=m.editStack ? window.MimiDraft.snapshot() : null;
@@ -119,7 +145,8 @@
           if(version)row.version=version;
         });
         ticket=crypto.randomUUID();snapshot=current;generation=bus.generation();
-        return reply({ticket,workflow:state.wf,slot,params,online:typeof launcher!=='undefined'&&launcher.online,negative:!document.getElementById('negative').hidden,
+        return reply({ticket,workflow:state.wf,slot,params,online:typeof launcher!=='undefined'&&launcher.online,
+          negative:!!negative,negativeTarget,
           stack,stackName:state.loraActiveKey});
       }
       if(!ticket || m.ticket!==ticket || snapshot!==current || generation!==bus.generation()) throw Error('创作台草稿有变化，请重新确认');
@@ -174,10 +201,15 @@
       }
       ticket='';stackPreview=null;
       if(typeof m.text!=='string'||typeof m.negative!=='string') throw Error('提示词格式无效');
+      const replace=m.negative.trim()!=='';
+      if(replace&&!negative)throw Error('当前模式没有唯一可写的反向提示词字段，请核对工作流');
+      const prompts=mappedPrompts({positive:m.text,negative:replace?m.negative:undefined});
       saveUndo();
-      document.getElementById('positive').value=m.text;
-      const neg=document.getElementById('negative');
-      if(!neg.hidden && m.negative) neg.value=m.negative;
+      document.getElementById('positive').value=prompts[slot];
+      if(replace){
+        setField(negative.control,prompts[negativeTarget[0]]);
+        setEmptyNegative();
+      }
       keepDraft();window.StudioEdits?.render(); reply({ok:true}); bus.openTab('gen'); toast('已回填本次草稿，可撤销');
     }catch(e){reply(null,e.message);}
   });

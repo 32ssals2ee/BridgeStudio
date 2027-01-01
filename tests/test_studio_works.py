@@ -47,6 +47,45 @@ class WorkTests(unittest.TestCase):
     def detail(self, job):
         return self.http(WORKS, dict(action='detail', job_id=job))
 
+    def test_workshop_negative_prompts_reach_the_declared_input_per_saved_page(self):
+        path = self.graph.parent / 'moss.json'
+        spec = json.loads(path.read_text())
+        spec['negative_slot'] = 'avoid'
+        spec['fields'].append(dict(key='avoid', node='1', input='exclude', type='textarea'))
+        path.write_text(json.dumps(spec))
+        graph = json.loads(self.graph.read_text())
+        graph['1']['inputs']['exclude'] = 'default'
+        self.graph.write_text(json.dumps(graph))
+        self.install('run')
+        self.install('creative_studio')
+        route = '/api/creative_studio/'
+        state = self.http(route + 'state', {})
+        pages = state['doc']['series'][0]['pages']
+        template = pages.pop()
+        for i, negative in enumerate(('first', 'second', '   ')):
+            page = deepcopy(template)
+            page.update(id=f'page{i}', negative=negative)
+            for j, section in enumerate(page['sections']):
+                section['id'] = f'section{i}_{j}'
+            page['sections'][0]['text'] = f'scene{i}'
+            pages.append(page)
+        saved = self.http(route + 'save', dict(doc=state['doc'], rev=state['rev']))
+        info = {'Draw': {'input': {'required': {'text': ['STRING'], 'seed': ['INT'], 'exclude': ['STRING']}}}}
+        target = ['avoid', '1', 'exclude']
+        with patch.object(ledger.ComfyClient, 'object_info_for', return_value=info):
+            for page in pages:
+                body = dict(id=page['id'], page=page['id'], workflow='moss', rev=saved['rev'], confirm=True,
+                            params={'caption': 'old', 'avoid': 'inherited'}, negative_target=target)
+                result = self.http(route + 'submit', body)
+                self.assertEqual(result['status'], 'queued')
+                self.assertEqual(result, self.http(route + 'submit', body))
+        actual = [post[2]['1']['inputs'] for post in self.api.posts]
+        self.assertEqual([(x['text'], x['exclude']) for x in actual],
+                         [('scene0', 'first'), ('scene1', 'second'), ('scene2', 'inherited')])
+        jobs = self.http(route + 'jobs', {})['items']
+        self.assertEqual([j['params']['avoid'] for j in jobs], ['inherited', 'second', 'first'])
+        self.assertTrue(all(j['negative_target'] == target and 'negative' not in j['params'] for j in jobs))
+
     def test_local_routes_filter_before_paging_and_do_not_read_graphs(self):
         for endpoint in (WORKS, RELAY):
             for options in (dict(role='viewer'), dict(origin=False)):

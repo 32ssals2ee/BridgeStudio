@@ -439,6 +439,45 @@ test('closing during a confirmed batch leaves the original page sequence running
   assert.deepEqual(h.payloads.map(p=>p.page),Array.from(h.S.selection));
 });
 
+test('workshop previews each mapped negative, inherits blanks and rejects stale or unavailable targets',async()=>{
+  const h=await studioHarness({runAvailable:true});
+  const info={params:{avoid:'inherited',negative:'unrelated'},slot:'caption',workflow:'demo',online:true,
+    negativeTarget:['avoid','2','exclude']};
+  h.ctx.BridgeSDK.BridgeChannel.prototype.request=async()=>structuredClone(info);
+  h.S.p.negative='first';
+  h.S.s.pages.push({...m.duplicate(h.S.p),negative:'second'},{...m.duplicate(h.S.p),negative:'  '});
+  for(const page of h.S.s.pages)h.S.selection.add(page.id);
+  await h.ctx.send(true);
+  const previews=h.get('body').children.filter(el=>el.tag==='pre').map(h.text);
+  assert.deepEqual(previews.map(line=>JSON.parse(line.slice(line.indexOf('{'))).avoid),['first','second','inherited']);
+  assert.match(previews[2],/avoid.*沿用创作台/);
+  info.negativeTarget[1]='3';
+  await h.button('body','确认提交 3 页').onclick();
+  assert.equal(h.payloads.length,0);
+  assert.match(h.get('dialogAlert').textContent,/重新预览/);
+  h.S.selection.clear();
+  info.negativeTarget=null;
+  for(const generating of [false,true])await assert.rejects(h.ctx.send(generating),/反向提示词/);
+  info.negativeTarget=['avoid','2','exclude'];
+  await h.ctx.send(true);
+  await h.button('body','确认提交 1 页').onclick();
+  assert.deepEqual(h.payloads[0].params,{caption:'sky',avoid:'first',negative:'unrelated'});
+  assert.deepEqual(h.payloads[0].negative_target,info.negativeTarget);
+});
+
+test('restoring a workshop receipt follows its own mapping, including legacy receipts',async()=>{
+  const h=await studioHarness();
+  for(const [metadata,expected] of [[{negative_target:['avoid','2','exclude']},'recorded'],
+      [{negative_slot:'avoid'},'recorded'],[{},'standard'],[{negative_target:null},'']]){
+    h.items=[{...metadata,title:'saved',text:'scene',params:{avoid:'recorded',negative:'standard'},outputs:[]}];
+    await h.ctx.jobsView();
+    const line=h.get('body').children.find(el=>el.tag==='details');
+    await line.children.find(el=>h.text(el)==='恢复为新页').onclick();
+    assert.equal(h.S.p.negative,expected);
+    assert.equal(h.S.p.sections[0].text,'scene');
+  }
+});
+
 test('long job pages return to the previous offset after a short page',async()=>{
   const h=await studioHarness(),offsets=[];
   h.jobs=({offset})=>{
