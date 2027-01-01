@@ -19,7 +19,7 @@ _BUILD = threading.Lock()
 _SCHEMA = '''CREATE TABLE IF NOT EXISTS image_vectors(
     space TEXT, scope TEXT, relative TEXT, version TEXT, vector BLOB NOT NULL,
     PRIMARY KEY(space,scope,relative))'''
-_JOIN = ''' FROM catalog.media_index i LEFT JOIN image_vectors v
+_JOIN = ''' FROM catalog.gallery_files i LEFT JOIN image_vectors v
     ON v.space=:space AND v.scope=i.scope AND v.relative=i.relative AND v.version=i.version
     LEFT JOIN media m ON m.scope=i.scope AND m.relative=i.relative AND m.version=i.version
     WHERE i.snapshot_id=:snapshot AND i.kind='image' '''
