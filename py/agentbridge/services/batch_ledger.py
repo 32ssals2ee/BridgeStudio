@@ -16,7 +16,7 @@ from ..comfy import _MEDIA_KIND
 from ..comfy_media import _safe_filename, _safe_subfolder
 from ..filelock import FileLock
 from ..output import CliError, E_BAD_PARAM, E_VALIDATION, E_WF_INVALID
-from . import batch_snapshot, preview_jobs, queue, run_api, work_index
+from . import batch_schedule, batch_snapshot, preview_jobs, queue, run_api, work_index
 from .batch_snapshot import encode as _encode
 
 MAX_BATCH = 50
@@ -50,7 +50,7 @@ def _check_gateway_target(target, url):
 
 
 def _schema(db):
-    if db.execute('PRAGMA user_version').fetchone()[0] > 2:
+    if db.execute('PRAGMA user_version').fetchone()[0] > 3:
         raise CliError('ledger_version', '请使用支持此批次账本的新版程序')
     db.executescript("""
         CREATE TABLE IF NOT EXISTS batches (
@@ -109,7 +109,8 @@ def _schema(db):
     _original_sources(db)
     work_index.schema(db)
     preview_jobs.schema(db)
-    db.execute('PRAGMA user_version=2')
+    batch_schedule.schema(db)
+    db.execute('PRAGMA user_version=3')
 
 
 def _original_sources(db):
@@ -145,7 +146,7 @@ def _ledger(capability=None):
     try:
         path = config.global_state_dir('batches') / 'ledger.sqlite3'
         with closing(sqlite_util.connect(path)) as db:
-            sqlite_util.ensure_schema(db, path, 'batches-v2-previews', _schema)
+            sqlite_util.ensure_schema(db, path, 'batches-v3-schedule-previews', _schema)
             db.row_factory = sqlite3.Row
             yield db
     except (sqlite3.Error, OSError) as exc:
@@ -183,8 +184,12 @@ def _target(target, url=None, *, active=True):
 
 
 def _batch(db, operation_id):
-    row = db.execute('''SELECT batch_id, operation_id, target, url, paused, cancel_requested, created, code AS blocked
+    row = db.execute('''SELECT batch_id, operation_id, target, url, paused, cancel_requested, created, code AS blocked,
+                               s.operation_id IS NOT NULL AS managed, COALESCE(s.priority,2) AS priority,
+                               COALESCE(s.front_order,0) AS front_order, s.scheduled_at, s.due,
+                               COALESCE(s.schedule_version,0) AS schedule_version
                         FROM batches LEFT JOIN blocks USING(operation_id)
+                        LEFT JOIN batch_schedule s USING(operation_id)
                         WHERE operation_id=?''', (_identifier(operation_id),)).fetchone()
     if row is None:
         raise CliError(BATCH_NOT_FOUND, '找不到对应批次')
@@ -192,7 +197,7 @@ def _batch(db, operation_id):
     return row
 
 
-def _summary(db, operation_id, include_inputs=False):
+def _summary(db, operation_id, include_inputs=False, *, ranks=None):
     with sqlite_util.read_tx(db):
         batch = _batch(db, operation_id)
         result = {k: batch[k] for k in ('operation_id', 'batch_id', 'target', 'created')}
@@ -204,6 +209,8 @@ def _summary(db, operation_id, include_inputs=False):
             item['cancel_requested'] = bool(row['cancel_requested'])
             item['outputs'] = json.loads(row['outputs']) if row['outputs'] else []
             items.append(item)
+        counts = Counter(item['status'] for item in items)
+        result.update(batch_schedule.describe(db, batch, counts['accepted'], ranks))
         if include_inputs:
             request = db.execute('SELECT request FROM batches WHERE operation_id=?', (operation_id,)).fetchone()
             result['request'] = json.loads(request[0])
@@ -211,7 +218,6 @@ def _summary(db, operation_id, include_inputs=False):
                                       WHERE operation_id=? ORDER BY position''', (operation_id,))
             for item, snapshot in zip(items, snapshots, strict=True):
                 item.update(params=json.loads(snapshot['params']), graph_hash=snapshot['graph_hash'])
-    counts = Counter(item['status'] for item in items)
     progress = {'total': len(items), 'done': sum(counts[state] for state in _FINAL)}
     finished = progress['done'] == progress['total']
     if batch['blocked'] and not finished:
@@ -246,7 +252,8 @@ def recent(limit: int = 20) -> list[dict]:
                                       SELECT operation_id FROM latest UNION SELECT operation_id FROM jobs
                                       WHERE status NOT IN ('completed','cancelled','failed')
                                   ) ORDER BY created DESC, rowid DESC''', (limit,))
-        return [_summary(db, row[0]) for row in operations]
+        ranks = batch_schedule.positions(db)
+        return [_summary(db, row[0], ranks=ranks) for row in operations]
 
 
 def tray(paused=None):
@@ -379,6 +386,7 @@ def _accept(request, prepared, *, preview=False):
                                  (operation_id,)).fetchone()
             if pending and (not factory or pending[0] != digest):
                 raise CliError('operation_conflict', '操作 ID 已用于其他输入', '请核对原批次')
+            schedule = batch_schedule.plan(request, preview=preview)
             url = _target(target)
             if factory:
                 prepared = prepared(db, url, digest)
@@ -388,6 +396,7 @@ def _accept(request, prepared, *, preview=False):
                 db.execute('''INSERT INTO batches(operation_id, batch_id, target, url, created, request_hash, request)
                               VALUES(?,?,?,?,?,?,?)''',
                            (operation_id, uuid.uuid4().hex, target, url, time.time(), digest, raw.decode()))
+                batch_schedule.register(db, operation_id, schedule)
                 db.executemany('''INSERT INTO jobs(job_id, operation_id, position, workflow, graph_hash)
                                   VALUES(?,?,?,?,?)''', jobs)
                 snapshots.write(db, request, drafts)
@@ -398,6 +407,14 @@ def _accept(request, prepared, *, preview=False):
             return _summary(db, operation_id)
         finally:
             lock.release()
+
+
+def reschedule(payload):
+    with _ledger() as db, sqlite_util.immediate_tx(db):
+        batch = _batch(db, payload.get('operation_id'))
+        _target(batch['target'], batch['url'])
+        batch_schedule.change(db, batch, payload)
+        return _summary(db, batch['operation_id'])
 
 
 def _set_paused(operation_id, paused):
@@ -435,15 +452,15 @@ def cancel(operation_id: str, *, job_id: str | None = None, defer: bool = False)
 
 
 class _Stopped(Exception):
-    """预检期间有人暂停了批次或取消了本项。"""
+    """预检期间调度条件发生了变化。"""
 
 
 def _claim(db, batch, job, stopping, client):
-    if job['preview'] and not preview_jobs.idle(db, batch['url'], client):
+    if batch['managed'] and not batch_schedule.idle(client):
         raise _Stopped
     _target(batch['target'], batch['url'])
     with sqlite_util.immediate_tx(db):
-        if stopping() or (job['preview'] and preview_jobs.in_flight(db, batch['url'])):
+        if stopping() or not batch_schedule.eligible(db, batch):
             raise _Stopped
         changed = db.execute('''UPDATE jobs SET status='submitting' WHERE job_id=? AND status='accepted'
                                 AND NOT cancel_requested AND operation_id IN
@@ -474,18 +491,21 @@ def _record(db, batch, job, status, pid=None, *, code=None, outputs=None):
 def _dispatch(db, batch, client, limit, stopping):
     operation_id = batch['operation_id']
     target = (batch['target'], batch['url'])
+    if not batch_schedule.eligible(db, batch):
+        return
+    if batch['managed']:
+        if not batch_schedule.idle(client):
+            return
+        limit = 1
     for _ in range(limit):
         if stopping():
             break
-        job = db.execute('''SELECT jobs.*, EXISTS (SELECT 1 FROM preview_items p WHERE p.job_id=jobs.job_id) AS preview
-                            FROM jobs JOIN batches USING(operation_id)
+        job = db.execute('''SELECT jobs.* FROM jobs JOIN batches USING(operation_id)
                             WHERE operation_id=? AND status='accepted' AND NOT paused
                             ORDER BY position LIMIT 1''', (operation_id,)).fetchone()
         if job is None:
             break
         _target(*target)
-        if job['preview'] and not preview_jobs.idle(db, batch['url'], client):
-            break
         prepared = work_input(db, job['job_id'])
         try:
             result = run_api.submit_prepared(
@@ -493,9 +513,7 @@ def _dispatch(db, batch, client, limit, stopping):
                 expected_graph_hash=job['graph_hash'], receipt_job_id=job['job_id'],
                 before_send=lambda: _claim(db, batch, job, stopping, client))
         except _Stopped:
-            if job['preview']:
-                break
-            continue
+            break
         except CliError as exc:
             if exc.code == 'receipt_unknown':
                 _record(db, batch, job, 'receipt_unknown', code=exc.code)
@@ -505,8 +523,6 @@ def _dispatch(db, batch, client, limit, stopping):
                 raise
         else:
             _record(db, batch, job, 'submitted', result['prompt_id'])
-        if job['preview']:
-            break
 
 
 def _outputs(history):
@@ -697,7 +713,8 @@ def _advance(db, batch, check, limit, stopping):
                              WHERE operation_id=? AND status NOT IN ('completed','cancelled','failed')
                              ORDER BY position''', (operation_id,)).fetchall()
         pending = [job for job in jobs if job['status'] != 'accepted'] if check else []
-        send = limit and not batch['paused'] and any(job['status'] == 'accepted' for job in jobs)
+        send = (limit and not batch['paused'] and (batch['due'] is None or batch['due'] <= time.time())
+                and any(job['status'] == 'accepted' for job in jobs))
         if pending or send:
             _target(batch['target'], batch['url'], active=not pending)
             with run_api.BatchClient(base_url=batch['url']) as client:
@@ -729,17 +746,20 @@ def reconcile(operation_id: str) -> dict:
 
 
 def recover(*, stopping=lambda: False, on_error=None, on_originals=None) -> list[dict]:
-    """按接管顺序核对与派发。后台可在批次之间和发送前中止，并独立报告每批故障。"""
+    """先核对在途项，再按等待顺序派发。每次发送前在认领事务里复核。"""
     with _ledger() as db:
-        operations = db.execute('''SELECT operation_id FROM batches WHERE operation_id IN
-                                (SELECT operation_id FROM jobs WHERE status NOT IN ('completed','cancelled','failed'))
-                                ORDER BY created, rowid''').fetchall()
+        ranks = None
         results = []
-        for row in operations:
+        for operation, waiting in batch_schedule.recovery_order(db):
             if stopping():
                 break
             try:
-                results.append(_process(db, row[0], check=True, limit=MAX_BATCH, stopping=stopping))
+                if waiting:
+                    if ranks is None:
+                        ranks = batch_schedule.positions(db)
+                    results.append(_summary(db, operation, ranks=ranks))
+                else:
+                    results.append(_process(db, operation, check=True, limit=MAX_BATCH, stopping=stopping))
             except Exception as exc:
                 if on_error is None:
                     raise

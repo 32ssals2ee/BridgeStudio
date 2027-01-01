@@ -232,7 +232,7 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             perm_info = permissions.summary(None, trusted)
             if meta.get('id') == pid:
                 try:
-                    declared = permissions.validate_permissions(raw_perms)
+                    declared = permissions.validate_permissions(raw_perms, pid)
                     perm_info = permissions.summary(declared, trusted)
                     plugin_contract.validate(meta, declared)
                     valid_contract = True
@@ -279,6 +279,12 @@ def build_catalog(directories, loaded, errors, disabled, *, valid_id, valid_capa
             item["dependencies"] = _dependencies(pid, meta.get("uses"), provided, valid_id, valid_capability)
             for key in ('requires', 'optional'):
                 for ref in meta.get(key, ()):
+                    if pid in permissions.OFFICIAL_PANELS:
+                        existing = next((d for d in item["dependencies"] if d['provider'] == ref['provider']
+                                         and d['capability'] == ref['capability']), None)
+                        if existing is not None:
+                            existing['available'] = plugin_contract.available(ref, loaded)
+                            continue
                     item["dependencies"].append(dict(ref, required=key == 'requires', operation=ref['capability'],
                                                      available=plugin_contract.available(ref, loaded)))
         if ctx is not None:

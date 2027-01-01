@@ -137,6 +137,18 @@ def _release_files(release_root: Path, pid: str) -> dict:
         _plain(path, directory=False)
         files = _json(path.read_bytes()).get('files')
         _require(isinstance(files, dict), 'missing release inventory')
+        from .permissions import OFFICIAL_PANELS
+        inventory = 'tools/optional-plugins.json'
+        if pid in OFFICIAL_PANELS and inventory in files:
+            path = release_root / inventory
+            _plain(path.parent)
+            _plain(path, directory=False)
+            _require(path.stat().st_size <= 1024 * 1024, 'oversized inventory')
+            data = path.read_bytes()
+            _require(hashlib.sha256(data).hexdigest() == files[inventory], 'inventory hash mismatch')
+            hashes = _json(data).get(pid)
+            _require(isinstance(hashes, dict) and hashes, 'missing optional plugin')
+            return hashes
     except (OSError, ValueError, RecursionError) as exc:
         raise CliError('forbidden', '无法读取受信发行清单，请核对安装包') from exc
     prefix = f'plugins/{pid}/'

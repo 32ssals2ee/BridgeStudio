@@ -90,8 +90,6 @@ def _int_query(raw, key: str, default: int | None = None) -> int | None:
 def setup(ctx):
     service = CollectorService(ctx)
     ctx.register_retire(service.retire)
-    ctx.register_static("/plugin/qqcollect", "static")
-    ctx.register_panel(dict(id="qqcollect", title="群聊采集器 · 独立版", icon="▤", url="/plugin/qqcollect/", order=28))
 
     def guard(handler, method: str, allowed: set[str]):
         def local(query, body):

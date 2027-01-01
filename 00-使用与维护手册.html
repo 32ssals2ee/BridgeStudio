@@ -147,6 +147,7 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <li>在多模式工作流用「运行模式」选当前分支，多个 LoRA 组从下拉列表分别编辑。检查正负词、步数、尺寸、采样器、调度器、种子、参考图和 LoRA 权重。</li>
 <li>先把底栏「次数」设为 1，工作流允许时把「每批张数」也设为 1。次数控制独立任务数（1 至 20），每批张数控制每个任务内的图片数。点「预检」，若模型不可用，核对原始名称后改选兼容文件并重新预检。</li>
 <li>点「生成」后记录任务号，在「任务中心」查看状态与预览，并到实际输出目录核对文件。预检成功只表示当前计划通过检查，排队后还需确认执行结果。</li>
+<li>本机管理员可以点创作台的「优先 / 定时」安排批次。选择插队、高、普通或低优先级，开始时间按本地显示并提交明确时区。任务中心可在待派发批次上修改优先级、插队或调整时间。已投递任务继续按原批次核对，补图任务保持后台低优先级。</li>
 </ol>
 <p>误回收模型时，在本机管理员的「模型库 → 模型回收站」核对实例、相对路径和批次，点「恢复」并确认。目标目录须可写，已有同名文件会保留。</p>
 <h4>在工作流工具台生成和维护工作流</h4>
@@ -277,8 +278,8 @@ $py = &#x27;.\.venv\Scripts\python.exe&#x27;
 <tr><td>收藏与标记</td><td><code>annotations</code> 1.1.0</td><td>在本地图库直接筛选收藏、标记和有标签的图片。分类与筛选支持颜色、备注、标签任一或全部、模型、元数据和排序，可进入跨库标记与翻译设置。</td></tr>
 <tr><td>LoRA 中心</td><td><code>lora_hub</code> 1.0.0</td><td>建立本地索引、匹配来源，向创作台草稿或工作流总控发送<a href="#lora">组合栈</a>。</td></tr>
 <tr><td>Civitai 中心</td><td><code>civitai_hub</code> 1.0.0</td><td>先看来源和可用字段，区分归库、生成与账号互动。</td></tr>
-<tr><td>群聊采集器 · 独立版（试验版）</td><td><code>qqcollect</code> 1.2.0</td><td>QCE/OneBot 增量采集带生成元数据的群图（含 NovelAI V4–V5）与提示词/工作流，批量入库、黑名单/特别关心、收藏镜像、群文件扫描下载与一键跑图。</td></tr>
-<tr><td>群聊采集器 · AstrBot 插件版</td><td><code>qqinbox</code> 1.1.0</td><td>群聊采集箱：按需配对同机接收器，复核新候选后才保存；支持发送者 QQ 黑名单与特别关心过滤。</td></tr>
+<tr><td>群聊采集器 · 独立版（试验版）</td><td><code>qqcollect</code> 1.3.0</td><td>独立可选包。QCE/OneBot 增量采集带生成元数据的群图（含 NovelAI V4–V5）与提示词/工作流，批量入库、黑名单/特别关心、收藏镜像、群文件扫描下载与一键跑图。</td></tr>
+<tr><td>群聊采集器 · AstrBot 插件版</td><td><code>qqinbox</code> 1.2.0</td><td>独立可选包。按需配对同机接收器，复核新候选后再保存。支持发送者 QQ 黑名单与特别关心过滤。</td></tr>
 <tr><td>Agent 命令入口</td><td><code>agent_gateway</code> 1.0.0</td><td>给本机助手使用；只用标准输入输出，不等同于网页登录。</td></tr>
 <tr><td>框架信息</td><td><code>meta</code> 1.1.0</td><td>核对插件注册与加载情况，不公开完整配置。</td></tr>
 <tr><td>Web 界面</td><td><code>web</code> 1.1.0</td><td>提供浏览器界面；与 Windows 桌面外壳是不同层。</td></tr>
@@ -707,6 +708,8 @@ $a.Hash -eq $b.Hash</code></pre>
 <p>将 ZIP 解压到新的可写目录，用空库验证启动和预检。停机后迁入备份副本，核对数据根和外置路径。回退前另外保存升级后的新增内容，再恢复旧版本及其对应的数据。详细顺序见<a href="#care">试还原与迁移</a>。</p>
 <h3 id="restore-3">源码目录原位维护</h3>
 <p>按<a href="#build">发行指南</a>核对源码包摘要，停机后在目标目录运行 <code>tools/upgrade.py</code>，先加 <code>--dry-run</code> 预览。使用独立配置目录时，沿用启动时的 <code>AGENT_BRIDGE_HOME</code>。工具读取该配置中的 <code>data_dir</code>，按全局 <code>.state/plugin_registry.json</code> 保留已明确卸载的扩展和独立安装的官方扩展。核心组件随主程序更新。需要装回或更新扩展时，见<a href="#plugin-manage">插件管理</a>。</p>
+<p>旧源码版若内置群聊采集器或采集箱，请用新源码包的 <code>tools/upgrade.py</code> 指定旧目录为 <code>--target</code>。预览中的 <code>archived_plugins</code> 会列出与旧清单完全一致的原装目录。执行升级时工具将它们移入升级备份，原实例的配置、历史和过滤规则保留在原位。启动后按需<a href="#plugin-manage">安装同版 QQ 独立包</a>。</p>
+<p>已修改的目录、含额外文件的目录，或使用 <code>--no-backup</code>、<code>--no-prune</code> 时，原目录留在原位。如果旧同进程版仍占用插件名，先备份修改，在插件管理中选择普通「卸载」，保留私有资料，再安装独立包并点「启用」。</p>
 <h3 id="restore-4">安装版卸载与恢复</h3>
 <p>从 Windows「设置 → 应用 → 已安装的应用」搜索 MIMI Studio，或按 Win + R 输入 <code>ms-settings:appsfeatures</code>。选择「卸载」，也可双击原目录的 <code>卸载 Bridge Studio.exe</code>。旧版 Bridge Studio 有自己的卸载条目，两版的卸载器文件名相同。检查产品名、目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。</p>
 <p>安装版命令行只提供以下只读预览，不签发票据。个人资料、修改项、卸载器、清单和既有备份留在原处。</p>
@@ -752,7 +755,11 @@ $a.Hash -eq $b.Hash</code></pre>
 <li>已启用插件试载失败时，宿主撤销代码切换。需要返回上一版时，核对「回滚」显示的目标版本后确认。宿主保留最近三次升级的回滚记录，校验备份后恢复程序。目标版的 <code>data_version</code> 低于已登记版本时，先处理私有资料兼容问题。</li>
 </ol>
 <p>普通 ZIP 上限 8 MiB，解压总量最多 64 MiB，条目最多 2,000 个，规范路径最多 240 字符。链接、加密、重名、特殊或越界条目会被拒绝。</p>
-<p>官方可选包由 <code>tools/plugin_package.py</code> 生成，含 <code>PLUGIN_PACKAGE.json</code> 和 <code>files/</code>。宿主根据内置名单识别官方 ID，核对收据、兼容性及文件清单，逐项比对已验证安装根 <code>MANIFEST.json</code> 中 <code>plugins/&lt;id&gt;/</code> 的 SHA-256。首次安装新发行版本前，先取得包含对应清单的可信主程序。仓库标签与包内声明均不能授予官方身份。核心组件随主程序维护。</p>
+<p>官方可选包由 <code>tools/plugin_package.py</code> 生成，含 <code>PLUGIN_PACKAGE.json</code> 和 <code>files/</code>。宿主根据内置名单识别官方 ID，核对收据、兼容性及文件清单，逐项比对安装根 <code>MANIFEST.json</code> 登记的 SHA-256。单独发行的 QQ 扩展通过同一清单核验 <code>tools/optional-plugins.json</code> 和包内每个文件。首次安装新发行版本前，先取得包含对应清单的可信主程序。仓库标签与包内声明均不能授予官方身份。核心组件随主程序维护。</p>
+<h4>安装群聊采集器或采集箱</h4>
+<p>按用途选择与当前发行版配套的官方 ZIP。读取 QCE 历史记录用 <code>qqcollect</code>，接收同机 AstrBot 新消息用 <code>qqinbox</code>。两者可以分别安装。用本机管理员登录，在「插件管理」选择 ZIP 并点「安装本地插件包」。在「已安装」核对执行方式为独立进程，显示「已关闭」时点「启用」。</p>
+<p>首次调用时启动对应进程。已开启自动增量的采集器会随实例恢复调度。采集箱每次重启后需要重新配对，关闭、重载或卸载前先处理内存中的待审项。进程意外退出或超时时，宿主停用该扩展。在「查看」核对故障阶段和代码，排除原因后点「重试」。</p>
+<p>升级沿用原实例状态目录下的 <code>qqcollect/</code> 和 <code>qqinbox/</code>。默认卸载保留原位资料。如果选择归档私有资料，按下节的停机恢复步骤把归档里的同名目录放回原实例。</p>
 <h3 id="plugin-manage-4">卸载与装回</h3>
 <ul>
 <li>在「设置 → 常规 → 界面与操作」开启「开发者模式」。返回插件管理核对停用影响，点「卸载」并确认。默认保留私有资料。选「卸载并归档私有数据」时，程序和当前实例的私有资料分别归档。请在「已卸载」详情记下归档名称。</li>
@@ -2048,7 +2055,7 @@ python -I -B -X utf8 tests/run_release.py</code></pre>
 </ol>
 <h3 id="ai-upgrade-4">发布与复查</h3>
 <p>按用户授权的发布范围检查 Git 工作树、提交、<code>vA.B.C</code> 标签和 GitHub Release。正式发行附件包括安装器、两个 ZIP 和 <code>SHA256SUMS</code>。记录最终提交、文件名、摘要、测试范围及剩余问题。发布后按附件名称与摘要重新核对。</p>
-<p>设置页使用 <code>https://api.github.com/repos/LeafOwO/BridgeStudio/releases/latest</code> 查询正式发布。联网时验证显示版本、说明与下载地址；断网时检查「无法链接至 GitHub」提示和手动恢复。</p></section><section id="build"><a class="back" href="#home">回到首页 ↑</a><h2>发行指南 · 源码包、Windows 便携包与安装器</h2><div class="toc"><a href="#build-1">公开白名单与构建依赖</a><a href="#build-2">修改前后检查</a><a href="#build-3">同步手册并跑开发检查</a><a href="#build-4">准备 Windows 构建环境</a><a href="#build-5">构建并核对三个发行附件</a><a href="#build-6">Windows 安装器</a><a href="#build-7">在两个新解包目录验收</a><a href="#build-8">单插件维护与回退</a><a href="#build-9">记录验收结果</a></div><p>这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读<a href="#care">日常维护</a>。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。</p>
+<p>设置页使用 <code>https://api.github.com/repos/LeafOwO/BridgeStudio/releases/latest</code> 查询正式发布。联网时验证显示版本、说明与下载地址；断网时检查「无法链接至 GitHub」提示和手动恢复。</p></section><section id="build"><a class="back" href="#home">回到首页 ↑</a><h2>发行指南 · 源码包、Windows 便携包与安装器</h2><div class="toc"><a href="#build-1">公开白名单与构建依赖</a><a href="#build-2">修改前后检查</a><a href="#build-3">同步手册并跑开发检查</a><a href="#build-4">准备 Windows 构建环境</a><a href="#build-5">构建并核对三个发行附件</a><a href="#build-6">Windows 安装器</a><a href="#build-7">构建 QQ 可选包</a><a href="#build-8">在两个新解包目录验收</a><a href="#build-9">单插件维护与回退</a><a href="#build-10">记录验收结果</a></div><p>这是给开发维护人员的说明。普通用户升级、换机或恢复，请先读<a href="#care">日常维护</a>。发行目录只放公开源码、归档、独立校验和与脱敏证据。不要在正式使用的 Studio、素材库或运行中的 ComfyUI 目录里做构建和测试。</p>
 <h3 id="build-1">公开白名单与构建依赖</h3>
 <p><code>tools/source_release.py</code> 用 <code>GROUPS</code> 和 <code>PLUGINS</code> 明确列出公开文件。新文档、静态资源或测试放进目录并不会自动进包；先在对应组登记，再验证两个 ZIP。源码档顶层为 <code>agent-bridge</code>，Windows 档为 <code>BridgeStudio</code>。后者在同一套公开文件上增加锁定的 Python、依赖、桌面组件和维护程序。以各自 <code>MANIFEST.json</code> 的 <code>files</code> 为准，清单不把自己计入文件数。</p>
 <p><code>tools/runtime-win64.json</code> 固定 Windows 运行时与包文件摘要；<code>companions/desktop/build.py</code> 固定 SDK 材料。<code>tools/portable.py</code> 先构建桌面，再由 <code>companions/desktop/build_removal.py</code> 将清单模板嵌入卸载器，最后写含实际卸载器摘要的清单。直接修改发布 ZIP 或把一份 EXE 换到另一份包中都会破坏对应关系。独立核验整个 ZIP 的 SHA-256，清单本身不证明发行来源。</p>
@@ -2123,7 +2130,19 @@ if ($LASTEXITCODE) { throw &#x27;安装器验收失败&#x27; }</code></pre>
 <li><strong>旧便携转换</strong>：只能对手选、明确确认且清单命中锁定官方摘要的备份副本执行。转换后核对程序清单，并确认 <code>config.json</code>、<code>.state</code>、其他实例、显式 <code>data_dir</code>、独立安装或显式卸载的可选插件状态及同目录个人文件保留。取消确认、非官方便携包、损坏清单、重叠目录和本地修改冲突都须停止且不覆盖原文件。</li>
 <li><strong>维护路径</strong>：检查升级或修复、占用与中断重试、失败回滚、卸载和重装，以及两套登记各自的卸载入口。自动回归全通过后，再在干净的 Windows 账户实际检查标题为「MIMI Studio 安装程序」的界面、高 DPI、开始菜单、应用列表和卸载入口；私有注册表回归不能代替这项实机检查。不要在真实资料或已登记安装上做实验。</li>
 </ul>
-<h3 id="build-7">在两个新解包目录验收</h3>
+<h3 id="build-7">构建 QQ 可选包</h3>
+<p>在构建主程序的同一开发副本中分别打包。源码包、便携包和安装器只带 QQ 使用说明及文件摘要。两份 ZIP 和 <code>QQ-SHA256SUMS</code> 单独交付。解包后的完整回归通过 <code>--optional-dir</code> 核验同版收据和摘要，再在临时副本中还原测试输入。</p>
+<div class="lang">powershell</div><pre><code>$qqPackages = Join-Path $out &#x27;optional-qq&#x27;
+New-Item -ItemType Directory -Path $qqPackages -ErrorAction Stop | Out-Null
+$qqSums = foreach ($pluginId in &#x27;qqcollect&#x27;,&#x27;qqinbox&#x27;) {
+    $zip = Join-Path $qqPackages &quot;BridgeStudio-v0.33.1-$pluginId.zip&quot;
+    &amp; $py -I -B -X utf8 tools/plugin_package.py build --plugin $pluginId --out $zip | Out-Host
+    if ($LASTEXITCODE) { throw &quot;构建失败 $pluginId&quot; }
+    $digest = Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop
+    $digest.Hash.ToLowerInvariant() + &#x27; *&#x27; + (Split-Path -Leaf $zip)
+}
+$qqSums | Set-Content -LiteralPath (Join-Path $qqPackages &#x27;QQ-SHA256SUMS&#x27;) -Encoding ascii -ErrorAction Stop</code></pre>
+<h3 id="build-8">在两个新解包目录验收</h3>
 <p>先独立核对交付归档和可信来源。把两个已验证的 ZIP 解压到不同空目录。以下命令使用上节的变量，临时目录与便携根分离。三个 <code>BRIDGE_DESKTOP_</code> 变量必须一起提供；不用它们时应是 standard，提供完整条件时应显示 windows-full。只在当前测试窗口设置这些变量，完成后关闭这个窗口。</p>
 <div class="lang">powershell</div><pre><code>$unpack = Join-Path $out &#x27;check&#x27;
 if (Test-Path -LiteralPath $unpack) { throw &#x27;请换新的验收目录&#x27; }
@@ -2143,17 +2162,17 @@ $rebuilt = Join-Path $unpack &#x27;rebuilt-source.zip&#x27;
 &amp; $py -I -B -X utf8 (Join-Path $src &#x27;tools\source_release.py&#x27;) --out $rebuilt
 if ($LASTEXITCODE) { throw &#x27;源码重建失败&#x27; }
 if ((Get-FileHash $rebuilt).Hash -ne (Get-FileHash $sourceZip).Hash) { throw &#x27;源码重建摘要不一致&#x27; }
-&amp; $py -I -B -X utf8 (Join-Path $src &#x27;tests\run_release.py&#x27;)
+&amp; $py -I -B -X utf8 (Join-Path $src &#x27;tests\run_release.py&#x27;) --optional-dir $qqPackages
 if ($LASTEXITCODE) { throw &#x27;解包源码回归失败&#x27; }
 $env:BRIDGE_DESKTOP_SDK = $sdk
 $env:BRIDGE_DESKTOP_RUNTIME = Join-Path $portable &#x27;runtime&#x27;
 $env:BRIDGE_DESKTOP_TEST_ROOT = $desktopTests
-&amp; (Join-Path $portable &#x27;runtime\python.exe&#x27;) -I -B -X utf8 (Join-Path $portable &#x27;tests\run_release.py&#x27;)
+&amp; (Join-Path $portable &#x27;runtime\python.exe&#x27;) -I -B -X utf8 (Join-Path $portable &#x27;tests\run_release.py&#x27;) --optional-dir $qqPackages
 if ($LASTEXITCODE) { throw &#x27;windows-full 测试失败&#x27; }
 &amp; $py -I -B -X utf8 (Join-Path $portable &#x27;tests\maintenance_smoke.py&#x27;) $portable $scratch
 if ($LASTEXITCODE) { throw &#x27;维护夹具失败&#x27; }</code></pre>
 <p><code>maintenance_smoke.py</code> 要求 Windows、完整可信的便携根和另一个已经存在的空测试目录。它在临时副本测试保留与恢复、票据重放、清单和占用、硬链接、联接点、互斥、备份冲突与中断。不要用真实安装目录做卸载实验。</p>
-<h3 id="build-8">单插件维护与回退</h3>
+<h3 id="build-9">单插件维护与回退</h3>
 <p><code>tools/plugin_package.py</code> 用于已停机副本的官方单插件文件维护。开始前退出目标后台，备份插件目录、<code>.state/plugin_registry.json</code>、<code>config.json</code> 和相关私有资料。它不迁移配置、KV、数据库或外部资料，也不替代宿主管理页的安装登记。普通整包 ZIP 不是单插件包；核心组件随主程序维护。以下沿用构建节的 <code>$py</code> 和 <code>$out</code>，目标使用隔离副本。</p>
 <h4>构建独立可选 anima_tags 包</h4>
 <p>官方可选 <code>anima_tags</code> 包放进 <code>$out\optional</code>。三个必发附件仍是 <code>BridgeStudio-v0.33.1-source.zip</code>、<code>BridgeStudio-v0.33.1-win64.zip</code>、<code>BridgeStudio-v0.33.1-win64-setup.exe</code>，原附件名和主 <code>SHA256SUMS</code> 的三项范围不变。构建器只收集公开白名单内的 <code>plugins/anima_tags/</code>，并生成 <code>PLUGIN_PACKAGE.json</code> 收据。</p>
@@ -2212,7 +2231,7 @@ if ($LASTEXITCODE) { throw &#x27;回退后校验失败&#x27; }</code></pre>
 <h4>源码目录原位升级边界</h4>
 <p><code>tools/upgrade.py --from-zip</code> 只适用于相同白名单的源码包，不是便携版迁移器；便携版转换走 Windows 安装器的显式手选与确认流程。升级前应核对独立 <code>SHA256SUMS</code> 并用 <code>--expect-sha256</code> 传入摘要。本地 <code>--source</code> 目录必须带 <code>MANIFEST.json</code>，否则需显式 <code>--allow-unverified</code>（不推荐）。白名单发生变化时使用新目录。</p>
 <p>在隔离的 Windows 便携副本分别测试清单完整、清单缺失、缺少 <code>profile</code> 和 JSON 截断的情况。用同一份已核验的源码包分别预演（<code>--dry-run</code>）、正常升级及带 <code>--force</code> 升级，均应在备份和写入前拒绝。核对原文件摘要、配置、私有资料和目录列表。另用无清单的旧源码副本确认预演无写入、实际升级可完成。</p>
-<h3 id="build-9">记录验收结果</h3>
+<h3 id="build-10">记录验收结果</h3>
 <ul>
 <li>两个 profile 的最终行与预期相符且没有跳过；分别验证本机直连、LAN 和反代边界、图库与 Civitai 联合加载、前端和维护夹具。缺条件就明确列为未执行。</li>
 <li>两个包无重复成员、路径逃逸、链接条目、用户数据或内部记录。校验 CRC、清单、逐件摘要和两包共有源码。断网打开根目录中文手册，检查目录跳转、AI 示例和许可证入口。</li>

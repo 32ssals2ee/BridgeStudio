@@ -57,21 +57,6 @@ def tag_outputs(result, job_id):
             node['inputs']['filename_prefix'] = 'MimiPreview/' + job_id
 
 
-def in_flight(db, url):
-    return db.execute('''SELECT 1 FROM jobs JOIN batches USING(operation_id) WHERE url=?
-                         AND status IN ('submitting','submitted','running','receipt_unknown') LIMIT 1''',
-                      (url,)).fetchone() is not None
-
-
-def idle(db, url, client):
-    if in_flight(db, url):
-        return False
-    queue = client.queue()
-    if not isinstance(queue, dict) or not all(isinstance(queue.get(k), list) for k in ('queue_pending','queue_running')):
-        raise CliError('bad_queue', '无法核对上游空闲状态')
-    return not (queue['queue_pending'] or queue['queue_running'])
-
-
 def _active(db, album):
     return db.execute('''SELECT 1 FROM preview_items p JOIN jobs j USING(job_id) WHERE album=?
                          AND (j.status NOT IN ('completed','cancelled','failed') OR p.state='collect') LIMIT 1''',

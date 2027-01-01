@@ -28,6 +28,10 @@
 
 按[发行指南](release.md)核对源码包摘要，停机后在目标目录运行 `tools/upgrade.py`，先加 `--dry-run` 预览。使用独立配置目录时，沿用启动时的 `AGENT_BRIDGE_HOME`。工具读取该配置中的 `data_dir`，按全局 `.state/plugin_registry.json` 保留已明确卸载的扩展和独立安装的官方扩展。核心组件随主程序更新。需要装回或更新扩展时，见[插件管理](plugin-management.md)。
 
+旧源码版若内置群聊采集器或采集箱，请用新源码包的 `tools/upgrade.py` 指定旧目录为 `--target`。预览中的 `archived_plugins` 会列出与旧清单完全一致的原装目录。执行升级时工具将它们移入升级备份，原实例的配置、历史和过滤规则保留在原位。启动后按需[安装同版 QQ 独立包](plugin-management.md)。
+
+已修改的目录、含额外文件的目录，或使用 `--no-backup`、`--no-prune` 时，原目录留在原位。如果旧同进程版仍占用插件名，先备份修改，在插件管理中选择普通「卸载」，保留私有资料，再安装独立包并点「启用」。
+
 ## 安装版卸载与恢复
 
 从 Windows「设置 → 应用 → 已安装的应用」搜索 MIMI Studio，或按 Win + R 输入 `ms-settings:appsfeatures`。选择「卸载」，也可双击原目录的 `卸载 Bridge Studio.exe`。旧版 Bridge Studio 有自己的卸载条目，两版的卸载器文件名相同。检查产品名、目录和预览后确认。卸载会移除已核验程序文件、安装登记和未改动的开始菜单快捷方式。要恢复时运行安装包并选原目录。
