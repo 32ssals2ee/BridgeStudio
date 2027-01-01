@@ -102,7 +102,7 @@ def options(manifest):
     on_demand = opts.get('on_demand', False)
     if type(on_demand) is not bool:
         raise ValueError('worker.on_demand 必须为布尔值')
-    panel = manifest.get('id') in permissions.OFFICIAL_PANELS
+    panel = permissions.is_process_panel(manifest)
     if panel:
         from . import worker_panel
         worker_panel.routes(manifest)
@@ -370,7 +370,7 @@ def _declared_schema(ctx, call):
         else:
             api.register_capability(name, handler, version=version, scope='local', admin_only=True)
     routes = []
-    if ctx.plugin_id in permissions.OFFICIAL_PANELS:
+    if permissions.is_process_panel(manifest):
         from . import worker_panel
         routes = worker_panel.routes(manifest)
     return dict(capabilities=capability_metadata(ctx), routes=routes)
@@ -381,7 +381,7 @@ class Worker:
         self.ctx = ctx
         self.startup, self.timeout, self.limit = options(ctx.manifest)
         self.instance = config.state_root()
-        self.panel = ctx.plugin_id in permissions.OFFICIAL_PANELS
+        self.panel = permissions.is_process_panel(ctx.manifest)
         relative = Path(ctx.plugin_id) if self.panel else Path('plugin_data') / ctx.plugin_id
         private = self.instance / relative
         if private.resolve() != self.instance.resolve() / relative:
@@ -394,6 +394,7 @@ class Worker:
         self.lock = threading.Lock()
         self.idle = []
         self._children = set()  # 包含正在握手、处理请求和空闲的所有进程
+        self._inflight = set()
         self._closing = {}  # child -> (threading.Event, {"error": BaseException|None})
         self._starting = 0
         self.active = self.failures = 0
@@ -403,12 +404,15 @@ class Worker:
         atexit.register(self.close)
         try:
             root = ctx.root.resolve()
-            if ctx._managed:
+            if ctx._managed or self.panel:
                 # 安装器交换正式目录期间，旧进程及新并发槽的延迟导入必须指向同一代。
                 self.source = tempfile.TemporaryDirectory(prefix='bridge-code-')
                 snapshot = Path(self.source.name) / ctx.plugin_id
                 plugins._check_tree_no_links(root)
                 shutil.copytree(root, snapshot)
+                if self.panel:
+                    from . import plugin_packages
+                    plugin_packages.verify_panel(snapshot, ctx.manifest)
                 entry = snapshot / entry.relative_to(ctx.root)
                 root = snapshot
             manifest = {k: v for k, v in ctx.manifest.items() if k != 'uses'}
@@ -513,7 +517,9 @@ class Worker:
                    for r in deps):
             return {'error': 'capability_not_found'}
         try:
-            if not self.panel and (pid, name) == ('intake', 'asset.source'):
+            if self.panel:
+                return {'result': worker_panel.call_provider(self.ctx, call)}
+            if (pid, name) == ('intake', 'asset.source'):
                 return {'result': self._read_resource(call['payload'], selection)}
             return {'result': plugins.call_capability(name, call['payload'], plugin=pid)}
         except CliError as exc:
@@ -552,7 +558,8 @@ class Worker:
     def resume(self):
         """只在发布新一代后恢复用户已开启的后台任务，发现线程不等待握手。"""
         from . import worker_panel
-        if worker_panel.should_resume(Path(self.init['private']), self.ctx.manifest['panel']):
+        panel = self.ctx.manifest['panel']
+        if panel.get('resume') and worker_panel.should_resume(Path(self.init['private']), panel):
             try:
                 threading.Thread(target=self._resume, daemon=True).start()
             except RuntimeError:
@@ -581,6 +588,8 @@ class Worker:
         with self.lock:
             if self.closed or child in self._closing or child not in self._children:
                 return
+            if child in self._inflight:
+                return  # exchange owns this failure and synchronously withdraws the registration.
         self._fault('worker_crashed', 'call')
 
     def _start(self, *, probe=False):
@@ -616,7 +625,7 @@ class Worker:
                         raise CliError('worker_changed', FAILURES['worker_changed'])
                 elif self.schema != schema:
                     raise CliError('worker_changed', '插件注册信息已变化，请重新发现插件')
-                if self.panel and not probe:
+                if not probe:
                     threading.Thread(target=self._watch, args=(child,), daemon=True).start()
                 return child
             except BaseException:
@@ -696,7 +705,10 @@ class Worker:
     def call(self, target, payload, body=None):
         if not self.panel:
             return self._call(target, payload, body)
-        if not plugins.is_local_admin_context() or plugins.browser_session_revoked():
+        local_agent = (isinstance(target, str) and plugins.current_role() is None
+                       and plugins.current_remote() is None
+                       and target in self.ctx.manifest['panel'].get('agent', {}))
+        if not (local_agent or plugins.is_local_admin_context()) or plugins.browser_session_revoked():
             raise CliError('forbidden', '进程面板仅限本机管理员使用')
         if isinstance(payload, dict):
             payload = {k: v for k, v in payload.items() if k != 't'}
@@ -739,11 +751,15 @@ class Worker:
                 raise CliError('worker_busy', '插件并发已满，请稍后重试')
             self.active += 1
             child = self.idle.pop() if self.idle else None
+            if child is not None:
+                self._inflight.add(child)
 
         stage = 'start' if child is None else 'call'
         try:
             if child is None:
                 child = self._start()
+                with self.lock:
+                    self._inflight.add(child)
                 if self.on_demand:
                     self._check_context(request_boundary=True)
             stage = 'call'
@@ -777,10 +793,17 @@ class Worker:
             self._fault('worker_failed', stage)
             raise CliError('worker_failed', FAILURES['worker_failed']) from None
         finally:
+            exited = False
             with self.lock:
                 self.active -= 1
+                self._inflight.discard(child)
                 if not self.closed and child is not None:
-                    self.idle.append(child)
+                    # The watcher defers to exchange while a reply is in flight.
+                    exited = child.proc.poll() is not None
+                    if not exited:
+                        self.idle.append(child)
+            if exited:
+                self._fault('worker_crashed', 'call')
             self._maybe_unregister_atexit()
         if 'error' in reply:
             err = reply['error']

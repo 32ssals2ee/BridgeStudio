@@ -6,7 +6,7 @@ import math
 import re
 from graphlib import CycleError, TopologicalSorter
 
-from . import permissions
+from . import API_VERSION, __version__, permissions
 from .permissions import ManifestError
 
 PLUGIN_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}\Z")
@@ -40,24 +40,47 @@ def _capability(value):
     return isinstance(value, str) and len(value) <= 128 and CAP_NAME.fullmatch(value)
 
 
+def compatible(manifest):
+    """Apply the same compatibility gates to inactive metadata and activation."""
+    api = manifest.get('api', 1)
+    if not _version(api) or api > API_VERSION:
+        return False
+    if manifest.get('id') not in permissions.OFFICIAL_PLUGINS and api != API_VERSION:
+        return False
+    if manifest.get('execution') == 'process' and api != API_VERSION:
+        return False
+    if 'sdk' in manifest and (type(manifest['sdk']) is not int or manifest['sdk'] != 1):
+        return False
+    minimum = manifest.get('min_framework_version')
+    if minimum is not None:
+        if not isinstance(minimum, str) or not VERSION.fullmatch(minimum):
+            return False
+        if tuple(map(int, minimum.split('-')[0].split('.')[:3])) > tuple(map(int, __version__.split('.')[:3])):
+            return False
+    return True
+
+
 def validate(manifest, perms):
     pid = manifest["id"]
     if pid == "viewer":
         raise ManifestError("清单使用保留 ID")
     official = pid in permissions.OFFICIAL_PLUGINS
-    if pid in permissions.OFFICIAL_PANELS:
+    if permissions.is_process_panel(manifest):
         if (manifest.get('execution') != 'process' or manifest.get('sdk') != 1
-                or manifest.get('api') != 2 or manifest.get('provides') != {}
+                or manifest.get('api') != 2
                 or not isinstance(manifest.get('panel'), dict)):
-            raise ManifestError('官方进程面板需要 API 2、SDK 1 和固定路由')
+            raise ManifestError('进程面板需要 API 2、SDK 1 和固定路由')
     elif 'panel' in manifest:
-        raise ManifestError('仅官方进程面板支持 panel 声明')
+        raise ManifestError('面板声明不符合受审进程面板契约')
     if not official and manifest.get("api") != 2:
         raise ManifestError("第三方插件需要 API 版本 2")
     for key in ("version", "min_framework_version"):
         if not official and key in manifest and (not isinstance(manifest[key], str) or not VERSION.fullmatch(manifest[key])):
             raise ManifestError(f"清单 {key} 需要三段版本号")
-    if not official and any((perms or {}).get(key) for key in ("python", "git", "shell", "system", "metrics", "gallery")):
+    denied = {'python', 'git', 'shell', 'system', 'metrics', 'gallery'}
+    if permissions.is_process_panel(manifest):
+        denied.remove('python')  # Activation independently verifies the complete reviewed package.
+    if not official and any((perms or {}).get(key) for key in denied):
         raise ManifestError("清单 permissions 申请了进程插件未开放的权限")
     if "data_version" in manifest and not _version(manifest['data_version']):
         raise ManifestError("清单 data_version 必须为正整数")
@@ -100,11 +123,8 @@ def validate(manifest, perms):
 
 
 def order(candidates):
-    """先加载官方，再按强依赖拓扑排序。循环和缺项留给激活前的实际能力检查。"""
+    """按强依赖拓扑排序，同层优先内置。循环和缺项在激活前检查。"""
     pending = {p.name: (p, m) for p, m in candidates}
-    for pid in list(pending):
-        if pid in permissions.OFFICIAL_PLUGINS:
-            yield pending.pop(pid)
     while pending:
         ready = []
         for pid, (_, manifest) in pending.items():
@@ -116,7 +136,7 @@ def order(candidates):
         if not ready:
             yield from pending.values()
             return
-        for pid in ready:
+        for pid in sorted(ready, key=lambda name: name not in permissions.OFFICIAL_PLUGINS):
             yield pending.pop(pid)
 
 

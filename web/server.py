@@ -987,9 +987,20 @@ def api_plugins(q):
     else:
         errors = [dict(e) for e in snap["errors"]]
         catalog = [dict(item) for item in snap["catalog"]]
+    summaries = snap['plugins']
+    panels = snap['panels']
+    if not local_admin:
+        private = {panel['plugin_id'] for panel in panels if panel.get('local_admin_only')}
+        panels = [panel for panel in panels if panel['plugin_id'] not in private]
+        summaries = [dict(row, panels=[]) if row['id'] in private else row for row in summaries]
+        for row in catalog:
+            if row['id'] in private:
+                row['panels'] = []
     extra = {}
     if local_admin:
         from agentbridge import plugin_repository
+        if plugins.resource_load(available_only=True):
+            extra['resource_load'] = True
         try:
             plugin_packages.management_catalog(catalog)
             extra['repository'] = plugin_repository.listing(catalog)
@@ -997,15 +1008,24 @@ def api_plugins(q):
             extra.update(repository=[], repository_error=exc.message)
     return ok(
         {
-            "plugins": snap["plugins"],
+            "plugins": summaries,
             "local_admin": local_admin,
             "can_reset_workers": local_admin and any(c.plugin_id == "meta" for c in plugins.discover()),
-            "panels": snap["panels"],
+            "panels": panels,
             "errors": errors,
             "catalog": catalog,
             **extra,
         }
     )
+
+
+@route('GET', '/api/resource-load')
+def api_resource_load(q):
+    _require_plugin_admin()
+    status = plugins.resource_load()
+    if status is None:
+        return err('not_found', '当前没有可用的插件负载服务', status=404)
+    return ok(status)
 
 
 def _require_plugin_admin():
