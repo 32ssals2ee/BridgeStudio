@@ -136,7 +136,7 @@ test('prompt-craft reference trace is visible and stays bounded',()=>{
 test('grouped navigation keeps plugins independent',()=>{
   const src=['creative_studio','previz','gen','workflow','toolflow','lora','lora_hub','sample_extension'].map(key=>({key,title:key}));
   const result=directory(src);
-  assert.deepEqual(result.map(g=>g.title),['工作流','创作','素材','管理']);
+  assert.deepEqual(result.map(g=>g.title),['工作流','创作','素材','插件']);
   assert.deepEqual(result[1].list.map(x=>x.key),['gen','creative_studio']);
   assert.deepEqual(result[3].list.map(x=>x.key),['sample_extension']);
   assert.equal(directory(src,'构图')[0].list[0].key,'previz');

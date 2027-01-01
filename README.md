@@ -92,7 +92,7 @@ Windows 安装器和桌面程序需要 .NET Framework 4.8，桌面窗口还需�
 | 随机搭配、换画风或对照参数 | [测试中心](docs/features.md) · [LoRA 实测档案](plugins/lora_hub/README.md) |
 | 挑选画师、服装、姿势和提示词 | [素材中心](plugins/tag_library/README.md) · [画风库与提示词库](plugins/intake/README.md) |
 | 保存生成设置 | [工作流配方](plugins/style/README.md) · [LoRA 模型库](plugins/lora_hub/README.md) · [模型回收站](docs/user.md) |
-| 归档在线素材 | [Civitai 中心](plugins/civitai_hub/README.md) · [群聊采集器](plugins/qqcollect/README.md) · [AstrBot 采集箱](plugins/qqinbox/README.md) |
+| 归档在线素材 | [Civitai 中心](plugins/civitai_hub/README.md) · [群聊采集器](docs/qqcollect/README.md) · [AstrBot 采集箱](docs/qqinbox/README.md) |
 | 管理或扩展插件 | [启停与恢复](docs/plugin-management.md) · [API 2 开发示例](docs/plugin-dev.md) · [独立进程](docs/workers.md) |
 
 ComfyUI 节点和 [AstrBot 适配器](companions/astrbot_plugin_studio_inbox/README.md)各自在目标程序中安装。
