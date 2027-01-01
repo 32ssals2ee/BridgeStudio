@@ -350,6 +350,63 @@ class _Session:
         raise CliError('bad_param', '不支持此操作。')
 
 
+def _import_result(hub, payload):
+    """Import the bound local result through the same upload, validation and install workflow."""
+    import base64
+    from agentbridge import pathsafe, worker_panel
+
+    op, version = payload.get('operation_id'), payload.get('version')
+    if (set(payload) != {'instance', 'operation_id', 'version'} or not isinstance(version, str)
+            or not re.fullmatch('[0-9a-f]{64}', version)):
+        raise CliError('bad_param', '请核对任务编号和结果版本。')
+    binding = ('lora_hub', 'lorahub.import', payload['instance'], op)
+    job = worker_panel.operation_dir(*binding)
+    source = job / 'result.safetensors'
+    if not pathsafe.safe_local_file(source, allow_state=True) or source.lstat().st_nlink != 1:
+        raise CliError('not_found', '请检查本次任务的产物。')
+    info = source.lstat()
+    upload = hub.dispatch('begin', dict(name='mimi-' + op + '.safetensors', size=info.st_size))['upload']
+
+    def check():
+        if worker_panel.operation_dir(*binding) != job:
+            raise CliError('target_changed', '任务已变化。')
+
+    def wait(action, **fields):
+        check()
+        ticket = hub.dispatch(action, dict(fields, upload=upload))['job']
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            check()
+            result = hub.dispatch('job', dict(job=ticket))
+            if result['state'] == 'done':
+                return result['result']
+            if result['state'] == 'error':
+                raise CliError(result['error']['code'], result['error']['message'])
+            time.sleep(.1)
+        raise CliError('timeout', '模型核对超时，请在模型中心检查。')
+
+    try:
+        with source.open('rb') as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise CliError('conflict', '产物已变化。')
+            offset = 0
+            while block := stream.read(3 * 1024 * 1024):
+                check()
+                hub.dispatch('chunk', dict(upload=upload, offset=offset, data=base64.b64encode(block).decode()))
+                offset += len(block)
+        if wait('finish')['id'] != version:
+            raise CliError('conflict', '产物与回执不符。')
+        installed = wait('install', id=version, folder=job.parent.parent.name, confirm=True)
+        return dict(id=installed['id'], rel=installed['rel'])
+    except (CliError, OSError):
+        try:
+            hub.dispatch('cancel', dict(upload=upload))
+        except (CliError, OSError) as cleanup:
+            if getattr(cleanup, 'code', '') != 'stale':
+                hub.ctx.log('清理模型暂存未完成，请检查模型库。')
+        raise
+
+
 def setup(ctx):
     hub = Hub(ctx)
     ctx.register_retire(hub.retire)
@@ -373,6 +430,8 @@ def setup(ctx):
                             kind='inventory', admin_only=True, scope='local')
     ctx.register_capability('lorahub.resolve', lambda p: hub.dispatch('resolve', p), title='解析 LoRA 组合',
                             kind='source', admin_only=True, scope='local')
+    ctx.register_capability('lorahub.import', lambda p: _import_result(hub, p), title='登记已确认的本地模型',
+                            kind='sink', admin_only=True, scope='local', public=lambda result: result)
 
     def show(args):
         emit_ok(plugins.safe_public(hub.dispatch('list', dict(q=args.q, mode='local', limit=args.limit, offset=args.offset))))

@@ -6,7 +6,7 @@ import re
 import sqlite3
 import uuid
 
-from agentbridge import config, pathsafe, plugins, sqlite_util
+from agentbridge import pathsafe, sqlite_util
 from agentbridge.output import CliError
 
 
@@ -66,18 +66,6 @@ def child(root, name):
     return path
 
 
-def local(method, path, query=None, body=None):
-    # Preserve the local administrator and instance guards in the registered handlers.
-    provider = path.split('/')[2]
-    require(plugins.is_local_admin_context() and not plugins.browser_session_revoked(),
-            '需要有效的本机管理员会话。', 'forbidden')
-    if plugins.route_owner(method, path) == provider:
-        for verb, url, fn in plugins.all_routes():
-            if (method, path) == (verb, url):
-                return plugins.call_route(fn, query or {}, body)
-    raise CliError('unavailable', f'请启用 {provider} 插件后重试。')
-
-
 def _schema(db):
     db.execute('''CREATE TABLE IF NOT EXISTS datasets(
         id TEXT PRIMARY KEY, name TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -114,24 +102,27 @@ def _summaries(db):
 
 
 class Store:
-    def __init__(self, cfg):
-        self.instance = cfg['active_instance']
-        self.root = child(config.state_root(cfg=cfg), 'training')
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.instance = ctx.instance
+        self.root = ctx.state_dir()
         self.path = child(self.root, 'studio.sqlite3')
-        self.comfy = config.path('comfy_dir', cfg=cfg)
-        self.loras = config.path('comfy_lora_dir', cfg=cfg)
+        self.comfy = ctx.models['comfy_dir']
+        self.loras = ctx.models['comfy_lora_dir']
 
     def current(self):
-        cfg = config.load()
-        require(cfg['active_instance'] == self.instance and config.state_root(cfg=cfg) == self.root.parent
-                and config.path('comfy_dir', cfg=cfg) == self.comfy
-                and config.path('comfy_lora_dir', cfg=cfg) == self.loras,
+        require(self.ctx.instance == self.instance and self.ctx.models['comfy_dir'] == self.comfy
+                and self.ctx.models['comfy_lora_dir'] == self.loras and self.root.resolve() == self.root,
                 '实例或模型目录已切换，请回原实例核对。', 'target_changed')
-        child(self.root.parent, 'training')
+        child(self.root.parent, self.ctx.plugin_id)
+
+    def call(self, provider, capability, **payload):
+        self.current()
+        return self.ctx.call_capability(capability, payload, plugin=provider)['result']
 
     @contextmanager
     def db(self, *, readonly=False):
-        child(self.root.parent, 'training')
+        self.current()
         child(self.root, self.path.name)
         with closing(sqlite_util.connect(self.path, readonly=readonly)) as db:
             db.row_factory = sqlite3.Row
@@ -183,6 +174,7 @@ class Store:
             require(revision == 0 and payload.get('id', '') == '')
             old, dataset_id = {}, uuid.uuid4().hex
         items = {}
+        added = []
         for row in rows:
             identity = key(row)
             require(identity not in items, '同一版本的图片已在数据集中。')
@@ -192,13 +184,13 @@ class Store:
             ref = reference(row)
             earlier = old.get(identity)
             if earlier is None:
-                source = plugins.call_capability('asset.source', ref, plugin='intake')['result']
-                require(key(source) == identity, '图片版本已变化。', 'asset_conflict')
-                detail = local('GET', '/api/intake/assets', {k: [v] for k, v in ref.items()})
-                require(detail.get('has_original'), '此资源只有预览，请选择带原图的图片。')
+                added.append(ref)
             items[identity] = dict(ref, caption=caption, confirmed=confirmed,
                                    suggestion=earlier['suggestion'] if earlier else '',
                                    provider=earlier['provider'] if earlier else '')
+        if added:
+            result = self.call('intake', 'asset.references', instance=self.instance, items=added)
+            require(result.get('count') == len(added), '请核对新增图片版本。', 'asset_conflict')
         self.current()
         with self.db() as db:
             return _commit(db, dict(id=dataset_id, name=name, config=options, items=list(items.values())), revision)

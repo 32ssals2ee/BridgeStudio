@@ -51,11 +51,11 @@ DRAW_FIELDS = set('''provider id kind version protocol title input output fields
     default min max step required integer value
     strategy strategy_provider strategy_version engine draw_seed count items warnings source_id source_version
     entry_id field text negative position resource resource_id recipe recipe_id scope family_id'''.split())
+PANEL_POLICY = {
+    'catalog': ('read', 'id offset limit', 'instance items total id revision scope resource_id version confirmed caption'),
+    'suggest': ('write', 'instance! id! revision! scope! resource_id! version! suggestion!', 'id revision status'),
+}
 POLICY = {
-    ('training', 'training.catalog'): ('read', 'id offset limit',
-                                      'instance items total id revision scope resource_id version confirmed caption'),
-    ('training', 'training.suggest'): ('write', 'instance! id! revision! scope! resource_id! version! suggestion!',
-                                      'id revision status'),
     ('creative_studio', 'creative.catalog'): ('read', 'limit offset', 'version count items'),
     ('creative_studio', 'creative.page'): ('read', 'id!', 'version id title positive negative items'),
     ('creative_studio', 'creative.suggest'): ('write', 'id! section! original text!', 'id version status'),
@@ -262,14 +262,21 @@ def project_batch(result, allowed):
     return summary
 
 
+def _panel_policies():
+    return {(ctx.plugin_id, name): PANEL_POLICY[contract]
+            for ctx in plugins.discover() if getattr(ctx._worker, 'panel', False)
+            for name, contract in ctx.manifest['panel'].get('agent', {}).items()}
+
+
 def describe():
     providers = sorted(ctx.plugin_id for ctx in plugins.discover() if not SENSITIVE.search(ctx.plugin_id))
+    policies = {**_panel_policies(), **POLICY}
     rows = []
     for cap in plugins.capabilities():
         provider, name = cap['plugin'], cap['name']
         if SENSITIVE.search(provider) or SENSITIVE.search(name):
             continue
-        policy = POLICY.get((provider, name))
+        policy = policies.get((provider, name))
         mode, fields, _ = policy or ('blocked', '', '')
         rows.append(dict(provider=provider, name=name, exposed=bool(policy), access=mode,
                          confirm_required=bool(policy and mode != 'read'), admin_only=cap['admin_only'],
@@ -382,7 +389,7 @@ def dispatch(req):
     require(op == 'call' and req.keys() <= {'id', 'op', 'provider', 'name', 'payload', 'confirm'})
     provider, name = req.get('provider'), req.get('name')
     require(type(provider) is str and type(name) is str and provider and name)
-    policy = POLICY.get((provider, name))
+    policy = POLICY.get((provider, name)) or _panel_policies().get((provider, name))
     require(policy, 'capability_not_exposed')
     require(any(p['plugin'] == provider for p in plugins.capability_providers(name)), 'capability_not_found')
     mode, fields, outputs = policy

@@ -312,6 +312,82 @@ def original(query):
     return _image(query, 'original')
 
 
+def _selected_images(payload):
+    from . import api
+    from agentbridge import plugins
+
+    host = api._HOST_PATHS.get()
+    rows = payload.get('items')
+    if (not host or host.instance_id != payload.get('instance') or not plugins.is_local_admin_context()
+            or plugins.browser_session_revoked() or not isinstance(rows, list) or not 1 <= len(rows) <= 2000):
+        raise CliError('bad_param', '请核对实例、会话和图片引用。')
+    index = open_index()
+    scope = index_scope(index.database)
+    with index._transaction() as db:
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {'scope', 'resource_id', 'version'}
+                    or row['scope'] != scope):
+                raise CliError('asset_conflict', '请重新选择当前索引中的图片。')
+            asset_id = index._resolve(db, row['resource_id'], row['version'])
+            if not db.execute('''SELECT 1 FROM assets a JOIN variants v ON v.asset_id=a.id
+                                 WHERE a.id=? AND a.deleted_at IS NULL AND v.role='original'
+                                 AND v.sha256=a.version''', (asset_id,)).fetchone():
+                raise CliError('not_found', '此资源缺少对应版本的原图。')
+    return dict(count=len(rows))
+
+
+def _export_images(ctx, payload):
+    from contextvars import copy_context
+    from agentbridge import tasks, worker_panel
+    from agentbridge.filelock import atomic_write_json
+
+    if set(payload) != {'instance', 'operation_id', 'items'}:
+        raise CliError('bad_param', '导出仅接受已确认的引用和任务编号。')
+    _selected_images(payload)
+    rows = payload['items']
+    instance, operation = payload['instance'], payload['operation_id']
+    binding = ('intake', 'asset.export', instance, operation)
+    job = worker_panel.operation_dir(*binding)
+    output = job / 'input'
+    output.mkdir()
+    context = copy_context()
+
+    def export(handle):
+        success = False
+        try:
+            index = open_index()
+            for position, row in enumerate(rows):
+                handle.check_cancel()
+                if (worker_panel.operation_dir(*binding) != job or output.resolve() != output
+                        or (job / 'cancel').exists()):
+                    raise tasks.CancelledError()
+                query = {k: [value] for k, value in row.items()}
+                _, headers, data = _image(query, 'original', index=index, expected=row['version'])
+                ext = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp'}[headers['Content-Type']]
+                if worker_panel.operation_dir(*binding) != job or output.resolve() != output:
+                    raise CliError('target_changed', '任务目录已变化。')
+                with (output / f'{position}.{ext}').open('xb') as stream:
+                    stream.write(data)
+                del data
+                handle.update(detail=f'已核对原图 {position + 1}/{len(rows)}')
+            success = True
+        finally:
+            if job.resolve() == job and job.is_dir():
+                atomic_write_json(job / 'export.json', dict(operation_id=operation, ok=success, count=len(rows)))
+
+    task = ctx.run_task('按引用导出原图', lambda handle: context.run(export, handle),
+                        meta=dict(instance=instance, operation_id=operation))
+    if task['status'] == 'failed':
+        raise CliError('unavailable', '原图导出任务启动失败。')
+    return dict(operation_id=operation, count=len(rows))
+
+
+def _record_collection(payload):
+    from agentbridge import worker_panel
+    worker_panel.operation_dir('intake', 'asset.collection', payload.get('instance'), payload.get('operation_id'))
+    return _local_change({}, dict(payload, action='register_collection'))
+
+
 def _location(raw, state, settings):
     from . import api
     if not isinstance(raw, str) or not raw.strip() or '\0' in raw:
@@ -482,6 +558,12 @@ def routes(ctx, *, local_route=_local_admin_route, scoped=lambda fn: fn):
     ctx.register_capability('asset.source', scoped(source), kind='source', title='统一库抽取数据', admin_only=True,
                             public=lambda result: result)
     ctx.register_capability('asset.list', scoped(list_items), kind='source', title='检索资源', admin_only=True)
+    ctx.register_capability('asset.references', scoped(_selected_images), kind='source', title='校验原图引用',
+                            scope='local', admin_only=True)
+    ctx.register_capability('asset.export', scoped(lambda p: _export_images(ctx, p)), kind='sink',
+                            title='导出已选择的原图', scope='local', admin_only=True)
+    ctx.register_capability('asset.collection', scoped(_record_collection), kind='sink',
+                            title='登记已确认的素材集合', scope='local', admin_only=True)
     ctx.register_capability('recipe.candidates', scoped(recipes.candidates), kind='source', title='抽取当前画风配方',
                             scope='local', admin_only=True)
     ctx.register_capability('asset.inspect', scoped(_inspect), kind='source', title='检查待审素材',

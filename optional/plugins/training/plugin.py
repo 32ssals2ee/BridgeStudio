@@ -1,5 +1,5 @@
-"""Official optional workbench. Discovery creates no database and starts no process."""
-from agentbridge import config, permissions, plugins
+"""Isolated workbench. Discovery creates no database and starts no process."""
+from agentbridge import permissions, plugins
 from agentbridge.output import CliError
 
 
@@ -10,8 +10,6 @@ def setup(ctx):
     from threading import Event
     retired = Event()
     ctx.register_retire(retired.set)
-    ctx.register_static('/plugin/training', 'static')
-    ctx.register_panel(dict(id='training', title='LoRA 炼制与打标', icon='◈', order=26))
 
     def dispatch(action, payload):
         import sqlite3
@@ -25,10 +23,7 @@ def setup(ctx):
         if action not in ('usage', 'status', 'catalog'):
             permissions.require_permission(ctx.facade, 'fs', 'write')
         try:
-            # A long-lived local Agent can outlive an instance switch in the workbench.
-            if action in ('catalog', 'agent_suggest') and plugins.current_role() is None:
-                config.reset_cache()
-            store = Store(config.load())
+            store = Store(ctx)
             if action not in ('catalog', 'state', 'status', 'usage'):
                 require(payload.get('instance') == store.instance, '实例已变化，请重新打开。', 'target_changed')
             if action in ('start', 'cancel', 'resolve', 'register', 'clear'):
@@ -74,10 +69,7 @@ def setup(ctx):
     for name in ROUTES:
         ctx.register_route('POST', '/api/training/' + name, route(name))
 
-    for name, action, title in [('catalog', 'catalog', '读取训练集目录或指定图片的标注'),
-                                ('suggest', 'agent_suggest', '提交待人工复核的训练标签建议'),
-                                ('status', 'status', '查询本实例训练是否活跃'),
-                                ('usage', 'usage', '查看训练临时文件占用')]:
-        ctx.register_capability('training.' + name, lambda payload, op=action: dispatch(op, payload),
-                                kind='sink' if name == 'suggest' else 'inventory',
-                                title=title, scope='local', admin_only=True)
+    for name, version in ctx.manifest['provides'].items():
+        action = 'agent_suggest' if name == 'training.suggest' else name.split('.')[1]
+        ctx.register_capability(name, lambda payload, op=action: dispatch(op, payload),
+                                version=version, scope='local', admin_only=True)

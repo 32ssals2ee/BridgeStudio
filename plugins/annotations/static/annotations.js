@@ -2,8 +2,10 @@
   'use strict';
   if (root.BridgeAnnotations) return;
   const names = {gallery:'输出图库',vault:'库内图片',upload:'已上传图片',asset:'统一资源',
-    'intake-style':'画风档案',prompt:'提示词',style:'切换画风',extractor:'抽取器',preset:'提示词预设',
-    qqcollect:'群聊图库'};
+    'intake-style':'画风档案',prompt:'提示词',style:'切换画风',extractor:'抽取器',preset:'提示词预设'};
+  const sourceId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,40}$/.test(value);
+  const localSource = root.location?.pathname?.match(/^[/]plugin[/]([a-z0-9][a-z0-9_-]{0,40})[/]/)?.[1];
+  if (localSource && !Object.hasOwn(names, localSource)) names[localSource] = localSource;
   const colors = {'':'无颜色',red:'红色',orange:'橙色',green:'绿色',blue:'蓝色',purple:'紫色'};
   const native = type => type === 'gallery' || type === 'extractor';
   const key = (...parts) => JSON.stringify(parts.map(String));
@@ -199,8 +201,8 @@
     return bar;
   }
   function destination(item) {
-    const page = {asset:'intake',prompt:'intake',
-      'intake-style':'intake',style:'style',extractor:'extractor',preset:'',qqcollect:'qqcollect'}[item.type];
+    const pages = {asset:'intake',prompt:'intake', 'intake-style':'intake',style:'style',extractor:'extractor',preset:''};
+    const page = Object.hasOwn(pages,item.type) ? pages[item.type] : sourceId(item.type) && item.type;
     const fragment = '#annotation=' + encodeURIComponent(JSON.stringify(ref(item)));
     if (['gallery','vault','upload'].includes(item.type)) return '/?tab=gal' + fragment;
     return (page ? '/plugin/' + page + '/' : '/?tab=gen') + fragment;
@@ -224,7 +226,7 @@
         item.favorite=data.favorite; return item.favorite;
       }};
   }
-  const shared = {key, mount, query, batch, update, destination, target, indexLink, gallery, names, colors,
+  const shared = {key, mount, query, batch, update, destination, target, indexLink, gallery, names, colors, sourceId,
     notice,request,api,el,button,choice,field,link,EVENT};
   if (typeof module !== 'undefined' && module.exports) module.exports = {...shared,selected};
   root.BridgeAnnotations = shared;

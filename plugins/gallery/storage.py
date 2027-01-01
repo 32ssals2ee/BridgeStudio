@@ -70,70 +70,76 @@ def _cache_usage(key, budgets):
                     budget_bytes=budgets[key + '_bytes'], can_clean=False)
 
 
-def _training_usage():
-    usage = plugins.call_capability('training.usage', {}, plugin='training')['result']
+def _storage_providers():
+    for ctx in plugins.discover():
+        if getattr(ctx._worker, 'panel', False) and not ctx._worker.closed:
+            service = ctx.manifest['panel'].get('storage')
+            if service:
+                yield ctx, service
+
+
+def _provider_usage(ctx, service):
+    usage = plugins.call_capability(service['usage'], {}, plugin=ctx.plugin_id)['result']
     if (not isinstance(usage, dict) or not isinstance(usage.get('revision'), str) or not usage['revision']
             or any(type(usage.get(k)) is not int or usage[k] < 0 for k in ('bytes', 'entries', 'reclaimable'))
             or usage['reclaimable'] > usage['bytes']):
-        raise CliError('unavailable', '训练临时文件统计不完整。')
+        raise CliError('unavailable', '插件临时文件统计不完整。')
     return usage
 
 
-def _training_target(instance):
-    ctx = next((c for c in plugins.discover() if c.plugin_id == 'training'), None)
-    path = '/api/training/clear'
-    if ctx is None or plugins.route_owner('POST', path) != 'training':
-        raise CliError('not_found', '训练清理服务未启用。')
+def _provider_target(ctx, service, instance):
+    path = f"/api/{ctx.plugin_id}/{service['clear']}"
+    if plugins.route_owner('POST', path) != ctx.plugin_id or ctx not in plugins.discover():
+        raise CliError('not_found', '插件清理服务未启用。')
     if plugins.browser_session_revoked() or not ctx.can_write():
         raise CliError('forbidden', '请重新登录本机管理员。')
     if not ctx.facade.has('fs', 'write'):
-        raise CliError('permission_denied', '训练插件无清理权限。')
-    state = plugins.call_capability('training.status', {}, plugin='training')['result']
+        raise CliError('permission_denied', '插件无清理权限。')
+    state = plugins.call_capability(service['status'], {}, plugin=ctx.plugin_id)['result']
     if not isinstance(state, dict) or state.get('instance') != instance:
-        raise CliError('version_conflict', '无法核对训练实例，请刷新。')
+        raise CliError('version_conflict', '无法核对插件实例，请刷新。')
     if state.get('active') is not False:
-        raise CliError('busy', '请等待训练结束后刷新。')
+        raise CliError('busy', '请等待任务结束后刷新。')
     for method, url, handler in plugins.all_routes():
         if method == 'POST' and url == path and getattr(handler, 'local_browser_only', False):
             return handler
-    raise CliError('not_found', '训练清理服务暂不可用。')
+    raise CliError('not_found', '插件清理服务暂不可用。')
 
 
-def _training_row(instance):
-    row = dict(key='training', label='训练临时文件', bytes=None, entries=None, can_clean=False)
+def _provider_row(ctx, service, instance):
+    row = dict(key=ctx.plugin_id, provider=True, label=service['label'], bytes=None, entries=None, can_clean=False)
     try:
-        usage = _training_usage()
+        usage = _provider_usage(ctx, service)
     except CliError:
-        return dict(row, note='训练插件未启用、无权读取或统计暂不可用。')
+        return dict(row, note='无权读取或统计暂不可用。')
     row.update(bytes=usage['bytes'], entries=usage['entries'], reclaimable=usage['reclaimable'],
                note='输入副本与运行缓存。')
     if usage['reclaimable']:
         try:
-            _training_target(instance)
+            _provider_target(ctx, service, instance)
         except CliError as exc:
-            row['note'] = '请等待训练结束后刷新。' if exc.code == 'busy' else '无清理权限或服务暂不可用。'
+            row['note'] = '请等待任务结束后刷新。' if exc.code == 'busy' else '无清理权限或服务暂不可用。'
         else:
             row['can_clean'] = True
     return row
 
 
-def _training_cleanup(body):
-    binding = ('training', body['revision'])
+def _provider_cleanup(ctx, service, body):
+    binding = (ctx.plugin_id, body['revision'])
     if body['action'] == 'plan':
         instance = storage.snapshot()['instance']
-        usage = _training_usage()
-        handler = _training_target(instance)
+        usage = _provider_usage(ctx, service)
+        handler = _provider_target(ctx, service, instance)
         storage.require_current(body['revision'])
         size = usage['reclaimable']
         expected = (weakref.ref(handler), instance, usage['revision'], size)
         return dict(bytes=size, expires_in=storage.PLAN_SECONDS,
                     plan=storage.issue_plan(binding, expected) if size else None)
     provider, instance, revision, size = storage.consume_plan(body, binding)
-    handler = _training_target(instance)
+    handler = _provider_target(ctx, service, instance)
     if handler is not provider():
-        raise CliError('version_conflict', '训练插件已重新加载，请重新预览。')
+        raise CliError('version_conflict', '插件已重新加载，请重新预览。')
     storage.require_current(body['revision'])
-    # The owner rechecks permissions, instance and the exact file revision before deletion.
     plugins.call_route(handler, {}, dict(instance=instance, revision=revision, confirm=True))
     return dict(removed_bytes=size)
 
@@ -256,7 +262,7 @@ def overview(query):
     private = _footprint([root / name for name in ('plugin_data', 'plugin_settings', 'plugins', 'plugin-data-removed')],
                          recursive=True)
     rows.append(dict(key='plugins', label='插件数据', **private, note='包括插件私有目录、设置及卸载存档。'))
-    rows.append(_training_row(snapshot['instance']))
+    rows.extend(_provider_row(ctx, service, snapshot['instance']) for ctx, service in _storage_providers())
     trash = _trash(days, assets.get('trash'))
     due = trash.pop('due')
     rows.append(dict(key='trash', label='回收站', **trash, note='图库回收与素材软删除，可能与原件统计重叠。'))
@@ -382,6 +388,7 @@ def execute(body):
         return _duplicates(revision)
     if action in ('location_plan', 'location_apply'):
         return _intake(lambda module: _locations(module, body))
-    if body['category'] == 'training':
-        return _training_cleanup(body)
+    for ctx, service in _storage_providers():
+        if body['category'] == ctx.plugin_id:
+            return _provider_cleanup(ctx, service, body)
     return _cache(body['category'], lambda owner: _cleanup(owner, body))
